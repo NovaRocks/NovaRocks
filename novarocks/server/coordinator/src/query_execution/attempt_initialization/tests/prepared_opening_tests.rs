@@ -602,7 +602,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
     use std::num::NonZeroUsize;
     let (mut control, mut driver, capacity) = original_source::fixture_before_ready();
     let mut creator = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
-        novarocks_query::cpu::QueryBlockingExecutorConfig::new(
+        novarocks_query::cpu::CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(1).unwrap(),
         ),
@@ -955,7 +955,6 @@ mod required_scope_opening {
             CoordinatorRuntimeFilterFeedbackWaitEligibility,
         },
     };
-    use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
     use crate::task_execution::error::TaskExecutionError;
     use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime_filter::{
@@ -1118,7 +1117,7 @@ mod required_scope_opening {
         let (mut control, mut driver, capacity) = original_source::fixture_before_ready();
         let mut creator =
             crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
-                novarocks_query::cpu::QueryBlockingExecutorConfig::new(
+                novarocks_query::cpu::CoordinatorCpuExecutorConfig::new(
                     NonZeroUsize::new(1).unwrap(),
                     NonZeroUsize::new(1).unwrap(),
                 ),
@@ -1144,9 +1143,8 @@ mod required_scope_opening {
         assert!(admitted, "install the original positive metadata I/O root");
         let window = io.root_capacity().unwrap().try_window_alias().unwrap();
         let cohort = original_source::cohort(&scope, nodes.len(), &mut driver);
-        let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+        let mut data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let supervisor = data_runtime.connector_blocking_io().clone();
-        let mut physical = OriginalExecutorsFixture::install(&supervisor);
         supervisor
             .install_provider_creator_cpu(creator.runtime())
             .unwrap();
@@ -1564,7 +1562,12 @@ mod required_scope_opening {
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
-        physical.shutdown().await;
+        data_runtime
+            .shutdown_connector_io_until(
+                std::time::Instant::now() + std::time::Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
         original_source::finish(control, root, driver);
     }
 

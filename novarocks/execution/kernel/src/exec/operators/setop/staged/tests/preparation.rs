@@ -46,7 +46,7 @@ fn advance(fixture: &Fixture, worker: &mut FinalizeWorker) -> (NextStep, usize) 
             SINGLE_VISIT,
             &mut step,
             &fixture.work(),
-            None,
+            Default::default(),
         )
         .unwrap();
     assert!(step.visits() <= 1);

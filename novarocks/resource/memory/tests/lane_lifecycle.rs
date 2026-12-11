@@ -126,7 +126,7 @@ fn token_only_observation_retains_teardown_classification_and_real_last_free() {
     };
     assert!(!pointer.is_null());
     drop(lane);
-    a.maintain(usize::MAX);
+    a.reclaim_idle_funding();
     assert_eq!(
         global_store()
             .resolve(reference)
@@ -146,6 +146,6 @@ fn token_only_observation_retains_teardown_classification_and_real_last_free() {
     unsafe {
         wrapper.dealloc(pointer, layout);
     }
-    a.maintain(usize::MAX);
+    a.reclaim_idle_funding();
     assert!(global_store().snapshot_ref(reference).is_none());
 }

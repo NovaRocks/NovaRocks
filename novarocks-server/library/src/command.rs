@@ -27,7 +27,7 @@ use crate::{
     static_plan::ServerStaticPlan,
 };
 use novarocks_cluster_types::NodeVersion;
-use novarocks_memory::MemoryAuthority;
+use novarocks_memory::LocalMemoryManager;
 use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
 
 fn usage() {
@@ -84,9 +84,9 @@ fn memory_thread_roles() -> MemoryThreadRoles {
 
 fn start_backend_scan_io(
     config: &NovaRocksConfig,
-    authority: &MemoryAuthority,
+    memory: &LocalMemoryManager,
 ) -> anyhow::Result<ScanIoRuntime> {
-    let owner = authority.root().create_lane_shards();
+    let owner = memory.create_service_observation();
     ScanIoRuntime::start_observed(
         &config.runtime,
         novarocks_spi::connector::read_stack::ConnectorWorkObservation::new(move |step| {
@@ -146,7 +146,6 @@ fn run_coordinator(
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     provider_manifest: Arc<ServerProviderManifest>,
-    memory_authority: Arc<MemoryAuthority>,
     runtime: &tokio::runtime::Runtime,
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
@@ -164,7 +163,6 @@ fn run_coordinator(
         static_plan,
         function_catalog,
         provider_manifest,
-        memory_authority,
         runtime.handle().clone(),
         filesystem,
         #[cfg(novarocks_dev_controls)]
@@ -195,15 +193,17 @@ fn run_backend(
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
     provider_manifest: Arc<ServerProviderManifest>,
-    memory_authority: Arc<MemoryAuthority>,
     runtime: &tokio::runtime::Runtime,
     shutdown: RoleStop,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
+    let local_memory = composition::compose_worker_local_memory(
+        role.config.runtime.effective_worker_memory_layout()?,
+    )?;
     initialize_backend_file_caches(&role.config);
     let filesystem =
-        composition::compose_backend_file_resources(runtime.handle().clone(), &memory_authority)?;
-    let scan_io = start_backend_scan_io(&role.config, &memory_authority)?;
+        composition::compose_backend_file_resources(runtime.handle().clone(), &local_memory)?;
+    let scan_io = start_backend_scan_io(&role.config, &local_memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
         build,
@@ -218,7 +218,7 @@ fn run_backend(
         static_plan,
         function_set,
         provider_manifest,
-        memory_authority,
+        local_memory,
         runtime.handle().clone(),
         filesystem,
         &scan_io.services(),
@@ -239,7 +239,7 @@ fn run_backend(
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
-    .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
+    .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let primary = runtime
         .block_on(crate::roles::worker::run_until_shutdown(
             backend,
@@ -269,17 +269,19 @@ async fn run_all_in_one(
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
     provider_manifest: Arc<ServerProviderManifest>,
-    memory_authority: Arc<MemoryAuthority>,
     runtime: tokio::runtime::Handle,
     termination: &crate::supervisor::ProcessTermination,
 ) -> anyhow::Result<()> {
     let fe_started_at = Instant::now();
     let be_started_at = Instant::now();
+    let local_memory = composition::compose_worker_local_memory(
+        be.config.runtime.effective_worker_memory_layout()?,
+    )?;
     initialize_backend_file_caches(&be.config);
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let be_filesystem =
-        composition::compose_backend_file_resources(runtime.clone(), &memory_authority)?;
+        composition::compose_backend_file_resources(runtime.clone(), &local_memory)?;
     let coordinator = composition::compose_coordinator_role_config(
         &fe.config,
         &fe.rpc_trust,
@@ -289,14 +291,12 @@ async fn run_all_in_one(
         static_plan,
         std::sync::Arc::clone(function_set.catalog()),
         Arc::clone(&provider_manifest),
-        // Both roles consume the same authority: one OS process, one bound.
-        Arc::clone(&memory_authority),
         runtime.clone(),
         fe_filesystem,
         #[cfg(novarocks_dev_controls)]
         fe.test_session.clone(),
     )?;
-    let scan_io = start_backend_scan_io(&be.config, &memory_authority)?;
+    let scan_io = start_backend_scan_io(&be.config, &local_memory)?;
     let backend = match composition::compose_worker_server_config(
         &be.config,
         build,
@@ -311,7 +311,7 @@ async fn run_all_in_one(
         static_plan,
         function_set,
         provider_manifest,
-        memory_authority,
+        local_memory,
         runtime.clone(),
         be_filesystem,
         &scan_io.services(),
@@ -330,7 +330,7 @@ async fn run_all_in_one(
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
-    .with_transport_memory_observation(backend.memory_authority.root().create_lane_shards());
+    .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let backend_scan_io = scan_io.services();
     let (backend_stop_tx, backend_stop) = role_stop_channel();
     let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
@@ -399,33 +399,6 @@ fn initialize_backend_file_caches(config: &NovaRocksConfig) {
     });
 }
 
-/// Builds the one memory authority this OS process gets.
-///
-/// A capacity bound is a property of the process, not of a role, so this is
-/// deliberately called once in `run()` and the resulting handle is shared.
-/// Under `all-in-one` both role runners consume *this* authority: two
-/// authorities over one address space would each believe they owned the whole
-/// bound, and sampling the same RSS twice would not make that safe. There is
-/// no `all-in-one` branch here for the same reason -- the single-process form
-/// is a test convenience, not a topology to model for.
-///
-/// `all-in-one` reads its bound from the FE config, matching how the process
-/// already resolves its tokio runtime and log filter from that same config.
-fn compose_memory_authority(config: &NovaRocksConfig) -> anyhow::Result<Arc<MemoryAuthority>> {
-    let authority_config = config.runtime.effective_authority_config()?;
-    let authority = MemoryAuthority::new(authority_config)
-        .map_err(|error| anyhow::anyhow!("compose process memory authority: {error}"))?;
-    // Control-plane traffic gets its own branch off the root before any work
-    // account exists. Installation precommits its protected floor, so ordinary
-    // work cannot consume cancellation/status backing, even after shrink.
-    let control_bytes = config.runtime.memory.control_bytes;
-    authority
-        .install_control_branch(control_bytes)
-        .map_err(|error| anyhow::anyhow!("install process control branch: {error}"))?;
-    tracing::info!("Installed the process memory authority");
-    Ok(Arc::new(authority))
-}
-
 fn run(
     resolved: launch::ResolvedServerLaunch,
     build: &crate::build_information::BuildInformation,
@@ -445,10 +418,6 @@ fn run(
     for role in std::iter::once(process_role).chain(other_role) {
         crate::deployment_config::effective::log_role(role, declarations);
     }
-    // After `init_process`, because composing the authority is the first thing
-    // this process reports about its own memory and logging is not installed
-    // until then. It does not depend on the runtime.
-    let memory_authority = compose_memory_authority(&process_role.config)?;
     let function_set = composition::compose_process_function_set()?;
     let functions = std::sync::Arc::clone(function_set.catalog());
     let static_plan = ServerStaticPlan::compose(&function_set, &provider_manifest)?;
@@ -468,7 +437,6 @@ fn run(
             &static_plan,
             functions,
             provider_manifest,
-            memory_authority,
             &runtime,
             termination.stop(),
         ),
@@ -479,7 +447,6 @@ fn run(
             &static_plan,
             function_set,
             provider_manifest,
-            memory_authority,
             &runtime,
             termination.stop(),
         ),
@@ -491,7 +458,6 @@ fn run(
             &static_plan,
             function_set,
             provider_manifest,
-            memory_authority,
             runtime.handle().clone(),
             &termination,
         )),
@@ -621,11 +587,9 @@ pub fn main(build: crate::build_information::BuildInformation) {
 
 #[cfg(test)]
 mod tests {
-    use super::compose_memory_authority;
     use crate::app_config::NovaRocksConfig;
     use crate::composition::compose_process_function_set;
     use novarocks_functions::{FunctionKind, FunctionVisibility};
-    use std::sync::Arc;
 
     #[test]
     fn build_information_reports_the_production_pure_support_boundary() {
@@ -688,70 +652,39 @@ mod tests {
         );
     }
 
-    /// One OS process gets one authority, and every role that needs capacity
-    /// is handed *that* one.
-    ///
-    /// Under all-in-one this is the whole point: two authorities over a single
-    /// address space would each believe they owned the entire bound, and
-    /// sampling the same RSS twice would not make that safe. The test states
-    /// it as pointer identity because that is what "the same bound" means at
-    /// runtime — a second authority with equal numbers would pass any test
-    /// that only compared configuration.
     #[test]
-    fn every_role_in_one_process_shares_one_authority() {
+    fn only_the_worker_role_builds_a_query_pool() {
         let config = NovaRocksConfig::default();
-        let authority = compose_memory_authority(&config).expect("the default config composes");
+        let layout = config.runtime.effective_worker_memory_layout().unwrap();
+        let worker = crate::composition::compose_worker_local_memory(layout).unwrap();
+        let coordinator =
+            novarocks_memory::LocalMemoryManager::for_coordinator(layout.process_bound_bytes());
 
-        // What `run()` does for all-in-one: clone the handle per role.
-        let coordinator_handle = Arc::clone(&authority);
-        let backend_handle = Arc::clone(&authority);
-        assert!(
-            Arc::ptr_eq(&coordinator_handle, &backend_handle),
-            "both roles must consume the same authority, not two with equal numbers"
+        assert!(coordinator.pool_snapshot().is_none());
+        let pool = worker.pool_snapshot().unwrap();
+        assert_eq!(
+            pool.capacity_bytes + layout.headroom_bytes(),
+            layout.process_bound_bytes()
         );
-
-        // Composing again is what a second authority would look like, and it
-        // must be a different one: that is why `run()` calls this exactly once.
-        let second = compose_memory_authority(&config).expect("the default config composes");
-        assert!(
-            !Arc::ptr_eq(&authority, &second),
-            "each composition mints its own authority, so composing twice would \
-             split the process bound in two"
+        assert_eq!(
+            worker.effective_query_limit(None),
+            Some(layout.node_query_limit_bytes().get())
         );
+        assert_eq!(pool.accounted_bytes, 0);
     }
 
-    /// The control partition exists before any work account can.
     #[test]
-    fn the_composed_authority_partitions_its_bound_and_installs_control() {
-        let mut config = NovaRocksConfig::default();
-        config.runtime.memory.control_bytes = 32 * 1024 * 1024;
-        let authority = compose_memory_authority(&config).expect("the default config composes");
-
-        assert!(
-            authority.capacity_bytes() + authority.headroom_budget_bytes()
-                <= authority.process_bound_bytes(),
-            "B + H must fit inside P"
-        );
-        assert!(
-            authority.control_branch().is_some(),
-            "control must have its own partition before any work account exists"
-        );
-        let (snapshot, pressure) = authority.accounting_snapshot();
-        let control = authority.control_branch().unwrap();
-        assert_eq!(
-            control.committed_bytes(),
-            config.runtime.memory.control_bytes
-        );
-        assert!(pressure.classification_complete);
-        assert!(pressure.storage_metadata > 0);
-        assert_eq!(snapshot.root.live_bytes, pressure.storage_metadata);
-        assert_eq!(snapshot.root.floor_bytes, control.committed_bytes());
-        assert_eq!(snapshot.root.granted_bytes, snapshot.root.floor_bytes);
-        assert_eq!(
-            snapshot.root.committed_bytes,
-            pressure.storage_metadata + snapshot.root.floor_bytes,
-            "assembly must charge real core storage and prepay the protected floor"
-        );
+    fn worker_observation_owners_use_headroom() {
+        let config = NovaRocksConfig::default();
+        let layout = config.runtime.effective_worker_memory_layout().unwrap();
+        let worker = crate::composition::compose_worker_local_memory(layout).unwrap();
+        let observation = worker.create_service_observation();
+        assert!(observation.coverage().is_ok());
+        assert!(worker.observation_metadata_bytes() > 0);
+        assert_eq!(worker.pool().unwrap().accounted_bytes(), 0);
+        assert_eq!(worker.live_queries(), 0);
+        drop(observation);
+        assert_eq!(worker.observation_metadata_bytes(), 0);
     }
 
     #[test]

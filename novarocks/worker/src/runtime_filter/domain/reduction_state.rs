@@ -981,11 +981,12 @@ mod tests {
 
     #[test]
     fn bounded_membership_discards_rejected_candidates_with_or_without_growth() {
-        use crate::runtime_filter::participant::RuntimeFilterWorkDelivery;
+        use crate::runtime_filter::participant::RuntimeFilterMemoryDelivery;
         use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
-        use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
         use std::alloc::{GlobalAlloc, Layout, System};
-        use std::num::NonZeroU64;
 
         struct Backing<'a>(&'a AttributingAllocator<System>, *mut u8, Layout);
         impl Drop for Backing<'_> {
@@ -997,20 +998,20 @@ mod tests {
 
         // Unit tests use the system allocator. Inject one genuinely attributed
         // allocation alongside the prepared candidate to reject publication.
-        let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
-        config.max_accounts = 32;
-        config.metadata_budget_bytes = 16 * 1024;
-        config.max_active_owners = 4;
-        let authority = MemoryAuthority::new(config).unwrap();
+        let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
+        let manager = LocalMemoryManager::for_worker(limit * 4, 0, limit).unwrap();
         let allocator = AttributingAllocator::new(System);
         let reject =
             |state: &mut BackendReductionState, stream, sequence, encoded, first_stream| {
                 let allocation_bytes = ATTRIBUTION_THRESHOLD_BYTES * 2;
-                let limit = NonZeroU64::new(ATTRIBUTION_THRESHOLD_BYTES as u64).unwrap();
-                let work = authority
-                    .create_governed_work(ExternalRef::NONE, limit)
+                let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+                let scope = query
+                    .open_memory_scope(
+                        &std::sync::Arc::new(AttemptMemoryLimit::new()),
+                        MemoryConsumer::Named("RuntimeFilter"),
+                    )
                     .unwrap();
-                let delivery = RuntimeFilterWorkDelivery::new(work.clone());
+                let delivery = RuntimeFilterMemoryDelivery::for_scope(scope.clone());
                 let failure = delivery.prepare(|| {
                     let candidate = state.prepare(stream, sequence, encoded, false)?;
                     assert_eq!(candidate.replay_growth.is_some(), first_stream);
@@ -1024,7 +1025,7 @@ mod tests {
                     ))
                 });
                 assert!(failure.is_err());
-                assert!(work.work_terminal_failure().is_some());
+                assert!(scope.check_limit().is_err());
                 assert_eq!(allocator.snapshot().live_bytes, 0);
             };
 

@@ -21,7 +21,7 @@
 use super::{CoreError, LiveParticipationCore, ParticipationStep};
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OperatorStatistics, TaskConclusion, TaskIdentity,
-    TaskOutputFacts,
+    TaskOutputFacts, TaskResourceFacts,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,6 +47,7 @@ pub struct TerminalObservation {
     /// Positive output-responsibility exit, independent of physical runtime exit.
     pub output_released: bool,
     pub final_statistics: Option<TerminalStatistics>,
+    pub final_memory: Option<TaskResourceFacts>,
 }
 impl LiveParticipationCore {
     pub(super) fn observe_terminal(
@@ -105,6 +106,11 @@ impl LiveParticipationCore {
         {
             record.operator_statistics = final_statistics.statistics;
             record.operator_statistics_truncated |= final_statistics.truncated;
+        }
+        if let Some(memory) = observation.final_memory
+            && !record.state.is_terminal()
+        {
+            record.resources = record.resources.with_memory_report(memory);
         }
         record.statistics_sealed = true;
         record.terminal_observation_received = true;

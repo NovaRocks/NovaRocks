@@ -93,6 +93,25 @@ pub(crate) struct SplitAssignmentExecutor {
     primary: Mutex<Option<TaskExecutionError>>,
     unresolved: Arc<Mutex<SplitUnresolved>>,
 }
+
+/// The serial runner borrows the original pump for one synchronous turn.
+/// Worker creation and callbacks run with the receiving slot unlocked.
+struct PumpTurn<'a> {
+    original: &'a Mutex<Option<SplitAssignmentPump>>,
+    pump: Option<SplitAssignmentPump>,
+}
+
+impl Drop for PumpTurn<'_> {
+    fn drop(&mut self) {
+        let mut slot = self
+            .original
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        assert!(slot.is_none(), "one original split turn");
+        *slot = self.pump.take();
+    }
+}
+
 impl SplitAssignmentExecutor {
     /// The caller has already admitted the original Source and job. This takes
     /// the same opened sources once, exactly as the old guard's installation.
@@ -153,7 +172,6 @@ impl SplitAssignmentExecutor {
             failure: failure.clone(),
             outcome: outcome.clone(),
             closing: false,
-            close_joined: false,
             #[cfg(test)]
             cleanup_failure: Arc::new(Mutex::new(None)),
             #[cfg(test)]
@@ -223,12 +241,6 @@ impl SplitAssignmentExecutor {
     /// This getter reports the original health source without giving the core a
     /// false normal finish. The Source keeps the same runner/custody unresolved.
     pub(crate) fn unresolved(&self) -> Option<PumpCloseUnresolved> {
-        let close_joined = self
-            .pump
-            .lock()
-            .expect("original split executor record")
-            .as_ref()
-            .is_none_or(|pump| pump.close_joined);
         let faults = self
             .unresolved
             .lock()
@@ -238,7 +250,7 @@ impl SplitAssignmentExecutor {
                 cause.clone()
             } else if let Some(cause) = faults.enumeration.as_ref().or(faults.close.as_ref()) {
                 cause.clone()
-            } else if !close_joined {
+            } else if !faults.close_joined {
                 faults.provider_close.as_ref()?.clone()
             } else {
                 return None;
@@ -272,8 +284,16 @@ impl SplitAssignmentExecutor {
             tokio::pin!(notified);
             notified.as_mut().enable();
             let (moved, completed) = {
-                let mut original = self.pump.lock().expect("original split executor record");
-                let pump = original
+                let mut turn = PumpTurn {
+                    original: &self.pump,
+                    pump: self
+                        .pump
+                        .lock()
+                        .expect("original split executor record")
+                        .take(),
+                };
+                let pump = turn
+                    .pump
                     .as_mut()
                     .expect("original split runner has not exited");
                 // Serialize stop with the driver's own delivery turn. A

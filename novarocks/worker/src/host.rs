@@ -187,7 +187,7 @@ impl<'a> TaskPreparationContext<'a> {
             execution: self.owner.identity().query_execution_id(),
             task_key: self.task_key,
             memory_observation: None,
-            memory_delivery: None,
+            memory_scope: None,
         }
     }
     pub fn scan_source(
@@ -228,25 +228,36 @@ pub struct TaskScanSourceIssuer {
     execution: novarocks_execution_types::QueryExecutionId,
     task_key: novarocks_cluster_types::UniqueId,
     memory_observation: Option<novarocks_memory::lane::LaneShards>,
-    memory_delivery: Option<novarocks_memory::Account>,
+    memory_scope: Option<novarocks_memory::MemoryScope>,
 }
-pub(crate) fn connector_work_failure(
-    cause: novarocks_memory::WorkPublicationError,
-) -> novarocks_spi::connector::ConnectorError {
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-    use novarocks_memory_failure::WorkPublicationFailure;
+pub(crate) fn run_connector_memory_step(
+    scope: &novarocks_memory::MemoryScope,
+    step: &mut dyn FnMut() -> bool,
+) -> Result<(), novarocks_spi::connector::ConnectorError> {
+    use novarocks_execution::runtime::task::ExecutionFailure;
     use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-    let cause = WorkPublicationFailure(cause);
-    let kind = match cause.failure_fact().class() {
-        FailureClass::Resource => ConnectorErrorKind::ResourceExhausted,
-        FailureClass::Control => ConnectorErrorKind::Cancelled,
-        _ => ConnectorErrorKind::Internal,
-    };
-    ConnectorError::from_domain(kind, cause)
+
+    if scope.run(step).map_err(|cause| {
+        ConnectorError::from_domain(
+            ConnectorErrorKind::Internal,
+            novarocks_memory_failure::PooledFundingFailure(
+                novarocks_memory::PooledFundingError::Coverage(cause),
+            ),
+        )
+    })? {
+        scope.check_limit().map_err(|cause| {
+            let failure = ExecutionFailure::task_memory_limit(scope, cause);
+            let detail = failure.safe_detail();
+            ConnectorError::from_domain(ConnectorErrorKind::ResourceExhausted, failure)
+                .map_message(|_| detail.as_str().to_owned())
+                .with_public_failure_detail()
+        })?;
+    }
+    Ok(())
 }
 
 impl TaskScanSourceIssuer {
-    pub fn with_memory_observation(
+    pub fn with_task_memory(
         mut self,
         binding: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Self, novarocks_execution::runtime::query_memory::QueryMemoryBindingError> {
@@ -254,7 +265,7 @@ impl TaskScanSourceIssuer {
             return Err(novarocks_execution::runtime::query_memory::QueryMemoryBindingError::OwnerAttemptMismatch);
         }
         self.memory_observation = Some(binding.observation().clone());
-        self.memory_delivery = binding.delivery_account().cloned();
+        self.memory_scope = binding.memory_scope().cloned();
         Ok(self)
     }
     /// Worker supplies every identity component from its original Task record;
@@ -283,25 +294,11 @@ impl TaskScanSourceIssuer {
         if let Some(owner) = self.memory_observation.clone() {
             operations = operations.with_work_observer(move |step| owner.run(step));
         }
-        if let Some(account) = self.memory_delivery.clone() {
-            let allocation = account.clone();
+        if let Some(scope) = self.memory_scope.clone() {
+            let allocation = scope.clone();
             operations = operations
-                .with_work_delivery(move |step| {
-                    if account
-                        .run_work_scope(step)
-                        .map_err(connector_work_failure)?
-                    {
-                        account
-                            .check_work_publication()
-                            .map_err(|cause| connector_work_failure(cause.into()))?;
-                    }
-                    Ok(())
-                })
-                .with_work_allocation(move |layout, allocate| {
-                    allocation
-                        .run_prepaid_allocation(layout, allocate)
-                        .map_err(connector_work_failure)
-                });
+                .with_work_delivery(move |step| run_connector_memory_step(&scope, step))
+                .with_work_allocation(move |_, step| run_connector_memory_step(&allocation, step));
         }
         Ok((range, operations))
     }
@@ -334,7 +331,7 @@ impl TaskScanSourceIssuer {
             execution,
             task_key,
             memory_observation: None,
-            memory_delivery: None,
+            memory_scope: None,
         };
         work.body_exited().unwrap();
         work.captures_exited().unwrap();

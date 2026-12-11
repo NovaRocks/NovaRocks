@@ -92,7 +92,7 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
 fi
 
 if [[ "$mode" == --loom || "$mode" == --all ]]; then
-  for model in lane_loom owner_loom ledger_loom; do
+  for model in lane_loom owner_loom ledger_loom query_pool; do
     printf 'Running bounded Loom models: %s\n' "$model"
     RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg loom" \
       cargo test -p novarocks-memory --lib --release --locked --offline \
@@ -116,7 +116,6 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
   # owner_lifetime and lane_lifecycle drive funded-domain FactToken publication,
   # release and store dereference after authority/account exit.
   for source in novarocks/resource/memory/tests/attribution_*.rs novarocks/resource/memory/tests/allocator_observation.rs \
-    novarocks/resource/memory/tests/ledger_work_commitment.rs \
     novarocks/resource/memory/tests/owner_lifetime.rs novarocks/resource/memory/tests/lane_lifecycle.rs; do
     target="${source##*/}"
     target="${target%.rs}"
@@ -124,4 +123,7 @@ if [[ "$mode" == --miri || "$mode" == --all ]]; then
     rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
       --test "$target" --locked --offline -- --test-threads=1
   done
+  printf 'Running System-backend Miri query memory checks\n'
+  rustup run "$miri_toolchain" cargo miri test -p novarocks-memory \
+    --test it --locked --offline query_context -- --test-threads=1
 fi

@@ -92,7 +92,7 @@ novarocks-state-store-sqlite.workspace = true
 novarocks-state-store-testkit.workspace = true
 novarocks-sql = { workspace = true }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 tower = { workspace = true, features = ["util"] }
 url.workspace = true
 

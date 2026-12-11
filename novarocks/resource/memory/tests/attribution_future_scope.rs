@@ -239,3 +239,101 @@ fn unpolled_cancelled_completed_and_unwinding_destructors_restore_outer() {
     assert_eq!(owner.snapshot().tagged_bytes, 0);
     assert_eq!(binding::pending_bytes(), 0);
 }
+
+#[test]
+fn task_future_flushes_each_poll_and_keeps_original_memory_through_drop() {
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        attribution::future::TaskAttributedFuture,
+    };
+
+    let memory = LocalMemoryManager::for_worker(64 * 1024, 4 * 1024, 32 * 1024).unwrap();
+    let query = memory.open_query(ExternalRef::new(0, 1), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let source = scope.record_ref();
+    let mut future = Box::pin(
+        TaskAttributedFuture::try_new(scope, || {
+            let first = Block::new();
+            assert_eq!(first.source(), source);
+            let mut held = vec![first];
+            std::future::poll_fn(move |_| {
+                let block = Block::new();
+                assert_eq!(block.source(), source);
+                held.push(block);
+                Poll::<()>::Pending
+            })
+        })
+        .unwrap(),
+    );
+    let charged = BYTES as i64 + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES as i64;
+    assert_eq!(query.accounted_bytes(), charged);
+    assert!(poll(future.as_mut()).is_pending());
+    assert_eq!(query.accounted_bytes(), 2 * charged);
+    assert_eq!(binding::pending_bytes(), 0);
+
+    let returned = std::thread::spawn(move || {
+        assert!(poll(future.as_mut()).is_pending());
+        assert_eq!(binding::pending_bytes(), 0);
+        future
+    })
+    .join()
+    .unwrap();
+    assert_eq!(query.accounted_bytes(), 3 * charged);
+    drop(returned);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(memory.pool().unwrap().residual_bytes(), 0);
+}
+
+#[test]
+fn service_future_preserves_its_owner_inside_a_task() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    let memory = LocalMemoryManager::for_worker(64 * 1024, 4 * 1024, 32 * 1024).unwrap();
+    let query = memory.open_query(ExternalRef::new(1, 2), None).unwrap();
+    let task = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let service = memory.create_service_observation();
+    let events = Arc::new(Mutex::new(Vec::new()));
+
+    let cached = task
+        .run(|| {
+            let mut future = Box::pin(AttributedFuture::new_service(service.clone(), || {
+                Probe::new(service.clone(), events.clone(), false, false)
+            }));
+            assert!(poll(future.as_mut()).is_pending());
+            let Poll::Ready(cached) = poll(future.as_mut()) else {
+                panic!("the original Service future completed");
+            };
+            drop(future);
+            assert_eq!(Block::new().source(), task.record_ref());
+            cached
+        })
+        .unwrap();
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.0)
+            .collect::<Vec<_>>(),
+        ["construct", "poll", "poll", "drop"]
+    );
+    assert!(contains(&service, cached.source()));
+    assert_eq!(query.accounted_bytes(), 0);
+    drop(task);
+    let pool = memory.pool().unwrap();
+    assert_eq!(pool.accounted_bytes(), 0);
+    assert_eq!(pool.residual_bytes(), 0);
+    assert_eq!(service.snapshot().tagged_bytes, 608);
+    drop(cached);
+    assert_eq!(service.snapshot().tagged_bytes, 0);
+}

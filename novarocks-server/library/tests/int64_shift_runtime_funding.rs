@@ -25,7 +25,6 @@ use novarocks_execution::runtime::scalar_memory::test_support::{
     RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
 };
 use novarocks_functions::{EvaluatedArgument, Selection};
-use novarocks_memory::lane::global_store;
 use shift_helpers::*;
 use shift_support::*;
 
@@ -36,11 +35,11 @@ fn program(
     program_typed(name, &arrow::datatypes::DataType::Int64, binding)
 }
 #[test]
-fn original_production_frame_values_keep_account_through_alias_last_free() {
+fn original_production_frame_values_keep_memory_scope_through_alias_last_free() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for name in NAMES {
-        let binding = binding();
-        let runtime = runtime(&binding);
+        let (memory, binding) = binding();
+        let (runtime, _pump) = runtime(memory);
         let program = program(name, &binding);
         let input = batch(&program, false, 4096);
         let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
@@ -69,9 +68,9 @@ fn original_production_frame_values_keep_account_through_alias_last_free() {
         let reference = unsafe { original_shift_tag(&backing) };
         assert_origin(reference, &binding);
         eprintln!(
-            "Frame source={name} rows=4096 values_capacity={} record={reference:?} account={}",
+            "Frame source={name} rows=4096 values_capacity={} record={reference:?} scope={:?}",
             backing.capacity(),
-            binding.account().id().get()
+            binding.memory_scope().unwrap().record_ref()
         );
         for argument in input.columns() {
             let source_data = argument.to_data();
@@ -80,10 +79,7 @@ fn original_production_frame_values_keep_account_through_alias_last_free() {
             // SAFETY: both integer inputs came from their standard Vec
             // producers under the same shipping GLOBAL, outside any grant.
             let original = unsafe { original_shift_tag(source) };
-            assert_ne!(
-                global_store().snapshot_ref(original).unwrap().origin,
-                binding.account().id().get()
-            );
+            assert_ne!(original, binding.memory_scope().unwrap().record_ref());
         }
         let slice = output.slice(10, 3000);
         let sliced_backing = slice
@@ -105,15 +101,15 @@ fn original_production_frame_values_keep_account_through_alias_last_free() {
         assert_origin(reference, &binding);
         runtime.shutdown_driver_execution().unwrap();
         drop(runtime);
-        last_free(&binding, vec![backing], vec![reference]);
+        last_free(binding, vec![backing], vec![reference]);
     }
 }
 #[test]
-fn original_complete_wrapper_nullable_buffers_keep_account_through_alias_last_free() {
+fn original_complete_wrapper_nullable_buffers_keep_memory_scope_through_alias_last_free() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for name in NAMES {
-        let binding = binding();
-        let runtime = runtime(&binding);
+        let (memory, binding) = binding();
+        let (runtime, _pump) = runtime(memory);
         let program = program(name, &binding);
         let input = batch(&program, true, 4096);
         let mut wrapper = RuntimeScalarWrapperForTest::try_new(
@@ -182,7 +178,7 @@ fn original_complete_wrapper_nullable_buffers_keep_account_through_alias_last_fr
         runtime.shutdown_driver_execution().unwrap();
         drop(runtime);
         last_free(
-            &binding,
+            binding,
             vec![value_alias, null_alias],
             vec![value_tag, null_tag],
         );
@@ -192,8 +188,8 @@ fn original_complete_wrapper_nullable_buffers_keep_account_through_alias_last_fr
 fn original_complete_wrapper_empty_and_small_use_ordinary_backing() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for rows in [0, 3] {
-        let binding = binding();
-        let runtime = runtime(&binding);
+        let (memory, binding) = binding();
+        let (runtime, _pump) = runtime(memory);
         let program = program(NAMES[0], &binding);
         let input = batch(&program, false, rows);
         let mut wrapper = RuntimeScalarWrapperForTest::try_new(

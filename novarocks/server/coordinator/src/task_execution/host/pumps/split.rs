@@ -930,8 +930,7 @@ fn split_payload_quote_includes_original_capacity_outside_wire_length() {
 async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit() {
     use crate::{
         query_execution::split_assignment_round::failure_observation_plan,
-        task_execution::blocking_io::tests::{OriginalExecutorsFixture, until},
-        wake::CountingWake,
+        task_execution::blocking_io::tests::until, wake::CountingWake,
     };
     use novarocks_control_runtime::{
         completion::ReportSlot,
@@ -952,9 +951,8 @@ async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit()
         time::Duration,
     };
 
-    let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let supervisor = data_runtime.connector_blocking_io().clone();
-    let mut workers = OriginalExecutorsFixture::install(&supervisor);
     let execution =
         QueryExecutionId::new(QueryId::new(19, 23), AttemptId::new(1).unwrap()).unwrap();
     let (release, released) = mpsc::channel();
@@ -966,7 +964,7 @@ async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit()
         plan,
         BTreeMap::new(),
         Arc::new(CountingWake::default()),
-        data_runtime,
+        data_runtime.clone(),
         Arc::default(),
     )
     .unwrap();
@@ -1041,5 +1039,8 @@ async fn dormant_split_cleanup_keeps_the_original_provider_close_and_work_exit()
     ledger.remove_scope(scope.id()).unwrap();
     assert!(ledger.is_empty());
     drop(original);
-    workers.shutdown().await;
+    data_runtime
+        .shutdown_connector_io_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
 }

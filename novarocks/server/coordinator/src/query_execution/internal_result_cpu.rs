@@ -21,7 +21,7 @@
 
 #[cfg(test)]
 use std::num::NonZeroUsize;
-use std::time::Instant;
+use std::{future::Future, pin::Pin, time::Instant};
 
 use crate::query_execution::internal_consumer::domain_state::{
     InternalDomainFailure, InternalDomainSlot,
@@ -31,9 +31,9 @@ use novarocks_execution_types::{
 };
 use novarocks_query::api::RetainedRootReply;
 use novarocks_query::cpu::{
-    QueryBlockingExecutor, QueryBlockingExecutorConfig, QueryBlockingExecutorOwner,
-    QueryBlockingFailure, QueryBlockingPublishRefusal, QueryBlockingReceipt,
-    QueryBlockingReservation, QueryBlockingReserveRefusal,
+    CoordinatorCpuExecutor, CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner,
+    CpuQueuePublishRefusal, CpuQueueReservation, CpuQueueWaitError, ExecutorJobFailure,
+    ExecutorJobReceipt,
 };
 use novarocks_query::{
     cancellation::{QueryCancellationReason, QueryCancellationView},
@@ -249,28 +249,30 @@ impl CoordinatorResultCapacityProfile {
     }
 }
 
+#[cfg(test)]
 pub(crate) struct InternalResultCpuOwner {
-    workers: QueryBlockingExecutorOwner,
+    workers: CoordinatorCpuExecutorOwner,
     runtime: InternalResultCpu,
 }
 
 #[derive(Clone)]
 pub(crate) struct InternalResultCpu {
-    executor: QueryBlockingExecutor,
+    executor: CoordinatorCpuExecutor,
     factory: Option<InternalCpuFactoryBinding>,
 }
 
+#[cfg(test)]
 impl InternalResultCpuOwner {
     pub(crate) fn try_new(
-        config: QueryBlockingExecutorConfig,
+        config: CoordinatorCpuExecutorConfig,
         workload: &mut novarocks_workload_control::WorkloadControl,
     ) -> Result<Self, String> {
         let mut owner = Self::new_workers(config)?;
         owner.bind_for_composition(workload)?;
         Ok(owner)
     }
-    fn new_workers(config: QueryBlockingExecutorConfig) -> Result<Self, String> {
-        let workers = QueryBlockingExecutorOwner::try_new(config)?;
+    fn new_workers(config: CoordinatorCpuExecutorConfig) -> Result<Self, String> {
+        let workers = CoordinatorCpuExecutorOwner::try_new(config)?;
         let runtime = InternalResultCpu {
             executor: workers.executor(),
             factory: None,
@@ -281,22 +283,16 @@ impl InternalResultCpuOwner {
         &mut self,
         workload: &mut novarocks_workload_control::WorkloadControl,
     ) -> Result<(), String> {
-        let descriptor = self
-            .workers
-            .bind_internal_result_closed_factory_for_composition(make_cpu_work)
-            .map_err(|error| format!("bind original internal CPU factory: {error}"))?;
-        let binding = workload
-            .bind_internal_result_closed_factory_for_composition(descriptor)
-            .map_err(|error| format!("bind original internal CPU workload owner: {error}"))?;
-        self.runtime.factory = Some(binding);
+        self.runtime = InternalResultCpu::bind_for_composition(&mut self.workers, workload)?;
         Ok(())
     }
+
     // Generic fault injection stays on the original unbound physical pool.
     // Root fixtures must explicitly bind this owner to their real before-Ready
     // WC owner; this constructor never grants a finite source qualification.
     #[cfg(test)]
     pub(crate) fn try_new_for_test() -> Result<Self, String> {
-        Self::new_workers(QueryBlockingExecutorConfig::new(
+        Self::new_workers(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(32).unwrap(),
         ))
@@ -315,10 +311,6 @@ impl InternalResultCpuOwner {
 
     pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
         self.workers.shutdown_until(deadline).await
-    }
-
-    pub(crate) fn request_shutdown_for_process_exit(&self) {
-        self.workers.request_shutdown_for_process_exit();
     }
 }
 
@@ -483,8 +475,8 @@ type OperationResult = Result<InternalResultValue<OperationOutput>, ExecutionFai
 #[derive(Default)]
 struct CpuActionState {
     admission: Option<InternalCpuActionAdmission>,
-    physical: Option<JointLocalGrant<QueryBlockingReservation>>,
-    receipt: Option<QueryBlockingReceipt<OperationResult>>,
+    physical: Option<JointLocalGrant<CpuQueueReservation>>,
+    receipt: Option<ExecutorJobReceipt<OperationResult>>,
     published: bool,
 }
 struct InternalCpuRetirementState<T> {
@@ -492,19 +484,19 @@ struct InternalCpuRetirementState<T> {
     closed_operation: Option<InternalResultOperation>,
     provider_input: Option<Box<ClosedCreatorInput>>,
     provider_backing: Option<crate::task_execution::blocking_io::ConnectorBlockingIoBacking>,
-    provider_marker_failure: Option<QueryBlockingFailure>,
-    provider_retirement_failure: Option<QueryBlockingFailure>,
-    provider_close_failure: Option<QueryBlockingFailure>,
+    provider_marker_failure: Option<ExecutorJobFailure>,
+    provider_retirement_failure: Option<ExecutorJobFailure>,
+    provider_close_failure: Option<ExecutorJobFailure>,
     action: Option<CpuActionState>,
     admission_failure: Option<WorkError>,
-    reserve_refusal: Option<QueryBlockingReserveRefusal>,
-    publication_refusal: Option<QueryBlockingPublishRefusal>,
-    physical_failure: Option<QueryBlockingFailure>,
+    reserve_refusal: Option<CpuQueueWaitError>,
+    publication_refusal: Option<CpuQueuePublishRefusal>,
+    physical_failure: Option<ExecutorJobFailure>,
     physical_unproven: bool,
     outcome: Option<Result<InternalResultValue<T>, ExecutionFailureInput>>,
     early: Option<ExecutionFailureInput>,
-    worker: Option<QueryBlockingFailure>,
-    notifications: [Option<QueryBlockingFailure>; 2],
+    worker: Option<ExecutorJobFailure>,
+    notifications: [Option<ExecutorJobFailure>; 2],
     forwarder: Option<Arc<tokio::task::JoinError>>,
     // These original sources never become a worker-unwind local. In the
     // healthy case they retire after the same actual receipt/forwarder join.
@@ -555,7 +547,7 @@ impl<T> InternalCpuRetirement<T> {
         state
             .worker
             .as_ref()
-            .is_some_and(QueryBlockingFailure::is_unexpected)
+            .is_some_and(ExecutorJobFailure::is_unexpected)
             || state.forwarder.is_some()
             || state.provider_marker_failure.is_some()
             || state.provider_retirement_failure.is_some()
@@ -572,7 +564,7 @@ impl<T> InternalCpuRetirement<T> {
     /// the existing actual-exit fence until it is claimed or really destroyed.
     fn receive_work(
         &self,
-        result: Result<Result<InternalResultValue<T>, ExecutionFailureInput>, QueryBlockingFailure>,
+        result: Result<Result<InternalResultValue<T>, ExecutionFailureInput>, ExecutorJobFailure>,
     ) -> Result<InternalResultValue<T>, ExecutionFailureInput> {
         match result {
             Ok(Ok(mut output)) => {
@@ -600,7 +592,7 @@ impl<T> InternalCpuRetirement<T> {
             self.state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .notifications[index] = Some(QueryBlockingFailure::panicked(original));
+                .notifications[index] = Some(ExecutorJobFailure::panicked(original));
         }
     }
 }
@@ -795,7 +787,7 @@ impl ProviderReadCpuJob {
                 .unwrap_or_else(|p| p.into_inner())
                 .worker
                 .as_ref()
-                .is_some_and(QueryBlockingFailure::original_payload_is::<T>)
+                .is_some_and(ExecutorJobFailure::original_payload_is::<T>)
         })
     }
     /// Explicit fixture-only disposition, not a normal exit receipt. A real
@@ -909,7 +901,7 @@ impl ProviderReadCpuJob {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_close_failure = Some(QueryBlockingFailure::panicked(cause));
+                    .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
             }
         }
         std::future::poll_fn(|cx| job.poll_forwarder_closed(cx)).await?;
@@ -928,7 +920,7 @@ impl ProviderReadCpuJob {
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .provider_marker_failure = Some(QueryBlockingFailure::panicked(cause));
+                .provider_marker_failure = Some(ExecutorJobFailure::panicked(cause));
         }
         if let Some(cause) = job.health_failure() {
             return Err(cause);
@@ -945,7 +937,7 @@ impl ProviderReadCpuJob {
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .provider_retirement_failure = Some(QueryBlockingFailure::panicked(cause));
+                .provider_retirement_failure = Some(ExecutorJobFailure::panicked(cause));
         }
         if let Some(cause) = job.health_failure() {
             return Err(cause);
@@ -959,7 +951,7 @@ impl ProviderReadCpuJob {
                 .state
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .provider_retirement_failure = Some(QueryBlockingFailure::panicked(cause));
+                .provider_retirement_failure = Some(ExecutorJobFailure::panicked(cause));
         }
         if let Some(cause) = job.health_failure() {
             return Err(cause);
@@ -1004,6 +996,22 @@ impl InternalResultOperation {
 }
 
 impl InternalResultCpu {
+    pub(crate) fn bind_for_composition(
+        workers: &mut CoordinatorCpuExecutorOwner,
+        workload: &mut novarocks_workload_control::WorkloadControl,
+    ) -> Result<Self, String> {
+        let descriptor = workers
+            .bind_internal_result_closed_factory_for_composition(make_cpu_work)
+            .map_err(|error| format!("bind original internal CPU factory: {error}"))?;
+        let binding = workload
+            .bind_internal_result_closed_factory_for_composition(descriptor)
+            .map_err(|error| format!("bind original internal CPU workload owner: {error}"))?;
+        Ok(Self {
+            executor: workers.executor(),
+            factory: Some(binding),
+        })
+    }
+
     /// Verify the original live WC/factory binding without a capacity quote.
     pub(crate) fn validate_workload_source(
         &self,
@@ -1134,8 +1142,7 @@ impl InternalResultCpu {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn configured_capacity(&self) -> QueryBlockingExecutorConfig {
+    pub(crate) fn configured_capacity(&self) -> CoordinatorCpuExecutorConfig {
         self.executor.configured_capacity()
     }
     #[cfg(test)]
@@ -1255,7 +1262,7 @@ impl InternalResultCpu {
         O: Send + 'static,
         F: std::future::Future<Output = ()> + Send + 'static,
         M: FnOnce(
-            QueryBlockingExecutor,
+            CoordinatorCpuExecutor,
             InternalResultValue<I>,
             QueryCancellationView,
             Arc<dyn StatusIntakeWake>,
@@ -1478,17 +1485,56 @@ fn make_cpu_work(
     }
 }
 
+enum CpuOfferProgress {
+    Accepted,
+    WaitingForPosition,
+    ReleasedPosition,
+}
+
+fn cpu_wait_failure(
+    packet: &InternalCpuRetirement<OperationOutput>,
+    control: &CpuWorkControl,
+    error: CpuQueueWaitError,
+) -> ExecutionFailureInput {
+    let error = match error {
+        CpuQueueWaitError::Cancelled(reason) => return cpu_cancellation_failure(reason),
+        CpuQueueWaitError::DeadlineExceeded => {
+            return control.failure().unwrap_or_else(|| {
+                ExecutionFailureInput::new(
+                    QueryFailureReason::DeadlineExceeded.failure_fact(),
+                    SafeDetail::truncating("internal result CPU reached the original deadline"),
+                    ExecutionFailureSite::Coordinator,
+                )
+            });
+        }
+        reason @ (CpuQueueWaitError::Closed | CpuQueueWaitError::FactoryMismatch) => {
+            let error = if reason == CpuQueueWaitError::Closed {
+                WorkError::Closed
+            } else {
+                WorkError::Conflict
+            };
+            packet
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .reserve_refusal = Some(reason);
+            error
+        }
+    };
+    action_failure(packet, CpuActionFailureSite::LocalOffer, error)
+}
+
 fn poll_cpu_offer(
     packet: &InternalCpuRetirement<OperationOutput>,
-    executor: &QueryBlockingExecutor,
-    factory: &InternalCpuFactoryBinding,
-    original: &mut Option<QueryBlockingReservation>,
+    control: &CpuWorkControl,
+    wait: Pin<&mut impl Future<Output = Result<CpuQueueReservation, CpuQueueWaitError>>>,
+    original: &mut Option<CpuQueueReservation>,
     cx: &mut std::task::Context<'_>,
-) -> std::task::Poll<Result<bool, ExecutionFailureInput>> {
+) -> std::task::Poll<Result<CpuOfferProgress, ExecutionFailureInput>> {
     use std::task::Poll;
     let mut lease = CpuActionLoan::take(packet);
     let mut notification = None;
-    let mut reserve_refusal = None;
+    let mut wait_failure = None;
     let result = (|| {
         let CpuActionState {
             admission,
@@ -1500,24 +1546,24 @@ fn poll_cpu_offer(
             .expect("same finite CPU request")
             .poll_local_offer(cx)
         {
+            Poll::Pending if original.is_some() => {
+                return Poll::Ready(Ok(CpuOfferProgress::ReleasedPosition));
+            }
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(failure)) => return Poll::Ready(Err(failure.error)),
             Poll::Ready(Ok(offer)) => offer,
         };
         if original.is_none() {
-            match executor.try_reserve_internal_result_closed_factory(factory) {
-                Ok(reservation) => *original = Some(reservation),
-                Err(reason) => {
+            match wait.poll(cx) {
+                Poll::Ready(Ok(reservation)) => *original = Some(reservation),
+                Poll::Pending => {
                     notification = Some(offer.reobserve_after_drop(original)?);
-                    if reason == QueryBlockingReserveRefusal::Full {
-                        return Poll::Ready(Ok(false));
-                    }
-                    reserve_refusal = Some(reason);
-                    return Poll::Ready(Err(match reason {
-                        QueryBlockingReserveRefusal::Closed => WorkError::Closed,
-                        QueryBlockingReserveRefusal::FactoryMismatch => WorkError::Conflict,
-                        QueryBlockingReserveRefusal::Full => unreachable!("handled backpressure"),
-                    }));
+                    return Poll::Ready(Ok(CpuOfferProgress::WaitingForPosition));
+                }
+                Poll::Ready(Err(error)) => {
+                    notification = Some(offer.reobserve_after_drop(original)?);
+                    wait_failure = Some(error);
+                    return Poll::Ready(Err(WorkError::Conflict));
                 }
             }
         }
@@ -1528,19 +1574,15 @@ fn poll_cpu_offer(
                 return Poll::Ready(Err(error));
             }
         }
-        Poll::Ready(Ok(true))
+        Poll::Ready(Ok(CpuOfferProgress::Accepted))
     })();
     drop(lease);
-    if let Some(reason) = reserve_refusal {
-        packet
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reserve_refusal = Some(reason);
-    }
     // Stable original admission/physical phase precedes either notification.
     if let Some(notification) = notification {
         notification.notify();
+    }
+    if let Some(error) = wait_failure {
+        return Poll::Ready(Err(cpu_wait_failure(packet, control, error)));
     }
     result.map(|result| {
         result.map_err(|error| action_failure(packet, CpuActionFailureSite::LocalOffer, error))
@@ -1549,33 +1591,45 @@ fn poll_cpu_offer(
 
 async fn acquire_cpu_offer(
     packet: &InternalCpuRetirement<OperationOutput>,
-    executor: &QueryBlockingExecutor,
+    executor: &CoordinatorCpuExecutor,
     factory: &InternalCpuFactoryBinding,
+    control: &CpuWorkControl,
 ) -> Result<(), ExecutionFailureInput> {
-    // This is an unstarted queue reservation, not an executing job. Dropping
-    // the outer cancellation select withdraws the same semaphore wait/permit.
-    let mut original = None;
     loop {
-        if std::future::poll_fn(|cx| poll_cpu_offer(packet, executor, factory, &mut original, cx))
-            .await?
+        let wait = executor.reserve_internal_result_closed_factory(
+            factory,
+            control.queue_cancellation(),
+            control.deadline(),
+        );
+        tokio::pin!(wait);
+        let mut original = None;
+        match std::future::poll_fn(|cx| {
+            poll_cpu_offer(packet, control, wait.as_mut(), &mut original, cx)
+        })
+        .await?
         {
-            return Ok(());
+            CpuOfferProgress::Accepted => return Ok(()),
+            CpuOfferProgress::WaitingForPosition => {}
+            CpuOfferProgress::ReleasedPosition => {
+                unreachable!("the first offer owns no CPU position")
+            }
         }
         original = Some(
-            executor
-                .reserve_internal_result_closed_factory(factory)
+            wait.as_mut()
                 .await
-                .map_err(|reason| {
-                    let error = match reason {
-                        QueryBlockingReserveRefusal::Closed => WorkError::Closed,
-                        QueryBlockingReserveRefusal::FactoryMismatch => WorkError::Conflict,
-                        QueryBlockingReserveRefusal::Full => {
-                            unreachable!("waiting reservation cannot refuse temporary fullness")
-                        }
-                    };
-                    action_failure(packet, CpuActionFailureSite::LocalOffer, error)
-                })?,
+                .map_err(|error| cpu_wait_failure(packet, control, error))?,
         );
+        match std::future::poll_fn(|cx| {
+            poll_cpu_offer(packet, control, wait.as_mut(), &mut original, cx)
+        })
+        .await?
+        {
+            CpuOfferProgress::Accepted => return Ok(()),
+            CpuOfferProgress::ReleasedPosition => drop(original.take()),
+            CpuOfferProgress::WaitingForPosition => {
+                unreachable!("the second offer owns the original CPU position")
+            }
+        }
     }
 }
 
@@ -1583,7 +1637,7 @@ async fn acquire_cpu_offer(
 // already remain in the packet while the row becomes visible to a worker.
 struct CpuPublicationLoan<'a> {
     packet: &'a InternalCpuRetirement<OperationOutput>,
-    physical: Option<JointLocalGrant<QueryBlockingReservation>>,
+    physical: Option<JointLocalGrant<CpuQueueReservation>>,
 }
 impl<'a> CpuPublicationLoan<'a> {
     fn take(packet: &'a InternalCpuRetirement<OperationOutput>) -> Self {
@@ -1613,7 +1667,7 @@ impl Drop for CpuPublicationLoan<'_> {
 
 fn publish_cpu_work(
     packet: &Arc<InternalCpuRetirement<OperationOutput>>,
-    executor: &QueryBlockingExecutor,
+    executor: &CoordinatorCpuExecutor,
     control: &CpuWorkControl,
 ) -> Result<(), ExecutionFailureInput> {
     let mut lease = CpuActionLoan::take(packet);
@@ -1678,8 +1732,9 @@ fn publish_cpu_work(
                 packet,
                 CpuActionFailureSite::Publish,
                 match reason {
-                    QueryBlockingPublishRefusal::Closed
-                    | QueryBlockingPublishRefusal::ReceiptClosed => WorkError::Closed,
+                    CpuQueuePublishRefusal::Closed | CpuQueuePublishRefusal::ReceiptClosed => {
+                        WorkError::Closed
+                    }
                     _ => WorkError::Conflict,
                 },
             ))
@@ -1703,7 +1758,7 @@ fn finish_unpublished(packet: &InternalCpuRetirement<OperationOutput>) {
 fn poll_cpu_result(
     packet: &InternalCpuRetirement<OperationOutput>,
     cx: &mut std::task::Context<'_>,
-) -> std::task::Poll<Result<OperationResult, QueryBlockingFailure>> {
+) -> std::task::Poll<Result<OperationResult, ExecutorJobFailure>> {
     let mut lease = CpuActionLoan::take(packet);
     lease
         .state()
@@ -1744,7 +1799,7 @@ fn poll_cpu_actual_exit(
 // Execution and geometry use this exact production factory. The original
 // packet already owns input/Operation before the forwarder can first poll.
 async fn make_operation_forwarder(
-    executor: QueryBlockingExecutor,
+    executor: CoordinatorCpuExecutor,
     factory: Option<InternalCpuFactoryBinding>,
     source: Option<InternalCpuActionSource>,
     control: CpuWorkControl,
@@ -1806,7 +1861,7 @@ async fn make_operation_forwarder(
         biased;
         failure = control.stopped() => Err(failure),
         _ = completed.closed() => Err(cpu_execution_failure("internal CPU consumer closed before publication")),
-        result = acquire_cpu_offer(&packet, &executor, factory) => result,
+        result = acquire_cpu_offer(&packet, &executor, factory, &control) => result,
     };
     let admission = admission.and_then(|()| publish_cpu_work(&packet, &executor, &control));
     if let Err(error) = admission {
@@ -1860,13 +1915,17 @@ async fn make_operation_forwarder(
 }
 
 async fn make_closed_legacy_forwarder(
-    executor: QueryBlockingExecutor,
+    executor: CoordinatorCpuExecutor,
     control: CpuWorkControl,
     wake: Arc<dyn StatusIntakeWake>,
     packet: Arc<InternalCpuRetirement<OperationOutput>>,
     mut completed: oneshot::Sender<OperationResult>,
 ) {
-    let work = executor.execute_preserving(make_cpu_work(Arc::downgrade(&packet), control.clone()));
+    let work = executor.execute_preserving_controlled(
+        control.queue_cancellation(),
+        control.deadline(),
+        make_cpu_work(Arc::downgrade(&packet), control.clone()),
+    );
     tokio::pin!(work);
     let early = tokio::select! {
         biased;
@@ -1904,7 +1963,7 @@ async fn make_closed_legacy_forwarder(
 
 #[cfg(test)]
 async fn make_forwarder<I, O, F>(
-    executor: QueryBlockingExecutor,
+    executor: CoordinatorCpuExecutor,
     input: InternalResultValue<I>,
     cancellation: QueryCancellationView,
     wake: Arc<dyn StatusIntakeWake>,
@@ -2006,8 +2065,8 @@ mod tests {
     use novarocks_workload_control::{
         ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
     };
-    use std::sync::mpsc;
     use std::time::Duration;
+    use std::{sync::mpsc, task::Poll};
 
     fn control() -> (
         WorkloadControl,
@@ -2065,7 +2124,7 @@ mod tests {
             use novarocks_workload_control::joint_admission::{
                 JointLane, JointResource, RetainedPayloadGrant,
             };
-            let mut owner = InternalResultCpuOwner::new_workers(QueryBlockingExecutorConfig::new(
+            let mut owner = InternalResultCpuOwner::new_workers(CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(2).unwrap(),
                 NonZeroUsize::new(2).unwrap(),
             ))
@@ -2315,7 +2374,8 @@ mod tests {
             for _ in 0..cpu.configured_capacity().queue_capacity().get() {
                 held.push(
                     cpu.executor
-                        .try_reserve_internal_result_closed_factory(factory)
+                        .reserve_internal_result_closed_factory(factory, None, None)
+                        .await
                         .unwrap(),
                 );
             }
@@ -2429,14 +2489,17 @@ mod tests {
         for _ in 0..cpu.configured_capacity().queue_capacity().get() {
             held.push(
                 cpu.executor
-                    .try_reserve_internal_result_closed_factory(factory)
+                    .reserve_internal_result_closed_factory(factory, None, None)
+                    .await
                     .unwrap(),
             );
         }
         assert!(matches!(
-            cpu.executor
-                .try_reserve_internal_result_closed_factory(factory),
-            Err(QueryBlockingReserveRefusal::Full)
+            futures::poll!(std::pin::pin!(
+                cpu.executor
+                    .reserve_internal_result_closed_factory(factory, None, None)
+            )),
+            Poll::Pending
         ));
         let cancellation = QueryCancellationSource::new();
         let (input, observation) = metadata_canary(None);
@@ -2450,7 +2513,7 @@ mod tests {
             let state = packet.state.lock().unwrap();
             let action = state.action.as_ref().unwrap();
             // reobserve_after_drop keeps the original admission; no new Source
-            // or request is constructed by the semaphore wait/retry loop.
+            // or request is constructed by the CPU position wait.
             assert!(action.admission.is_some());
             assert!(!action.published && action.receipt.is_none() && action.physical.is_none());
         }
@@ -2461,14 +2524,23 @@ mod tests {
         assert_eq!(observation.calls.load(Ordering::Acquire), 0);
         assert_eq!(observation.drops.load(Ordering::Acquire), 0);
         drop(held.pop());
-        // Do not run the WC driver: the exact original reservation is now
-        // acquired, but the original rolled-back request has not regranted.
-        assert!(poll_original_forwarder(&mut forwarder).is_pending());
         assert!(matches!(
-            cpu.executor
-                .try_reserve_internal_result_closed_factory(factory),
-            Err(QueryBlockingReserveRefusal::Full)
+            futures::poll!(std::pin::pin!(
+                cpu.executor
+                    .reserve_internal_result_closed_factory(factory, None, None)
+            )),
+            Poll::Pending
         ));
+        // The waiter has its position assigned. Repoll without advancing WC
+        // and verify it returns that position while the other offer waits.
+        assert!(poll_original_forwarder(&mut forwarder).is_pending());
+        let Poll::Ready(Ok(released)) = futures::poll!(std::pin::pin!(
+            cpu.executor
+                .reserve_internal_result_closed_factory(factory, None, None)
+        )) else {
+            panic!("the original forwarder must release CPU capacity while the joint offer waits");
+        };
+        drop(released);
         assert_original_metadata_input(&packet, &observation);
         finish_original_forwarder(&mut fixture, &mut forwarder).await;
         let output = completion.try_recv().unwrap().unwrap();
@@ -2519,7 +2591,8 @@ mod tests {
         // published call and its physical/actual-exit responsibility remain.
         let mut held = vec![
             cpu.executor
-                .try_reserve_internal_result_closed_factory(factory)
+                .reserve_internal_result_closed_factory(factory, None, None)
+                .await
                 .expect("running call must no longer consume a queue reservation"),
         ];
         assert!(
@@ -2532,14 +2605,17 @@ mod tests {
         for _ in 1..cpu.configured_capacity().queue_capacity().get() {
             held.push(
                 cpu.executor
-                    .try_reserve_internal_result_closed_factory(factory)
+                    .reserve_internal_result_closed_factory(factory, None, None)
+                    .await
                     .unwrap(),
             );
         }
         assert!(matches!(
-            cpu.executor
-                .try_reserve_internal_result_closed_factory(factory),
-            Err(QueryBlockingReserveRefusal::Full)
+            futures::poll!(std::pin::pin!(
+                cpu.executor
+                    .reserve_internal_result_closed_factory(factory, None, None)
+            )),
+            Poll::Pending
         ));
         let cancellation = QueryCancellationSource::new();
         let (input, cancelled) = metadata_canary(None);
@@ -2550,13 +2626,23 @@ mod tests {
         assert!(poll_original_forwarder(&mut forwarder).is_pending());
         assert_original_metadata_input(&packet, &cancelled);
         drop(held.pop());
-        // Acquire the permit, then pause proof progress before any publication.
-        assert!(poll_original_forwarder(&mut forwarder).is_pending());
         assert!(matches!(
-            cpu.executor
-                .try_reserve_internal_result_closed_factory(factory),
-            Err(QueryBlockingReserveRefusal::Full)
+            futures::poll!(std::pin::pin!(
+                cpu.executor
+                    .reserve_internal_result_closed_factory(factory, None, None)
+            )),
+            Poll::Pending
         ));
+        // The forwarder observes its assigned position, then gives it back
+        // because the original joint offer has not advanced.
+        assert!(poll_original_forwarder(&mut forwarder).is_pending());
+        let Poll::Ready(Ok(released)) = futures::poll!(std::pin::pin!(
+            cpu.executor
+                .reserve_internal_result_closed_factory(factory, None, None)
+        )) else {
+            panic!("the original forwarder must release CPU capacity while the joint offer waits");
+        };
+        drop(released);
         cancellation.request(QueryCancellationReason::ExecutionCancellationRequested);
         assert!(poll_original_forwarder(&mut forwarder).is_ready());
         let result = completion.try_recv().unwrap();
@@ -2571,17 +2657,20 @@ mod tests {
         }
         assert_eq!(cancelled.calls.load(Ordering::Acquire), 0);
         assert_eq!(cancelled.drops.load(Ordering::Acquire), 0);
-        // Exactly the cancelled unstarted reservation returned; the remaining
+        // The cancelled forwarder publishes nothing; the remaining
         // independently held reservations still fill the rest of the queue.
         // The other published job keeps its distinct actual-exit responsibility.
         let returned = cpu
             .executor
-            .try_reserve_internal_result_closed_factory(factory)
+            .reserve_internal_result_closed_factory(factory, None, None)
+            .await
             .unwrap();
         assert!(matches!(
-            cpu.executor
-                .try_reserve_internal_result_closed_factory(factory),
-            Err(QueryBlockingReserveRefusal::Full)
+            futures::poll!(std::pin::pin!(
+                cpu.executor
+                    .reserve_internal_result_closed_factory(factory, None, None)
+            )),
+            Poll::Pending
         ));
         assert!(
             poll_cpu_actual_exit(
@@ -2722,7 +2811,7 @@ mod tests {
                 .check_backing_total(TEST_PAYLOAD_BYTES + 1)
                 .is_err()
         );
-        let mut owner = InternalResultCpuOwner::new_workers(QueryBlockingExecutorConfig::new(
+        let mut owner = InternalResultCpuOwner::new_workers(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(3).unwrap(),
         ))

@@ -29,9 +29,6 @@ use std::sync::Arc;
 use novarocks_rpc_trust::RpcTrust;
 
 #[cfg(any(test, novarocks_dev_controls))]
-use novarocks_memory::MemoryAuthority;
-
-#[cfg(any(test, novarocks_dev_controls))]
 use crate::{WorkerDataRuntime, WorkerRpcTransport};
 
 #[cfg(any(test, novarocks_dev_controls))]
@@ -76,6 +73,7 @@ pub fn test_backend_rpc_trust() -> Arc<RpcTrust> {
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation {
     crate::worker_metrics::ProcessMemoryObservation {
+        memory_pool: None,
         allocator: "test",
         allocator_settings: Vec::new(),
         visible_memory: None,
@@ -106,35 +104,30 @@ pub fn test_scan_stream_runtime() -> tokio::runtime::Handle {
         .clone()
 }
 
-/// A real, small memory authority for RPC adapter tests and Backend role
-/// tests that construct the adapter's query runtime.
 #[cfg(any(test, novarocks_dev_controls))]
-pub fn test_memory_authority() -> Arc<MemoryAuthority> {
-    const BOUND: u64 = 64 * 1024 * 1024;
+pub fn test_local_memory() -> Arc<novarocks_memory::LocalMemoryManager> {
     Arc::new(
-        MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-            BOUND,
-            BOUND - BOUND / 4,
-            BOUND / 4,
-        ))
-        .expect("the test partition must be valid"),
+        novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 16 << 20, 16 << 20)
+            .expect("the test pool must be valid"),
     )
 }
 
 /// A process-owned timer observation for fixtures that do not install a query runtime.
 #[cfg(any(test, novarocks_dev_controls))]
 pub fn test_scan_stream_host() -> novarocks_worker::ScanStreamHost {
-    static MEMORY: std::sync::OnceLock<Arc<MemoryAuthority>> = std::sync::OnceLock::new();
-    let memory = MEMORY.get_or_init(test_memory_authority);
+    static MEMORY: std::sync::OnceLock<novarocks_memory::LocalMemoryManager> =
+        std::sync::OnceLock::new();
+    let memory =
+        MEMORY.get_or_init(|| novarocks_memory::LocalMemoryManager::for_coordinator(64 << 20));
     novarocks_worker::ScanStreamHost::new(
         novarocks_worker::ScanPreparationConfig::default(),
         test_scan_stream_runtime(),
-        memory.root().create_lane_shards(),
+        memory.create_service_observation(),
     )
 }
 
 /// Inspect the original source rather than its mutable diagnostic spelling.
-#[cfg(any(test, novarocks_dev_controls))]
+#[cfg(test)]
 pub(crate) fn find_source<'a, T: std::error::Error + 'static>(
     mut error: &'a (dyn std::error::Error + 'static),
 ) -> Option<&'a T> {

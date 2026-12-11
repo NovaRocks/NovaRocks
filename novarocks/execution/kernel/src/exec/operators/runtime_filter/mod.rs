@@ -628,13 +628,23 @@ impl RuntimeFilterConsumerState {
                         "Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact must use LogicalVersion::FIRST"
                     )));
                 }
-                if terminal != Some(execution::LiveTerminal::Completed) {
-                    return Err(contract_failure(format!(
-                        "Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact requires terminal Completed, got {terminal:?}"
-                    )));
-                }
-                binding.state =
-                    ConsumerBindingState::Active(ConsumerPredicate::Execution(snapshot));
+                binding.state = match terminal {
+                    Some(execution::LiveTerminal::Completed) => {
+                        ConsumerBindingState::Active(ConsumerPredicate::Execution(snapshot))
+                    }
+                    // The subscription retains its last snapshot when a later
+                    // terminal removes its availability. An unopened Join
+                    // gate then proceeds without the optional predicate.
+                    Some(
+                        execution::LiveTerminal::Unavailable(_)
+                        | execution::LiveTerminal::Cancelled,
+                    ) => ConsumerBindingState::PassThrough,
+                    _ => {
+                        return Err(contract_failure(format!(
+                            "Join CompleteOnce runtime-filter binding_id={binding_id} Updated artifact requires terminal Completed, got {terminal:?}"
+                        )));
+                    }
+                };
             }
             execution::LivePollOutcome::Idle {
                 latest_version,

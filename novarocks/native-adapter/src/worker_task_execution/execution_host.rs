@@ -67,9 +67,9 @@ use novarocks_execution::runtime::task::io::{
 };
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
-    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
-    LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, ScanAssignments,
-    TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
+    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, ExecutionResult,
+    LocalTaskLaunchError, LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution,
+    ScanAssignments, TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
     prepare_compiled_task,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
@@ -140,7 +140,9 @@ pub trait TaskParticipationFacts: Send + Sync {
     #[cfg(test)]
     fn install_query_context_for_test(
         &self,
-        _context: Arc<novarocks_execution::runtime::query_context::QueryContext>,
+        _context: Arc<
+            novarocks_execution::runtime::participation_resources::ParticipationResources,
+        >,
     ) {
         panic!("this test host does not install fixture resources")
     }
@@ -152,13 +154,16 @@ pub trait TaskParticipationFacts: Send + Sync {
     fn query_context(
         &self,
         execution: QueryExecutionId,
-    ) -> Result<Arc<novarocks_execution::runtime::query_context::QueryContext>, HostRejection>;
+    ) -> Result<
+        Arc<novarocks_execution::runtime::participation_resources::ParticipationResources>,
+        HostRejection,
+    >;
 
     #[cfg(novarocks_dev_controls)]
     fn prepare_replacement_memory(
         &self,
         _identity: TaskIdentity,
-        _work: &novarocks_memory::Account,
+        _memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<(), HostRejection> {
         Ok(())
     }
@@ -278,6 +283,8 @@ pub struct RpcTaskExecutionHost {
     tasks: Mutex<HashMap<TaskIdentity, Arc<TaskRuntime>>>,
     /// The process's exact compiled interpreter. A task cannot select another path.
     compiler: Arc<dyn CompiledPackageCompiler>,
+    #[cfg(test)]
+    test_pool_pump: Option<novarocks_execution::runtime::node_memory::PoolNotificationPump>,
     #[cfg(novarocks_dev_controls)]
     test_prepared_program: Option<Arc<std::sync::OnceLock<Arc<LocalProgram>>>>,
     #[cfg(novarocks_dev_controls)]
@@ -637,6 +644,14 @@ impl TaskExecutionCounterSink {
         // Last producer destruction must occur outside this lock.
         drop(producer);
     }
+
+    fn memory_sampler(&self) -> Option<novarocks_worker::TaskMemorySampler> {
+        self.producer
+            .lock()
+            .expect("original statistics producer")
+            .as_ref()
+            .and_then(novarocks_worker::TaskStatisticsProducer::memory_sampler)
+    }
 }
 
 impl TaskEventSink for TaskExecutionCounterSink {
@@ -696,6 +711,8 @@ impl RpcTaskExecutionHost {
             split_queues: Arc::new(SplitQueueRegistry::new()),
             tasks: Mutex::new(HashMap::new()),
             compiler,
+            #[cfg(test)]
+            test_pool_pump: None,
             #[cfg(novarocks_dev_controls)]
             test_prepared_program: None,
             #[cfg(novarocks_dev_controls)]
@@ -764,24 +781,45 @@ impl RpcTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
                 preparation_child.begin_root_birth().map_err(host_failure)?;
-                let channel = match novarocks_worker::root_result_channel::RootResultChannel::try_open_with_work(
-                    novarocks_execution::runtime::task::io::RootResultWriteSpec {
-                        task: identity,
-                        contract: Arc::clone(contract),
-                    },
-                    Arc::clone(&self.result_retained_budget),
-                    bounded_limits,
-                    self.execution_runtime.execution_health(),
-                    BackendPreparationChild::root_birth_metadata_bytes(),
-                    crate::root_result_reader::precredited_root_send_metadata_bytes(),
-                    Some(memory),
-                ) {
+                let node = self.execution_runtime.node_memory();
+                let create = || {
+                    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+                    loop {
+                        let wait = node.watch_pool_decrease();
+                        let channel = novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
+                            novarocks_execution::runtime::task::io::RootResultWriteSpec {
+                                task: identity,
+                                contract: Arc::clone(contract),
+                            },
+                            Arc::clone(&self.result_retained_budget),
+                            bounded_limits,
+                            self.execution_runtime.execution_health(),
+                            BackendPreparationChild::root_birth_metadata_bytes(),
+                            crate::root_result_reader::precredited_root_send_metadata_bytes(),
+                            Some(memory),
+                        );
+                        match (channel, wait) {
+                            (Ok(channel), _) => return Ok(channel),
+                            (Err(error), Some(wait))
+                                if error.failure_fact().reason()
+                                    == memory_reason::PREPAID_POOL_FULL =>
+                            {
+                                wait_for_root_preparation_memory(preparation, memory, wait)?;
+                            }
+                            (Err(error), _) => return Err(error.into_execution()),
+                        }
+                    }
+                };
+                let channel = match create() {
                     Ok(channel) => channel,
                     Err(error) => {
                         preparation_child.root_birth_refused();
-                        return Err(host_failure(error));
+                        return Err(execution_rejection(error));
                     }
                 };
+                if channel.memory_scope().is_some() {
+                    channel.bind_pool_readiness(Arc::clone(self.execution_runtime.node_memory()));
+                }
                 preparation_child.record_root_birth(&channel);
                 let waker = preparation.readiness_waker();
                 if let Err(original) = channel.bind_preparation_exit_waker(waker) {
@@ -825,7 +863,7 @@ impl RpcTaskExecutionHost {
         descriptor: &TaskDescriptor,
         input: TaskCreationInput,
         compiler: &dyn CompiledPackageCompiler,
-        query_context: &Arc<novarocks_execution::runtime::query_context::QueryContext>,
+        memory: crate::rpc_query_context::RpcQueryPreparationMemory,
         mut preparation_scope: novarocks_worker::TaskPreparationContext<'_>,
         preparation_child: Arc<BackendPreparationChild>,
     ) -> Result<PreparedRpcReceiver<'_>, HostRejection> {
@@ -847,10 +885,6 @@ impl RpcTaskExecutionHost {
         })?;
 
         let established_query_options = self.participation_facts.query_options(execution)?;
-        let memory = self
-            .queries
-            .prepare_query_memory_typed(query_context, established_query_options.runtime().as_ref())
-            .map_err(|error| memory_admission_failure_to_host(identity, error))?;
         let attempt = SplitQueueKey::new(execution, descriptor_task_key);
         let splits = self.split_queues.open_attempt(
             attempt,
@@ -863,6 +897,12 @@ impl RpcTaskExecutionHost {
         let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = ConnectorStopOwner::new();
         let task_control = preparation_scope.runtime_control();
+        if let (Some(measurements), Some(scope)) = (
+            task_control.execution_measurements(),
+            memory.binding().memory_scope(),
+        ) {
+            measurements.bind_memory(scope.observe());
+        }
         let stop_guard = PreparationStopGuard::new(task_stop.clone());
         let read_context = Arc::new(TaskReadBindingRegistry::new());
 
@@ -870,10 +910,7 @@ impl RpcTaskExecutionHost {
         let prepared_exit_readiness = preparation_scope.readiness_waker();
         let preparation = preparation_stop.borrow_control();
         let control = TaskPreparationControl::new(task_stop.view(), preparation_stop.clone());
-        let type_tracker = self
-            .queries
-            .type_construction_tracker(query_context, established_query_options.runtime().as_ref())
-            .map_err(|error| memory_admission_failure_to_host(identity, error))?;
+        let type_tracker = memory.tracker();
         let type_creation = crate::type_construction::TypeConstruction::try_new(
             type_tracker,
             task_stop.view(),
@@ -1002,7 +1039,7 @@ impl RpcTaskExecutionHost {
                 runtime: &typed_runtime,
                 scan_sources: preparation_scope
                     .scan_sources()
-                    .with_memory_observation(memory.binding())
+                    .with_task_memory(memory.binding())
                     .map_err(|error| {
                         memory_admission_failure_to_host(
                             identity,
@@ -1132,13 +1169,7 @@ impl RpcTaskExecutionHost {
         // Scan sources open their providers only when preparation binds them,
         // which needs the admitted fragment tracker installed first.
         typed_runtime
-            .install_connector_resource_binding(
-                admission.task_mem_tracker(),
-                admission
-                    .query_memory()
-                    .and_then(|memory| memory.delivery_account())
-                    .cloned(),
-            )
+            .install_connector_resource_binding(admission.task_mem_tracker())
             .map_err(internal_failure)?;
         if writers.has_writers() {
             let resources = typed_runtime
@@ -1153,8 +1184,7 @@ impl RpcTaskExecutionHost {
             instance,
         )
         .map_err(protocol_failure)?;
-        // A binding clone borrows the same authority/account as the original
-        // participation transport; it creates no new query registration or domain.
+        // The prepared program keeps its exact Task memory binding through installation.
         let project_binding = admission
             .query_memory()
             .cloned()
@@ -1811,19 +1841,23 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
         let query_context = self
             .participation_facts
             .query_context(identity.query_execution_id())?;
-        let binding = query_context.memory_binding();
+        let options = self
+            .participation_facts
+            .query_options(identity.query_execution_id())?;
+        let memory = self
+            .queries
+            .prepare_task_memory(&query_context, identity, options.runtime().as_ref())
+            .map_err(|error| memory_admission_failure_to_host(identity, error))?;
+        let binding = memory.binding().clone();
         binding
-            .validate_task(identity, self.execution_runtime.memory_authority())
+            .validate_task_runtime(identity, &self.execution_runtime)
             .map_err(host_failure)?;
         // The targeted fixture uses the winning Create's original preparation
         // before compiler or pipeline allocations change the requested budget.
         #[cfg(novarocks_dev_controls)]
         self.participation_facts
-            .prepare_replacement_memory(identity, binding.account())?;
+            .prepare_replacement_memory(identity, &binding)?;
         let observation = binding.observation();
-        fn failure(source: novarocks_memory::WorkPublicationError) -> HostRejection {
-            host_failure(novarocks_memory_failure::WorkPublicationFailure(source))
-        }
         let mut prepared = binding
             .run_attributed(|| {
                 let preparation_child = BackendPreparationChild::register_observed(
@@ -1836,17 +1870,17 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                     descriptor,
                     input,
                     self.compiler.as_ref(),
-                    &query_context,
+                    memory,
                     preparation_scope,
                     preparation_child,
                 )
             })
-            .map_err(failure)??;
+            .map_err(execution_rejection)??;
         preparation_stop
             .borrow_control()
             .checkpoint()
             .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
-        binding.check_publication().map_err(failure)?;
+        binding.check_publication().map_err(execution_rejection)?;
         *prepared
             .runtime
             .exchange_retirement
@@ -2098,7 +2132,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         Err(error) => Some(error),
                     };
                     let normal_close_validated = close_failure.is_none();
-                    let final_statistics = final_statistics
+                    let (final_statistics, final_memory) = final_statistics
                         .take()
                         .expect("one original terminal observation")
                         .seal_with_profile_diagnostics(fact.profile());
@@ -2112,6 +2146,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                         final_statistics,
                     );
                     observed.normal_close_validated = normal_close_validated;
+                    observed.final_memory = final_memory;
                     if let Some(error) = close_failure
                         && matches!(observed.intent, novarocks_worker::TaskTerminalIntent::SuccessfulProduction { .. })
                     {
@@ -2127,6 +2162,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
                 }),
             )
             .with_memory_observation(runtime.preparation.memory_observation())
+            .with_memory_sampler(runtime.execution_counter_sink.memory_sampler())
         });
         completion.bind_action(action).map_err(|(error, action)| {
             // A refusal returns the original action without disposing it.
@@ -2937,6 +2973,7 @@ fn observe_compiled_terminal(
         intent,
         output_released: true,
         normal_close_validated: false,
+        final_memory: None,
         final_statistics,
     }
 }
@@ -2991,20 +3028,34 @@ fn preparation_failure_to_host(
     identity: TaskIdentity,
     error: &LocalTaskLaunchError,
 ) -> HostRejection {
+    use novarocks_execution_types::failure::{
+        BoundedDetail, FailureProjection, SharedFailureCause, memory_reason,
+    };
+
+    let fact = error.failure_fact();
+    let category = failure_category(error);
+    let detail = error.cause().safe_detail_for_fact(fact);
+    let source = RpcTaskPreparationFailure {
+        identity,
+        source: error.clone(),
+    };
+    if fact.reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT {
+        // The Task terminal receives this shared cause after the operation
+        // response is retired. Keep the original authored detail with it.
+        let source = SharedFailureCause::from_prefixed_public_detail(
+            source,
+            "",
+            "",
+            BoundedDetail::truncating(detail.as_str()),
+        );
+        return HostRejection::from_domain_with_detail(category, source, detail);
+    }
     let detail = SafeDetail::truncating_display(format_args!(
-        "task {identity} could not be prepared during {} ({}): {}",
+        "task {identity} could not be prepared during {} ({}): {detail}",
         error.stage(),
-        error.kind(),
-        error.cause().safe_detail()
+        error.kind()
     ));
-    HostRejection::from_domain_with_detail(
-        failure_category(error),
-        RpcTaskPreparationFailure {
-            identity,
-            source: error.clone(),
-        },
-        detail,
-    )
+    HostRejection::from_domain_with_detail(category, source, detail)
 }
 
 /// This is only the legacy status category projection. The producer's neutral
@@ -3162,6 +3213,35 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationFa
         }
     }
 }
+pub(super) fn execution_rejection(source: ExecutionFailure) -> HostRejection {
+    let detail = source.safe_detail();
+    HostRejection::from_domain_with_detail(failure_category(&source), source, detail)
+}
+
+fn wait_for_root_preparation_memory(
+    preparation: &novarocks_worker::TaskPreparationContext<'_>,
+    memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
+    wait: novarocks_execution::runtime::node_memory::PoolMemoryWait,
+) -> ExecutionResult<()> {
+    let view = preparation.view();
+    let control = view.borrow_control();
+    let stop = preparation.runtime_control().stop_observable();
+    memory.observation().run_service(|| {
+        let thread = std::thread::current();
+        let notify = Arc::new(move || thread.unpark());
+        let _pool = wait.notification().observable.subscribe(notify.clone());
+        let _stop = stop.subscribe(notify);
+        loop {
+            control.checkpoint()?;
+            memory.check_live_limit()?;
+            if wait.has_decreased() {
+                return Ok(());
+            }
+            std::thread::park();
+        }
+    })
+}
+
 fn host_failure<E>(source: E) -> HostRejection
 where
     E: std::error::Error
@@ -3331,8 +3411,8 @@ pub(crate) mod tests {
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
     };
+    use novarocks_execution::runtime::participation_resources::ParticipationResources;
     use novarocks_execution::runtime::profile::{ProfileUnit, RuntimeProfile};
-    use novarocks_execution::runtime::query_context::QueryContext;
     use novarocks_execution::runtime::query_options::QueryOptions;
     use novarocks_execution::runtime::task::io::{
         ExchangeDestinationKey, NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProgress,
@@ -3734,7 +3814,9 @@ pub(crate) mod tests {
 
     /// Explicit fixture Participation resources installed by M and taken by R.
     #[derive(Default)]
-    struct TestParticipationResources(Mutex<BTreeMap<QueryExecutionId, Arc<QueryContext>>>);
+    struct TestParticipationResources(
+        Mutex<BTreeMap<QueryExecutionId, Arc<ParticipationResources>>>,
+    );
     impl TestParticipationResources {
         fn rpc_execution_resource_snapshot(
             &self,
@@ -3763,7 +3845,7 @@ pub(crate) mod tests {
     /// A participation host that answers every query-scoped question with the
     /// smallest legal value, and counts what it was asked.
     struct StubParticipationFacts {
-        memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+        local_memory: Arc<novarocks_memory::LocalMemoryManager>,
         query_manager: Arc<TestParticipationResources>,
         query_options: Mutex<QueryOptions>,
         query_options_fingerprint: Mutex<ContentFingerprint>,
@@ -3787,8 +3869,7 @@ pub(crate) mod tests {
                 ..proto::QueryOptions::default()
             };
             Self {
-                memory_authority:
-                    novarocks_native_adapter::worker_test_support::test_memory_authority(),
+                local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
                 query_manager: Arc::new(TestParticipationResources::default()),
                 query_options: Mutex::new(QueryOptions {
                     pipeline_dop: Some(1),
@@ -3827,7 +3908,7 @@ pub(crate) mod tests {
         fn query_context(
             &self,
             execution: QueryExecutionId,
-        ) -> Result<Arc<QueryContext>, HostRejection> {
+        ) -> Result<Arc<ParticipationResources>, HostRejection> {
             Ok(self
                 .query_manager
                 .0
@@ -3837,7 +3918,7 @@ pub(crate) mod tests {
                 .expect("fixture M installed the same resource owner")
                 .clone())
         }
-        fn install_query_context_for_test(&self, context: Arc<QueryContext>) {
+        fn install_query_context_for_test(&self, context: Arc<ParticipationResources>) {
             assert!(
                 self.query_manager
                     .0
@@ -3994,7 +4075,7 @@ pub(crate) mod tests {
     }
 
     fn test_execution_runtime(
-        memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+        local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     ) -> Arc<ExecutionRuntime> {
         let mut function_set =
             novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
@@ -4002,7 +4083,7 @@ pub(crate) mod tests {
             .expect("builtin function metadata");
         let function_set = Arc::new(function_set.seal().expect("builtin execution function set"));
         Arc::new(
-            ExecutionRuntime::new(
+            ExecutionRuntime::new_worker(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
                     driver_time_slice:
@@ -4018,10 +4099,24 @@ pub(crate) mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 function_set,
-                memory_authority,
+                local_memory,
+                novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
             )
             .expect("test execution runtime"),
         )
+    }
+
+    impl RpcTaskExecutionHost {
+        fn with_test_pool(mut self, manager: &novarocks_memory::LocalMemoryManager) -> Self {
+            // Keep the pool receiver alive through the fixture's actual Task exits.
+            self.test_pool_pump = Some(
+                self.execution_runtime
+                    .node_memory()
+                    .attach_pool(manager.pool_handle().expect("fixture Worker memory pool"))
+                    .expect("install the same pool the fixture uses for Participation"),
+            );
+            self
+        }
     }
 
     fn host(facts: Arc<StubParticipationFacts>) -> RpcTaskExecutionHost {
@@ -4032,7 +4127,8 @@ pub(crate) mod tests {
         .expect("valid root test limits");
         let budget =
             novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
-        let runtime = test_execution_runtime(Arc::clone(&facts.memory_authority));
+        let memory = facts.local_memory.clone();
+        let runtime = test_execution_runtime(memory.clone());
         let pool = RootProducerPool::try_new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(64).unwrap(),
@@ -4048,7 +4144,7 @@ pub(crate) mod tests {
         let inbound_capabilities = TaskInboundCapabilities::new();
         RpcTaskExecutionHost::new(
             Arc::new(compiled_package_host::interpreter()),
-            RpcQueryContextRuntime::new(Arc::clone(&facts.memory_authority)),
+            RpcQueryContextRuntime::new(memory.clone()),
             facts,
             Arc::clone(&inbound_capabilities),
             novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -4070,10 +4166,11 @@ pub(crate) mod tests {
             novarocks_worker::ScanStreamHost::new(
                 novarocks_worker::ScanPreparationConfig::default(),
                 novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                runtime.memory_authority().root().create_lane_shards(),
+                memory.create_service_observation(),
             ),
             completion_supervisor,
         )
+        .with_test_pool(&memory)
     }
 
     // ---------------------------------------------- inbound capability tests
@@ -5973,6 +6070,65 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn preparation_keeps_the_original_local_memory_detail_in_the_task_source() {
+        use novarocks_execution::runtime::task::{
+            LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
+        };
+        use novarocks_execution_types::failure::FailureProjection;
+        use novarocks_execution_types::local_memory::{
+            LocalMemoryConsumers, LocalMemoryLimitFacts,
+        };
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExceededMemoryLimit, ExternalRef, LocalMemoryManager,
+            MemoryConsumer,
+        };
+
+        let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
+        let query = manager.open_query(ExternalRef::new(2, 3), None).unwrap();
+        let memory = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let _credit = memory.try_prepaid(90).unwrap();
+        let original = ExecutionFailure::task_memory_limit(
+            &memory,
+            ExceededMemoryLimit {
+                limit_bytes: 100,
+                allocated_bytes: 90,
+                delta_bytes: 20,
+            },
+        );
+        let launch = LocalTaskLaunchError::from_failure(
+            LocalTaskLaunchStage::BuildPipelines,
+            LocalTaskLaunchErrorKind::PipelineBuild,
+            original.clone(),
+        );
+        let refusal = super::preparation_failure_to_host(identity(80_027, 1, 1), &launch);
+        assert_eq!(refusal.detail(), &original.safe_detail());
+        let published = refusal.into_failure();
+        assert_eq!(published.failure_fact(), original.failure_fact());
+        let detail = published.safe_detail();
+        assert_eq!(detail, original.safe_detail());
+        assert_eq!(
+            LocalMemoryLimitFacts::from_failure(published.failure_fact(), detail.as_str()),
+            Some(LocalMemoryLimitFacts {
+                limit_bytes: 100,
+                allocated_bytes: 90,
+                delta_bytes: 20
+            })
+        );
+        assert_eq!(
+            LocalMemoryConsumers::decode(detail.as_str()).unwrap()[0].bytes,
+            90
+        );
+        let carried = crate::worker_test_support::find_source::<LocalTaskLaunchError>(&published)
+            .expect("the native preparation source retains its original launch error");
+        assert!(std::ptr::eq(carried.cause().cause(), original.cause()));
+    }
+
+    #[test]
     fn typed_failure_preparation_preserves_required_row_address_in_final_detail() {
         use novarocks_execution::runtime::task::{
             LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
@@ -6234,6 +6390,18 @@ pub(crate) mod tests {
         ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
             self.inner
                 .bind_unit_receiver(key, streams, control, max_bytes, observation)
+        }
+        fn bind_unit_receiver_with_memory(
+            &self,
+            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
+            streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
+            control: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
+            max_bytes: u64,
+            memory: novarocks_execution::runtime::query_memory::QueryMemoryBinding,
+            order: novarocks_execution_types::ExchangeInputOrder,
+        ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
+            self.inner
+                .bind_unit_receiver_with_memory(key, streams, control, max_bytes, memory, order)
         }
         fn register_unit_demand(
             &self,
@@ -6530,8 +6698,7 @@ pub(crate) mod tests {
             }
         }
         for data in [false, true] {
-            let execution =
-                test_execution_runtime(crate::worker_test_support::test_memory_authority());
+            let execution = test_execution_runtime(crate::worker_test_support::test_local_memory());
             let port = Arc::new(
                 novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(
                     execution,
@@ -10572,10 +10739,10 @@ pub(crate) mod tests {
             fn query_context(
                 &self,
                 execution: QueryExecutionId,
-            ) -> Result<Arc<QueryContext>, HostRejection> {
+            ) -> Result<Arc<ParticipationResources>, HostRejection> {
                 self.0.query_context(execution)
             }
-            fn install_query_context_for_test(&self, context: Arc<QueryContext>) {
+            fn install_query_context_for_test(&self, context: Arc<ParticipationResources>) {
                 self.0.install_query_context_for_test(context)
             }
             fn release_query_context_for_test(&self, execution: QueryExecutionId) {
@@ -10690,7 +10857,8 @@ pub(crate) mod tests {
             .expect("valid root test limits");
             let budget =
                 novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
-            let runtime = test_execution_runtime(Arc::clone(&facts.0.memory_authority));
+            let memory = facts.0.local_memory.clone();
+            let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(64).unwrap(),
@@ -10703,7 +10871,7 @@ pub(crate) mod tests {
             let inbound_capabilities = TaskInboundCapabilities::new();
             RpcTaskExecutionHost::new(
                 Arc::new(interpreter()),
-                RpcQueryContextRuntime::new(Arc::clone(&facts.0.memory_authority)),
+                RpcQueryContextRuntime::new(memory.clone()),
                 facts,
                 Arc::clone(&inbound_capabilities),
                 novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -10725,10 +10893,11 @@ pub(crate) mod tests {
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
                     novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                    runtime.memory_authority().root().create_lane_shards(),
+                    memory.create_service_observation(),
                 ),
                 completion_supervisor,
             )
+            .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),
@@ -11120,10 +11289,10 @@ pub(crate) mod tests {
             fn query_context(
                 &self,
                 execution: QueryExecutionId,
-            ) -> Result<Arc<QueryContext>, HostRejection> {
+            ) -> Result<Arc<ParticipationResources>, HostRejection> {
                 self.stub.query_context(execution)
             }
-            fn install_query_context_for_test(&self, context: Arc<QueryContext>) {
+            fn install_query_context_for_test(&self, context: Arc<ParticipationResources>) {
                 self.stub.install_query_context_for_test(context)
             }
             fn release_query_context_for_test(&self, execution: QueryExecutionId) {
@@ -11236,7 +11405,8 @@ pub(crate) mod tests {
             .expect("valid root test limits");
             let budget =
                 novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
-            let runtime = test_execution_runtime(Arc::clone(&facts.stub.memory_authority));
+            let memory = facts.stub.local_memory.clone();
+            let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(64).unwrap(),
@@ -11249,7 +11419,7 @@ pub(crate) mod tests {
             let inbound_capabilities = TaskInboundCapabilities::new();
             RpcTaskExecutionHost::new(
                 Arc::new(interpreter()),
-                RpcQueryContextRuntime::new(Arc::clone(&facts.stub.memory_authority)),
+                RpcQueryContextRuntime::new(memory.clone()),
                 facts,
                 Arc::clone(&inbound_capabilities),
                 novarocks_native_adapter::exchange_transmitter::grpc_exchange_transmitter(
@@ -11271,10 +11441,11 @@ pub(crate) mod tests {
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
                     novarocks_native_adapter::worker_test_support::test_scan_stream_runtime(),
-                    runtime.memory_authority().root().create_lane_shards(),
+                    memory.create_service_observation(),
                 ),
                 completion_supervisor,
             )
+            .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
                 FragmentDecodeResourceModel::try_new(&Unbounded).expect("decode model"),
                 decode_limits(),

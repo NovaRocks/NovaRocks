@@ -49,9 +49,7 @@ fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
         started_at: std::time::Instant::now(),
         #[cfg(novarocks_dev_controls)]
         test_session: None,
-        memory_authority: novarocks_native_adapter::worker_test_support::test_memory_authority(),
-        query_work_limit: None,
-        node_query_limit: None,
+        local_memory: novarocks_native_adapter::worker_test_support::test_local_memory(),
         bind_host: "127.0.0.1".to_string(),
         grpc_port,
         control_grpc_port,

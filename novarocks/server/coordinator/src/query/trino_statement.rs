@@ -300,7 +300,8 @@ impl CoordinatorQuerySession {
                     semantics.with_statement_time(statement_time),
                     presentation,
                 )
-                .with_session_property_inputs(properties),
+                .with_session_property_inputs(properties)
+                .with_session_memory_limit(&settings),
             )
             .with_prepared_parameters(parameters)
             .with_result_capacity(capacity)
@@ -653,7 +654,7 @@ impl CoordinatorQuerySession {
         let prepare_dml = Arc::clone(&dml);
         let prepare_engine = Arc::clone(&engine);
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             execution_owner,
             input.command.result_window_alias(),
@@ -1140,7 +1141,7 @@ impl CoordinatorQuerySession {
             let query = (*node.query).clone();
             let argument_source = source.clone();
             let (completed, owner, _window) = execute_synchronous_stage(
-                self.service.query_blocking_executor.clone(),
+                self.service.dispatch_executor.clone(),
                 input.cancellation.clone(),
                 statement
                     .take_execution_owner()
@@ -1157,8 +1158,7 @@ impl CoordinatorQuerySession {
                     .map_err(RoutedExecutionError::Application)
                 },
             )
-            .await
-            .map_err(internal_error)?;
+            .await?;
             statement.restore_execution_owner(owner);
             match completed {
                 Ok(parameters) => {
@@ -1342,7 +1342,7 @@ impl CoordinatorQuerySession {
             .take_execution_owner()
             .expect("one original View owner");
         let view = self.service.command_executor.view.clone();
-        let executor = self.service.query_blocking_executor.clone();
+        let executor = self.service.dispatch_executor.clone();
         let timing = statement.take_control_timing();
         let mut worker = Box::pin(async move {
             let body = move |request: &RequestContext, context: &CommandContext| {
@@ -1432,7 +1432,7 @@ impl CoordinatorQuerySession {
             let result = specialized
                 .execute_maintenance_call(command, &input.request, &input.command)
                 .await
-                .map_err(|error| RoutedExecutionError::Engine(error.to_string()))
+                .map_err(SynchronousCommandFailure::into_specialized_call_error)
                 .and_then(|output| {
                     output.ok_or_else(|| {
                         RoutedExecutionError::Engine(
@@ -1530,7 +1530,7 @@ impl CoordinatorQuerySession {
         let connector = input.command.connector_context().clone();
         let prepare_connector = connector.clone();
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             execution_owner,
             Some(window),
@@ -1598,7 +1598,7 @@ impl CoordinatorQuerySession {
         #[cfg(novarocks_dev_controls)]
         let observation = input.observation.clone();
         let (result, execution_owner, window) = execute_synchronous_stage(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             statement
                 .take_execution_owner()
@@ -1620,8 +1620,7 @@ impl CoordinatorQuerySession {
                 .map_err(product_command_error)
             },
         )
-        .await
-        .map_err(internal_error)?;
+        .await?;
         statement.restore_execution_owner(execution_owner);
         let resolved = match result {
             Ok(PreparedTrinoTableExecute::Action(action)) => {
@@ -1633,7 +1632,7 @@ impl CoordinatorQuerySession {
                 let execution_owner = statement
                     .take_execution_owner()
                     .expect("same original table procedure owner");
-                let executor = self.service.query_blocking_executor.clone();
+                let executor = self.service.dispatch_executor.clone();
                 let cancellation = input.cancellation.clone();
                 let connector = input.command.connector_context().clone();
                 let timing = statement.take_control_timing();
@@ -1703,7 +1702,7 @@ impl CoordinatorQuerySession {
         let planning_cancellation = input.cancellation.clone();
         let dispatch_cancellation = input.cancellation.clone();
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             statement
                 .take_execution_owner()

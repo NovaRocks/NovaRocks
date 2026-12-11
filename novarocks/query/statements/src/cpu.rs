@@ -19,28 +19,30 @@ use std::{
     any::Any,
     collections::BTreeMap,
     num::NonZeroUsize,
-    panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 
+pub use novarocks_coordination_types::ExecutorKind;
 use tokio::sync::oneshot;
 
 use crate::cancellation::{QueryCancellationReason, QueryCancellationView};
 
 pub(crate) mod bounded_worker;
 mod preserving_cpu;
+mod queue_slots;
 use bounded_worker::{
     BoundedWorkerConfig, BoundedWorkerHandle, BoundedWorkerJob, BoundedWorkerOwner,
 };
 pub use preserving_cpu::{
-    QueryCpuPrepareRefusal, QueryCpuPreparedJob, QueryCpuPreservingGeometry,
-    QueryCpuPublishRefusal, QueryCpuReceipt,
+    ElasticJobGeometry, ElasticPrepareRefusal, ElasticPreparedJob, ElasticPublishRefusal,
 };
+pub use queue_slots::CpuQueueWaitError;
 
 // Deep SQL planning and fragment building need more than the platform default stack.
 const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
@@ -49,10 +51,10 @@ type CpuResult = Box<dyn Any + Send>;
 
 /// Original opaque failure custody. No formatter or destructor is invoked when
 /// classifying or sharing a worker failure. The real receiver owns disposition.
-pub struct QueryBlockingFailurePayload {
+pub struct ExecutorFailurePayload {
     original: Mutex<Box<dyn Any + Send>>,
 }
-impl QueryBlockingFailurePayload {
+impl ExecutorFailurePayload {
     fn new(original: Box<dyn Any + Send>) -> Arc<Self> {
         Arc::new(Self {
             original: Mutex::new(original),
@@ -65,22 +67,22 @@ impl QueryBlockingFailurePayload {
             .is::<T>()
     }
 }
-impl std::fmt::Debug for QueryBlockingFailurePayload {
+impl std::fmt::Debug for ExecutorFailurePayload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("QueryBlockingFailurePayload")
+        f.write_str("ExecutorFailurePayload")
     }
 }
 
 /// Safe presentation and the same original worker cause remain separate.
 /// Cloning this carrier shares its original payload; it never clones that value.
 #[derive(Clone, Debug)]
-pub enum QueryBlockingFailure {
-    Panicked(Arc<QueryBlockingFailurePayload>),
+pub enum ExecutorJobFailure {
+    Panicked(Arc<ExecutorFailurePayload>),
     ExecutorClosed,
     SubmissionClosed,
-    InvalidResultType(Arc<QueryBlockingFailurePayload>),
+    InvalidResultType(Arc<ExecutorFailurePayload>),
 }
-impl QueryBlockingFailure {
+impl ExecutorJobFailure {
     /// Known requested layout of the original opaque-payload carrier only.
     /// This includes its Arc header and the actual Mutex/Box handle fields.
     /// It excludes the arbitrary original Box pointee and any platform Mutex
@@ -90,11 +92,11 @@ impl QueryBlockingFailure {
         novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
-            QueryBlockingFailurePayload,
+            ExecutorFailurePayload,
         >())
     }
     pub fn panicked(original: Box<dyn Any + Send>) -> Self {
-        Self::Panicked(QueryBlockingFailurePayload::new(original))
+        Self::Panicked(ExecutorFailurePayload::new(original))
     }
     pub fn is_unexpected(&self) -> bool {
         !matches!(self, Self::SubmissionClosed)
@@ -115,13 +117,13 @@ impl QueryBlockingFailure {
         }
     }
 }
-impl PartialEq for QueryBlockingFailure {
+impl PartialEq for ExecutorJobFailure {
     fn eq(&self, other: &Self) -> bool {
         self.shares_original_with(other)
     }
 }
-impl Eq for QueryBlockingFailure {}
-impl std::fmt::Display for QueryBlockingFailure {
+impl Eq for ExecutorJobFailure {}
+impl std::fmt::Display for ExecutorJobFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::Panicked(_) => "bounded worker worker panicked",
@@ -131,73 +133,87 @@ impl std::fmt::Display for QueryBlockingFailure {
         })
     }
 }
-impl std::error::Error for QueryBlockingFailure {}
-impl novarocks_failure_types::FailureProjection for QueryBlockingFailure {
+impl std::error::Error for ExecutorJobFailure {}
+impl novarocks_failure_types::FailureProjection for ExecutorJobFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use crate::execution_error::QueryFailureReason;
         match self {
-            Self::Panicked(_) => QueryFailureReason::BlockingWorkerPanicked,
+            Self::Panicked(_) => QueryFailureReason::ExecutorWorkerPanicked,
             Self::ExecutorClosed | Self::SubmissionClosed => {
-                QueryFailureReason::BlockingExecutorClosed
+                QueryFailureReason::DispatchExecutorClosed
             }
-            Self::InvalidResultType(_) => QueryFailureReason::BlockingSourceContract,
+            Self::InvalidResultType(_) => QueryFailureReason::ExecutorSourceContract,
         }
         .failure_fact()
     }
 }
 
-/// Reuse window for one idle synchronous-preparation worker. This does not
-/// bound query concurrency or keep a backlog: every admitted job either takes
-/// an idle worker or causes one new worker to be created.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct QueryCpuExecutorConfig {
-    idle_keepalive: Duration,
-}
-
-impl QueryCpuExecutorConfig {
-    pub const fn with_idle_keepalive(idle_keepalive: Duration) -> Self {
-        Self { idle_keepalive }
-    }
-
-    pub const fn idle_keepalive(self) -> Duration {
-        self.idle_keepalive
-    }
-}
-
-/// The Coordinator process holds this unique owner for its entire lifetime.
-///
-/// Query sessions receive only [`QueryCpuExecutor`], so closing or dropping a
-/// session cannot close the CPU queue or join its fixed workers.
-pub struct QueryCpuExecutorOwner {
-    pool: Arc<ElasticPlanningPool>,
-    executor: QueryCpuExecutor,
+// Design: ADR-0316 (docs/adr/ADR-0316-own-coordinator-executors-by-responsibility.md)
+/// Unique owner of one elastic instance and its worker joins.
+pub struct ElasticExecutorOwner {
+    pool: Arc<ElasticWorkerPool>,
 }
 
 #[derive(Clone)]
-pub struct QueryCpuExecutor {
-    pool: Arc<ElasticPlanningPool>,
+pub struct ElasticExecutor {
+    pool: Arc<ElasticWorkerPool>,
+}
+
+pub struct DispatchExecutorOwner(ElasticExecutorOwner);
+
+#[derive(Clone)]
+pub struct DispatchExecutor(ElasticExecutor);
+
+impl Default for DispatchExecutorOwner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DispatchExecutorOwner {
+    pub fn new() -> Self {
+        Self(ElasticExecutorOwner::new(
+            ExecutorKind::Dispatcher,
+            "dispatcher-query",
+        ))
+    }
+
+    pub fn executor(&self) -> DispatchExecutor {
+        DispatchExecutor(self.0.executor())
+    }
+
+    pub fn observation(&self) -> ElasticExecutorObservation {
+        self.0.observation()
+    }
+
+    pub async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+        self.0.shutdown_until(deadline).await
+    }
+
+    pub fn request_shutdown_for_process_exit(&self) {
+        self.0.request_shutdown_for_process_exit();
+    }
+}
+
+impl DispatchExecutor {
+    pub fn submitter(&self) -> &ElasticExecutor {
+        &self.0
+    }
 }
 
 type WorkerId = u64;
 
-enum ElasticPlanningJob {
-    Legacy {
-        run: Box<dyn FnOnce() -> CpuResult + Send>,
-        result: oneshot::Sender<Result<CpuResult, String>>,
-    },
-    Preserving(Arc<preserving_cpu::CpuWork>),
-}
-
 enum WorkerCommand {
-    Run(ElasticPlanningJob),
+    Run(Arc<preserving_cpu::CpuWork>),
+    Withdraw,
     Shutdown,
 }
 
 enum ElasticWorkerState {
-    Starting,
     Running,
     Idle(Sender<WorkerCommand>),
-    Assigned,
+    Assigned(Sender<WorkerCommand>),
+    Published,
     Retiring,
     Failed {
         // The failed row retains the original work even when no reader needs
@@ -206,7 +222,7 @@ enum ElasticWorkerState {
     },
 }
 
-struct ElasticPlanningPoolState {
+struct ElasticWorkerPoolState {
     accepting: bool,
     next_worker_id: WorkerId,
     workers: BTreeMap<WorkerId, ElasticWorkerState>,
@@ -216,7 +232,7 @@ struct ElasticPlanningPoolState {
     joins: BTreeMap<WorkerId, JoinHandle<()>>,
 }
 
-impl Default for ElasticPlanningPoolState {
+impl Default for ElasticWorkerPoolState {
     fn default() -> Self {
         Self {
             accepting: true,
@@ -228,149 +244,143 @@ impl Default for ElasticPlanningPoolState {
     }
 }
 
-struct ElasticPlanningPool {
+const ELASTIC_IDLE_KEEPALIVE: Duration = Duration::from_secs(60);
+
+struct ElasticWorkerPool {
     idle_keepalive: Duration,
-    state: Mutex<ElasticPlanningPoolState>,
+    kind: ExecutorKind,
+    thread_prefix: &'static str,
+    state: Mutex<ElasticWorkerPoolState>,
+    threads: AtomicU64,
+    running_jobs: AtomicU64,
+    spawn_failures: AtomicU64,
+    #[cfg(any(test, novarocks_dev_controls))]
+    next_spawn_error: Mutex<Option<std::io::Error>>,
 }
 
-impl ElasticPlanningPool {
-    fn try_new(config: QueryCpuExecutorConfig) -> Result<Self, String> {
-        if config.idle_keepalive().is_zero() {
-            return Err("query CPU executor idle keepalive must be positive".to_owned());
+impl ElasticWorkerPool {
+    fn new(kind: ExecutorKind, thread_prefix: &'static str, idle_keepalive: Duration) -> Self {
+        Self {
+            idle_keepalive,
+            kind,
+            thread_prefix,
+            state: Mutex::new(ElasticWorkerPoolState::default()),
+            threads: AtomicU64::new(0),
+            running_jobs: AtomicU64::new(0),
+            spawn_failures: AtomicU64::new(0),
+            #[cfg(any(test, novarocks_dev_controls))]
+            next_spawn_error: Mutex::new(None),
         }
-        Ok(Self {
-            idle_keepalive: config.idle_keepalive(),
-            state: Mutex::new(ElasticPlanningPoolState::default()),
-        })
     }
 
-    fn submit(
-        self: &Arc<Self>,
-        run: impl FnOnce() -> CpuResult + Send + 'static,
-    ) -> Result<oneshot::Receiver<Result<CpuResult, String>>, String> {
-        self.submit_with_spawn_gates(run, || {}, |_| {})
+    fn claim(self: &Arc<Self>) -> Result<WorkerClaim, WorkerClaimError> {
+        self.claim_with_spawn_gates(|| {}, |_| {})
     }
 
-    // Production uses the zero-sized no-op above. Tests can pause this SAME
-    // creator around the real Builder::spawn without substituting a worker or
-    // publishing a synthetic join. Both gates always run outside State.
-    fn submit_with_spawn_gates(
+    fn claim_with_spawn_gates(
         self: &Arc<Self>,
-        run: impl FnOnce() -> CpuResult + Send + 'static,
         before_spawn: impl FnOnce(),
-        before_publication: impl FnOnce(&JoinHandle<()>),
-    ) -> Result<oneshot::Receiver<Result<CpuResult, String>>, String> {
+        before_join_registration: impl FnOnce(&JoinHandle<()>),
+    ) -> Result<WorkerClaim, WorkerClaimError> {
         self.reap_finished();
-        let (result, receipt) = oneshot::channel();
-        let job = ElasticPlanningJob::Legacy {
-            run: Box::new(run),
-            result,
-        };
-        let assignment = self.assign_worker().map_err(|error| error.to_string())?;
-        match assignment {
-            ElasticAssignment::Idle { id, sender } => match sender.send(WorkerCommand::Run(job)) {
-                Ok(()) => Ok(receipt),
-                Err(error) => {
-                    self.state.lock().unwrap().workers.remove(&id);
-                    let WorkerCommand::Run(job) = error.0 else {
-                        unreachable!("only a job is assigned to an idle worker")
-                    };
-                    let ElasticPlanningJob::Legacy { result, .. } = job else {
-                        unreachable!("legacy submission keeps its original receipt")
-                    };
-                    let _ = result.send(Err(
-                        "query CPU worker exited before accepting work".to_owned()
-                    ));
-                    Ok(receipt)
-                }
-            },
-            ElasticAssignment::Start { id } => {
-                let (sender, receiver) = mpsc::channel();
-                let pool = Arc::clone(self);
-                before_spawn();
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "The elastic CPU pool owns and joins this worker; the original queued job and completion receipt remain with that pool."
-                )]
-                let spawned = std::thread::Builder::new()
-                    .name(format!("novarocks-query-planning-{id}"))
-                    // Planning traverses nested SQL trees on this worker,
-                    // outside the runtime's explicitly sized worker threads.
-                    .stack_size(WORKER_STACK_SIZE_BYTES)
-                    .spawn(move || worker_loop(pool, id, sender, receiver, job));
-                if let Ok(join) = &spawned {
-                    before_publication(join);
-                }
-                match spawned {
-                    Ok(join) => {
-                        let mut state = self.state.lock().unwrap();
-                        state.joins.insert(id, join);
-                        drop(state);
-                        Ok(receipt)
-                    }
-                    Err(error) => {
-                        let detail = format!("create query CPU worker: {error}");
-                        drop(error);
-                        let mut state = self.state.lock().unwrap();
-                        state.workers.remove(&id);
-                        state.unjoined_starts -= 1;
-                        drop(state);
-                        Err(detail)
-                    }
-                }
-            }
-        }
-    }
-
-    fn assign_worker(&self) -> Result<ElasticAssignment, ElasticAssignmentError> {
-        Ok({
+        let (id, sender, new_receiver) = {
             let mut state = self.state.lock().unwrap();
             if !state.accepting {
-                return Err(ElasticAssignmentError::Closed);
+                return Err(WorkerClaimError::Closed(self.kind));
             }
-            if let Some((id, sender)) = state.workers.iter().find_map(|(&id, worker)| {
-                matches!(worker, ElasticWorkerState::Idle(_)).then(|| match worker {
-                    ElasticWorkerState::Idle(sender) => (id, sender.clone()),
-                    _ => unreachable!(),
-                })
-            }) {
-                state.workers.insert(id, ElasticWorkerState::Assigned);
-                ElasticAssignment::Idle { id, sender }
+            let idle = state.workers.iter().find_map(|(&id, worker)| match worker {
+                ElasticWorkerState::Idle(sender) => Some((id, sender.clone())),
+                _ => None,
+            });
+            let claim = if let Some((id, sender)) = idle {
+                (id, sender, None)
             } else {
                 let id = state
                     .next_worker_id
                     .checked_add(1)
-                    .ok_or(ElasticAssignmentError::WorkerIdOverflow)?;
-                let unjoined_starts = state
-                    .unjoined_starts
-                    .checked_add(1)
-                    .ok_or(ElasticAssignmentError::JoinCountOverflow)?;
+                    .ok_or(WorkerClaimError::Invariant(self.kind, "worker id overflow"))?;
+                let unjoined_starts =
+                    state
+                        .unjoined_starts
+                        .checked_add(1)
+                        .ok_or(WorkerClaimError::Invariant(
+                            self.kind,
+                            "worker join obligation count overflow",
+                        ))?;
                 state.next_worker_id = id;
                 state.unjoined_starts = unjoined_starts;
-                state.workers.insert(id, ElasticWorkerState::Starting);
-                ElasticAssignment::Start { id }
+                let (sender, receiver) = mpsc::channel();
+                (id, sender, Some(receiver))
+            };
+            state
+                .workers
+                .insert(claim.0, ElasticWorkerState::Assigned(claim.1.clone()));
+            claim
+        };
+        if let Some(receiver) = new_receiver {
+            before_spawn();
+            match self.spawn(id, sender.clone(), receiver) {
+                Ok(join) => {
+                    before_join_registration(&join);
+                    self.state.lock().unwrap().joins.insert(id, join);
+                }
+                Err(source) => {
+                    self.spawn_failures.fetch_add(1, Ordering::Relaxed);
+                    let mut state = self.state.lock().unwrap();
+                    state.workers.remove(&id);
+                    state.unjoined_starts -= 1;
+                    return Err(WorkerClaimError::Spawn {
+                        executor: self.kind,
+                        source,
+                    });
+                }
             }
+        }
+        Ok(WorkerClaim {
+            pool: self.clone(),
+            id,
+            sender,
+            unpublished: true,
         })
+    }
+
+    fn spawn(
+        self: &Arc<Self>,
+        id: WorkerId,
+        sender: Sender<WorkerCommand>,
+        receiver: Receiver<WorkerCommand>,
+    ) -> std::io::Result<JoinHandle<()>> {
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(error) = self.next_spawn_error.lock().unwrap().take() {
+            return Err(error);
+        }
+        let pool = self.clone();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The elastic executor tracks this start and joins the original worker."
+        )]
+        std::thread::Builder::new()
+            .name(format!("{}-{id}", self.thread_prefix))
+            .stack_size(WORKER_STACK_SIZE_BYTES)
+            .spawn(move || worker_loop(pool, id, sender, receiver))
     }
 
     fn request_close(&self) {
         let senders = {
             let mut state = self.state.lock().unwrap();
             state.accepting = false;
-            let ids = state
-                .workers
-                .iter()
-                .filter_map(|(&id, worker)| match worker {
-                    ElasticWorkerState::Idle(sender) => Some((id, sender.clone())),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            for (id, _) in &ids {
-                state.workers.insert(*id, ElasticWorkerState::Retiring);
+            let mut senders = Vec::new();
+            for worker in state.workers.values_mut() {
+                if let ElasticWorkerState::Idle(sender) | ElasticWorkerState::Assigned(sender) =
+                    worker
+                {
+                    senders.push(sender.clone());
+                    *worker = ElasticWorkerState::Retiring;
+                }
             }
-            ids
+            senders
         };
-        for (_, sender) in senders {
+        for sender in senders {
             let _ = sender.send(WorkerCommand::Shutdown);
         }
     }
@@ -392,7 +402,10 @@ impl ElasticPlanningPool {
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Err("query CPU workers did not exit before shutdown deadline".to_owned());
+                return Err(format!(
+                    "{} workers did not exit before shutdown deadline",
+                    self.kind.label()
+                ));
             }
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -427,9 +440,9 @@ impl ElasticPlanningPool {
     }
 
     #[cfg(test)]
-    fn snapshot(&self) -> ElasticPlanningPoolSnapshot {
+    fn snapshot(&self) -> ElasticWorkerPoolSnapshot {
         let state = self.state.lock().unwrap();
-        ElasticPlanningPoolSnapshot {
+        ElasticWorkerPoolSnapshot {
             workers: state.workers.len(),
             unjoined_starts: state.unjoined_starts,
             joins: state.joins.len(),
@@ -448,36 +461,142 @@ impl ElasticPlanningPool {
     }
 }
 
+/// Refusal at the original executor's worker-claim boundary.
 #[derive(Debug)]
-enum ElasticAssignmentError {
-    Closed,
-    WorkerIdOverflow,
-    JoinCountOverflow,
+pub enum WorkerClaimError {
+    Closed(ExecutorKind),
+    Spawn {
+        executor: ExecutorKind,
+        source: std::io::Error,
+    },
+    Invariant(ExecutorKind, &'static str),
 }
 
-impl std::fmt::Display for ElasticAssignmentError {
+impl std::fmt::Display for WorkerClaimError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Closed => "query CPU executor closed before admitting work",
-            Self::WorkerIdOverflow => "query CPU worker id overflow",
-            Self::JoinCountOverflow => "query CPU worker join obligation count overflow",
+        match self {
+            Self::Closed(kind) => {
+                write!(f, "{} executor closed before admitting work", kind.label())
+            }
+            Self::Spawn { executor, source } => {
+                write!(f, "create {} executor thread: {source}", executor.label())
+            }
+            Self::Invariant(kind, detail) => {
+                write!(f, "{} executor source contract: {detail}", kind.label())
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkerClaimError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Spawn { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl novarocks_failure_types::FailureProjection for WorkerClaimError {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use crate::execution_error::QueryFailureReason;
+        match self {
+            Self::Closed(ExecutorKind::Dispatcher) => QueryFailureReason::DispatchExecutorClosed,
+            Self::Spawn { .. } => QueryFailureReason::ExecutorThreadSpawnFailed,
+            Self::Closed(_) | Self::Invariant(..) => QueryFailureReason::ExecutorSourceContract,
+        }
+        .failure_fact()
+    }
+}
+
+/// A worker assigned to a single submission. Dropping an unpublished claim
+/// returns that worker to its own instance.
+#[must_use]
+pub struct WorkerClaim {
+    pool: Arc<ElasticWorkerPool>,
+    id: WorkerId,
+    sender: Sender<WorkerCommand>,
+    unpublished: bool,
+}
+
+impl WorkerClaim {
+    fn publish(
+        &mut self,
+        job: Arc<preserving_cpu::CpuWork>,
+    ) -> Result<ElasticPublication, WorkerClaimError> {
+        {
+            let mut state = self.pool.state.lock().unwrap();
+            if !state.accepting {
+                return Err(WorkerClaimError::Closed(self.pool.kind));
+            }
+            let worker = state
+                .workers
+                .get_mut(&self.id)
+                .ok_or(WorkerClaimError::Invariant(
+                    self.pool.kind,
+                    "claimed worker exited",
+                ))?;
+            if !matches!(worker, ElasticWorkerState::Assigned(_)) || !self.unpublished {
+                return Err(WorkerClaimError::Invariant(
+                    self.pool.kind,
+                    "worker is not assigned to an unpublished claim",
+                ));
+            }
+            *worker = ElasticWorkerState::Published;
+            self.unpublished = false;
+        }
+        Ok(ElasticPublication {
+            sender: self.sender.clone(),
+            job: Some(job),
         })
     }
 }
 
-enum ElasticAssignment {
-    Idle {
-        id: WorkerId,
-        sender: Sender<WorkerCommand>,
-    },
-    Start {
-        id: WorkerId,
-    },
+/// An accepted handoff. Release the original source lock before notifying.
+#[must_use = "Notify after committing the original source's accepted state"]
+pub struct ElasticPublication {
+    sender: Sender<WorkerCommand>,
+    job: Option<Arc<preserving_cpu::CpuWork>>,
+}
+
+impl ElasticPublication {
+    pub fn notify(self) {}
+}
+
+impl Drop for ElasticPublication {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            let _ = self.sender.send(WorkerCommand::Run(job));
+        }
+    }
+}
+
+impl Drop for WorkerClaim {
+    fn drop(&mut self) {
+        if self.unpublished {
+            let _ = self.sender.send(WorkerCommand::Withdraw);
+        }
+    }
+}
+
+struct ExecutorGauge<'a>(&'a AtomicU64);
+
+impl<'a> ExecutorGauge<'a> {
+    fn enter(gauge: &'a AtomicU64) -> Self {
+        gauge.fetch_add(1, Ordering::Relaxed);
+        Self(gauge)
+    }
+}
+
+impl Drop for ExecutorGauge<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ElasticPlanningPoolSnapshot {
+struct ElasticWorkerPoolSnapshot {
     workers: usize,
     unjoined_starts: usize,
     joins: usize,
@@ -487,116 +606,98 @@ struct ElasticPlanningPoolSnapshot {
 }
 
 fn worker_loop(
-    pool: Arc<ElasticPlanningPool>,
+    pool: Arc<ElasticWorkerPool>,
     id: WorkerId,
     sender: Sender<WorkerCommand>,
     receiver: Receiver<WorkerCommand>,
-    mut job: ElasticPlanningJob,
 ) {
+    let _thread = ExecutorGauge::enter(&pool.threads);
+    let mut command = receiver.recv();
     loop {
+        match command {
+            Ok(WorkerCommand::Run(job)) => {
+                pool.state
+                    .lock()
+                    .unwrap()
+                    .workers
+                    .insert(id, ElasticWorkerState::Running);
+                job.run(&pool, id);
+                job.finish_custody(&pool, id);
+                // Do not offer this worker while an original notification
+                // can still unwind.
+                job.publish_exit(&pool, id);
+            }
+            Ok(WorkerCommand::Withdraw) => {}
+            Ok(WorkerCommand::Shutdown) | Err(_) => break,
+        }
+
         {
             let mut state = pool.state.lock().unwrap();
-            let Some(worker) = state.workers.get_mut(&id) else {
-                return;
-            };
-            *worker = ElasticWorkerState::Running;
-        }
-        let preserving = match job {
-            ElasticPlanningJob::Legacy { run, result } => {
-                let output = catch_unwind(AssertUnwindSafe(run));
-                let panicked = output.is_err();
-                let output = output.map_err(|_| "query CPU worker panicked".to_owned());
-                let _ = result.send(output);
-                if panicked {
-                    pool.state.lock().unwrap().workers.remove(&id);
-                    return;
-                }
-                None
-            }
-            ElasticPlanningJob::Preserving(work) => {
-                work.run(&pool, id);
-                Some(work)
-            }
-        };
-
-        if let Some(work) = &preserving {
-            work.finish_custody(&pool, id);
-        }
-        let should_retire = {
-            let mut state = pool.state.lock().unwrap();
             if !state.accepting {
-                state.workers.remove(&id);
-                true
-            } else {
-                state
-                    .workers
-                    .insert(id, ElasticWorkerState::Idle(sender.clone()));
-                false
+                break;
             }
-        };
-        // The call, captures and undelivered outcome are gone and this
-        // original worker is no longer Running before foreign exit wake.
-        if let Some(work) = preserving {
-            work.publish_exit(&pool, id);
+            state
+                .workers
+                .insert(id, ElasticWorkerState::Idle(sender.clone()));
         }
-        if should_retire {
-            return;
-        }
-
-        let next = match receiver.recv_timeout(pool.idle_keepalive) {
-            Ok(WorkerCommand::Run(job)) => job,
-            Ok(WorkerCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                pool.state.lock().unwrap().workers.remove(&id);
-                return;
-            }
+        command = match receiver.recv_timeout(pool.idle_keepalive) {
+            Ok(command) => Ok(command),
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                let assigned = {
-                    let mut state = pool.state.lock().unwrap();
-                    match state.workers.get(&id) {
-                        Some(ElasticWorkerState::Assigned) => true,
-                        Some(ElasticWorkerState::Idle(_)) | Some(ElasticWorkerState::Retiring) => {
-                            state.workers.remove(&id);
-                            false
-                        }
-                        _ => false,
-                    }
-                };
-                if assigned {
-                    match receiver.recv() {
-                        Ok(WorkerCommand::Run(job)) => job,
-                        Ok(WorkerCommand::Shutdown) | Err(_) => {
-                            pool.state.lock().unwrap().workers.remove(&id);
-                            return;
-                        }
-                    }
-                } else {
+                let mut state = pool.state.lock().unwrap();
+                if !matches!(
+                    state.workers.get(&id),
+                    Some(ElasticWorkerState::Assigned(_) | ElasticWorkerState::Published)
+                ) {
+                    state.workers.remove(&id);
                     return;
                 }
+                drop(state);
+                receiver.recv()
             }
         };
-        job = next;
+    }
+    pool.state.lock().unwrap().workers.remove(&id);
+}
+
+#[derive(Debug)]
+pub enum ExecutorRunError {
+    Cancelled(QueryCancellationReason),
+    Submission(ElasticPublishRefusal),
+    Job(ExecutorJobFailure),
+}
+
+impl std::fmt::Display for ExecutorRunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled(reason) => write!(f, "executor job cancelled: {reason:?}"),
+            Self::Submission(error) => error.fmt(f),
+            Self::Job(error) => error.fmt(f),
+        }
     }
 }
 
-/// The outcome of waiting for query-preparation CPU work.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum QueryCpuRunError {
-    Cancelled(QueryCancellationReason),
-    Executor(String),
+impl std::error::Error for ExecutorRunError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Cancelled(_) => None,
+            Self::Submission(error) => Some(error),
+            Self::Job(error) => Some(error),
+        }
+    }
 }
 
-/// Fixed process limits for synchronous query command edges.
-///
-/// This is deliberately separate from [`QueryCpuExecutorConfig`]: command
-/// routes may call providers or wait on durable catalog work, so charging them
-/// to compiler CPU capacity would let those waits starve pure preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct QueryBlockingExecutorConfig {
+pub struct CoordinatorCpuExecutorConfig {
     worker_threads: NonZeroUsize,
     queue_capacity: NonZeroUsize,
 }
 
-impl QueryBlockingExecutorConfig {
+impl CoordinatorCpuExecutorConfig {
+    pub const fn for_workers(workers: NonZeroUsize) -> Self {
+        Self::new(workers, workers)
+    }
+
     pub const fn new(worker_threads: NonZeroUsize, queue_capacity: NonZeroUsize) -> Self {
         Self {
             worker_threads,
@@ -615,32 +716,32 @@ impl QueryBlockingExecutorConfig {
 
 /// The process owner for bounded synchronous command edges that have not yet
 /// acquired an asynchronous provider contract.
-pub struct QueryBlockingExecutorOwner {
+pub struct CoordinatorCpuExecutorOwner {
     owner: BoundedWorkerOwner<CpuResult>,
-    executor: QueryBlockingExecutor,
+    executor: CoordinatorCpuExecutor,
 }
 
 #[derive(Clone)]
-pub struct QueryBlockingExecutor {
+pub struct CoordinatorCpuExecutor {
     handle: BoundedWorkerHandle<CpuResult>,
 }
 
 /// Original worker teardown failure, retained in the same fixed worker entry.
 /// Taking this value moves that exact custody; it does not acknowledge health
 /// or prove the held physical source has exited. Drop is explicit disposition.
-pub struct QueryBlockingWorkerFailure {
+pub struct CpuWorkerRetirementFailure {
     original: Box<dyn Any + Send>,
 }
-impl QueryBlockingWorkerFailure {
+impl CpuWorkerRetirementFailure {
     fn new(original: Box<dyn Any + Send>) -> Self {
         Self { original }
     }
-    pub fn cause(&self) -> Option<&QueryBlockingFailure> {
+    pub fn cause(&self) -> Option<&ExecutorJobFailure> {
         self.original
             .downcast_ref::<bounded_worker::WorkerRetirementFailure>()
             .map(|failure| failure.cause())
     }
-    pub fn notification(&self, index: usize) -> Option<&QueryBlockingFailure> {
+    pub fn notification(&self, index: usize) -> Option<&ExecutorJobFailure> {
         self.original
             .downcast_ref::<bounded_worker::WorkerRetirementFailure>()?
             .notification(index)
@@ -652,47 +753,46 @@ impl QueryBlockingWorkerFailure {
         )
     }
 }
-impl std::fmt::Debug for QueryBlockingWorkerFailure {
+impl std::fmt::Debug for CpuWorkerRetirementFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QueryBlockingWorkerFailure")
+        f.debug_struct("CpuWorkerRetirementFailure")
             .finish_non_exhaustive()
     }
 }
 
 pub use bounded_worker::{
-    QueuePublishRefusal as QueryBlockingPublishRefusal,
-    QueueReserveRefusal as QueryBlockingReserveRefusal,
-    WorkerActualExitFailure as QueryBlockingActualExitFailure,
+    QueuePublishRefusal as CpuQueuePublishRefusal, QueueReserveRefusal as CpuQueueReserveRefusal,
+    WorkerActualExitFailure as JobExitFailure,
 };
 
 /// Only a position in the original pool, never a workload/finite-source grant.
 /// Its private weak identity prevents cross-pool publication without a new ID.
 #[must_use = "Keep the original reservation until acceptance or real refusal cleanup"]
-pub struct QueryBlockingReservation {
+pub struct CpuQueueReservation {
     inner: bounded_worker::BoundedWorkerReservation,
 }
-impl std::fmt::Debug for QueryBlockingReservation {
+impl std::fmt::Debug for CpuQueueReservation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QueryBlockingReservation")
+        f.debug_struct("CpuQueueReservation")
             .finish_non_exhaustive()
     }
 }
 /// A normal preparation refusal preserves the exact unexecuted F.
-pub struct QueryBlockingPrepareRefusal<F> {
-    reason: QueryBlockingPublishRefusal,
+pub struct CpuQueuePrepareRefusal<F> {
+    reason: CpuQueuePublishRefusal,
     work: F,
 }
-impl<F> QueryBlockingPrepareRefusal<F> {
-    pub fn reason(&self) -> QueryBlockingPublishRefusal {
+impl<F> CpuQueuePrepareRefusal<F> {
+    pub fn reason(&self) -> CpuQueuePublishRefusal {
         self.reason
     }
     pub fn into_work(self) -> F {
         self.work
     }
 }
-impl<F> std::fmt::Debug for QueryBlockingPrepareRefusal<F> {
+impl<F> std::fmt::Debug for CpuQueuePrepareRefusal<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QueryBlockingPrepareRefusal")
+        f.debug_struct("CpuQueuePrepareRefusal")
             .field("reason", &self.reason)
             .finish_non_exhaustive()
     }
@@ -702,18 +802,17 @@ impl<F> std::fmt::Debug for QueryBlockingPrepareRefusal<F> {
 /// reside in the caller's stable original custody; this borrowed call is never
 /// the unique owner. Implement on the provider's private purpose type, not a
 /// caller-supplied closure. This trait grants no workload or provider authority.
-pub trait QueryBlockingOriginal: Send + Sync + 'static {
+pub trait ExecutorOriginalJob: Send + Sync + 'static {
     fn run_original(&self);
 }
 
-/// Purpose-typed view of the existing ordinary pool. It has no new worker,
-/// queue, source registry, finite stamp, or workload grant. The composition
-/// author retains responsibility for the concrete original's authority.
-pub struct QueryBlockingOriginalExecutor<O> {
-    executor: QueryBlockingExecutor,
+/// A purpose-typed submitter on one original elastic instance.
+pub struct OriginalJobSubmitter<O> {
+    executor: ElasticExecutor,
     _original: std::marker::PhantomData<fn() -> O>,
 }
-impl<O> Clone for QueryBlockingOriginalExecutor<O> {
+
+impl<O> Clone for OriginalJobSubmitter<O> {
     fn clone(&self) -> Self {
         Self {
             executor: self.executor.clone(),
@@ -721,13 +820,62 @@ impl<O> Clone for QueryBlockingOriginalExecutor<O> {
         }
     }
 }
-fn original_call<O: QueryBlockingOriginal>(original: Arc<O>) -> impl FnOnce() -> CpuResult + Send {
+
+impl<O: ExecutorOriginalJob> OriginalJobSubmitter<O> {
+    pub fn claim_worker(&self) -> Result<WorkerClaim, WorkerClaimError> {
+        self.executor.claim_worker()
+    }
+
+    pub fn prepare_in(
+        &self,
+        claim: &WorkerClaim,
+        original: &Arc<O>,
+        receipt: &mut Option<ExecutorJobReceipt<()>>,
+    ) -> Result<ElasticPreparedJob, ElasticPublishRefusal> {
+        if !Arc::ptr_eq(&claim.pool, &self.executor.pool) {
+            return Err(ElasticPublishRefusal::ForeignPool);
+        }
+        let work = original.clone();
+        self.executor
+            .prepare_cpu_preserving_in(move || work.run_original(), original, receipt)
+            .map_err(|_| ElasticPublishRefusal::Empty)
+    }
+
+    pub fn publish_in(
+        &self,
+        claim: &mut WorkerClaim,
+        prepared: &mut Option<ElasticPreparedJob>,
+    ) -> Result<ElasticPublication, ElasticPublishRefusal> {
+        self.executor.publish_claimed_in(claim, prepared)
+    }
+}
+
+/// Purpose-typed view of the existing ordinary pool. It has no new worker,
+/// queue, source registry, finite stamp, or workload grant. The composition
+/// author retains responsibility for the concrete original's authority.
+#[cfg(test)]
+pub struct FixtureQueueOriginalSubmitter<O> {
+    executor: CoordinatorCpuExecutor,
+    _original: std::marker::PhantomData<fn() -> O>,
+}
+#[cfg(test)]
+impl<O> Clone for FixtureQueueOriginalSubmitter<O> {
+    fn clone(&self) -> Self {
+        Self {
+            executor: self.executor.clone(),
+            _original: std::marker::PhantomData,
+        }
+    }
+}
+#[cfg(test)]
+fn original_call<O: ExecutorOriginalJob>(original: Arc<O>) -> impl FnOnce() -> CpuResult + Send {
     move || {
         original.run_original();
         Box::new(()) as CpuResult
     }
 }
-fn original_call_type<O: QueryBlockingOriginal>() -> std::any::TypeId {
+#[cfg(test)]
+fn original_call_type<O: ExecutorOriginalJob>() -> std::any::TypeId {
     // Name the same opaque call type without constructing an input or
     // invoking provider code.
     fn returned_type<A, F: 'static>(_: fn(A) -> F) -> std::any::TypeId {
@@ -735,42 +883,43 @@ fn original_call_type<O: QueryBlockingOriginal>() -> std::any::TypeId {
     }
     returned_type(original_call::<O>)
 }
-impl<O: QueryBlockingOriginal> QueryBlockingOriginalExecutor<O> {
+#[cfg(test)]
+impl<O: ExecutorOriginalJob> FixtureQueueOriginalSubmitter<O> {
     /// Same cancellable Semaphore wait; callers select their original deadline
     /// and cancellation around this F while keeping Original outside it.
-    pub async fn reserve(&self) -> Result<QueryBlockingReservation, QueryBlockingReserveRefusal> {
+    pub async fn reserve(&self) -> Result<CpuQueueReservation, CpuQueueReserveRefusal> {
         self.executor.reserve().await
     }
-    pub fn try_reserve(&self) -> Result<QueryBlockingReservation, QueryBlockingReserveRefusal> {
+    pub fn try_reserve(&self) -> Result<CpuQueueReservation, CpuQueueReserveRefusal> {
         self.executor.try_reserve()
     }
     /// Installs the independent result/exit receiver before queue publication.
     /// Refusal leaves the original, reservation and receiving slot untouched.
     pub fn prepare_in(
         &self,
-        reservation: &QueryBlockingReservation,
+        reservation: &CpuQueueReservation,
         original: &Arc<O>,
-        receipt: &mut Option<QueryBlockingReceipt<()>>,
-    ) -> Result<QueryBlockingPreparedJob, QueryBlockingPublishRefusal> {
+        receipt: &mut Option<ExecutorJobReceipt<()>>,
+    ) -> Result<CpuQueuePreparedJob, CpuQueuePublishRefusal> {
         if self.executor.handle.closed_factory_descriptor().is_some() {
-            return Err(QueryBlockingPublishRefusal::FactoryMismatch);
+            return Err(CpuQueuePublishRefusal::FactoryMismatch);
         }
         if receipt.is_some() {
-            return Err(QueryBlockingPublishRefusal::Empty);
+            return Err(CpuQueuePublishRefusal::Empty);
         }
         if !self.executor.handle.same_pool(&reservation.inner) {
-            return Err(QueryBlockingPublishRefusal::ForeignPool);
+            return Err(CpuQueuePublishRefusal::ForeignPool);
         }
         let (prepared, original_receipt, exit) = self
             .executor
             .handle
             .prepare(BoundedWorkerJob::new(original_call(Arc::clone(original))));
-        *receipt = Some(QueryBlockingReceipt {
-            receipt: Some(original_receipt),
+        *receipt = Some(ExecutorJobReceipt {
+            result: Some(original_receipt.receiver),
             exit,
             _result: std::marker::PhantomData,
         });
-        Ok(QueryBlockingPreparedJob {
+        Ok(CpuQueuePreparedJob {
             inner: Some(prepared),
         })
     }
@@ -781,29 +930,27 @@ impl<O: QueryBlockingOriginal> QueryBlockingOriginalExecutor<O> {
     /// header remains Pending: no worker ran and no actual exit is invented.
     pub fn publish_in(
         &self,
-        reservation: &mut Option<QueryBlockingReservation>,
-        prepared: &mut Option<QueryBlockingPreparedJob>,
-    ) -> Result<QueryBlockingPublication, QueryBlockingPublishRefusal> {
-        let original = prepared
-            .as_mut()
-            .ok_or(QueryBlockingPublishRefusal::Empty)?;
+        reservation: &mut Option<CpuQueueReservation>,
+        prepared: &mut Option<CpuQueuePreparedJob>,
+    ) -> Result<CpuQueuePublication, CpuQueuePublishRefusal> {
+        let original = prepared.as_mut().ok_or(CpuQueuePublishRefusal::Empty)?;
         let inner = self.executor.handle.publish_ordinary_in(
             &mut original.inner,
             reservation,
             original_call_type::<O>(),
         )?;
         prepared.take();
-        Ok(QueryBlockingPublication { inner })
+        Ok(CpuQueuePublication { inner })
     }
 }
 
 /// The actual move-only boxed call and its one existing completion sender.
 /// The caller retains the original source and actual input before preparation.
 #[must_use = "Publish or dispose the same unexecuted input under its original custody"]
-pub struct QueryBlockingPreparedJob {
+pub struct CpuQueuePreparedJob {
     inner: Option<bounded_worker::BoundedWorkerPrepared<CpuResult>>,
 }
-impl QueryBlockingPreparedJob {
+impl CpuQueuePreparedJob {
     /// Requested Box-call layout only, excluding capture pointees and result.
     pub fn call_layout(&self) -> std::alloc::Layout {
         self.inner
@@ -812,42 +959,42 @@ impl QueryBlockingPreparedJob {
             .call_layout()
     }
 }
-impl std::fmt::Debug for QueryBlockingPreparedJob {
+impl std::fmt::Debug for CpuQueuePreparedJob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QueryBlockingPreparedJob")
+        f.debug_struct("CpuQueuePreparedJob")
             .finish_non_exhaustive()
     }
 }
 /// Same result channel, plus one independent actual-exit header. Keep this
 /// stable after poll_result: business output may precede physical source exit.
 #[must_use = "Result delivery is distinct from the original physical actual exit"]
-pub struct QueryBlockingReceipt<T> {
-    receipt: Option<bounded_worker::BoundedWorkerReceipt<CpuResult>>,
+pub struct ExecutorJobReceipt<T> {
+    result: Option<oneshot::Receiver<Result<CpuResult, ExecutorJobFailure>>>,
     exit: Arc<bounded_worker::BoundedWorkerActualExit>,
     _result: std::marker::PhantomData<fn() -> T>,
 }
-impl<T: Send + 'static> QueryBlockingReceipt<T> {
+impl<T: Send + 'static> ExecutorJobReceipt<T> {
     pub fn poll_result(
         &mut self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<T, QueryBlockingFailure>> {
+    ) -> std::task::Poll<Result<T, ExecutorJobFailure>> {
         use std::{future::Future, pin::Pin, task::Poll};
-        let Some(receipt) = self.receipt.as_mut() else {
-            return Poll::Ready(Err(QueryBlockingFailure::ExecutorClosed));
+        let Some(receiver) = self.result.as_mut() else {
+            return Poll::Ready(Err(ExecutorJobFailure::ExecutorClosed));
         };
-        let result = std::task::ready!(Pin::new(&mut receipt.receiver).poll(cx));
-        self.receipt.take();
+        let result = std::task::ready!(Pin::new(receiver).poll(cx));
+        self.result.take();
         Poll::Ready(
             result
-                .unwrap_or(Err(QueryBlockingFailure::ExecutorClosed))
+                .unwrap_or(Err(ExecutorJobFailure::ExecutorClosed))
                 .and_then(|value| {
                     value
                         .downcast::<T>()
                         .map(|value| *value)
                         .map_err(|original| {
-                            QueryBlockingFailure::InvalidResultType(
-                                QueryBlockingFailurePayload::new(original),
-                            )
+                            ExecutorJobFailure::InvalidResultType(ExecutorFailurePayload::new(
+                                original,
+                            ))
                         })
                 }),
         )
@@ -855,27 +1002,26 @@ impl<T: Send + 'static> QueryBlockingReceipt<T> {
     pub fn poll_actual_exit(
         &self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), QueryBlockingActualExitFailure>> {
+    ) -> std::task::Poll<Result<(), JobExitFailure>> {
         self.exit.poll(cx)
     }
     /// Same original failure carrier as the fixed worker entry, independent
     /// of any earlier successful result. No raw payload or guard is copied.
-    pub fn actual_exit_failure(&self) -> Option<QueryBlockingFailure> {
+    pub fn actual_exit_failure(&self) -> Option<ExecutorJobFailure> {
         self.exit.failure()
     }
 }
-impl<T> std::fmt::Debug for QueryBlockingReceipt<T> {
+impl<T> std::fmt::Debug for ExecutorJobReceipt<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QueryBlockingReceipt")
-            .finish_non_exhaustive()
+        f.debug_struct("ExecutorJobReceipt").finish_non_exhaustive()
     }
 }
 /// Notification for an already stable original queue publication. Drop also
 /// wakes the original workers; cancelling a caller cannot strand the row.
-pub struct QueryBlockingPublication {
+pub struct CpuQueuePublication {
     inner: bounded_worker::BoundedWorkerPublication<CpuResult>,
 }
-impl QueryBlockingPublication {
+impl CpuQueuePublication {
     pub fn notify(self) {
         self.inner.notify();
     }
@@ -885,7 +1031,7 @@ impl QueryBlockingPublication {
 /// payment. Oneshot/platform Mutex backing, Waker and call/result pointees are
 /// deliberately not inferred from these layouts.
 #[derive(Clone, Copy, Debug)]
-pub struct QueryBlockingQueueGeometry {
+pub struct CpuQueueGeometry {
     pub reservation_inline: std::alloc::Layout,
     pub prepared_inline: std::alloc::Layout,
     pub receipt_inline: std::alloc::Layout,
@@ -896,17 +1042,58 @@ pub struct QueryBlockingQueueGeometry {
     pub actual_exit_header: std::alloc::Layout,
 }
 
-impl QueryCpuExecutorOwner {
-    pub fn try_new(config: QueryCpuExecutorConfig) -> Result<Self, String> {
-        let pool = Arc::new(ElasticPlanningPool::try_new(config)?);
-        let executor = QueryCpuExecutor {
-            pool: Arc::clone(&pool),
-        };
-        Ok(Self { pool, executor })
+/// Read-only observation of one elastic executor.
+#[derive(Clone)]
+pub struct ElasticExecutorObservation {
+    pool: Arc<ElasticWorkerPool>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ElasticExecutorSnapshot {
+    pub threads: u64,
+    pub running_jobs: u64,
+    pub spawn_failures: u64,
+}
+
+impl ElasticExecutorObservation {
+    pub fn kind(&self) -> ExecutorKind {
+        self.pool.kind
     }
 
-    pub fn executor(&self) -> QueryCpuExecutor {
-        self.executor.clone()
+    pub fn snapshot(&self) -> ElasticExecutorSnapshot {
+        ElasticExecutorSnapshot {
+            threads: self.pool.threads.load(Ordering::Relaxed),
+            running_jobs: self.pool.running_jobs.load(Ordering::Relaxed),
+            spawn_failures: self.pool.spawn_failures.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl ElasticExecutorOwner {
+    pub fn new(kind: ExecutorKind, thread_prefix: &'static str) -> Self {
+        Self::with_keepalive(kind, thread_prefix, ELASTIC_IDLE_KEEPALIVE)
+    }
+
+    fn with_keepalive(
+        kind: ExecutorKind,
+        thread_prefix: &'static str,
+        keepalive: Duration,
+    ) -> Self {
+        Self {
+            pool: Arc::new(ElasticWorkerPool::new(kind, thread_prefix, keepalive)),
+        }
+    }
+
+    pub fn executor(&self) -> ElasticExecutor {
+        ElasticExecutor {
+            pool: self.pool.clone(),
+        }
+    }
+
+    pub fn observation(&self) -> ElasticExecutorObservation {
+        ElasticExecutorObservation {
+            pool: self.pool.clone(),
+        }
     }
 
     /// Stops new CPU work and observes every accepted planning worker.
@@ -920,72 +1107,109 @@ impl QueryCpuExecutorOwner {
     }
 }
 
-impl QueryCpuExecutor {
-    pub async fn run<T, F>(&self, work: F) -> Result<T, String>
+impl Drop for ElasticExecutorOwner {
+    fn drop(&mut self) {
+        self.pool.request_close();
+    }
+}
+
+impl ElasticExecutor {
+    pub fn claim_worker(&self) -> Result<WorkerClaim, WorkerClaimError> {
+        self.pool.claim()
+    }
+
+    pub fn original_submitter<O: ExecutorOriginalJob>(&self) -> OriginalJobSubmitter<O> {
+        OriginalJobSubmitter {
+            executor: self.clone(),
+            _original: std::marker::PhantomData,
+        }
+    }
+
+    pub fn start_job<T, F>(&self, work: F) -> Result<ExecutorJobReceipt<T>, ElasticPublishRefusal>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
-        self.pool
-            .submit(move || Box::new(work()) as CpuResult)?
-            .await
-            .map_err(|_| "query CPU worker exited without reporting its result".to_owned())??
-            .downcast::<T>()
-            .map(|result| *result)
-            .map_err(|_| "query CPU worker returned an invalid result type".to_owned())
+        let claim = self.claim_worker().map_err(ElasticPublishRefusal::Claim)?;
+        self.start_claimed_job(claim, work)
     }
 
-    /// Runs preparation work until it completes or the statement is cancelled.
-    ///
-    /// This does not interrupt a synchronous worker that already owns a job.
-    /// It does release the awaiting statement immediately, and a job that only
-    /// reaches a worker after cancellation skips its closure entirely. Callers
-    /// must therefore use it only before handing off any external effect.
-    pub async fn run_cancellable<T, F>(
+    pub fn start_claimed_job<T, F>(
+        &self,
+        mut claim: WorkerClaim,
+        work: F,
+    ) -> Result<ExecutorJobReceipt<T>, ElasticPublishRefusal>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let mut receipt = None;
+        let prepared = self
+            .prepare_job_in(work, None, &mut receipt)
+            .expect("the original receipt slot is empty");
+        self.publish_claimed_in(&mut claim, &mut Some(prepared))?
+            .notify();
+        Ok(receipt.expect("job preparation installed its original receipt"))
+    }
+
+    pub async fn run_job<T, F>(&self, work: F) -> Result<T, ExecutorRunError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let mut receipt = self.start_job(work).map_err(ExecutorRunError::Submission)?;
+        std::future::poll_fn(|cx| receipt.poll_result(cx))
+            .await
+            .map_err(ExecutorRunError::Job)
+    }
+
+    pub async fn run_cancellable_job<T, F>(
         &self,
         cancellation: QueryCancellationView,
         work: F,
-    ) -> Result<T, QueryCpuRunError>
+    ) -> Result<T, ExecutorRunError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
         if let Some(reason) = cancellation.reason() {
-            return Err(QueryCpuRunError::Cancelled(reason));
+            return Err(ExecutorRunError::Cancelled(reason));
         }
-        let worker_cancellation = cancellation.clone();
-        let receipt = self
-            .pool
-            .submit(move || Box::new((!worker_cancellation.is_cancelled()).then(work)) as CpuResult)
-            .map_err(QueryCpuRunError::Executor)?;
-        tokio::pin!(receipt);
+        let claim = self
+            .claim_worker()
+            .map_err(|error| ExecutorRunError::Submission(ElasticPublishRefusal::Claim(error)))?;
+        if let Some(reason) = cancellation.reason() {
+            return Err(ExecutorRunError::Cancelled(reason));
+        }
+        let worker_control = cancellation.clone();
+        let mut receipt = self
+            .start_claimed_job(claim, move || {
+                worker_control.reason().map_or_else(|| Ok(work()), Err)
+            })
+            .map_err(ExecutorRunError::Submission)?;
         tokio::select! {
             biased;
-            reason = cancellation.cancelled() => Err(QueryCpuRunError::Cancelled(reason)),
-            result = &mut receipt => match result {
-                Ok(value) => value
-                    .map_err(QueryCpuRunError::Executor)
-                    .and_then(|value| value
-                    .downcast::<Option<T>>()
-                    .map(|value| *value)
-                    .map_err(|_| QueryCpuRunError::Executor("query CPU worker returned an invalid result type".to_owned()))
-                    .and_then(|value| value.ok_or_else(|| QueryCpuRunError::Cancelled(
-                    cancellation.reason().expect("cancelled CPU work retains its reason"),
-                )))),
-                Err(_) => Err(QueryCpuRunError::Executor("query CPU worker exited without reporting its result".to_owned())),
-            },
+            reason = cancellation.cancelled() => Err(ExecutorRunError::Cancelled(reason)),
+            result = std::future::poll_fn(|cx| receipt.poll_result(cx)) => {
+                result.map_err(ExecutorRunError::Job)?.map_err(ExecutorRunError::Cancelled)
+            }
         }
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn fail_next_thread_spawn_for_test(&self, error: std::io::Error) {
+        *self.pool.next_spawn_error.lock().unwrap() = Some(error);
     }
 }
 
-impl QueryBlockingExecutorOwner {
-    pub fn try_new(config: QueryBlockingExecutorConfig) -> Result<Self, String> {
+impl CoordinatorCpuExecutorOwner {
+    pub fn try_new(config: CoordinatorCpuExecutorConfig) -> Result<Self, String> {
         let owner = BoundedWorkerOwner::try_new(BoundedWorkerConfig::new(
             config.worker_threads(),
             config.queue_capacity(),
         ))
         .map_err(|error| format!("open query blocking executor: {error}"))?;
-        let executor = QueryBlockingExecutor {
+        let executor = CoordinatorCpuExecutor {
             handle: owner.handle(),
         };
         Ok(Self { owner, executor })
@@ -1007,7 +1231,7 @@ impl QueryBlockingExecutorOwner {
     {
         let physical_queue_bytes = bounded_worker::queue_record_layout::<CpuResult>()
             .size()
-            .checked_add(QueryBlockingExecutor::preserving_call_layout::<T, F>().size())
+            .checked_add(CoordinatorCpuExecutor::preserving_call_layout::<T, F>().size())
             .and_then(|bytes| u64::try_from(bytes).ok())
             .and_then(std::num::NonZeroU64::new)
             .ok_or(novarocks_workload_control::WorkError::ArithmeticOverflow)?;
@@ -1019,13 +1243,13 @@ impl QueryBlockingExecutorOwner {
             )
     }
 
-    pub fn executor(&self) -> QueryBlockingExecutor {
+    pub fn executor(&self) -> CoordinatorCpuExecutor {
         self.executor.clone()
     }
 
     /// Only already-joined failures are movable. Shutdown retains them on Err;
     /// the role owner must preserve or explicitly dispose this exact value.
-    pub fn take_worker_failure(&mut self) -> Option<QueryBlockingWorkerFailure> {
+    pub fn take_worker_failure(&mut self) -> Option<CpuWorkerRetirementFailure> {
         self.owner.take_worker_failure()
     }
 
@@ -1062,7 +1286,7 @@ where
     output_type(preserving_call::<T, F>)
 }
 
-impl QueryBlockingExecutor {
+impl CoordinatorCpuExecutor {
     /// The real same call factory's return layout, before allocating a job,
     /// channel, observer header or constructing any F. No single-capture ABI
     /// equivalence is assumed. Capture pointees remain the original author.
@@ -1079,78 +1303,72 @@ impl QueryBlockingExecutor {
 
     /// Nonwaiting reservation in this exact original physical queue. A full
     /// queue is ordinary backpressure, independent of logical result retention.
-    pub fn try_reserve(&self) -> Result<QueryBlockingReservation, QueryBlockingReserveRefusal> {
+    #[cfg(test)]
+    pub fn try_reserve(&self) -> Result<CpuQueueReservation, CpuQueueReserveRefusal> {
         if self.handle.closed_factory_descriptor().is_some() {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
+            return Err(CpuQueueReserveRefusal::FactoryMismatch);
         }
         self.handle
             .try_reserve()
-            .map(|inner| QueryBlockingReservation { inner })
+            .map(|inner| CpuQueueReservation { inner })
     }
 
     /// Await space in this exact original physical queue without constructing
     /// or taking the caller's input. Dropping the future withdraws its wait.
     /// Registered finite factories require their separate bound entry point.
-    pub async fn reserve(&self) -> Result<QueryBlockingReservation, QueryBlockingReserveRefusal> {
+    #[cfg(test)]
+    pub async fn reserve(&self) -> Result<CpuQueueReservation, CpuQueueReserveRefusal> {
         if self.handle.closed_factory_descriptor().is_some() {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
+            return Err(CpuQueueReserveRefusal::FactoryMismatch);
         }
         let inner = self.handle.reserve().await?;
         if self.handle.closed_factory_descriptor().is_some() {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
+            return Err(CpuQueueReserveRefusal::FactoryMismatch);
         }
-        Ok(QueryBlockingReservation { inner })
-    }
-
-    /// Nonwaiting original reservation, bound to both the WC composition
-    /// decision and this exact physical pool allocation epoch.
-    pub fn try_reserve_internal_result_closed_factory(
-        &self,
-        binding: &novarocks_workload_control::joint_admission::InternalCpuFactoryBinding,
-    ) -> Result<QueryBlockingReservation, QueryBlockingReserveRefusal> {
-        let Some(descriptor) = self.handle.closed_factory_descriptor() else {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
-        };
-        if !binding.matches_descriptor(&descriptor) {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
-        }
-        self.handle
-            .try_reserve()
-            .map(|inner| QueryBlockingReservation { inner })
+        Ok(CpuQueueReservation { inner })
     }
 
     /// Await space in the original physical queue without constructing a job.
-    /// The caller owns cancellation/deadline selection and retains its input.
+    /// The caller retains its input and the original control authorities.
     /// Factory identity is checked both before and after the wait.
     pub async fn reserve_internal_result_closed_factory(
         &self,
         binding: &novarocks_workload_control::joint_admission::InternalCpuFactoryBinding,
-    ) -> Result<QueryBlockingReservation, QueryBlockingReserveRefusal> {
+        cancellation: Option<QueryCancellationView>,
+        deadline: Option<Instant>,
+    ) -> Result<CpuQueueReservation, CpuQueueWaitError> {
         let matches = || {
             self.handle
                 .closed_factory_descriptor()
                 .is_some_and(|descriptor| binding.matches_descriptor(&descriptor))
         };
         if !matches() {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
+            return Err(CpuQueueWaitError::FactoryMismatch);
         }
-        let inner = self.handle.reserve().await?;
+        let inner = self
+            .handle
+            .reserve_controlled(queue_slots::QueueWaitControl {
+                cancellation,
+                deadline: deadline.map(Into::into),
+            })
+            .await?;
         if !matches() {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
+            return Err(CpuQueueWaitError::FactoryMismatch);
         }
-        Ok(QueryBlockingReservation { inner })
+        Ok(CpuQueueReservation { inner })
     }
 
     /// Selects a named original on this ordinary executor. This is a typed
     /// call/pool check only; the role/Action must first install its stable
     /// strong receiver and validate the selected provider/purpose separately.
-    pub fn original_executor<O: QueryBlockingOriginal>(
+    #[cfg(test)]
+    pub fn original_executor<O: ExecutorOriginalJob>(
         &self,
-    ) -> Result<QueryBlockingOriginalExecutor<O>, QueryBlockingReserveRefusal> {
+    ) -> Result<FixtureQueueOriginalSubmitter<O>, CpuQueueReserveRefusal> {
         if self.handle.closed_factory_descriptor().is_some() {
-            return Err(QueryBlockingReserveRefusal::FactoryMismatch);
+            return Err(CpuQueueReserveRefusal::FactoryMismatch);
         }
-        Ok(QueryBlockingOriginalExecutor {
+        Ok(FixtureQueueOriginalSubmitter {
             executor: self.clone(),
             _original: std::marker::PhantomData,
         })
@@ -1162,11 +1380,11 @@ impl QueryBlockingExecutor {
     pub fn prepare_preserving_in<T, F>(
         &self,
         physical: &mut novarocks_workload_control::joint_admission::JointLocalGrant<
-            QueryBlockingReservation,
+            CpuQueueReservation,
         >,
         work: F,
-        receipt: &mut Option<QueryBlockingReceipt<T>>,
-    ) -> Result<QueryBlockingPreparedJob, QueryBlockingPrepareRefusal<F>>
+        receipt: &mut Option<ExecutorJobReceipt<T>>,
+    ) -> Result<CpuQueuePreparedJob, CpuQueuePrepareRefusal<F>>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
@@ -1180,26 +1398,26 @@ impl QueryBlockingExecutor {
                 .handle
                 .accepts_call_type(preserving_call_type::<T, F>())
         {
-            Some(QueryBlockingPublishRefusal::FactoryMismatch)
+            Some(CpuQueuePublishRefusal::FactoryMismatch)
         } else if receipt.is_some() {
-            Some(QueryBlockingPublishRefusal::Empty)
+            Some(CpuQueuePublishRefusal::Empty)
         } else if !self.handle.same_pool(&physical.physical_mut().inner) {
-            Some(QueryBlockingPublishRefusal::ForeignPool)
+            Some(CpuQueuePublishRefusal::ForeignPool)
         } else {
             None
         };
         if let Some(reason) = reason {
-            return Err(QueryBlockingPrepareRefusal { reason, work });
+            return Err(CpuQueuePrepareRefusal { reason, work });
         }
         let (prepared, original, exit) = self
             .handle
             .prepare(BoundedWorkerJob::new(preserving_call(work)));
-        *receipt = Some(QueryBlockingReceipt {
-            receipt: Some(original),
+        *receipt = Some(ExecutorJobReceipt {
+            result: Some(original.receiver),
             exit,
             _result: std::marker::PhantomData,
         });
-        Ok(QueryBlockingPreparedJob {
+        Ok(CpuQueuePreparedJob {
             inner: Some(prepared),
         })
     }
@@ -1208,37 +1426,37 @@ impl QueryBlockingExecutor {
     /// row. All refusal paths leave both original slots populated/unexecuted.
     /// The same receipt must remain in its original stable caller through exit.
     /// ```compile_fail
-    /// use crate::cpu::{QueryBlockingExecutor,
-    ///     QueryBlockingReservation, QueryBlockingPreparedJob};
-    /// fn raw_is_not_a_grant(executor: &QueryBlockingExecutor,
-    ///     mut raw: Option<QueryBlockingReservation>,
-    ///     mut job: Option<QueryBlockingPreparedJob>) {
+    /// use novarocks_query::cpu::{CoordinatorCpuExecutor,
+    ///     CpuQueueReservation, CpuQueuePreparedJob};
+    /// fn raw_is_not_a_grant(executor: &CoordinatorCpuExecutor,
+    ///     mut raw: Option<CpuQueueReservation>,
+    ///     mut job: Option<CpuQueuePreparedJob>) {
     ///     executor.publish_joint_in(&mut raw, &mut job);
     /// }
     /// ```
     pub fn publish_joint_in(
         &self,
         physical: &mut Option<
-            novarocks_workload_control::joint_admission::JointLocalGrant<QueryBlockingReservation>,
+            novarocks_workload_control::joint_admission::JointLocalGrant<CpuQueueReservation>,
         >,
-        prepared: &mut Option<QueryBlockingPreparedJob>,
-    ) -> Result<QueryBlockingPublication, QueryBlockingPublishRefusal> {
+        prepared: &mut Option<CpuQueuePreparedJob>,
+    ) -> Result<CpuQueuePublication, CpuQueuePublishRefusal> {
         // Borrow the original prepared field without allocating an adapter.
         let Some(original) = prepared.as_mut() else {
-            return Err(QueryBlockingPublishRefusal::Empty);
+            return Err(CpuQueuePublishRefusal::Empty);
         };
         self.handle
             .publish_joint_in(&mut original.inner, physical)
             .map(|inner| {
                 prepared.take();
-                QueryBlockingPublication { inner }
+                CpuQueuePublication { inner }
             })
     }
 
     pub fn queue_geometry(
         &self,
     ) -> Result<
-        QueryBlockingQueueGeometry,
+        CpuQueueGeometry,
         novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
         Self::queue_geometry_for_composition()
@@ -1247,14 +1465,14 @@ impl QueryBlockingExecutor {
     /// Pure requested layouts of the original queue types. No pool is opened,
     /// reserved, or certified finite by reading this value.
     pub fn queue_geometry_for_composition() -> Result<
-        QueryBlockingQueueGeometry,
+        CpuQueueGeometry,
         novarocks_scalar_types::owned_resources::layout::LayoutResourceError,
     > {
-        Ok(QueryBlockingQueueGeometry {
-            reservation_inline: std::alloc::Layout::new::<QueryBlockingReservation>(),
-            prepared_inline: std::alloc::Layout::new::<QueryBlockingPreparedJob>(),
-            receipt_inline: std::alloc::Layout::new::<QueryBlockingReceipt<()>>(),
-            publication_inline: std::alloc::Layout::new::<QueryBlockingPublication>(),
+        Ok(CpuQueueGeometry {
+            reservation_inline: std::alloc::Layout::new::<CpuQueueReservation>(),
+            prepared_inline: std::alloc::Layout::new::<CpuQueuePreparedJob>(),
+            receipt_inline: std::alloc::Layout::new::<ExecutorJobReceipt<()>>(),
+            publication_inline: std::alloc::Layout::new::<CpuQueuePublication>(),
             queue_record_inline: bounded_worker::queue_record_layout::<CpuResult>(),
             worker_entry_inline: bounded_worker::worker_entry_layout(),
             retirement_failure_box: std::alloc::Layout::new::<
@@ -1268,9 +1486,9 @@ impl QueryBlockingExecutor {
 
     /// Original installed physical geometry, for composition checks. Reading
     /// this declaration does not reserve a worker or a waiting queue position.
-    pub fn configured_capacity(&self) -> QueryBlockingExecutorConfig {
+    pub fn configured_capacity(&self) -> CoordinatorCpuExecutorConfig {
         let snapshot = self.handle.snapshot();
-        QueryBlockingExecutorConfig::new(
+        CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(snapshot.worker_threads).expect("installed worker geometry"),
             NonZeroUsize::new(snapshot.queue_capacity).expect("installed queue geometry"),
         )
@@ -1291,27 +1509,47 @@ impl QueryBlockingExecutor {
         self.execute_preserving(work)
             .await
             .map_err(|error| match &error {
-                QueryBlockingFailure::SubmissionClosed
-                | QueryBlockingFailure::InvalidResultType(_) => error.to_string(),
+                ExecutorJobFailure::SubmissionClosed | ExecutorJobFailure::InvalidResultType(_) => {
+                    error.to_string()
+                }
                 _ => format!("query blocking worker failed: {error}"),
             })
     }
 
     /// Uses the same original queue, workers and receipt. Cancellation of a
     /// waiter is not completion; preserving callers retain and await this F.
-    pub async fn execute_preserving<T, F>(&self, work: F) -> Result<T, QueryBlockingFailure>
+    pub async fn execute_preserving<T, F>(&self, work: F) -> Result<T, ExecutorJobFailure>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        self.execute_preserving_controlled(None, None, work).await
+    }
+
+    pub async fn execute_preserving_controlled<T, F>(
+        &self,
+        cancellation: Option<QueryCancellationView>,
+        deadline: Option<Instant>,
+        work: F,
+    ) -> Result<T, ExecutorJobFailure>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
         let receipt = self
             .handle
-            .submit(BoundedWorkerJob::new(preserving_call(work)))
+            .submit_controlled(
+                BoundedWorkerJob::new(preserving_call(work)),
+                queue_slots::QueueWaitControl {
+                    cancellation,
+                    deadline: deadline.map(Into::into),
+                },
+            )
             .await
             .map_err(|refused| {
                 // The original unexecuted input exits here, outside queue locks.
                 drop(refused.into_job());
-                QueryBlockingFailure::SubmissionClosed
+                ExecutorJobFailure::SubmissionClosed
             })?;
         receipt
             .complete()
@@ -1319,7 +1557,7 @@ impl QueryBlockingExecutor {
             .downcast::<T>()
             .map(|result| *result)
             .map_err(|original| {
-                QueryBlockingFailure::InvalidResultType(QueryBlockingFailurePayload::new(original))
+                ExecutorJobFailure::InvalidResultType(ExecutorFailurePayload::new(original))
             })
     }
 }
@@ -1338,13 +1576,17 @@ mod tests {
     use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
 
     use super::{
-        QueryBlockingExecutorConfig, QueryBlockingExecutorOwner, QueryCpuExecutorConfig,
-        QueryCpuExecutorOwner, QueryCpuRunError,
+        CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner, DispatchExecutorOwner,
+        ElasticExecutor, ElasticExecutorOwner, ElasticPublishRefusal, ExecutorKind,
+        ExecutorRunError,
     };
 
-    fn executor(keepalive: Duration) -> QueryCpuExecutorOwner {
-        QueryCpuExecutorOwner::try_new(QueryCpuExecutorConfig::with_idle_keepalive(keepalive))
-            .expect("open CPU executor")
+    fn executor(keepalive: Duration) -> ElasticExecutorOwner {
+        ElasticExecutorOwner::with_keepalive(
+            ExecutorKind::Dispatcher,
+            "dispatcher-query",
+            keepalive,
+        )
     }
 
     #[tokio::test]
@@ -1374,10 +1616,12 @@ mod tests {
             }
         }
 
-        let mut owner = executor(Duration::from_secs(1));
+        let mut owner = DispatchExecutorOwner::new();
         owner
             .executor()
-            .run(|| {
+            .submitter()
+            .run_job(|| {
+                assert!(std::thread::current().name().unwrap().starts_with("dispatcher-query-"));
                 let request = SqlAnalyzeRequest::new(
                     SqlStatementInput::parsed_query(crate::completed_plan_fixture::parse_query(
                         "WITH RECURSIVE numbers AS (\n                        SELECT CAST(1 AS BIGINT) AS n, CAST(1 AS BIGINT) AS category\n                        UNION SELECT n + 1, 1 FROM numbers WHERE n < 5\n                        UNION SELECT n, 2 FROM numbers\n                    ) SELECT DISTINCT n, category\n                      FROM numbers ORDER BY n, category",
@@ -1426,44 +1670,34 @@ mod tests {
             .unwrap();
         let mut owner = executor(Duration::from_secs(1));
         let pool = Arc::clone(&owner.pool);
-        let main_thread = std::thread::current().id();
         std::thread::scope(|scope| {
-            // Senders live INSIDE this scope closure. Assertion unwind closes
-            // the receivers before scoped joins; every wait is also bounded.
             let (at_spawn, spawn_reached) = std::sync::mpsc::sync_channel(1);
             let (allow_spawn, spawn_allowed) = std::sync::mpsc::sync_channel(0);
-            let (at_work, work_reached) = std::sync::mpsc::sync_channel(1);
-            let (allow_exit, exit_allowed) = std::sync::mpsc::sync_channel(0);
-            let (at_publication, publication_reached) = std::sync::mpsc::sync_channel(1);
             let (exited, worker_exited) = std::sync::mpsc::sync_channel(1);
-            let (allow_publication, publication_allowed) = std::sync::mpsc::sync_channel(0);
+            let (allow_registration, registration_allowed) = std::sync::mpsc::sync_channel(0);
             let submitter = scope.spawn(move || {
-                pool.submit_with_spawn_gates(
-                    move || {
-                        at_work.send(()).unwrap();
-                        exit_allowed.recv_timeout(Duration::from_secs(5)).unwrap();
-                        Box::new(std::thread::current().id()) as super::CpuResult
-                    },
-                    move || {
-                        at_spawn.send(()).unwrap();
-                        spawn_allowed.recv_timeout(Duration::from_secs(5)).unwrap();
-                    },
-                    move |join| {
-                        at_publication.send(()).unwrap();
-                        // Observe the SAME real thread's public exit, rather
-                        // than treating closure return or an empty worker map
-                        // as its actual exit. It is still not joined here.
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while !join.is_finished() {
-                            assert!(Instant::now() < deadline, "original worker did not exit");
-                            std::thread::yield_now();
-                        }
-                        exited.send(()).unwrap();
-                        publication_allowed
-                            .recv_timeout(Duration::from_secs(5))
-                            .unwrap();
-                    },
-                )
+                let claim = pool
+                    .claim_with_spawn_gates(
+                        move || {
+                            at_spawn.send(()).unwrap();
+                            spawn_allowed.recv_timeout(Duration::from_secs(5)).unwrap();
+                        },
+                        move |join| {
+                            let deadline = Instant::now() + Duration::from_secs(5);
+                            while !join.is_finished() {
+                                assert!(Instant::now() < deadline, "original worker did not exit");
+                                std::thread::yield_now();
+                            }
+                            exited.send(()).unwrap();
+                            registration_allowed
+                                .recv_timeout(Duration::from_secs(5))
+                                .unwrap();
+                        },
+                    )
+                    .unwrap();
+                ElasticExecutor { pool }.start_claimed_job(claim, || {
+                    panic!("shutdown won before publication");
+                })
             });
             spawn_reached.recv_timeout(Duration::from_secs(5)).unwrap();
             let before = owner.pool.snapshot();
@@ -1473,27 +1707,10 @@ mod tests {
                 runtime.block_on(owner.shutdown_until(Instant::now() + Duration::from_millis(20)));
             assert!(
                 first.is_err(),
-                "accepted unpublished start is not a joined worker"
+                "the registered start still owes its original join"
             );
-            assert_eq!(owner.pool.snapshot().unjoined_starts, 1);
 
             allow_spawn.send(()).unwrap();
-            publication_reached
-                .recv_timeout(Duration::from_secs(5))
-                .unwrap();
-            work_reached.recv_timeout(Duration::from_secs(5)).unwrap();
-            let running = owner.pool.snapshot();
-            assert_eq!(running.unjoined_starts, 1);
-            assert_eq!(running.joins, 0);
-            assert_eq!(running.running, 1);
-            let held =
-                runtime.block_on(owner.shutdown_until(Instant::now() + Duration::from_millis(20)));
-            assert!(
-                held.is_err(),
-                "the same actual worker is still inside its call"
-            );
-
-            allow_exit.send(()).unwrap();
             worker_exited.recv_timeout(Duration::from_secs(5)).unwrap();
             let unpublished_exit = owner.pool.snapshot();
             assert_eq!(unpublished_exit.workers, 0);
@@ -1506,15 +1723,13 @@ mod tests {
                 "actual exit still owes its original join"
             );
 
-            allow_publication.send(()).unwrap();
-            let receipt = submitter.join().unwrap().unwrap();
-            let worker_thread = runtime
-                .block_on(receipt)
-                .unwrap()
-                .unwrap()
-                .downcast::<std::thread::ThreadId>()
-                .unwrap();
-            assert_ne!(*worker_thread, main_thread);
+            allow_registration.send(()).unwrap();
+            assert!(matches!(
+                submitter.join().unwrap(),
+                Err(ElasticPublishRefusal::Claim(
+                    super::WorkerClaimError::Closed(_)
+                ))
+            ));
             let (at_join, join_reached) = std::sync::mpsc::sync_channel(1);
             let (allow_join, join_allowed) = std::sync::mpsc::sync_channel(0);
             let joining_pool = Arc::clone(&owner.pool);
@@ -1565,7 +1780,7 @@ mod tests {
             )]
             work.push(tokio::spawn(async move {
                 executor
-                    .run(move || {
+                    .run_job(move || {
                         active.fetch_add(1, Ordering::SeqCst);
                         let (lock, ready) = &*gate;
                         let mut open = lock.lock().expect("gate lock");
@@ -1603,7 +1818,10 @@ mod tests {
     async fn elastic_cpu_worker_reuses_idle_thread_and_reclaims_it_after_keepalive() {
         let mut owner = executor(Duration::from_millis(20));
         let executor = owner.executor();
-        let first = executor.run(|| std::thread::current().id()).await.unwrap();
+        let first = executor
+            .run_job(|| std::thread::current().id())
+            .await
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), async {
             while executor.pool.snapshot().idle != 1 {
                 tokio::task::yield_now().await;
@@ -1611,7 +1829,10 @@ mod tests {
         })
         .await
         .expect("first worker did not become idle");
-        let second = executor.run(|| std::thread::current().id()).await.unwrap();
+        let second = executor
+            .run_job(|| std::thread::current().id())
+            .await
+            .unwrap();
         assert_eq!(first, second);
         tokio::time::timeout(Duration::from_secs(1), async {
             while executor.pool.snapshot().workers != 0 {
@@ -1628,22 +1849,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn panicked_planning_worker_reports_failure_then_retires() {
+    async fn dispatch_executor_starts_the_job_needed_by_its_running_worker() {
+        let mut owner = DispatchExecutorOwner::new();
+        let dispatch = owner.executor();
+        let submit = dispatch.submitter();
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (finished, progress) = std::sync::mpsc::sync_channel(1);
+        let mut first = submit
+            .start_job(move || {
+                entered.send(std::thread::current().id()).unwrap();
+                progress.recv_timeout(Duration::from_secs(5)).unwrap()
+            })
+            .unwrap();
+        let first_thread = tokio::time::timeout(Duration::from_secs(5), running)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut second = submit
+            .start_job(move || {
+                let second_thread = std::thread::current().id();
+                finished.send(second_thread).unwrap();
+                second_thread
+            })
+            .unwrap();
+        let second_thread = std::future::poll_fn(|cx| second.poll_result(cx))
+            .await
+            .unwrap();
+        assert_ne!(first_thread, second_thread);
+        assert_eq!(
+            std::future::poll_fn(|cx| first.poll_result(cx))
+                .await
+                .unwrap(),
+            second_thread
+        );
+        std::future::poll_fn(|cx| first.poll_actual_exit(cx))
+            .await
+            .unwrap();
+        std::future::poll_fn(|cx| second.poll_actual_exit(cx))
+            .await
+            .unwrap();
+        owner
+            .shutdown_until(Instant::now() + Duration::from_secs(5))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn panicked_planning_job_reports_failure_and_worker_remains_available() {
         let mut owner = executor(Duration::from_secs(1));
         let executor = owner.executor();
         let error = executor
-            .run::<(), _>(|| panic!("planning test panic"))
+            .run_job::<(), _>(|| std::panic::panic_any(42_u8))
             .await
             .expect_err("panic must reach the submitting query");
-        assert!(error.contains("panicked"));
-        tokio::time::timeout(Duration::from_secs(1), async {
-            while executor.pool.snapshot().workers != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("panicked worker did not retire");
-        assert_eq!(executor.run(|| 7_u8).await, Ok(7));
+        assert!(matches!(error, ExecutorRunError::Job(cause) if cause.original_payload_is::<u8>()));
+        assert_eq!(executor.run_job(|| 7_u8).await.unwrap(), 7);
         drop(executor);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(1))
@@ -1669,7 +1929,7 @@ mod tests {
             let ran = Arc::clone(&ran);
             async move {
                 executor
-                    .run_cancellable(cancellation, move || {
+                    .run_cancellable_job(cancellation, move || {
                         ran.fetch_add(1, Ordering::SeqCst);
                         let (lock, ready) = &*gate;
                         let mut open = lock.lock().expect("gate lock");
@@ -1691,12 +1951,12 @@ mod tests {
             cancellation.request(QueryCancellationReason::ClientDisconnected),
             crate::cancellation::QueryCancellationRequestResult::Requested
         );
-        assert_eq!(
+        assert!(matches!(
             running.await.expect("planning task"),
-            Err(QueryCpuRunError::Cancelled(
+            Err(ExecutorRunError::Cancelled(
                 QueryCancellationReason::ClientDisconnected
             ))
-        );
+        ));
         assert_eq!(executor.pool.snapshot().running, 1);
 
         let (lock, ready) = &*gate;
@@ -1718,7 +1978,7 @@ mod tests {
 
     #[tokio::test]
     async fn fixed_blocking_workers_bound_concurrent_work() {
-        let owner = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
+        let owner = CoordinatorCpuExecutorOwner::try_new(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).expect("nonzero workers"),
             NonZeroUsize::new(2).expect("nonzero queue"),
         ))
@@ -1799,7 +2059,7 @@ mod joint_queue_tests {
                 self.0.store(true, Ordering::SeqCst);
             }
         }
-        let mut owner = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
+        let mut owner = CoordinatorCpuExecutorOwner::try_new(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(1).unwrap(),
         ))
@@ -1810,7 +2070,7 @@ mod joint_queue_tests {
         let executor = owner.executor();
         assert!(matches!(
             executor.reserve().await,
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            Err(CpuQueueReserveRefusal::FactoryMismatch)
         ));
         let mut control = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
@@ -1819,15 +2079,18 @@ mod joint_queue_tests {
             .bind_internal_result_closed_factory_for_composition(descriptor)
             .unwrap();
         let held = executor
-            .try_reserve_internal_result_closed_factory(&binding)
+            .reserve_internal_result_closed_factory(&binding, None, None)
+            .await
             .unwrap();
         let wake = Arc::new(QueueWake(AtomicBool::new(false)));
         let waker = Waker::from(Arc::clone(&wake));
         let mut cx = Context::from_waker(&waker);
-        let mut cancelled = Box::pin(executor.reserve_internal_result_closed_factory(&binding));
+        let mut cancelled =
+            Box::pin(executor.reserve_internal_result_closed_factory(&binding, None, None));
         assert!(cancelled.as_mut().poll(&mut cx).is_pending());
         drop(cancelled);
-        let mut waiting = Box::pin(executor.reserve_internal_result_closed_factory(&binding));
+        let mut waiting =
+            Box::pin(executor.reserve_internal_result_closed_factory(&binding, None, None));
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         assert_eq!(executor.handle.snapshot().queued, 0);
         assert_eq!(executor.handle.snapshot().running, 0);
@@ -1840,14 +2103,16 @@ mod joint_queue_tests {
         drop(acquired);
 
         let held = executor
-            .try_reserve_internal_result_closed_factory(&binding)
+            .reserve_internal_result_closed_factory(&binding, None, None)
+            .await
             .unwrap();
-        let mut waiting = Box::pin(executor.reserve_internal_result_closed_factory(&binding));
+        let mut waiting =
+            Box::pin(executor.reserve_internal_result_closed_factory(&binding, None, None));
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         owner.request_shutdown_for_process_exit();
         assert!(matches!(
             waiting.as_mut().poll(&mut cx),
-            Poll::Ready(Err(QueryBlockingReserveRefusal::Closed))
+            Poll::Ready(Err(super::CpuQueueWaitError::Closed))
         ));
         drop(waiting);
         drop(held);
@@ -1866,7 +2131,7 @@ mod joint_queue_tests {
         let mut held: Vec<_> = (0..3).map(|_| executor.try_reserve().unwrap()).collect();
         assert!(matches!(
             executor.try_reserve(),
-            Err(QueryBlockingReserveRefusal::Full)
+            Err(CpuQueueReserveRefusal::Full)
         ));
         let drops = Arc::new(AtomicUsize::new(0));
         let input = Some(Box::new(DropCount(Arc::clone(&drops))));
@@ -1897,7 +2162,7 @@ mod joint_queue_tests {
         drop(waiting);
         assert!(matches!(
             executor.try_reserve(),
-            Err(QueryBlockingReserveRefusal::Full)
+            Err(CpuQueueReserveRefusal::Full)
         ));
         assert_eq!(input.as_deref().unwrap() as *const DropCount, input_pointer);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
@@ -1930,7 +2195,7 @@ mod joint_queue_tests {
         assert!(wake.0.load(Ordering::SeqCst));
         assert!(matches!(
             waiting.as_mut().poll(&mut cx),
-            Poll::Ready(Err(QueryBlockingReserveRefusal::Closed))
+            Poll::Ready(Err(CpuQueueReserveRefusal::Closed))
         ));
         assert_eq!(executor.handle.snapshot().queued, 0);
         assert_eq!(executor.handle.snapshot().running, 0);
@@ -1957,7 +2222,7 @@ mod joint_queue_tests {
             })
         }
     }
-    impl QueryBlockingOriginal for OrdinaryOriginal {
+    impl ExecutorOriginalJob for OrdinaryOriginal {
         fn run_original(&self) {
             assert_eq!(self.input.as_ptr() as usize, self.address);
             assert_eq!(self.runs.fetch_add(1, Ordering::SeqCst), 0);
@@ -1965,7 +2230,7 @@ mod joint_queue_tests {
         }
     }
     struct OtherOrdinaryOriginal;
-    impl QueryBlockingOriginal for OtherOrdinaryOriginal {
+    impl ExecutorOriginalJob for OtherOrdinaryOriginal {
         fn run_original(&self) {
             panic!("foreign purpose must not execute");
         }
@@ -1992,7 +2257,7 @@ mod joint_queue_tests {
         let mut reservation = Some(port.reserve().await.unwrap());
         assert!(matches!(
             executor.try_reserve(),
-            Err(QueryBlockingReserveRefusal::Full)
+            Err(CpuQueueReserveRefusal::Full)
         ));
         let mut receipt = None;
         let mut prepared = Some(
@@ -2109,7 +2374,7 @@ mod joint_queue_tests {
             foreign
                 .prepare_in(reservation.as_ref().unwrap(), &original, &mut receipt)
                 .err(),
-            Some(QueryBlockingPublishRefusal::ForeignPool)
+            Some(CpuQueuePublishRefusal::ForeignPool)
         );
         assert!(receipt.is_none());
         let mut prepared = Some(
@@ -2118,17 +2383,17 @@ mod joint_queue_tests {
         );
         assert_eq!(
             foreign.publish_in(&mut reservation, &mut prepared).err(),
-            Some(QueryBlockingPublishRefusal::ForeignPool)
+            Some(CpuQueuePublishRefusal::ForeignPool)
         );
         assert_eq!(
             wrong.publish_in(&mut reservation, &mut prepared).err(),
-            Some(QueryBlockingPublishRefusal::FactoryMismatch)
+            Some(CpuQueuePublishRefusal::FactoryMismatch)
         );
         assert!(reservation.is_some() && prepared.is_some() && receipt.is_some());
         owner.request_shutdown_for_process_exit();
         assert_eq!(
             port.publish_in(&mut reservation, &mut prepared).err(),
-            Some(QueryBlockingPublishRefusal::Closed)
+            Some(CpuQueuePublishRefusal::Closed)
         );
         assert!(reservation.is_some() && prepared.is_some());
         drop(prepared.take()); // normal never-published return, not worker actual exit
@@ -2173,7 +2438,7 @@ mod joint_queue_tests {
         }
         assert!(matches!(
             result(&mut receipt).await,
-            Err(QueryBlockingFailure::ExecutorClosed)
+            Err(ExecutorJobFailure::ExecutorClosed)
         ));
         exited(&receipt).await.unwrap();
         assert_eq!(original.runs.load(Ordering::SeqCst), 0);
@@ -2190,15 +2455,15 @@ mod joint_queue_tests {
             .unwrap();
         assert!(matches!(
             port.try_reserve(),
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            Err(CpuQueueReserveRefusal::FactoryMismatch)
         ));
         assert!(matches!(
             port.reserve().await,
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            Err(CpuQueueReserveRefusal::FactoryMismatch)
         ));
         assert!(matches!(
             executor.original_executor::<OrdinaryOriginal>(),
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            Err(CpuQueueReserveRefusal::FactoryMismatch)
         ));
         shutdown(&mut owner).await;
     }
@@ -2232,10 +2497,7 @@ mod joint_queue_tests {
         for release in parked {
             release.send(()).unwrap();
         }
-        assert_eq!(
-            exited(&receipt).await,
-            Err(QueryBlockingActualExitFailure::FailedUnproven)
-        );
+        assert_eq!(exited(&receipt).await, Err(JobExitFailure::FailedUnproven));
         result(&mut receipt).await.unwrap(); // stable business result does not erase notification failure
         let cause = receipt.actual_exit_failure().unwrap();
         assert!(cause.original_payload_is::<PanicTag>());
@@ -2332,7 +2594,6 @@ mod joint_queue_tests {
                 JointLane::Foreground,
                 JointResources::ZERO
                     .with(JointResource::ClaimRecords, 1)
-                    .with(JointResource::BlockingJobs, 1)
                     .with(JointResource::PhysicalQueueRecords, 1)
                     .with(JointResource::PhysicalQueueBytes, b),
             )
@@ -2344,10 +2605,10 @@ mod joint_queue_tests {
         proposal.submit().unwrap()
     }
     fn accept(
-        executor: &QueryBlockingExecutor,
+        executor: &CoordinatorCpuExecutor,
         request: &mut JointAdmission,
         driver: &mut JointProgressDriver,
-    ) -> JointLocalGrant<QueryBlockingReservation> {
+    ) -> JointLocalGrant<CpuQueueReservation> {
         drive(driver);
         let mut offer = match request.poll_local_offer(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(Ok(offer)) => offer,
@@ -2361,8 +2622,8 @@ mod joint_queue_tests {
             .notify();
         stable.unwrap()
     }
-    fn worker() -> (QueryBlockingExecutorOwner, QueryBlockingExecutor) {
-        let owner = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
+    fn worker() -> (CoordinatorCpuExecutorOwner, CoordinatorCpuExecutor) {
+        let owner = CoordinatorCpuExecutorOwner::try_new(CoordinatorCpuExecutorConfig::new(
             NonZeroUsize::new(3).unwrap(),
             NonZeroUsize::new(3).unwrap(),
         ))
@@ -2371,8 +2632,8 @@ mod joint_queue_tests {
         (owner, executor)
     }
     async fn result<T: Send + 'static>(
-        receipt: &mut QueryBlockingReceipt<T>,
-    ) -> Result<T, QueryBlockingFailure> {
+        receipt: &mut ExecutorJobReceipt<T>,
+    ) -> Result<T, ExecutorJobFailure> {
         tokio::time::timeout(
             Duration::from_secs(5),
             poll_fn(|cx| receipt.poll_result(cx)),
@@ -2381,8 +2642,8 @@ mod joint_queue_tests {
         .unwrap()
     }
     async fn exited<T: Send + 'static>(
-        receipt: &QueryBlockingReceipt<T>,
-    ) -> Result<(), QueryBlockingActualExitFailure> {
+        receipt: &ExecutorJobReceipt<T>,
+    ) -> Result<(), JobExitFailure> {
         tokio::time::timeout(
             Duration::from_secs(5),
             poll_fn(|cx| receipt.poll_actual_exit(cx)),
@@ -2403,7 +2664,7 @@ mod joint_queue_tests {
         .await
         .unwrap()
     }
-    async fn shutdown(owner: &mut QueryBlockingExecutorOwner) {
+    async fn shutdown(owner: &mut CoordinatorCpuExecutorOwner) {
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
@@ -2435,7 +2696,7 @@ mod joint_queue_tests {
         fn quote<T: Send + 'static, F: FnOnce() -> T + Send + 'static>(
             _: &F,
         ) -> std::alloc::Layout {
-            QueryBlockingExecutor::preserving_call_layout::<T, F>()
+            CoordinatorCpuExecutor::preserving_call_layout::<T, F>()
         }
         let quoted = quote(&work);
         let mut prepared = Some(
@@ -2445,7 +2706,7 @@ mod joint_queue_tests {
         assert_eq!(prepared.as_ref().unwrap().call_layout(), quoted);
         assert_eq!(
             b.publish_joint_in(&mut physical, &mut prepared).err(),
-            Some(QueryBlockingPublishRefusal::ForeignPool)
+            Some(CpuQueuePublishRefusal::ForeignPool)
         );
         assert!(physical.is_some() && prepared.is_some());
         assert_eq!(runs.load(Ordering::SeqCst), 0);
@@ -2531,7 +2792,7 @@ mod joint_queue_tests {
             Poll::Ready(Ok(offer)) => offer,
             _ => panic!("responsibility registration does not impose a running-job quota"),
         };
-        let mut no_physical: Option<QueryBlockingReservation> = None;
+        let mut no_physical: Option<CpuQueueReservation> = None;
         offer
             .reobserve_after_drop(&mut no_physical)
             .unwrap()
@@ -2553,7 +2814,7 @@ mod joint_queue_tests {
             Poll::Ready(Ok(offer)) => offer,
             _ => panic!("a new valid request remains observable after original actual exit"),
         };
-        let mut no_physical: Option<QueryBlockingReservation> = None;
+        let mut no_physical: Option<CpuQueueReservation> = None;
         offer
             .reobserve_after_drop(&mut no_physical)
             .unwrap()
@@ -2610,7 +2871,7 @@ mod joint_queue_tests {
             Poll::Ready(Ok(offer)) => offer,
             _ => panic!("CPU returned while same panic payload remains alive"),
         };
-        let mut no_physical: Option<QueryBlockingReservation> = None;
+        let mut no_physical: Option<CpuQueueReservation> = None;
         next_offer
             .reobserve_after_drop(&mut no_physical)
             .unwrap()
@@ -2625,7 +2886,7 @@ mod joint_queue_tests {
         ];
         assert_eq!(
             executor.try_reserve().err(),
-            Some(QueryBlockingReserveRefusal::Full)
+            Some(CpuQueueReserveRefusal::Full)
         );
         drop(reservations);
         shutdown(&mut owner).await;
@@ -2648,7 +2909,7 @@ mod joint_queue_tests {
         }
     }
     async fn park_all_legacy_workers(
-        executor: &QueryBlockingExecutor,
+        executor: &CoordinatorCpuExecutor,
     ) -> Vec<std::sync::mpsc::SyncSender<()>> {
         let mut releases = Vec::new();
         for _ in 0..3 {
@@ -2722,7 +2983,7 @@ mod joint_queue_tests {
         release.send(()).unwrap();
         assert!(matches!(
             result(&mut receipt).await,
-            Err(QueryBlockingFailure::ExecutorClosed)
+            Err(ExecutorJobFailure::ExecutorClosed)
         ));
         exited(&receipt).await.unwrap();
         assert!(finished.load(Ordering::SeqCst));
@@ -2769,10 +3030,7 @@ mod joint_queue_tests {
         }
         let mut receipt = receipt.unwrap();
         let cause = result(&mut receipt).await.unwrap_err();
-        assert_eq!(
-            exited(&receipt).await,
-            Err(QueryBlockingActualExitFailure::FailedUnproven)
-        );
+        assert_eq!(exited(&receipt).await, Err(JobExitFailure::FailedUnproven));
         assert!(cause.original_payload_is::<PanicTag>());
         assert!(
             receipt
@@ -2859,12 +3117,9 @@ mod joint_queue_tests {
         let mut receipt = receipt.unwrap();
         // Withdraw this actual result receiver before the original call returns.
         // The same worker must destroy the undelivered original panic payload.
-        drop(receipt.receipt.take());
+        drop(receipt.result.take());
         release.send(()).unwrap();
-        assert_eq!(
-            exited(&receipt).await,
-            Err(QueryBlockingActualExitFailure::FailedUnproven)
-        );
+        assert_eq!(exited(&receipt).await, Err(JobExitFailure::FailedUnproven));
         let cause = receipt.actual_exit_failure().unwrap();
         assert!(cause.original_payload_is::<Successor>());
         assert_eq!(original_drops.load(Ordering::SeqCst), 1);
@@ -2924,7 +3179,7 @@ mod joint_queue_tests {
             executor
                 .publish_joint_in(&mut physical, &mut prepared)
                 .err(),
-            Some(QueryBlockingPublishRefusal::Closed)
+            Some(CpuQueuePublishRefusal::Closed)
         );
         assert!(physical.is_some() && prepared.is_some());
         assert_eq!(runs.load(Ordering::SeqCst), 0);
@@ -3008,7 +3263,7 @@ mod joint_queue_tests {
             Poll::Ready(Ok(offer)) => offer,
             _ => panic!("responsibility registration does not impose a running-job quota"),
         };
-        let mut no_physical: Option<QueryBlockingReservation> = None;
+        let mut no_physical: Option<CpuQueueReservation> = None;
         offer
             .reobserve_after_drop(&mut no_physical)
             .unwrap()
@@ -3027,7 +3282,7 @@ mod joint_queue_tests {
             Poll::Ready(Ok(offer)) => offer,
             _ => panic!("a new valid request remains observable after actual output Drop"),
         };
-        let mut no_physical: Option<QueryBlockingReservation> = None;
+        let mut no_physical: Option<CpuQueueReservation> = None;
         offer
             .reobserve_after_drop(&mut no_physical)
             .unwrap()
@@ -3091,10 +3346,7 @@ mod joint_queue_tests {
         release.send(()).unwrap();
         let mut receipt = receipt.unwrap();
         assert_eq!(result(&mut receipt).await.unwrap(), 41);
-        assert_eq!(
-            exited(&receipt).await,
-            Err(QueryBlockingActualExitFailure::FailedUnproven)
-        );
+        assert_eq!(exited(&receipt).await, Err(JobExitFailure::FailedUnproven));
         let cause = receipt
             .actual_exit_failure()
             .expect("successful result is not the physical failure");
@@ -3198,14 +3450,14 @@ mod joint_queue_tests {
                     panic!("an old raw view cannot execute an unregistered factory");
                 })
                 .await,
-            Err(QueryBlockingFailure::SubmissionClosed)
+            Err(ExecutorJobFailure::SubmissionClosed)
         ));
         assert_eq!(wrong_drops.load(Ordering::SeqCst), 1);
         assert_eq!(executor.handle.snapshot().queued, 0);
         assert_eq!(executor.handle.snapshot().running, 0);
         assert!(matches!(
             executor.try_reserve(),
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            Err(CpuQueueReserveRefusal::FactoryMismatch)
         ));
 
         let (mut foreign_owner, foreign_executor) = worker();
@@ -3224,18 +3476,22 @@ mod joint_queue_tests {
             Err(WorkError::ForeignAuthority)
         ));
         assert!(matches!(
-            foreign_executor.try_reserve_internal_result_closed_factory(&binding),
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            foreign_executor
+                .reserve_internal_result_closed_factory(&binding, None, None)
+                .await,
+            Err(super::CpuQueueWaitError::FactoryMismatch)
         ));
         assert!(matches!(
-            executor.try_reserve_internal_result_closed_factory(&foreign_binding),
-            Err(QueryBlockingReserveRefusal::FactoryMismatch)
+            executor
+                .reserve_internal_result_closed_factory(&foreign_binding, None, None)
+                .await,
+            Err(super::CpuQueueWaitError::FactoryMismatch)
         ));
 
         fn call_layout<I, C, F: FnOnce() -> usize + Send + 'static>(
             _: fn(I, C) -> F,
         ) -> std::alloc::Layout {
-            QueryBlockingExecutor::preserving_call_layout::<usize, F>()
+            CoordinatorCpuExecutor::preserving_call_layout::<usize, F>()
         }
         let bytes = bounded_worker::queue_record_layout::<CpuResult>()
             .size()
@@ -3271,7 +3527,8 @@ mod joint_queue_tests {
         };
         let mut original = Some(
             executor
-                .try_reserve_internal_result_closed_factory(&binding)
+                .reserve_internal_result_closed_factory(&binding, None, None)
+                .await
                 .unwrap(),
         );
         offer
@@ -3301,10 +3558,7 @@ mod joint_queue_tests {
                 &mut receipt,
             )
             .unwrap_err();
-        assert_eq!(
-            refused.reason(),
-            QueryBlockingPublishRefusal::FactoryMismatch
-        );
+        assert_eq!(refused.reason(), CpuQueuePublishRefusal::FactoryMismatch);
         assert_eq!(wrong_drops.load(Ordering::SeqCst), 1);
         assert!(receipt.is_none() && physical.is_some());
         drop(refused.into_work());
@@ -3328,7 +3582,7 @@ mod joint_queue_tests {
                 .publish_joint_in(&mut physical, &mut prepared)
                 .err()
                 .unwrap(),
-            QueryBlockingPublishRefusal::ForeignPool
+            CpuQueuePublishRefusal::ForeignPool
         );
         assert!(physical.is_some() && prepared.is_some() && receipt.is_some());
         executor
@@ -3373,7 +3627,8 @@ mod joint_queue_tests {
         };
         let mut original = Some(
             executor
-                .try_reserve_internal_result_closed_factory(&binding)
+                .reserve_internal_result_closed_factory(&binding, None, None)
+                .await
                 .unwrap(),
         );
         let mut physical = None;

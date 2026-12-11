@@ -157,13 +157,12 @@ impl Pipeline {
                 }
                 // Keep the original-input root edge outside ordinary input
                 // construction. Its permit and actual-exit owner stay intact.
-                let governed = ctx.runtime_state().query_delivery_account().is_some();
                 let construction_factory = if op.creates_typed_storage()
-                    && (governed || operator_mem_tracker.is_some())
+                    && operator_mem_tracker.is_some()
                 {
                     Some(try_task_input_construction_factory(
                         representation_construction_profile().map_err(ConstructionFailure::from)?,
-                        operator_mem_tracker.clone().filter(|_| !governed),
+                        operator_mem_tracker.clone(),
                         ctx.runtime_state().error_state(),
                     )?)
                 } else {

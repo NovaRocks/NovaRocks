@@ -162,6 +162,7 @@ pub struct DmlExecutionKernel {
     mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     connector_runtime: Option<tokio::runtime::Handle>,
+    dispatch_executor: Option<novarocks_query::cpu::DispatchExecutor>,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         crate::rpc::data_runtime::CoordinatorDataRuntime,
@@ -237,6 +238,7 @@ impl DmlExecutionKernel {
             mv_readiness,
             connector_runtime: None,
             state_store: None,
+            dispatch_executor: None,
             write_runtime: None,
         }
     }
@@ -273,7 +275,9 @@ impl DmlExecutionKernel {
         mut self,
         blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         data: crate::rpc::data_runtime::CoordinatorDataRuntime,
+        dispatch_executor: novarocks_query::cpu::DispatchExecutor,
     ) -> Self {
+        self.dispatch_executor = Some(dispatch_executor);
         self.write_runtime = Some((blocking, data));
         self
     }
@@ -292,6 +296,14 @@ impl DmlExecutionKernel {
             .ok_or_else(|| "INSERT original execution handles are not installed".to_owned())
     }
 
+    pub(crate) fn dispatch_executor(
+        &self,
+    ) -> Result<&novarocks_query::cpu::DispatchExecutor, String> {
+        self.dispatch_executor
+            .as_ref()
+            .ok_or_else(|| "DML statement dispatcher is not installed".to_owned())
+    }
+
     pub(crate) fn completion_fact_owners(
         &self,
     ) -> Result<crate::query_execution::completion_facts::CompletionFactOwners, String> {
@@ -304,6 +316,7 @@ impl DmlExecutionKernel {
                 Arc::clone(&self.unified_statistics),
                 self.mv_readiness.candidate_reader().clone(),
                 Arc::clone(&self.mv_storage_observation),
+                self.dispatch_executor()?.clone(),
                 blocking.clone(),
                 Arc::clone(&self.view_service),
                 self.system_relations.clone(),

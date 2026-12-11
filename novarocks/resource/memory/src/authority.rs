@@ -21,11 +21,8 @@ use crate::{
     account::{Account, AccountState},
     error::{CapacityError, ConfigError, MetadataRegistryLabel},
     ids::{AccountKind, ConfigVersion, ExternalRef},
-    node_query::{NodeQueryMemoryLimit, NodeQueryRegistry},
-    policy::LimitDimension,
     snapshot::AuthoritySnapshot,
 };
-use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuthorityConfig {
@@ -36,7 +33,6 @@ pub struct AuthorityConfig {
     pub event_capacity: u32,
     pub max_active_owners: u32,
     pub metadata_budget_bytes: u64,
-    pub work_reservation_slots: std::num::NonZeroUsize,
 }
 impl AuthorityConfig {
     pub const fn new(
@@ -52,7 +48,6 @@ impl AuthorityConfig {
             event_capacity: 65_536,
             max_active_owners: 65_536,
             metadata_budget_bytes: 64 * 1024 * 1024,
-            work_reservation_slots: std::num::NonZeroUsize::MIN,
         }
     }
     pub const fn validate(&self) -> Result<(), ConfigError> {
@@ -97,11 +92,6 @@ impl AuthorityConfig {
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub record_store: crate::lane::RecordStorePin,
-    pub work_authority: crate::lane::work::WorkAuthority,
-    pub node_queries: Arc<NodeQueryRegistry>,
-    pub funding_authority: crate::lane::work::WorkAuthority,
-    pub funding_observer: crate::lane::work::WorkCommitmentRef,
-    pub unbound_funding_accounting: Arc<crate::lane::work::RecordAccounting>,
     pub observation_lanes: Mutex<crate::lane::registry::ObservationRegistry>,
     pub ceiling: u64,
     pub target: AtomicU64,
@@ -116,10 +106,7 @@ pub(crate) struct Shared {
     pub max_active_owners: u32,
     pub metadata_budget: u64,
     pub storage_bytes: AtomicU64,
-    pub maintenance: Mutex<crate::maintenance::MaintenanceState>,
-    pub settlement_counters: crate::maintenance::SettlementCounters,
-    pub availability: Mutex<crate::maintenance::Availability>,
-    pub legacy_work_observation: Mutex<crate::maintenance::LegacyWorkObservation>,
+    pub reclaim: Mutex<()>,
 }
 #[derive(Debug)]
 /// Process-local funding assembly. Allocation facts live in the independent
@@ -130,7 +117,6 @@ pub struct MemoryAuthority {
     config: AuthorityConfig,
     pub(crate) shared: Arc<Shared>,
     root: Account,
-    control: OnceLock<Account>,
 }
 impl MemoryAuthority {
     pub fn new(config: AuthorityConfig) -> Result<Self, ConfigError> {
@@ -151,20 +137,8 @@ impl MemoryAuthority {
             crate::lane::RecordStorePin::Global => crate::lane::MAX_RECORDS as usize,
             crate::lane::RecordStorePin::Owned(store) => store.capacity() as usize,
         };
-        let funding_authority = crate::lane::work::WorkAuthority::default();
-        let funding_observer =
-            crate::lane::work::WorkCommitmentRef::observation_only(&funding_authority);
-        let unbound_funding_accounting = Arc::new(crate::lane::work::RecordAccounting::Funding {
-            observer: funding_observer.clone(),
-            origin: None,
-        });
         let shared = Arc::new(Shared {
             record_store,
-            work_authority: crate::lane::work::WorkAuthority::default(),
-            node_queries: Arc::new(NodeQueryRegistry::default()),
-            funding_observer,
-            unbound_funding_accounting,
-            funding_authority,
             observation_lanes: Mutex::new(crate::lane::registry::ObservationRegistry::new(
                 record_capacity,
             )),
@@ -198,12 +172,7 @@ impl MemoryAuthority {
             max_active_owners: config.max_active_owners,
             metadata_budget: config.metadata_budget_bytes,
             storage_bytes: AtomicU64::new(0),
-            maintenance: Mutex::new(crate::maintenance::MaintenanceState::default()),
-            settlement_counters: crate::maintenance::SettlementCounters::default(),
-            availability: Mutex::new(crate::maintenance::Availability::default()),
-            legacy_work_observation: Mutex::new(
-                crate::maintenance::LegacyWorkObservation::default(),
-            ),
+            reclaim: Mutex::new(()),
         });
         let root = Account::new_root(shared.clone());
         shared.accounts.lock().unwrap().records[0] = Some(Arc::downgrade(&root.0));
@@ -231,8 +200,8 @@ impl MemoryAuthority {
                 capacity_bytes: config.capacity_bytes,
             });
         }
-        shared.storage_bytes.store(storage, Ordering::Relaxed);
         {
+            shared.storage_bytes.store(storage, Ordering::Relaxed);
             let mut s = root.0.ledger.lock().unwrap();
             s.committed = storage;
             s.peak = storage;
@@ -242,7 +211,6 @@ impl MemoryAuthority {
             config,
             shared,
             root,
-            control: OnceLock::new(),
         })
     }
     /// S1 observation storage is diagnostic metadata, independent of funding C.
@@ -250,50 +218,6 @@ impl MemoryAuthority {
         let registry = self.shared.observation_lanes.lock().unwrap();
         (registry.records.capacity() * std::mem::size_of::<Option<crate::Lane>>()) as u64
             + registry.occupied as u64 * crate::lane::OBSERVATION_LANE_METADATA_BYTES
-    }
-    /// Bound one maintenance pass at the currently published record spans.
-    /// Stopped domains retain index positions independently of the active
-    /// owner cap. This count does not pin membership or authorize growth.
-    pub fn maintenance_scan_bound(&self) -> Result<usize, CapacityError> {
-        let store = self.shared.record_store.store();
-        let domains = self.shared.domains.lock().unwrap().records.len();
-        let accounts = self.shared.accounts.lock().unwrap().records.len();
-        let observations = self.shared.observation_lanes.lock().unwrap().span();
-        [
-            domains,
-            accounts,
-            observations,
-            store.draining_len(),
-            self.shared.work_authority.source_count(),
-        ]
-        .into_iter()
-        .try_fold(0usize, usize::checked_add)
-        .ok_or(CapacityError::Invalid {
-            detail: "maintenance registry scan bound overflows usize",
-        })
-    }
-    /// Bound one requester-owned settlement page at current registry spans.
-    /// A page never pins membership or authorizes growth.
-    pub fn settlement_page(&self, pending: usize) -> Result<usize, CapacityError> {
-        let maintenance = self.maintenance_scan_bound()?;
-        let one_request = (2 * Self::admission_visits())
-            .checked_add(self.shared.work_authority.source_count())
-            .and_then(|visits| visits.checked_add(3)); // Freshness and host recheck.
-        one_request
-            .and_then(|request| request.checked_mul(pending))
-            .and_then(|requests| maintenance.checked_add(requests))
-            .ok_or(CapacityError::Invalid {
-                detail: "settlement page scan bound overflows usize",
-            })
-    }
-
-    /// A single admission visits at most the maximum account ancestry depth.
-    pub const fn admission_visits() -> usize {
-        crate::account::MAX_DEPTH
-    }
-
-    pub fn settlement_snapshot(&self) -> crate::maintenance::SettlementSnapshot {
-        self.shared.settlement_counters.snapshot()
     }
 
     pub const fn config(&self) -> AuthorityConfig {
@@ -328,14 +252,6 @@ impl MemoryAuthority {
         end - start
     }
 
-    pub fn work_memory_sample(&self) -> crate::lane::store::WorkMemorySample {
-        let _gate = self.root.0.gate.write().unwrap();
-        self.shared
-            .record_store
-            .store()
-            .sample_work(&self.shared.work_authority)
-    }
-
     pub fn live_accounts(&self) -> u32 {
         self.shared
             .account_list()
@@ -349,89 +265,6 @@ impl MemoryAuthority {
         external: ExternalRef,
     ) -> Result<Account, CapacityError> {
         self.root.create_child(kind, external)
-    }
-    pub fn create_governed_work(
-        &self,
-        external: ExternalRef,
-        limit: std::num::NonZeroU64,
-    ) -> Result<Account, CapacityError> {
-        self.create_governed_work_with_slots(
-            external,
-            limit,
-            self.config.work_reservation_slots.get(),
-        )
-    }
-
-    /// Binds an original Work to this process's constraint for a logical query.
-    pub fn create_node_query_work(
-        &self,
-        query: ExternalRef,
-        work_limit: std::num::NonZeroU64,
-        limit: NodeQueryMemoryLimit,
-    ) -> Result<Account, CapacityError> {
-        if query == ExternalRef::NONE
-            || work_limit.get() > self.config.capacity_bytes
-            || limit.administrator_bytes() > self.config.capacity_bytes
-        {
-            return Err(CapacityError::Invalid {
-                detail: "invalid query identity or Work or node query memory limit",
-            });
-        }
-        let slots = self.config.work_reservation_slots.get();
-        let quota =
-            NodeQueryRegistry::bind(&self.shared.node_queries, query, limit, slots, || {
-                self.shared.next_identity()
-            })?;
-        self.root
-            .create_governed_work(query, work_limit, slots, Some(quota))
-    }
-
-    /// Opens one Work using the BE's effective number of executor threads
-    /// as its reservation-slot budget across all execution pools.
-    pub fn create_governed_work_with_slots(
-        &self,
-        external: ExternalRef,
-        limit: std::num::NonZeroU64,
-        ordinary_slots: usize,
-    ) -> Result<Account, CapacityError> {
-        if limit.get() > self.config.capacity_bytes {
-            return Err(CapacityError::Invalid {
-                detail: "Work limit exceeds configured node capacity",
-            });
-        }
-        self.root
-            .create_governed_work(external, limit, ordinary_slots, None)
-    }
-
-    /// Precommit the floor before admitting work. Duplicate or late assembly
-    /// is an error; a policy number alone never backs control traffic.
-    pub fn install_control_branch(&self, bytes: u64) -> Result<&Account, CapacityError> {
-        let _assembly = self.shared.assembly.lock().unwrap();
-        if self.control.get().is_some() || self.live_accounts() != 1 {
-            return Err(CapacityError::Invalid {
-                detail: "control floor must be installed exactly once before work",
-            });
-        }
-        let branch = self
-            .root
-            .create_child_unlocked(AccountKind::Service, ExternalRef::NONE)?;
-        branch.prefund(bytes)?;
-        branch.install_policy(bytes, LimitDimension::Service);
-        {
-            let _gate = self.root.0.gate.write().unwrap();
-            branch.0.ledger.lock().unwrap().floor = bytes;
-            branch.0.control.store(1, Ordering::Release);
-            self.root.0.ledger.lock().unwrap().floor = bytes;
-        }
-        self.control
-            .set(branch)
-            .map_err(|_| CapacityError::Invalid {
-                detail: "control floor already installed",
-            })?;
-        Ok(self.control.get().unwrap())
-    }
-    pub fn control_branch(&self) -> Option<&Account> {
-        self.control.get()
     }
     pub fn take_capacity_writer(&self) -> Result<CapacityWriter, CapacityError> {
         let mut taken = self.shared.writer_taken.lock().unwrap();
@@ -472,22 +305,11 @@ impl CapacityWriter {
             });
         }
         let _gate = self.root.0.gate.write().unwrap();
-        let root = self.root.0.ledger.lock().unwrap();
         if shared.target.load(Ordering::Acquire) == target {
             return Ok(shared.capacity_revision.load(Ordering::Acquire));
         }
-        let previous = shared.target.load(Ordering::Acquire);
         shared.target.store(target, Ordering::Release);
         let revision = shared.capacity_revision.fetch_add(1, Ordering::AcqRel) + 1;
-        shared.publish_root_balance(root.committed, None, target > previous);
-        drop(root);
-        drop(_gate);
-        if target < previous {
-            crate::maintenance::request(
-                &self.root.0.shared,
-                crate::maintenance::MaintenanceReason::CapacityReduced,
-            );
-        }
         Ok(revision)
     }
 }
@@ -690,7 +512,7 @@ mod lifetime_tests {
 #[cfg(all(test, not(loom)))]
 mod funding_record_pressure_tests {
     use super::*;
-    use crate::{FundingDomain, RequestOutcome, lane::UNATTRIBUTED_RECORDS};
+    use crate::{FundingDomain, lane::UNATTRIBUTED_RECORDS};
 
     fn authority() -> MemoryAuthority {
         let mut config = AuthorityConfig::new(4 * 1024 * 1024, 4 * 1024 * 1024, 0);
@@ -701,23 +523,20 @@ mod funding_record_pressure_tests {
         MemoryAuthority::with_record_store(config, store).unwrap()
     }
 
-    fn grant(authority: &MemoryAuthority, budget: usize) -> FundingDomain {
-        match authority.request_domain(authority.root(), 64, budget) {
-            RequestOutcome::Granted(domain) => domain,
-            outcome => panic!("expected a funding grant, got {outcome:?}"),
-        }
+    fn grant(authority: &MemoryAuthority) -> FundingDomain {
+        authority.reclaim_idle_funding();
+        authority.root().create_domain(64).unwrap()
     }
 
     #[test]
     fn stopped_funding_domains_reuse_records_without_byte_shortage() {
         let authority = authority();
-        let budget = authority.maintenance_scan_bound().unwrap();
-        let first = grant(&authority, budget);
+        let first = grant(&authority);
         let first_reference = first.lane().reference();
         first.stop_producing().unwrap();
         drop(first);
         for _ in 0..7 {
-            let domain = grant(&authority, budget);
+            let domain = grant(&authority);
             domain.stop_producing().unwrap();
         }
         assert!(
@@ -733,20 +552,20 @@ mod funding_record_pressure_tests {
     #[test]
     fn full_funding_records_keep_live_owners_and_report_typed_metadata_pressure() {
         let authority = authority();
-        let budget = authority.maintenance_scan_bound().unwrap();
-        let active = grant(&authority, budget);
+        let active = grant(&authority);
         let active_reference = active.lane().reference();
         let scope = active.activate(64).unwrap();
 
-        let retained = grant(&authority, budget);
+        let retained = grant(&authority);
         let retained_reference = retained.lane().reference();
         retained.stop_producing().unwrap();
         let lane = retained.lane().clone();
         drop(retained);
 
+        authority.reclaim_idle_funding();
         assert!(matches!(
-            authority.request_domain(authority.root(), 64, budget),
-            RequestOutcome::Refused(CapacityError::MetadataExhausted {
+            authority.root().create_domain(64),
+            Err(CapacityError::MetadataExhausted {
                 registry: MetadataRegistryLabel::FundingRecords,
                 limit: 2,
             }),
@@ -756,7 +575,7 @@ mod funding_record_pressure_tests {
         assert_eq!(lane.reference(), retained_reference);
 
         drop(lane);
-        let replacement = grant(&authority, budget);
+        let replacement = grant(&authority);
         assert_ne!(replacement.lane().reference(), retained_reference);
         assert!(active.snapshot().active);
         replacement.stop_producing().unwrap();
@@ -765,16 +584,29 @@ mod funding_record_pressure_tests {
     }
 
     #[test]
-    fn zero_budget_leaves_funding_record_maintenance_pending() {
+    fn closed_funding_record_is_reclaimable_after_the_last_domain_handle() {
         let authority = authority();
-        let budget = authority.maintenance_scan_bound().unwrap();
-        for _ in 0..2 {
-            grant(&authority, budget).stop_producing().unwrap();
-        }
-        assert!(matches!(
-            authority.request_domain(authority.root(), 64, 0),
-            RequestOutcome::SettlementPending(coverage) if !coverage.complete
-        ));
-        grant(&authority, budget).stop_producing().unwrap();
+        let closed = grant(&authority);
+        let reference = closed.lane().reference();
+        closed.stop_producing().unwrap();
+        drop(closed);
+
+        assert!(
+            authority
+                .shared
+                .record_store
+                .store()
+                .snapshot_ref(reference)
+                .is_some()
+        );
+        authority.reclaim_idle_funding();
+        assert!(
+            authority
+                .shared
+                .record_store
+                .store()
+                .snapshot_ref(reference)
+                .is_none()
+        );
     }
 }

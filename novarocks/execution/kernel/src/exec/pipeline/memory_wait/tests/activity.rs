@@ -15,30 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::EVENT_TIMEOUT;
 use crate::exec::{
     chunk::{Chunk, typed_fixture},
     operators::{
-        ExchangeSourceFactory, LocalExchangeSourceFactory,
-        compiled_expression::RuntimeKernelControl,
+        ExchangeSourceFactory, compiled_expression::RuntimeKernelControl,
         compiled_multicast::RetainedMulticast,
-        local_exchanger::{LocalExchangePartitionSpec, LocalExchanger},
     },
     pipeline::{
         binding::ExchangeBinding,
         driver::{DriverState, PipelineDriver},
-        driver_step::{DriverStep, FundingPoll, WorkPages},
+        driver_step::{DriverStep, WorkPages},
         input::RawInput,
         operator::{BlockedReason, OperatorLifecycle},
         operator_factory::OperatorFactory,
         shape::StepOperator,
-        step::{AdmissionNext, InputResult, NextStep, StepResult},
+        step::{InputResult, NextStep, StepResult},
         test_driver::TestDriver,
     },
 };
 use crate::runtime::{
     exchange::{ExchangeColumnBinding, ExchangeKey, online_unit},
-    node_memory::{FundingRequest, NewDomainRequest},
+    execution_runtime::{component_worker_runtime, test_execution_function_set},
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
     task::{
@@ -59,15 +56,12 @@ use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{ExchangeInputOrder, ExchangeStreamIdentity};
 use novarocks_local_program::SlotId;
-use novarocks_memory::{
-    Account, DomainRequestProgress, DomainRequestStep, ExternalRef, MemoryAuthority,
-    RecordVisitBudget,
-};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::{
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
-    sync::{Arc, Mutex, mpsc},
+    num::{NonZeroU32, NonZeroUsize},
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
@@ -97,12 +91,6 @@ fn only_row(chunk: &Chunk) -> i32 {
         .downcast_ref::<Int32Array>()
         .unwrap()
         .value(0)
-}
-
-fn work(authority: &MemoryAuthority) -> Account {
-    authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(8 << 20).unwrap())
-        .unwrap()
 }
 
 /// The test observes the real decoded page on its way to the original CTE
@@ -154,7 +142,7 @@ struct ExchangeCte {
 impl ExchangeCte {
     fn new(
         fixture: Arc<Fixture>,
-        producer: Account,
+        manager: &LocalMemoryManager,
         observe: impl FnMut(i32, u64) + Send + 'static,
     ) -> Self {
         let receiver = ExchangeReceiverKey {
@@ -178,12 +166,22 @@ impl ExchangeCte {
                 creation_factory: factory.clone(),
             })
             .unwrap();
-        let memory = QueryMemoryBinding::try_new(
-            fixture.task(receiver.task_key).query_execution_id(),
-            fixture.runtime.memory_authority().clone(),
-            producer.clone(),
-        )
-        .unwrap();
+        let task = fixture.task(receiver.task_key);
+        let execution = task.query_execution_id();
+        let query = execution.query_id();
+        let query = manager
+            .open_query(
+                ExternalRef::new(query.high() as u64, query.low() as u64),
+                Some(8 << 20),
+            )
+            .unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(task.stage_id().get()),
+            )
+            .unwrap();
+        let memory = QueryMemoryBinding::for_worker_scope(execution, manager, scope).unwrap();
         fixture
             .port
             .bind_unit_receiver_with_memory(
@@ -218,7 +216,7 @@ impl ExchangeCte {
             NonZeroUsize::MIN,
             1,
             WorkPages::new(policy),
-            Some(&producer),
+            state.query_memory(),
         )
         .unwrap();
         let binding = ExchangeBinding {
@@ -351,32 +349,32 @@ impl ExchangeCte {
         reader.prepare().unwrap();
         reader.bind_runtime_state(&self.state).unwrap();
         let mut reader_driver = TestDriver::new(reader.as_mut(), &self.state);
-        let batches = reader_driver.collect_until_finished().unwrap();
+        let memory = self.state.query_memory().unwrap();
+        let batches = memory
+            .run_attributed(|| reader_driver.collect_until_finished())
+            .unwrap()
+            .unwrap();
         assert_eq!(batches.iter().map(only_row).collect::<Vec<_>>(), ROWS);
         assert!(matches!(
-            reader_driver.advance_to_boundary().unwrap().next,
+            memory
+                .run_attributed(|| reader_driver.advance_to_boundary())
+                .unwrap()
+                .unwrap()
+                .next,
             NextStep::Finished
         ));
     }
 }
 
 #[test]
-fn exchange_decode_and_cte_append_stay_in_the_original_turn_scope() {
-    let fixture = Fixture::new();
-    let authority = fixture.runtime.memory_authority().clone();
+fn exchange_decode_and_cte_append_stay_in_the_original_turn() {
+    let (runtime, manager, _pump) = component_worker_runtime(test_execution_function_set());
+    let fixture = Fixture::with_runtime(runtime);
     let observed = Arc::new(Mutex::new(Vec::new()));
-    let mut exchange = ExchangeCte::new(fixture, work(&authority), {
+    let mut exchange = ExchangeCte::new(fixture, &manager, {
         let observed = observed.clone();
-        let authority = authority.clone();
-        move |row, turn| {
-            observed
-                .lock()
-                .unwrap()
-                .push((row, turn, authority.activity_epoch()))
-        }
+        move |row, turn| observed.lock().unwrap().push((row, turn))
     });
-    let epoch = authority.activity_epoch();
-    let quiet = authority.activity_version();
 
     assert_eq!(
         exchange.driver.process(Duration::MAX),
@@ -384,281 +382,11 @@ fn exchange_decode_and_cte_append_stay_in_the_original_turn_scope() {
     );
     let samples = observed.lock().unwrap();
     assert_eq!(
-        samples.iter().map(|&(row, _, _)| row).collect::<Vec<_>>(),
+        samples.iter().map(|&(row, _)| row).collect::<Vec<_>>(),
         ROWS
     );
-    assert!(
-        samples
-            .iter()
-            .all(|&(_, turn, active)| turn == samples[0].1 && active == epoch + 1)
-    );
+    assert!(samples.iter().all(|&(_, turn)| turn == samples[0].1));
     drop(samples);
-    assert_eq!(authority.activity_epoch(), epoch + 2);
-    assert_eq!(authority.activity_version(), quiet + 1);
 
     exchange.end_and_verify();
-}
-
-#[test]
-fn a_sibling_request_gets_conservative_admission_while_the_exchange_and_cte_turn_is_active() {
-    let fixture = Fixture::new();
-    let authority = fixture.runtime.memory_authority().clone();
-    let siblings: Vec<_> = (0..80).map(|_| work(&authority)).collect();
-    let producer = work(&authority);
-    let requester = work(&authority);
-    let (reached, next) = mpsc::sync_channel(0);
-    let (proceed, release) = mpsc::sync_channel(0);
-    let mut exchange = ExchangeCte::new(fixture, producer, move |row, turn| {
-        reached.send((row, turn)).unwrap();
-        release.recv_timeout(EVENT_TIMEOUT).unwrap();
-    });
-    let epoch = authority.activity_epoch();
-    let quiet = authority.activity_version();
-    let first_turn =
-        std::thread::scope(|scope| {
-            let authority = &authority;
-            scope.spawn(move || {
-                let mut budget = RecordVisitBudget::new(authority.settlement_page(1).unwrap());
-                let mut progress = DomainRequestProgress::default();
-                let (row, turn) = next.recv_timeout(EVENT_TIMEOUT).unwrap();
-                assert_eq!(row, ROWS[0]);
-                assert_eq!(authority.activity_epoch(), epoch + 1);
-                let mut first = RecordVisitBudget::new(MemoryAuthority::admission_visits());
-                assert!(matches!(
-                    authority.begin_domain_request_for_scope(
-                        &requester,
-                        4096,
-                        &mut progress,
-                        &mut first
-                    ),
-                    DomainRequestStep::Pending(_)
-                ));
-                proceed.send(()).unwrap();
-
-                let (row, following_turn) = next.recv_timeout(EVENT_TIMEOUT).unwrap();
-                assert_eq!(row, ROWS[1]);
-                assert_eq!(following_turn, turn);
-                assert_eq!(authority.activity_epoch(), epoch + 1);
-                let before = authority.settlement_snapshot().step;
-                let DomainRequestStep::Granted(domain) = authority
-                    .advance_domain_request_for_scope(&requester, 4096, &mut progress, &mut budget)
-                else {
-                    panic!("the real page must grant conservatively while the producer is active");
-                };
-                assert_eq!(domain.snapshot().authorized, 4096);
-                let after = authority.settlement_snapshot().step;
-                assert_eq!(after.pages, before.pages + 1);
-                assert!(after.record_visits - before.record_visits > 64);
-                assert_eq!(after.activity_changes, before.activity_changes);
-                assert_eq!(authority.activity_version(), quiet);
-                assert_eq!(authority.activity_epoch(), epoch + 1);
-                proceed.send(()).unwrap();
-
-                let (row, last_turn) = next.recv_timeout(EVENT_TIMEOUT).unwrap();
-                assert_eq!(row, ROWS[2]);
-                assert_eq!(last_turn, turn);
-                assert_eq!(authority.activity_epoch(), epoch + 1);
-                proceed.send(()).unwrap();
-                domain.stop_producing().unwrap();
-            });
-            exchange.driver.process(Duration::MAX)
-        });
-    assert_eq!(first_turn, DriverState::Blocked(BlockedReason::InputEmpty));
-    assert_eq!(authority.activity_epoch(), epoch + 2);
-    assert_eq!(authority.activity_version(), quiet + 1);
-    exchange.end_and_verify();
-    drop(siblings);
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Admission {
-    Pending,
-    Accepted,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct AdmissionObservation {
-    row: i32,
-    admission: Admission,
-    turn: u64,
-    epoch: u64,
-    settlement_pages: u64,
-}
-
-struct FundingSink {
-    authority: Arc<MemoryAuthority>,
-    observed: Arc<Mutex<Vec<AdmissionObservation>>>,
-    request: Option<FundingRequest<NewDomainRequest>>,
-    funded: bool,
-}
-
-impl FundingSink {
-    fn record(&self, row: i32, admission: Admission, step: &DriverStep<'_>) {
-        self.observed.lock().unwrap().push(AdmissionObservation {
-            row,
-            admission,
-            turn: step.turn_generation().get(),
-            epoch: self.authority.activity_epoch(),
-            settlement_pages: self.authority.settlement_snapshot().step.pages,
-        });
-    }
-}
-
-impl OperatorLifecycle for FundingSink {
-    fn name(&self) -> &str {
-        "ACTIVITY_FIXTURE_FUNDING_SINK"
-    }
-}
-
-impl StepOperator for FundingSink {
-    fn initial_step(&self) -> NextStep {
-        NextStep::NeedInput
-    }
-
-    fn try_push(&mut self, step: &mut DriverStep<'_>, input: RawInput) -> InputResult {
-        let row = only_row(input.original_for_test());
-        if !self.funded {
-            let poll = (|| {
-                if self.request.is_none() {
-                    self.request = Some(step.bind_funding_request(NewDomainRequest::new(4096))?);
-                }
-                step.poll_funding_request(self.request.as_ref().unwrap())
-            })();
-            match poll {
-                Ok(FundingPoll::Pending(wait)) => {
-                    self.record(row, Admission::Pending, step);
-                    return InputResult::Deferred {
-                        input,
-                        next: AdmissionNext::Wait(wait),
-                    };
-                }
-                Ok(FundingPoll::Ready(Ok(grant))) => {
-                    let (domain, scope) = grant.activate(0).unwrap();
-                    scope.finish();
-                    domain.stop_producing().unwrap();
-                    self.funded = true;
-                    self.request = None;
-                }
-                Ok(FundingPoll::Ready(Err(cause))) => {
-                    return InputResult::Rejected {
-                        input,
-                        failure: cause.into(),
-                    };
-                }
-                Err(failure) => return InputResult::Rejected { input, failure },
-            }
-        }
-        self.record(row, Admission::Accepted, step);
-        InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
-    }
-
-    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        Ok(StepResult::new(None, NextStep::Finished, 0))
-    }
-
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
-        Ok(())
-    }
-}
-
-#[test]
-fn pending_funding_splits_the_scope_without_starting_a_new_driver_turn() {
-    let fixture = Fixture::new();
-    let authority = fixture.runtime.memory_authority().clone();
-    let task = UniqueId::new(87_101, 1);
-    let original = fixture.state(task);
-    let memory = QueryMemoryBinding::try_new(
-        fixture.task(task).query_execution_id(),
-        authority.clone(),
-        work(&authority),
-    )
-    .unwrap();
-    let state = Arc::new(
-        RuntimeState::new(
-            None,
-            None,
-            None,
-            Some(task),
-            Some(1),
-            original.mem_tracker(),
-            Some(fixture.runtime.clone()),
-            original.error_state(),
-        )
-        .with_query_memory(Some(memory)),
-    );
-
-    let source =
-        LocalExchanger::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
-    source.accept(None, single_row(ROWS[0])).unwrap();
-    source.accept(None, single_row(ROWS[1])).unwrap();
-    let observed = Arc::new(Mutex::new(Vec::new()));
-    let mut driver = PipelineDriver::new(
-        0,
-        vec![
-            LocalExchangeSourceFactory::new(1, 1, source.clone()).create(1, 0),
-            Box::new(FundingSink {
-                authority: authority.clone(),
-                observed: observed.clone(),
-                request: None,
-                funded: false,
-            }),
-        ],
-        None,
-        Vec::new(),
-        state,
-        Some((task.high(), task.low())),
-    );
-    let epoch = authority.activity_epoch();
-    let pages = authority.settlement_snapshot().step.pages;
-
-    assert_eq!(
-        driver.process(Duration::MAX),
-        DriverState::Blocked(BlockedReason::InputEmpty)
-    );
-    assert_eq!(authority.activity_epoch(), epoch + 4);
-    let first_turn = observed.lock().unwrap()[0].turn;
-    assert_eq!(
-        *observed.lock().unwrap(),
-        [
-            AdmissionObservation {
-                row: ROWS[0],
-                admission: Admission::Pending,
-                turn: first_turn,
-                epoch: epoch + 1,
-                settlement_pages: pages,
-            },
-            AdmissionObservation {
-                row: ROWS[0],
-                admission: Admission::Accepted,
-                turn: first_turn,
-                epoch: epoch + 3,
-                settlement_pages: pages + 1,
-            },
-            AdmissionObservation {
-                row: ROWS[1],
-                admission: Admission::Accepted,
-                turn: first_turn,
-                epoch: epoch + 3,
-                settlement_pages: pages + 1,
-            },
-        ]
-    );
-
-    source.accept(None, single_row(ROWS[2])).unwrap();
-    assert_eq!(
-        driver.process(Duration::MAX),
-        DriverState::Blocked(BlockedReason::InputEmpty)
-    );
-    assert_eq!(authority.activity_epoch(), epoch + 6);
-    assert_eq!(observed.lock().unwrap().len(), 4);
-    assert_eq!(
-        observed.lock().unwrap()[3],
-        AdmissionObservation {
-            row: ROWS[2],
-            admission: Admission::Accepted,
-            turn: first_turn + 1,
-            epoch: epoch + 5,
-            settlement_pages: pages + 1,
-        }
-    );
 }

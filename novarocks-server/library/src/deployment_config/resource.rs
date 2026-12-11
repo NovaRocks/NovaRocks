@@ -118,7 +118,7 @@ pub(super) fn default_host_gap(
         ClusterRole::Coordinator => ExecutionHost::Coordination,
         ClusterRole::Worker => ExecutionHost::QueryExecution,
     };
-    protection::unavailable_protections(host, role == ClusterRole::Worker)
+    protection::unavailable_protections(host)
         .iter()
         .find(|gap| {
             protection_request(
@@ -143,8 +143,8 @@ pub(crate) fn protection_request(
     };
     let metric = match metered {
         MeteredMemory::UntrackedHeadroom => ProtectionMetric::UntrackedMemoryReserve,
-        MeteredMemory::QueryWork => ProtectionMetric::UserMemory,
-        MeteredMemory::QueryWorkAndRevocable => ProtectionMetric::TotalMemory,
+        MeteredMemory::QueryUserMemory => ProtectionMetric::UserMemory,
+        MeteredMemory::QueryTotalMemory => ProtectionMetric::TotalMemory,
     };
     let (mode, kind) = match enforcement {
         ProtectionEnforcement::ReserveOutsideGovernedCapacity => {

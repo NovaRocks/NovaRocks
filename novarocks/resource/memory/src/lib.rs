@@ -36,28 +36,30 @@ pub mod error;
 pub mod ids;
 pub mod lane;
 mod membership;
-mod node_query;
 pub mod observe;
 pub mod policy;
 pub mod protection;
+mod query_pool;
 pub mod snapshot;
 mod sync;
-pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot, WorkBackingCredit};
-#[cfg(not(loom))]
-pub use account::{
-    ActiveWorkScope, ScopeGrowth, StepBoundary, WorkCleanupBinding, WorkPublicationError,
-};
+pub use account::{ACCOUNT_METADATA_BYTES, Account, InteractionSnapshot};
 pub use authority::{AuthorityConfig, CapacityWriter, MemoryAuthority};
+pub use domain::pooled::{PooledFundingDomain, PooledFundingError, PooledFundingTurn};
 pub use domain::{DomainSnapshot, FundingDomain, OWNER_METADATA_BYTES};
 pub use error::{
     CapacityError, ConfigError, ConstraintKind, FundingAdmissionError, MetadataRegistryLabel,
-    NodeQueryRefusal, Refusal,
+    Refusal,
 };
 pub use ids::{AccountId, AccountKind, ConfigVersion, ExternalRef, PolicyVersion};
 pub use lane::{CoverageGap, FactToken, Lane, LaneShards, ShardSnapshot, ShardsSnapshot};
-pub use node_query::NodeQueryMemoryLimit;
 pub use observe::{AllocatorSnapshot, CountingAllocator, CoverageDescriptor};
 pub use policy::{LimitDimension, LimitUnit, PolicyInstallOutcome, PolicyLimit};
+pub use query_pool::{
+    ActiveMemoryScope, AttemptMemoryLimit, ExceededMemoryLimit, LocalMemoryManager, MemoryConsumer,
+    MemoryConsumerBytes, MemoryLimitStatus, MemoryPool, MemoryScope, MemoryScopeObservation,
+    PoolDecreaseWait, PoolMemorySnapshot, PrepaidMemory, PrepaidMemoryError, QueryContext,
+    QueryMemoryError, WorkBackingCredit,
+};
 pub use snapshot::{AccountSnapshot, AuthoritySnapshot};
 
 pub mod settlement;
@@ -69,12 +71,6 @@ pub mod lifecycle;
 pub use lifecycle::{IoExitEvidence, TeardownError, TeardownEvidence, TransferReceipt};
 
 pub mod maintenance;
-pub use maintenance::{
-    ConstraintVersion, CoverageReceipt, DomainRequestProgress, DomainRequestStep,
-    MaintenanceReason, RecordVisitBudget, RequestOutcome, SettlementNext, SettlementProgress,
-    ShortageReceipt,
-};
-pub use maintenance::{SettlementPageFacts, SettlementSnapshot};
 
 pub mod bound;
 pub mod grant;

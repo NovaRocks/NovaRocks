@@ -128,6 +128,7 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
 }
 
 fn empty_completion_owners(
+    dispatcher: novarocks_query::cpu::DispatchExecutor,
     blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
     runtime: tokio::runtime::Handle,
 ) -> CompletionFactOwners {
@@ -157,6 +158,7 @@ fn empty_completion_owners(
             Arc::new(UnifiedStatisticsResolver::default()),
             inventory.candidate_reader(),
             Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+            dispatcher,
             blocking,
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,
@@ -328,7 +330,12 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         capacity.clone(),
     )
     .unwrap();
-    let owners = empty_completion_owners(blocking.clone(), runtime.handle().clone());
+    let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+    let owners = empty_completion_owners(
+        dispatcher.executor(),
+        blocking.clone(),
+        runtime.handle().clone(),
+    );
     let port = CoordinatorStatisticsFacts::new(owners, scope);
     let need = novarocks_sql::compiler::fixtures::statistics_need(
         1,

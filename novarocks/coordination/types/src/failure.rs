@@ -164,6 +164,24 @@ impl ExecutionFailureInput {
         }
     }
 }
+/// Owners of elastic coordinator work, used in observations and failures.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutorKind {
+    Dispatcher,
+    ConnectorIo,
+    StateStore,
+}
+
+impl ExecutorKind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Dispatcher => "dispatcher",
+            Self::ConnectorIo => "connector_io",
+            Self::StateStore => "state_store",
+        }
+    }
+}
+
 /// Reasons produced by query coordination itself. Domain errors arriving from
 /// Task, operation or root owners retain their original fact without wrapping.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -191,11 +209,11 @@ pub enum QueryFailureReason {
     RecoveryPreparationBudgetExceeded,
     LogicalFailureUnspecified,
     LogicalOwnerStopped,
-    BlockingWorkerPanicked,
-    BlockingExecutorClosed,
-    BlockingSourceContract,
-    BlockingQueueFull,
+    ExecutorWorkerPanicked,
+    DispatchExecutorClosed,
+    ExecutorSourceContract,
     NoNodesAvailable,
+    ExecutorThreadSpawnFailed,
 }
 impl FailureProjection for QueryFailureReason {
     fn failure_fact(&self) -> FailureFact {
@@ -221,11 +239,12 @@ impl FailureProjection for QueryFailureReason {
             Self::RecoveryPreparationBudgetExceeded => (FailureClass::Dependency, 151),
             Self::LogicalFailureUnspecified => (FailureClass::Unexpected, 172),
             Self::LogicalOwnerStopped => (FailureClass::Control, 174),
-            Self::BlockingWorkerPanicked => (FailureClass::Unexpected, 177),
-            Self::BlockingExecutorClosed => (FailureClass::Dependency, 178),
-            Self::BlockingSourceContract => (FailureClass::Invariant, 179),
-            Self::BlockingQueueFull => (FailureClass::Resource, 180),
+            Self::ExecutorWorkerPanicked => (FailureClass::Unexpected, 177),
+            Self::DispatchExecutorClosed => (FailureClass::Dependency, 178),
+            Self::ExecutorSourceContract => (FailureClass::Invariant, 179),
+            // Reason 180 was the retired bounded blocking queue refusal.
             Self::NoNodesAvailable => (FailureClass::Dependency, 181),
+            Self::ExecutorThreadSpawnFailed => (FailureClass::Resource, 182),
         };
         let reason = FailureReason::new(domain::QUERY, NonZeroU16::new(code).unwrap());
         if matches!(self, Self::LogicalOwnerStopped) {

@@ -37,7 +37,7 @@ use novarocks_workload_control::{
     WorkloadConfig, WorkloadControl,
     joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
 };
-use std::{future::Future, path::Path, task::Poll};
+use std::{future::Future, num::NonZeroUsize, path::Path, task::Poll};
 
 fn prepare_sqlite(path: &Path) -> CoordinatorStateStoreOpening {
     // Register the actual selected provider. No persistent-memory substitute
@@ -72,10 +72,9 @@ fn prepare_sqlite(path: &Path) -> CoordinatorStateStoreOpening {
 
 async fn open_sqlite(
     opening: &mut CoordinatorStateStoreOpening,
-    executor: &QueryBlockingExecutor,
     ready: &mut Option<StateStoreHost>,
 ) {
-    opening.start(executor).unwrap();
+    opening.start().unwrap();
     tokio::time::timeout(
         Duration::from_secs(5),
         std::future::poll_fn(|cx| opening.poll_open(cx, ready)),
@@ -148,23 +147,17 @@ async fn with_original_progress<F: Future>(
         }),
     )
     .await
-    .expect("same Root/provider/ordinary queue made progress")
+    .expect("same Root and provider state store made progress")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_production_receivers() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("actual-original.sqlite");
-    let mut workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
-    let executor = workers.executor();
     // Stable receiving precedes the first borrowed Open poll.
     let mut opening = prepare_sqlite(&path);
     let mut ready = None;
-    open_sqlite(&mut opening, &executor, &mut ready).await;
+    open_sqlite(&mut opening, &mut ready).await;
     let host = ready.as_ref().unwrap();
     let (vocabulary, instance) = host.original_blocking_sources().unwrap();
     let dependencies = host.original_blocking_dependency_facts().unwrap().to_vec();
@@ -173,7 +166,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     let (_control, mut driver, root) = original_root();
     let io = MetadataIoAdmission::for_original_source(&root.owner, dependencies).unwrap();
     let mut original = StateStoreOriginalOwner::for_root(
-        &executor,
+        &opening.executor(),
         vocabulary,
         instance,
         root.owner.scope(),
@@ -253,6 +246,25 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     drop(io);
     root.owner.complete();
     root.business.release();
+    // Run the host's actual sweep on the selected SQLite evidence owner.
+    let (abandoned, witness) = store.attempts().reserve().unwrap();
+    abandoned.mark_dispatched().unwrap();
+    drop(abandoned);
+    drop(witness);
+    assert_eq!(store.attempts().abandoned(), 1);
+    let sweep = crate::state_store::AbandonedAttemptSweeper::new(
+        store.clone(),
+        opening.evidence_progress(ready.as_ref().unwrap()).unwrap(),
+        policy,
+    );
+    let released = tokio::time::timeout(Duration::from_secs(5), sweep.sweep_once())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(released, 1);
+    assert_eq!(store.attempts().abandoned(), 0);
+    drop(sweep);
+
     // This real instance-issued observation pins the real evidence connection
     // and file lifetime. It has never been dispatched, so cancellation is exact.
     let (attempt, pin) = store.attempts().reserve().unwrap();
@@ -264,7 +276,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     let deadline = Instant::now() + Duration::from_secs(5);
     let held = tokio::time::timeout(
         Duration::from_millis(100),
-        std::future::poll_fn(|cx| opening.poll_close(&mut ready, &executor, deadline, cx)),
+        std::future::poll_fn(|cx| opening.poll_close(&mut ready, deadline, cx)),
     )
     .await;
     assert!(
@@ -294,7 +306,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     let closed = tokio::time::timeout(
         Duration::from_secs(5),
         std::future::poll_fn(|cx| {
-            let result = opening.poll_close(&mut ready, &executor, deadline, cx);
+            let result = opening.poll_close(&mut ready, deadline, cx);
             if result.is_pending()
                 && let Some(notice) = release_tx.take()
             {
@@ -317,60 +329,56 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         "receiver and QA footers precede Host removal"
     );
     assert!(opening.original_failure().is_none());
+    opening.shutdown_executor_until(deadline).await.unwrap();
+    assert_eq!(opening.executor_observation().snapshot().threads, 0);
     // Same-path actual OriginalOpen proves the process-exclusive file lease
     // was released. A legacy open or a new in-memory store cannot prove this.
     let mut reopened = prepare_sqlite(&path);
-    open_sqlite(&mut reopened, &executor, &mut ready).await;
+    open_sqlite(&mut reopened, &mut ready).await;
     let (_, new_instance) = ready.as_ref().unwrap().original_blocking_sources().unwrap();
     assert_ne!(new_instance, instance);
     let reopened_deadline = Instant::now() + Duration::from_secs(5);
     tokio::time::timeout(
         Duration::from_secs(5),
-        std::future::poll_fn(|cx| {
-            reopened.poll_close(&mut ready, &executor, reopened_deadline, cx)
-        }),
+        std::future::poll_fn(|cx| reopened.poll_close(&mut ready, reopened_deadline, cx)),
     )
     .await
     .expect("reopened actual instance closed")
     .unwrap();
     assert!(ready.is_none());
-    workers
-        .shutdown_until(Instant::now() + Duration::from_secs(5))
+    reopened
+        .shutdown_executor_until(reopened_deadline)
         .await
-        .expect("same ordinary worker actually joined");
+        .unwrap();
+    assert_eq!(reopened.executor_observation().snapshot().threads, 0);
 }
 
 async fn close_sqlite(
     opening: &mut CoordinatorStateStoreOpening,
     ready: &mut Option<StateStoreHost>,
-    executor: &QueryBlockingExecutor,
 ) {
     let deadline = Instant::now() + Duration::from_secs(5);
     tokio::time::timeout(
         Duration::from_secs(5),
-        std::future::poll_fn(|cx| opening.poll_close(ready, executor, deadline, cx)),
+        std::future::poll_fn(|cx| opening.poll_close(ready, deadline, cx)),
     )
     .await
     .expect("real SQLite evidence connection and file holder closed")
     .unwrap();
     assert!(ready.is_none());
     assert!(opening.original_failure().is_none());
+    opening.shutdown_executor_until(deadline).await.unwrap();
+    assert_eq!(opening.executor_observation().snapshot().threads, 0);
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelled_actual_catalog_bootstrap_borrow_still_closes_sqlite_before_reopen() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("catalog-bootstrap-abandoned.sqlite");
-    let mut workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
-    let executor = workers.executor();
     let mut opening = prepare_sqlite(&path);
     let mut ready = None;
-    open_sqlite(&mut opening, &executor, &mut ready).await;
+    open_sqlite(&mut opening, &mut ready).await;
     let request = opening
-        .bootstrap_read_execution(ready.as_ref().unwrap(), &executor)
+        .bootstrap_read_execution(ready.as_ref().unwrap())
         .unwrap();
     let context =
         novarocks_state_store::StateStoreReadExecution::read_transaction_context(&request).unwrap();
@@ -388,12 +396,109 @@ async fn cancelled_actual_catalog_bootstrap_borrow_still_closes_sqlite_before_re
     // The original Host retains this bound Source after both borrowers leave.
     drop(read);
     drop(context);
-    close_sqlite(&mut opening, &mut ready, &executor).await;
+    close_sqlite(&mut opening, &mut ready).await;
     let mut reopened = prepare_sqlite(&path);
-    open_sqlite(&mut reopened, &executor, &mut ready).await;
-    close_sqlite(&mut reopened, &mut ready, &executor).await;
-    workers
-        .shutdown_until(Instant::now() + Duration::from_secs(5))
+    open_sqlite(&mut reopened, &mut ready).await;
+    close_sqlite(&mut reopened, &mut ready).await;
+}
+
+#[cfg(novarocks_dev_controls)]
+#[tokio::test]
+async fn sqlite_open_spawn_refusal_keeps_original_error_and_allows_shutdown() {
+    use novarocks_failure_types::FailureProjection;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut opening = prepare_sqlite(&directory.path().join("fail-open.sqlite"));
+    opening
+        .executor()
+        .fail_next_thread_spawn_for_test(std::io::ErrorKind::WouldBlock.into());
+    opening.start().unwrap();
+    let mut ready = None;
+    let result = std::future::poll_fn(|cx| opening.poll_open(cx, &mut ready))
+        .await
+        .unwrap_err();
+    let failure = result.original_state_store_failure().unwrap();
+    assert_eq!(
+        failure.failure_fact(),
+        novarocks_query::execution_error::QueryFailureReason::ExecutorThreadSpawnFailed
+            .failure_fact()
+    );
+    assert!(
+        failure
+            .downcast_ref::<novarocks_query::cpu::WorkerClaimError>()
+            .is_some()
+    );
+    assert!(ready.is_none());
+    assert_eq!(opening.executor_observation().snapshot().spawn_failures, 1);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    std::future::poll_fn(|cx| opening.poll_close(&mut ready, deadline, cx))
         .await
         .unwrap();
+    opening.shutdown_executor_until(deadline).await.unwrap();
+    assert_eq!(opening.executor_observation().snapshot().threads, 0);
+    assert_eq!(opening.original_failure(), Some(failure));
+}
+
+#[tokio::test]
+async fn sqlite_host_joins_its_own_workers_while_other_executors_keep_serving() {
+    use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+    use novarocks_query::cpu::DispatchExecutorOwner;
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut opening = prepare_sqlite(&directory.path().join("independent-close.sqlite"));
+    let mut ready = None;
+    open_sqlite(&mut opening, &mut ready).await;
+    assert!(opening.executor_observation().snapshot().threads > 0);
+
+    let mut dispatch_owner = DispatchExecutorOwner::new();
+    let dispatch = dispatch_owner.executor();
+    let mut connector = ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
+    let connector_submitter = connector.executor_for_test().clone();
+    let others = [dispatch.submitter(), &connector_submitter];
+    let gates = [Gate::new(), Gate::new()];
+    let _rescue = [Rescue(gates[0].clone()), Rescue(gates[1].clone())];
+    let mut held = Vec::new();
+    for (&submitter, gate) in others.iter().zip(&gates) {
+        let worker_gate = gate.clone();
+        held.push(
+            submitter
+                .start_job(move || worker_gate.wait())
+                .expect("start another owner's original job"),
+        );
+        gate.reached().await;
+    }
+    close_sqlite(&mut opening, &mut ready).await;
+    assert_eq!(dispatch_owner.observation().snapshot().running_jobs, 1);
+    assert_eq!(connector.observation().snapshot().running_jobs, 1);
+    for (submitter, prefix) in others
+        .into_iter()
+        .zip(["dispatcher-query-", "connector-io-"])
+    {
+        let mut receipt = submitter
+            .start_job(|| std::thread::current().name().unwrap().to_owned())
+            .unwrap();
+        let name = tokio::time::timeout(
+            Duration::from_secs(3),
+            std::future::poll_fn(|cx| receipt.poll_result(cx)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(name.starts_with(prefix), "{name}");
+        std::future::poll_fn(|cx| receipt.poll_actual_exit(cx))
+            .await
+            .unwrap();
+    }
+    for (gate, mut receipt) in gates.into_iter().zip(held) {
+        gate.release();
+        std::future::poll_fn(|cx| receipt.poll_result(cx))
+            .await
+            .unwrap();
+        std::future::poll_fn(|cx| receipt.poll_actual_exit(cx))
+            .await
+            .unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    connector.shutdown_until(deadline).await.unwrap();
+    dispatch_owner.shutdown_until(deadline).await.unwrap();
 }

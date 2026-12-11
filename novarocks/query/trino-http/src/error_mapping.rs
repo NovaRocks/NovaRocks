@@ -32,9 +32,12 @@ use novarocks_execution_types::failure::{
 use novarocks_query::{
     api::{QueryExecutionError, QueryExecutionErrorKind, StatementExternalEffectDisposition},
     cancellation::QueryCancellationReason,
-    execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
+    execution_error::{
+        ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+        is_local_memory_limit_failure, local_memory_limit_message,
+    },
     query_control::{
-        ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryFailure,
+        ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryFailure, ClientQueryRegistration,
         ManagementCancellationReceipt, USER_CANCELED,
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -328,14 +331,14 @@ fn failure_fields(failure: ClientQueryFailure) -> (i32, &'static str, &'static s
 /// Pure projection used by mapping tests. Production callers retain their query ID.
 #[cfg(test)]
 pub(crate) fn query_error(source: TrinoErrorSource<'_>) -> TrinoQueryError {
-    project_source(None, source, None)
+    project_source(None, source, None, None)
 }
 
 pub(crate) fn query_error_for_query(
     query_id: &str,
     source: TrinoErrorSource<'_>,
 ) -> TrinoQueryError {
-    project_source(Some(query_id), source, None)
+    project_source(Some(query_id), source, None, None)
 }
 
 /// Preserve the originating typed source and the original owner's independent
@@ -345,7 +348,20 @@ pub(crate) fn query_error_for_query_with_effect(
     source: TrinoErrorSource<'_>,
     effect: Option<StatementExternalEffectDisposition>,
 ) -> TrinoQueryError {
-    project_source(Some(query_id), source, effect)
+    project_source(Some(query_id), source, effect, None)
+}
+
+pub(crate) fn query_error_for_entry(
+    entry: &crate::entry::QueryEntry,
+    source: TrinoErrorSource<'_>,
+    effect: Option<StatementExternalEffectDisposition>,
+) -> TrinoQueryError {
+    project_source(
+        Some(entry.id.as_str()),
+        source,
+        effect,
+        entry.registration.as_ref(),
+    )
 }
 
 enum PublicMessage<'a> {
@@ -412,7 +428,45 @@ fn project_source(
     query_id: Option<&str>,
     source: TrinoErrorSource<'_>,
     effect: Option<StatementExternalEffectDisposition>,
+    registration: Option<&ClientQueryRegistration>,
 ) -> TrinoQueryError {
+    let (input, original_effect) = match &source {
+        TrinoErrorSource::Execution { error, .. } => (error.execution_failure(), None),
+        TrinoErrorSource::Service { error, .. } => (
+            error.execution_failure(),
+            error.external_effect_disposition(),
+        ),
+        TrinoErrorSource::Session {
+            error: StatementSessionError::Service(error),
+            ..
+        } => (
+            error.execution_failure(),
+            error.external_effect_disposition(),
+        ),
+        _ => (None, None),
+    };
+    if let Some(input) = input.filter(|input| is_local_memory_limit_failure(input)) {
+        let effect = StatementExternalEffectDisposition::combine(original_effect, effect);
+        let message = local_memory_limit_message(input, |execution, stage| {
+            registration?.stage_output_number(execution, stage)
+        });
+        return match message {
+            Ok(message) => project_message(
+                query_id,
+                Code::ExceededLocalMemoryLimit,
+                PublicMessage::Borrowed(&message),
+                None,
+                effect,
+            ),
+            Err(invariant) => project_message(
+                query_id,
+                Code::GenericInternal,
+                PublicMessage::Borrowed(invariant),
+                None,
+                effect,
+            ),
+        };
+    }
     let (code, message, location) = match source {
         TrinoErrorSource::Service { error, sql } => {
             return service_error(query_id, error, sql, effect);
@@ -1471,6 +1525,35 @@ mod add_files_projection_tests {
             } else {
                 assert_eq!(projected.message, expected_message);
             }
+        }
+    }
+
+    #[test]
+    fn executor_thread_spawn_refusal_projects_insufficient_resources() {
+        let fact = QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact();
+        assert_eq!(fact.reason().code(), 182);
+        let input = ExecutionFailureInput::new(
+            fact,
+            SafeDetail::truncating("create dispatcher executor thread"),
+            ExecutionFailureSite::Coordinator,
+        );
+        let execution = novarocks_query::api::QueryExecutionError::from_execution(input.clone());
+        assert_eq!(execution.kind(), QueryExecutionErrorKind::Rejected);
+        let service = QueryServiceError::from_execution_failure(input);
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+        ] {
+            let error = query_error(source);
+            assert_eq!(error.error_code, 131072);
+            assert_eq!(error.error_name, "GENERIC_INSUFFICIENT_RESOURCES");
+            assert_eq!(error.error_type, "INSUFFICIENT_RESOURCES");
         }
     }
 

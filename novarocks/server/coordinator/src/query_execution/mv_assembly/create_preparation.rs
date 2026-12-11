@@ -433,7 +433,7 @@ mod tests {
         internal_result_cpu::InternalResultCpuOwner, maintenance::io_admission::MetadataIoAdmission,
     };
     use crate::wake::StatusIntakeWake;
-    use novarocks_query::{cancellation::QueryCancellationView, cpu::QueryBlockingExecutorConfig};
+    use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
         StateStoreReadExecution,
@@ -526,7 +526,7 @@ mod tests {
             .configure_result_capacity(ResultCapacityConfig::V1)
             .unwrap();
         let mut cpu = InternalResultCpuOwner::try_new(
-            QueryBlockingExecutorConfig::new(
+            CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ),

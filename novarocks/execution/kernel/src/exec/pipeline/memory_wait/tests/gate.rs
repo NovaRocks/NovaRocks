@@ -31,8 +31,10 @@ use crate::exec::pipeline::{
     step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
 };
 use crate::runtime::{
-    execution_runtime::{ExecutionRuntime, test_execution_runtime},
-    node_memory::{MemoryPressure, MemoryWaitPhase, ReleaseDependency},
+    execution_runtime::{ExecutionRuntime, component_worker_runtime, test_execution_function_set},
+    node_memory::{
+        MemoryPressure, MemoryWaitOwner, MemoryWaitPhase, PoolNotificationPump, ReleaseDependency,
+    },
     observable::Observable,
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
@@ -40,9 +42,10 @@ use crate::runtime::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::SlotId;
-use novarocks_memory::attribution::AttributingAllocator;
+use novarocks_memory::{
+    AttemptMemoryLimit, ExternalRef, MemoryConsumer, attribution::AttributingAllocator,
+};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::num::NonZeroU64;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -145,7 +148,9 @@ pub(super) fn chunk(value: i32) -> Chunk {
 
 struct ExchangeFixture {
     runtime: Arc<ExecutionRuntime>,
-    work: novarocks_memory::Account,
+    owner: MemoryWaitOwner,
+    capacity: u64,
+    _notification: PoolNotificationPump,
     exchange: Arc<LocalExchanger>,
     rows: Arc<AtomicUsize>,
     driver: PipelineDriver,
@@ -155,16 +160,23 @@ fn attributed_exchange_driver(
     query_id: QueryId,
     credit: Option<Arc<SinkCredit>>,
 ) -> ExchangeFixture {
-    let runtime = test_execution_runtime();
-    let authority = runtime.memory_authority();
-    let work = authority
-        .create_governed_work(
-            novarocks_memory::ExternalRef::NONE,
-            NonZeroU64::new(8 << 20).unwrap(),
+    let (runtime, manager, notification) = component_worker_runtime(test_execution_function_set());
+    let query = manager
+        .open_query(
+            ExternalRef::new(query_id.high() as u64, query_id.low() as u64),
+            None,
         )
         .unwrap();
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
-    let memory = QueryMemoryBinding::try_new(execution, authority.clone(), work.clone()).unwrap();
+    let task = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, task).unwrap();
+    let owner = MemoryWaitOwner::Query(query.id());
+    let capacity = manager.pool().unwrap().capacity_bytes();
     let state = RuntimeState::for_local_execution(
         None,
         None,
@@ -187,17 +199,19 @@ fn attributed_exchange_driver(
             credit,
         }),
     ];
-    let driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
     let node = runtime.node_memory();
     node.observe_pressure(MemoryPressure {
         revision: 1,
-        target_bytes: authority.capacity_bytes(),
+        target_bytes: capacity,
         over_target: true,
     });
     node.set_enforcement(true);
+    let driver = PipelineDriver::new(0, operators, None, Vec::new(), Arc::new(state), None);
     ExchangeFixture {
         runtime,
-        work,
+        owner,
+        capacity,
+        _notification: notification,
         exchange,
         rows,
         driver,
@@ -210,12 +224,13 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         let query_id = QueryId::new(17, if close { 15 } else { 14 });
         let ExchangeFixture {
             runtime,
-            work,
+            owner,
+            capacity,
+            _notification,
             exchange,
             rows,
             mut driver,
         } = attributed_exchange_driver(query_id, None);
-        let authority = runtime.memory_authority();
         let node = runtime.node_memory();
         assert_eq!(
             driver.process(TURN),
@@ -225,7 +240,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
         assert_eq!(before, 1);
         assert_eq!(rows.load(Ordering::Relaxed), 1);
         let (frontier, generation, _) = driver.blocked_observable_snapshot().unwrap();
-        assert!(node.waits().iter().any(|wait| wait.work == work.id()
+        assert!(node.waits().iter().any(|wait| wait.owner == owner
             && matches!(wait.phase, MemoryWaitPhase::Gate { net_growth_bytes, .. } if net_growth_bytes > 0)));
         if close {
             assert!(exchange.finish_producer());
@@ -249,7 +264,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
             assert_eq!(rows.load(Ordering::Relaxed), 1);
             node.observe_pressure(MemoryPressure {
                 revision: 2,
-                target_bytes: authority.capacity_bytes(),
+                target_bytes: capacity,
                 over_target: false,
             });
             assert_ne!(frontier.generation(), generation);
@@ -270,7 +285,9 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     });
     let ExchangeFixture {
         runtime,
-        work,
+        owner,
+        capacity,
+        _notification,
         exchange,
         rows,
         mut driver,
@@ -282,8 +299,8 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
         DriverState::Blocked(BlockedReason::Memory)
     );
     let node = runtime.node_memory();
-    assert!(node.release_activities(None).iter().any(|activity| {
-        activity.work == work.id()
+    assert!(node.release_activities().iter().any(|activity| {
+        activity.owner == owner
             && activity.dependency.contains(&ReleaseDependency::InputEdge {
                 receiver: 1,
                 rows: 1,
@@ -291,7 +308,7 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     }));
 
     let (frontier, original, _) = driver.blocked_observable_snapshot().unwrap();
-    let balance = node.watch_availability();
+    let balance = node.watch_gate_release();
     credit.writable.store(true, Ordering::Release);
     credit.event.notify_observers();
     assert_ne!(frontier.generation(), original);
@@ -306,7 +323,7 @@ fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
 
     node.observe_pressure(MemoryPressure {
         revision: 2,
-        target_bytes: runtime.memory_authority().capacity_bytes(),
+        target_bytes: capacity,
         over_target: false,
     });
     assert!(exchange.finish_producer());

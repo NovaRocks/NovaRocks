@@ -776,6 +776,14 @@ impl UnitFixture {
         senders: usize,
         factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
     ) -> Self {
+        let (registry, key) = Self::register_queue(schema, senders, factory);
+        Self::bind_registered(registry, key, senders)
+    }
+    fn register_queue(
+        schema: ChunkSchemaRef,
+        senders: usize,
+        factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+    ) -> (Arc<ExecutionExchangeRegistry>, ExchangeKey) {
         let limits = crate::runtime::execution_runtime::ExchangeFlowLimits::try_new(
             32 * 1024 * 1024,
             std::time::Duration::from_secs(30),
@@ -801,7 +809,7 @@ impl UnitFixture {
                 factory,
             )
             .unwrap();
-        Self::bind_registered(registry, key, senders)
+        (registry, key)
     }
     fn bind_registered(
         registry: Arc<ExecutionExchangeRegistry>,
@@ -809,28 +817,7 @@ impl UnitFixture {
         senders: usize,
     ) -> Self {
         let task = Owner::new_measured();
-        let destination = task.identity();
-        let streams = (0..senders)
-            .map(|ordinal| {
-                let source = TaskIdentity::new(
-                    destination.query_execution_id(),
-                    StageId::new(2).unwrap(),
-                    TaskId::new(ordinal as u32 + 1).unwrap(),
-                    destination.worker_process_id(),
-                );
-                ExchangeStreamIdentity::try_new(
-                    ExchangeSource::new(
-                        source,
-                        UniqueId::new(88003, ordinal as i64 + 1),
-                        ordinal as u32,
-                    ),
-                    destination,
-                    UniqueId::new(key.task_key_hi, key.task_key_lo),
-                    FragmentNodeId::new(key.node_id),
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
+        let streams = Self::streams_for(key, senders, task.identity());
         registry
             .bind_unit_receiver(
                 key,
@@ -850,6 +837,33 @@ impl UnitFixture {
             task,
             ranges: Mutex::default(),
         }
+    }
+    fn streams_for(
+        key: ExchangeKey,
+        senders: usize,
+        destination: TaskIdentity,
+    ) -> Vec<ExchangeStreamIdentity> {
+        (0..senders)
+            .map(|ordinal| {
+                let source = TaskIdentity::new(
+                    destination.query_execution_id(),
+                    StageId::new(2).unwrap(),
+                    TaskId::new(ordinal as u32 + 1).unwrap(),
+                    destination.worker_process_id(),
+                );
+                ExchangeStreamIdentity::try_new(
+                    ExchangeSource::new(
+                        source,
+                        UniqueId::new(88003, ordinal as i64 + 1),
+                        ordinal as u32,
+                    ),
+                    destination,
+                    UniqueId::new(key.task_key_hi, key.task_key_lo),
+                    FragmentNodeId::new(key.node_id),
+                )
+                .unwrap()
+            })
+            .collect()
     }
     fn frame(
         &self,
@@ -3000,6 +3014,118 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
             .queued_units,
         1
     );
+}
+
+#[test]
+fn receiver_memory_failure_stops_ingress_and_retains_its_task_origin() {
+    use crate::runtime::task::ExecutionFailure;
+    use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExceededMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+    };
+
+    let (fixture, first, _) = stream_fixture();
+    let manager = LocalMemoryManager::for_worker(4096, 100, 100).unwrap();
+    let query = manager.open_query(ExternalRef::new(3, 4), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let failure = ExecutionFailure::task_memory_limit(
+        &scope,
+        ExceededMemoryLimit {
+            limit_bytes: 100,
+            allocated_bytes: 90,
+            delta_bytes: 20,
+        },
+    );
+    fixture
+        .task
+        .view(TaskFailurePhase::Execution)
+        .report_failure(failure.clone());
+
+    assert_eq!(
+        fixture.announce(&first).unwrap_err().failure_fact(),
+        EXCHANGE_ROUTE_FAILURE_STOP
+    );
+    assert_eq!(
+        fixture.receive(first).unwrap_err().failure_fact(),
+        EXCHANGE_ROUTE_FAILURE_STOP
+    );
+    let accepted = fixture.task.accepted().unwrap();
+    let original = accepted.originating_failure().unwrap();
+    assert!(original.same_occurrence(&failure));
+    assert_eq!(original.safe_detail(), failure.safe_detail());
+}
+
+#[test]
+fn receiver_memory_refusal_stops_the_route_before_task_publication() {
+    use crate::runtime::query_memory::QueryMemoryBinding;
+    use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
+    use crate::runtime::task_control::test_support::DeferredOwner;
+    use novarocks_execution_types::ExchangeInputOrder;
+    use novarocks_execution_types::failure::FailureProjection;
+    use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    let chunk = exchange_test_chunk("k2");
+    let (registry, key) = UnitFixture::register_queue(
+        plain_declaration(chunk.chunk_schema()),
+        1,
+        crate::runtime::task::exchange::test_receiver_creation_factory(),
+    );
+    let owner = DeferredOwner::new();
+    let identity = owner.identity();
+    let execution = identity.query_execution_id();
+    let id = execution.query_id();
+    let limit = 2 * 1024 * 1024;
+    let wire_bytes = 3 * 1024 * 1024;
+    let manager = LocalMemoryManager::for_worker(32 * 1024 * 1024, 4096, limit).unwrap();
+    let query = manager
+        .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+        .unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let scope = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let memory = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+    let streams = UnitFixture::streams_for(key, 1, identity);
+    let stream = streams[0];
+    registry
+        .bind_unit_receiver_with_memory(
+            key,
+            streams,
+            Arc::new(RuntimeErrorState::for_task(Arc::new(
+                owner.view(TaskFailurePhase::Execution),
+            ))),
+            wire_bytes,
+            memory,
+            ExchangeInputOrder::Unordered,
+        )
+        .unwrap();
+
+    let rejection = registry
+        .register_unit_demand(
+            key,
+            ExchangeDemandEntry::test_backlog(stream, 1, 0, wire_bytes),
+        )
+        .unwrap_err();
+    assert_eq!(owner.pending_len(), 1);
+    assert!(owner.accepted().is_none());
+    assert_eq!(rejection.failure_fact(), EXCHANGE_ROUTE_FAILURE_STOP);
+
+    owner.advance_all();
+    let accepted = owner.accepted().unwrap();
+    let source = accepted.originating_failure().unwrap();
+    let detail = source.safe_detail();
+    let memory = LocalMemoryLimitFacts::from_failure(source.failure_fact(), detail.as_str())
+        .expect("the receiving Task retains the original memory facts");
+    assert_eq!(memory.limit_bytes, limit);
+    assert!(memory.delta_bytes >= wire_bytes);
+    registry.remove_exchange_key(key);
 }
 
 #[test]

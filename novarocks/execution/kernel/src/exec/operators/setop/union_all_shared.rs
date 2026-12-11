@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
-use crate::exec::pipeline::driver_step::{check_work, publish_to_queue};
+use crate::exec::pipeline::driver_step::{DriverStep, publish_to_queue};
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::RuntimeState;
@@ -163,7 +163,7 @@ impl UnionAllSharedState {
         &self,
         tracker: Option<&Arc<MemTracker>>,
         mut chunk: Chunk,
-        account: Option<&novarocks_memory::Account>,
+        step: Option<&DriverStep<'_>>,
     ) -> ExecutionResult<()> {
         let memory = self.memory.get().ok_or_else(|| {
             novarocks_functions::KernelFailure::InvalidProgram(
@@ -182,7 +182,7 @@ impl UnionAllSharedState {
         }
         let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
         let rows = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
-        publish_to_queue(account, &mut guard.buffer, chunk)?;
+        publish_to_queue(step, &mut guard.buffer, chunk)?;
         memory.update_memory_usage(bytes, rows);
         notify.arm();
         Ok(())
@@ -227,17 +227,20 @@ impl UnionAllSharedState {
 
     #[cfg(test)]
     pub(crate) fn producer_finished(&self) {
-        self.producer_finished_with_work(None).unwrap();
+        self.publish_producer_finished(None).unwrap();
     }
 
-    pub(crate) fn producer_finished_with_work(
+    pub(crate) fn publish_producer_finished(
         &self,
-        account: Option<&novarocks_memory::Account>,
+        step: Option<&DriverStep<'_>>,
     ) -> ExecutionResult<()> {
         let notify = self.observable.defer_notify();
         let mut state = self.inner.lock().expect("union all state lock");
-        if !state.consumer_closed && state.remaining_producers != 0 {
-            check_work(account)?;
+        if !state.consumer_closed
+            && state.remaining_producers != 0
+            && let Some(step) = step
+        {
+            step.check_publication()?;
         }
         state.remaining_producers = state.remaining_producers.saturating_sub(1);
         notify.arm();

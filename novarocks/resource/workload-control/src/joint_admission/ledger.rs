@@ -58,10 +58,10 @@ mod paid_proposal;
 #[cfg(test)]
 pub(crate) mod retained_claim;
 pub use paid_proposal::{
-    AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, BlockingActionAdmission,
-    BlockingActionSource, RootPayloadInitialAdmission, RootPayloadInitialSource,
-    RpcAsyncActionAdmission, RpcAsyncActionAuthority, RpcAsyncActionQuote, RpcAsyncActionSource,
-    RpcQueuedInputAdmission, RpcQueuedInputQuote, RpcQueuedInputReady,
+    AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, RootPayloadInitialAdmission,
+    RootPayloadInitialSource, RpcAsyncActionAdmission, RpcAsyncActionAuthority,
+    RpcAsyncActionQuote, RpcAsyncActionSource, RpcQueuedInputAdmission, RpcQueuedInputQuote,
+    RpcQueuedInputReady,
 };
 use paid_proposal::{
     BackendActionFence, ControlActionFence, CpuActionFence, RootPayloadFence,
@@ -1170,6 +1170,43 @@ impl WorkOwner {
     pub fn control_claim_view(&self) -> Result<JointClaimView, WorkError> {
         control_claim_view_for_scope(&self.scope(), false).map(|(view, _)| view)
     }
+
+    /// Recheck the original paid control and its dependencies immediately
+    /// before a leaf handoff that needs no physical queue grant.
+    pub fn validate_local_action_control(
+        &self,
+        expected: &JointClaimView,
+    ) -> Result<(), WorkError> {
+        let scope = self.scope();
+        let state = scope.inner.state.lock().unwrap();
+        let (observed, _) = control_claim_view(&state, &scope, true)?;
+        let ClaimSource::NodeControl {
+            work,
+            slot,
+            generation,
+        } = observed.source
+        else {
+            return Err(WorkError::Conflict);
+        };
+        let claim = &state.joint.as_ref().ok_or(WorkError::NotReady)?.claims[&observed.id];
+        if !Weak::ptr_eq(&expected.inner, &observed.inner)
+            || expected.id != observed.id
+            || expected.structure_revision != observed.structure_revision
+            || expected.release_revision != observed.release_revision
+            || !matches!(
+                expected.source,
+                ClaimSource::NodeControl { work: expected_work, slot: expected_slot, generation: expected_generation }
+                    if expected_work == work && expected_slot == slot && expected_generation == generation
+            )
+            || claim.owner != ClaimOwner::ControlSlot(slot)
+            || claim.active_facts.class != state.nodes[&scope.id].class
+            || !claim.active_facts.key.source_kind.is_empty()
+            || !root_domains::has_effective_domains(&state, &claim.active_facts, true)
+        {
+            return Err(WorkError::Conflict);
+        }
+        Ok(())
+    }
 }
 
 // The owner path preserves its original observation semantics. Only the
@@ -1179,6 +1216,14 @@ fn control_claim_view_for_scope(
     active: bool,
 ) -> Result<(JointClaimView, bool), WorkError> {
     let state = scope.inner.state.lock().unwrap();
+    control_claim_view(&state, scope, active)
+}
+
+fn control_claim_view(
+    state: &State,
+    scope: &WorkScope,
+    active: bool,
+) -> Result<(JointClaimView, bool), WorkError> {
     if !state.cancellations.fixed {
         return Err(WorkError::NotReady);
     }
@@ -1194,7 +1239,7 @@ fn control_claim_view_for_scope(
         .and_then(|ledger| ledger.claims.get(&id))
         .ok_or(WorkError::Released)?;
     if active {
-        validate_active_control_node(&state, scope)?;
+        validate_active_control_node(state, scope)?;
         if record.pending.is_some()
             || record.amounts != slot.base
             || record.active_amounts != slot.base

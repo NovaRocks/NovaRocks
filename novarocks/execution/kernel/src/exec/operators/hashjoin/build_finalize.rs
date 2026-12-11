@@ -39,7 +39,7 @@ use crate::{
     exec::{
         hash_table::key_index::{BulkWork, IndexPurpose},
         operators::local_exchanger::LocalExchanger,
-        pipeline::driver_step::{StepWork, WorkPages, run_work},
+        pipeline::driver_step::{PublicationMemory, StepWork, WorkPages},
         shared_stage::key_bitmap::{
             BitmapFreeze, BitmapInitClaim, InitObligation, InitProgress, KeyBitmap, KeyBitmapInit,
             KeyBitmapPreparation,
@@ -50,7 +50,6 @@ use crate::{
         task::{ExecutionFailure, ExecutionResult},
     },
 };
-use novarocks_memory::Account;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{
     num::NonZeroUsize,
@@ -618,7 +617,7 @@ impl JoinBuildFrame {
         &self,
         active: Arc<ActiveBuild>,
         begin_obligation: &mut BeginObligation<BuildInputReceipt, FinalizedBuild>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         let result = (|| {
             {
@@ -642,11 +641,11 @@ impl JoinBuildFrame {
                 }
             }
             self.inputs
-                .complete_begin_with_work(begin_obligation, account)?;
+                .complete_begin_checked(begin_obligation, publication)?;
             let mut state = self.state()?;
             match &*state {
                 State::Installing(current) if Arc::ptr_eq(current, &active) => {
-                    crate::exec::pipeline::driver_step::check_work(account)?;
+                    publication.check()?;
                     *state = State::Active(active);
                 }
                 State::Retiring | State::Retired => return Ok(FinalizeStep::Retired),
@@ -667,7 +666,7 @@ impl JoinBuildFrame {
         &self,
         active: &Arc<ActiveBuild>,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         let Some(lookup) = active.projections.ready() else {
             return Ok(FinalizeStep::Blocked);
@@ -698,7 +697,7 @@ impl JoinBuildFrame {
                 _ => return Ok(FinalizeStep::Blocked),
             }
         }
-        let data = run_work(account, || {
+        let data = publication.run(|| {
             funded_shared(
                 work.owner,
                 FinalizedBuild {
@@ -711,7 +710,7 @@ impl JoinBuildFrame {
         })?;
         let publication = self
             .inputs
-            .publish_prepared(data, active.rows.len(), account)?;
+            .publish_prepared(data, active.rows.len(), publication)?;
         if let PublishResult::NotNeeded(data) = publication {
             drop(data);
             // The original state still retains all nested owners. The sole
@@ -818,7 +817,13 @@ impl FinalizeWorker {
         turn: &mut DriverTurn,
         work: &BulkWork<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_with_delivery(frame, turn.pages(), &mut StepWork::default(), work, None)
+        self.step_with_delivery(
+            frame,
+            turn.pages(),
+            &mut StepWork::default(),
+            work,
+            Default::default(),
+        )
     }
 
     pub(crate) fn step_with_delivery(
@@ -827,9 +832,9 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, pages, step, work, account)
+        self.step_inner(frame, pages, step, work, publication)
             .map_err(|cause| {
                 let cause = frame.fail(cause);
                 if let Some(mut preparation) = self.preparing.take() {
@@ -845,7 +850,7 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         if self.preparing.is_none() {
             let BeginStart::Claimed(mut obligation) = frame.inputs.claim_start()? else {
@@ -865,7 +870,7 @@ impl FinalizeWorker {
             return Ok(FinalizeStep::Progressed);
         };
         let mut preparation = self.preparing.take().expect("completed join preparation");
-        frame.install(active, &mut preparation.obligation, account)
+        frame.install(active, &mut preparation.obligation, publication)
     }
 
     fn step_inner(
@@ -874,7 +879,7 @@ impl FinalizeWorker {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         frame.completion.check()?;
         work.control.checkpoint(0)?;
@@ -904,7 +909,7 @@ impl FinalizeWorker {
         let Some(active) = active else {
             let collecting = matches!(&*frame.state()?, State::Collecting);
             if collecting {
-                return self.prepare(frame, pages, step, work, account);
+                return self.prepare(frame, pages, step, work, publication);
             }
             return Ok(FinalizeStep::Blocked);
         };
@@ -922,7 +927,7 @@ impl FinalizeWorker {
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
                 let before_visits = step.visits();
-                let result = worker.step_with_delivery(&slot.build, pages, step, work, account);
+                let result = worker.step_with_delivery(&slot.build, pages, step, work, publication);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -1000,7 +1005,7 @@ impl FinalizeWorker {
                 };
             }
         }
-        frame.publish(&active, work, account)
+        frame.publish(&active, work, publication)
     }
 }
 

@@ -19,7 +19,7 @@
 //! and row loop. Public work and retained mask stock have separate lifetimes.
 
 use super::*;
-use crate::exec::arrow_work::{ArrowWorkBudget, ArrowWorkShape};
+use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationShape};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
 use novarocks_functions::{
@@ -119,9 +119,9 @@ pub(crate) fn evaluate_rows_controlled(
         work: EvaluationCheckpoints::new(control),
     };
     policy.work.flush()?;
-    let _public_work = ArrowWorkBudget::admit(
+    let _public_work = ArrowOperationBudget::admit(
         Arc::clone(&host),
-        ArrowWorkShape {
+        ArrowOperationShape {
             rows: input.len(),
             cells: input.len(),
             payload_bytes: input.get_array_memory_size(),

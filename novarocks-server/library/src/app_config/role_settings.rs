@@ -26,9 +26,8 @@ use novarocks_config_declaration::{
 use novarocks_config_value::{
     HeapSize, parse_airlift_data_size, parse_boolean, parse_duration, parse_heap_size,
 };
-use novarocks_memory::{
-    NodeQueryMemoryLimit,
-    protection::{self, ExecutionHost, ProtectionEnforcement},
+use novarocks_memory::protection::{
+    self, ExecutionHost, ProtectionEnforcement, WorkerMemoryLayout,
 };
 use novarocks_trino_http::QueryTextLimit;
 
@@ -283,8 +282,6 @@ pub(crate) fn apply_runtime_and_state(
         "task-status-subscription-error-budget" => task_status_subscription_error_budget: "Count",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
         "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
-        "query-blocking-worker-threads" => query_blocking_worker_threads: "Count",
-        "query-blocking-queue-capacity" => query_blocking_queue_capacity: "Count",
     });
     settings!("novarocks.runtime.", runtime, Worker, {
         "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
@@ -359,7 +356,6 @@ pub(crate) fn apply_runtime_and_state(
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
         "logical-replacement-reservation-ms" => logical_replacement_reservation_ms: "Milliseconds",
         "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
-        "planning-idle-keepalive-ms" => planning_idle_keepalive_ms: "Milliseconds",
     });
     settings!("novarocks.runtime.cache.", runtime.cache, Worker, {
         "page-cache-enable" => page_cache_enable: "Boolean",
@@ -373,9 +369,6 @@ pub(crate) fn apply_runtime_and_state(
         "sink-io-worker-threads" => sink_io_worker_threads: "Count",
         "sink-io-max-blocking-threads" => sink_io_max_blocking_threads: "Count",
     });
-    settings!("novarocks.runtime.memory.", runtime.memory, Both, {
-        "control-bytes" => control_bytes: "Bytes",
-    });
     settings!("novarocks.server.", config.server, Coordinator, {
         "coordinator-drain-timeout-ms" => coordinator_drain_timeout_ms: "Milliseconds",
         "coordinator-cleanup-timeout-ms" => coordinator_cleanup_timeout_ms: "Milliseconds",
@@ -383,9 +376,6 @@ pub(crate) fn apply_runtime_and_state(
     optional_settings!("novarocks.runtime.", runtime, Worker, {
         "runtime-filter-scan-wait-time-ms-override" => runtime_filter_scan_wait_time_ms_override: "Milliseconds",
         "runtime-filter-wait-timeout-ms-override" => runtime_filter_wait_timeout_ms_override: "Milliseconds",
-    });
-    optional_settings!("novarocks.runtime.memory.", runtime.memory, Both, {
-        "capacity-bytes" => capacity_bytes: "Bytes",
     });
     optional_settings!("novarocks.cluster.", config.cluster, Coordinator, {
         "heartbeat-interval-ms" => heartbeat_interval_ms: "Milliseconds",
@@ -395,10 +385,6 @@ pub(crate) fn apply_runtime_and_state(
         FilePurpose::Sidecar,
         "novarocks.runtime.mem-limit",
     ))?;
-    let capacity_sensitive = input.report_mut().properties.iter().any(|row| {
-        row.property == "novarocks.runtime.memory.capacity-bytes"
-            && row.runtime == RuntimeState::Redacted
-    });
     if let Some(value) = &mem_limit {
         runtime.mem_limit = value.as_str().to_owned();
         public_record(
@@ -429,8 +415,7 @@ pub(crate) fn apply_runtime_and_state(
                 .into(),
                 None => error,
             })?;
-    let private_memory =
-        capacity_sensitive || mem_limit.as_ref().is_some_and(RoleValue::is_sensitive);
+    let private_memory = mem_limit.as_ref().is_some_and(RoleValue::is_sensitive);
     project_memory(input, runtime, process_bound, private_memory)?;
 
     if input.role() == ClusterRole::Coordinator {
@@ -542,116 +527,97 @@ fn project_memory(
     input: &mut RoleDirectory,
     runtime: &mut super::RuntimeConfig,
     process_bound: u64,
-    private_capacity: bool,
+    private_process_bound: bool,
 ) -> Result<()> {
+    let backend = input.role() == ClusterRole::Worker;
     let headroom = public_declaration("memory.heap-headroom-per-node");
     let raw_headroom = input.take_public(headroom)?;
-    let (requested_headroom, headroom_percentage) = raw_headroom
-        .as_ref()
-        .map(|value| {
-            parse_memory_amount(
-                input,
-                value,
-                process_bound,
-                "Expected a data size or heap percentage",
-            )
-        })
-        .transpose()?
-        .map_or((None, None), |(bytes, percentage)| {
-            (Some(bytes), percentage)
-        });
-    runtime.memory.headroom_bytes = requested_headroom;
-
-    let private = private_capacity || raw_headroom.as_ref().is_some_and(RoleValue::is_sensitive);
-    let authority = runtime.memory.authority_config(process_bound).map_err(|error| {
-        if private {
-            anyhow::anyhow!("The configured process memory bound, governed capacity and reserve are incompatible")
-        } else {
-            error
-        }
-    })?;
-    anyhow::ensure!(
-        runtime.memory.control_bytes <= authority.capacity_bytes,
-        "The process control floor exceeds governed capacity"
-    );
-
-    let backend = input.role() == ClusterRole::Worker;
     let node_limit = public_declaration("query.max-memory-per-node");
-    let (raw_node, node_bytes, node_percentage) = if backend {
-        let raw = input.take_public(node_limit)?;
-        let (bytes, percentage) = match raw.as_ref() {
-            Some(value) => {
-                let reason =
-                    "Expected a positive data size or percentage within BE governed capacity";
-                let (bytes, percentage) =
-                    parse_memory_amount(input, value, authority.capacity_bytes, reason)?;
-                let bytes = std::num::NonZeroU64::new(bytes)
-                    .filter(|bytes| bytes.get() <= authority.capacity_bytes)
-                    .ok_or_else(|| invalid(input, value, reason))?;
-                (bytes, percentage)
-            }
-            None => (
-                protection::default_node_query_limit(authority.capacity_bytes)?,
-                None,
-            ),
+    let mut offers = Vec::new();
+    if backend {
+        let raw_node = input.take_public(node_limit)?;
+        let amount = |raw: Option<&RoleValue>, reason| {
+            raw.map(|value| parse_memory_amount(input, value, process_bound, reason))
+                .transpose()
+                .map(|value| {
+                    value.map_or((None, None), |(bytes, percentage)| {
+                        (Some(bytes), percentage)
+                    })
+                })
         };
-        runtime.memory.prepared_node_query_limit = Some(bytes);
-        (raw, Some(bytes), percentage)
-    } else {
-        (None, None, None)
-    };
-
-    let host = if backend {
-        ExecutionHost::QueryExecution
-    } else {
-        ExecutionHost::Coordination
-    };
-    let quota = node_bytes.map(|limit| NodeQueryMemoryLimit::new(limit.get(), None));
-    let (enforced, unavailable) = protection::enforced_protections(host, &authority, quota);
-    let offers: Vec<_> = enforced
-        .into_iter()
-        .map(|offer| ProtectionOffer {
-            constraint: protection_request(offer.scope, offer.metered, offer.enforcement),
-            bytes: offer.bytes,
-        })
-        .collect();
-
-    record_enforced_protection(
-        input,
-        &offers,
-        EnforcedProperty {
-            declaration: headroom,
-            key: ProtectionKey::HeapHeadroom,
-            raw: raw_headroom.as_ref(),
-            requested_bytes: requested_headroom,
-            basis: CapacityBasis {
-                bytes: process_bound,
-                source: "NovaRocks process bound",
+        let (requested_headroom, headroom_percentage) = amount(
+            raw_headroom.as_ref(),
+            "Expected a data size or percentage of the process memory bound",
+        )?;
+        let node_reason = "Expected a positive data size or percentage of the process memory bound";
+        let (requested_node_bytes, node_percentage) = amount(raw_node.as_ref(), node_reason)?;
+        if let Some(value) = raw_node.as_ref()
+            && requested_node_bytes == Some(0)
+        {
+            return Err(invalid(input, value, node_reason).into());
+        }
+        let sensitive = |value: Option<&RoleValue>| value.is_some_and(RoleValue::is_sensitive);
+        let private_headroom = sensitive(raw_headroom.as_ref())
+            || (private_process_bound && (raw_headroom.is_none() || headroom_percentage.is_some()));
+        let private_node = sensitive(raw_node.as_ref())
+            || (private_process_bound && (raw_node.is_none() || node_percentage.is_some()));
+        let layout = WorkerMemoryLayout::new(process_bound, requested_headroom, requested_node_bytes)
+            .map_err(|error| {
+                if private_process_bound || private_headroom || private_node {
+                    anyhow::anyhow!("The configured process memory bound, heap headroom and node query limit are incompatible")
+                } else {
+                    error.into()
+                }
+            })?;
+        runtime.memory.worker_layout = Some(layout);
+        offers.extend(
+            protection::enforced_protections(layout).map(|offer| ProtectionOffer {
+                constraint: protection_request(offer.scope, offer.metered, offer.enforcement),
+                bytes: offer.bytes,
+            }),
+        );
+        let basis = CapacityBasis {
+            bytes: process_bound,
+            source: "NovaRocks process bound",
+        };
+        for property in [
+            EnforcedProperty {
+                declaration: headroom,
+                key: ProtectionKey::HeapHeadroom,
+                raw: raw_headroom.as_ref(),
+                requested_bytes: requested_headroom,
+                basis,
+                percentage: headroom_percentage,
+                private: private_headroom,
             },
-            percentage: headroom_percentage,
-            private,
-        },
-    )?;
-    if let Some(bytes) = node_bytes {
-        let redacted = raw_node.as_ref().is_some_and(RoleValue::is_sensitive)
-            || (private && (raw_node.is_none() || node_percentage.is_some()));
-        record_enforced_protection(
-            input,
-            &offers,
             EnforcedProperty {
                 declaration: node_limit,
                 key: ProtectionKey::NodeQueryMemory,
                 raw: raw_node.as_ref(),
-                requested_bytes: raw_node.as_ref().map(|_| bytes.get()),
-                basis: CapacityBasis {
-                    bytes: authority.capacity_bytes,
-                    source: "Configured BE governed capacity",
-                },
+                requested_bytes: requested_node_bytes,
+                basis,
                 percentage: node_percentage,
-                private: redacted,
+                private: private_node,
             },
-        )?;
+        ] {
+            record_enforced_protection(input, &offers, property)?;
+        }
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.effective.memory.pool-capacity-bytes",
+            memory_state(
+                layout.pool_capacity_bytes(),
+                private_process_bound || private_headroom,
+            ),
+            DefaultSource::DerivedByOwner,
+            "Worker memory pool capacity after headroom and cache budget",
+        );
     }
+    let unavailable = protection::unavailable_protections(if backend {
+        ExecutionHost::QueryExecution
+    } else {
+        ExecutionHost::Coordination
+    });
 
     for (declaration, key) in [
         (node_limit, ProtectionKey::NodeQueryMemory),
@@ -728,16 +694,6 @@ fn project_memory(
             percentage: None,
             redacted: false,
         });
-    }
-    if backend {
-        let work = runtime.memory.query_work_limit(authority.capacity_bytes)?;
-        input.record_default(
-            FilePurpose::Sidecar,
-            "novarocks.effective.memory.query-work-bytes",
-            memory_state(work.get(), private),
-            DefaultSource::DerivedByOwner,
-            "One quarter of governed capacity per Work",
-        );
     }
     Ok(())
 }

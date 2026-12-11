@@ -35,8 +35,6 @@ pub use backend_action::{
     RpcQueuedInputAdmission, RpcQueuedInputQuote, RpcQueuedInputReady,
 };
 pub(crate) use backend_action::{capture_backend_action, delegate_backend_actions};
-mod blocking_action;
-pub use blocking_action::{BlockingActionAdmission, BlockingActionSource};
 pub(super) use control_action::{ControlActionFence, validate_control_action};
 mod cpu_action;
 pub(super) use cpu_action::{CpuActionFence, capture as capture_cpu_action, validate_cpu_action};

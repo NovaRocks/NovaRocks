@@ -35,14 +35,13 @@ use crate::{
     exec::{
         phased_work::{PhasedRangeWork, RangeObligation},
         pipeline::{
-            driver_step::{StepWork, WorkPages, check_work, run_work},
+            driver_step::{PublicationMemory, StepWork, WorkPages},
             operator::{ConstructionFailure, InputConstructionOwner},
         },
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
-use novarocks_memory::Account;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::{
@@ -553,7 +552,12 @@ impl BulkBuildGraph {
     #[cfg(test)]
     pub(crate) fn claim(&self, work: &DirectWork<'_>) -> ExecutionResult<Claim> {
         self.0
-            .latch(self.claim_inner(work, None, &mut StepWork::default(), usize::MAX))
+            .latch(self.claim_inner(
+                work,
+                Default::default(),
+                &mut StepWork::default(),
+                usize::MAX,
+            ))
             .map(|claim| claim.expect("the test claim has an unrestricted page"))
     }
 
@@ -562,18 +566,18 @@ impl BulkBuildGraph {
     pub(crate) fn claim_with_delivery(
         &self,
         work: &DirectWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
         pages: WorkPages,
         step: &mut StepWork,
     ) -> ExecutionResult<Option<Claim>> {
         self.0
-            .latch(self.claim_inner(work, account, step, pages.rows()))
+            .latch(self.claim_inner(work, publication, step, pages.rows()))
     }
 
     fn claim_inner(
         &self,
         work: &DirectWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
         step: &mut StepWork,
         limit: usize,
     ) -> ExecutionResult<Option<Claim>> {
@@ -706,7 +710,7 @@ impl BulkBuildGraph {
                         .assignments
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::RowTransaction))
-                        .and_then(|directory| directory.claim(ordinal, range, work, account));
+                        .and_then(|directory| directory.claim(ordinal, range, work, publication));
                     if let Err(cause) = result {
                         self.0.phases.latch(cause.clone());
                         self.0.domain.latch(cause.clone());
@@ -777,21 +781,22 @@ impl BulkBuildGraph {
         completion: &mut Completion,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<()> {
-        self.complete_with_work(completion, work, None)
+        self.complete_with_publication(completion, work, Default::default())
     }
-    pub(crate) fn complete_with_work(
+    pub(crate) fn complete_with_publication(
         &self,
         completion: &mut Completion,
         work: &DirectWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<()> {
-        self.0.latch(self.complete_inner(completion, work, account))
+        self.0
+            .latch(self.complete_inner(completion, work, publication))
     }
     fn complete_inner(
         &self,
         completion: &mut Completion,
         work: &DirectWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<()> {
         self.0.check(work)?;
         let (output, mut lease) = completion
@@ -822,10 +827,10 @@ impl BulkBuildGraph {
                         .hash
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::Layout))?
-                        .complete(phase, output, account)?;
+                        .complete(phase, output, publication)?;
                 }
                 (Phase::Init | Phase::Mark | Phase::Fill | Phase::Null, Output::Unit) => {
-                    check_work(account)?;
+                    publication.check()?;
                 }
                 (Phase::Count, Output::Counted(counted)) => {
                     let shard = counted.shard();
@@ -836,7 +841,7 @@ impl BulkBuildGraph {
                     if facts.counted.is_some() {
                         return Err(invariant(ValueViolation::RowTransaction));
                     }
-                    check_work(account)?;
+                    publication.check()?;
                     facts.counted = Some(counted);
                 }
                 (Phase::Prefix, Output::Prefixed { shard, prefix }) => {
@@ -847,7 +852,7 @@ impl BulkBuildGraph {
                     if facts.prefixed.is_some() {
                         return Err(invariant(ValueViolation::RowTransaction));
                     }
-                    check_work(account)?;
+                    publication.check()?;
                     facts.prefixed = Some(prefix);
                 }
                 (Phase::Assign, Output::Assigned(node)) => {
@@ -855,7 +860,7 @@ impl BulkBuildGraph {
                         .assignments
                         .as_mut()
                         .ok_or_else(|| invariant(ValueViolation::RowTransaction))?
-                        .install(lease.ordinal, node, account)?;
+                        .install(lease.ordinal, node, publication)?;
                 }
                 _ => return Err(invariant(ValueViolation::RowTransaction)),
             }
@@ -1298,17 +1303,17 @@ fn grow_directory<T>(
     values: &mut Vec<T>,
     storage: &mut ValueTypeStorageLifetime,
     work: &DirectWork<'_>,
-    account: Option<&Account>,
+    publication: PublicationMemory<'_>,
 ) -> ExecutionResult<()> {
     work.control.checkpoint(0)?;
     let growth = super::push_growth(values)?;
     if growth.requested_backing.is_none() {
         work.control.checkpoint(0)?;
-        return check_work(account);
+        return publication.check();
     }
-    let mut replacement = run_work(account, || vector(work.owner, growth.requested_capacity))?;
+    let mut replacement = publication.run(|| vector(work.owner, growth.requested_capacity))?;
     work.control.checkpoint(0)?;
-    check_work(account)?;
+    publication.check()?;
     replacement.append(values);
     *values = replacement;
     *storage = work.owner.storage_lifetime();
@@ -1352,7 +1357,7 @@ impl AssignmentDirectory {
         ordinal: usize,
         range: &InputRange,
         work: &DirectWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<()> {
         if ordinal != self.slots.len() || !range.occurrences.start.is_multiple_of(INPUT_RANGE_ROWS)
         {
@@ -1366,7 +1371,7 @@ impl AssignmentDirectory {
             if range.occurrences.start != 0 {
                 return Err(invariant(ValueViolation::Bounds));
             }
-            grow_directory(&mut run.pages, &mut run._storage, work, account)?;
+            grow_directory(&mut run.pages, &mut run._storage, work, publication)?;
             run.pages.push(AssignmentPageIndex {
                 id: range.page,
                 first: ordinal,
@@ -1380,7 +1385,7 @@ impl AssignmentDirectory {
         if page.id != range.page || range.occurrences.start / INPUT_RANGE_ROWS != page.ranges {
             return Err(invariant(ValueViolation::RowTransaction));
         }
-        grow_directory(&mut self.slots, &mut self._slots_storage, work, account)?;
+        grow_directory(&mut self.slots, &mut self._slots_storage, work, publication)?;
         self.slots.push(None);
         page.ranges = page.ranges.checked_add(1).ok_or_else(arithmetic)?;
         Ok(())
@@ -1389,7 +1394,7 @@ impl AssignmentDirectory {
         &mut self,
         ordinal: usize,
         node: Arc<AssignmentNode>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<()> {
         let page = self
             .runs
@@ -1407,7 +1412,7 @@ impl AssignmentDirectory {
         if slot.is_some() {
             return Err(invariant(ValueViolation::RowTransaction));
         }
-        check_work(account)?;
+        publication.check()?;
         *slot = Some(node);
         Ok(())
     }

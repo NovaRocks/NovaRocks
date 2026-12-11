@@ -205,7 +205,7 @@ impl StatisticsPlanCpuJob {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_close_failure = Some(QueryBlockingFailure::panicked(cause));
+                    .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
             }
         }
         std::future::poll_fn(|cx| job.poll_forwarder_closed(cx)).await?;
@@ -501,7 +501,7 @@ impl ScopedProviderCreatorCpu {
                         .state
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .provider_close_failure = Some(QueryBlockingFailure::panicked(cause));
+                        .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
                 }
             }
         } else if original.marker.is_none() {

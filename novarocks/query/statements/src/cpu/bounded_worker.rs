@@ -39,7 +39,11 @@ use std::{
 };
 
 use novarocks_workload_control::joint_admission::JointLocalGrant;
-use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot};
+use tokio::sync::{Notify, oneshot};
+
+use super::queue_slots::{
+    CpuQueueClass, CpuQueuePermit, CpuQueueSlots, CpuQueueWaitError, QueueWaitControl,
+};
 
 type WorkerCall<R> = Box<dyn FnOnce() -> R + Send + 'static>;
 
@@ -111,7 +115,7 @@ impl fmt::Display for BoundedWorkerOpenError {
 impl std::error::Error for BoundedWorkerOpenError {}
 
 // The same receipt carries the original opaque panic to preserving callers.
-pub(crate) use super::QueryBlockingFailure as BoundedWorkerError;
+pub(crate) use super::ExecutorJobFailure as BoundedWorkerError;
 
 /// A refused submission retains the same move-only job for its original caller.
 /// The queue lock never runs the rejected input's destructor.
@@ -171,7 +175,7 @@ pub(crate) struct BoundedWorkerSnapshot {
 /// back to Shared through its reservation. The semaphore is the original one.
 pub(crate) struct BoundedWorkerReservation {
     source: Weak<dyn Send + Sync>,
-    queue_slot: Option<OwnedSemaphorePermit>,
+    queue_slot: Option<CpuQueuePermit>,
 }
 impl fmt::Debug for BoundedWorkerReservation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -310,11 +314,11 @@ impl<R> Drop for BoundedWorkerPublication<R> {
 struct LegacyQueuedJob<R> {
     job: BoundedWorkerJob<R>,
     completion: oneshot::Sender<Result<R, BoundedWorkerError>>,
-    queue_slot: OwnedSemaphorePermit,
+    queue_slot: CpuQueuePermit,
 }
 struct JointQueuedJob<R> {
     prepared: ManuallyDrop<BoundedWorkerPrepared<R>>,
-    physical: ManuallyDrop<JointLocalGrant<super::QueryBlockingReservation>>,
+    physical: ManuallyDrop<JointLocalGrant<super::CpuQueueReservation>>,
 }
 impl<R> Drop for JointQueuedJob<R> {
     fn drop(&mut self) {
@@ -331,38 +335,42 @@ impl<R> Drop for JointQueuedJob<R> {
 }
 /// An ordinary queue reservation does not carry a workload grant. The stable
 /// original receiver outside this row remains responsible for source custody.
+#[cfg(test)]
 struct OrdinaryQueuedJob<R> {
     prepared: BoundedWorkerPrepared<R>,
     reservation: BoundedWorkerReservation,
 }
 enum QueuedJob<R> {
     Legacy(LegacyQueuedJob<R>),
+    #[cfg(test)]
     Ordinary(OrdinaryQueuedJob<R>),
     Joint(JointQueuedJob<R>),
 }
 enum PendingRecord<'a, R> {
     Legacy(&'a mut Option<LegacyQueuedJob<R>>),
+    #[cfg(test)]
     Ordinary {
         prepared: &'a mut Option<BoundedWorkerPrepared<R>>,
-        reservation: &'a mut Option<super::QueryBlockingReservation>,
+        reservation: &'a mut Option<super::CpuQueueReservation>,
     },
     Joint {
         prepared: &'a mut Option<BoundedWorkerPrepared<R>>,
-        physical: &'a mut Option<JointLocalGrant<super::QueryBlockingReservation>>,
+        physical: &'a mut Option<JointLocalGrant<super::CpuQueueReservation>>,
     },
 }
 impl<R> PendingRecord<'_, R> {
     fn call_type(&self) -> TypeId {
         match self {
             Self::Legacy(row) => row.as_ref().unwrap().job.call_type,
-            Self::Joint { prepared, .. } | Self::Ordinary { prepared, .. } => {
-                prepared.as_ref().unwrap().job.call_type
-            }
+            #[cfg(test)]
+            Self::Ordinary { prepared, .. } => prepared.as_ref().unwrap().job.call_type,
+            Self::Joint { prepared, .. } => prepared.as_ref().unwrap().job.call_type,
         }
     }
     fn take(&mut self) -> QueuedJob<R> {
         match self {
             Self::Legacy(row) => QueuedJob::Legacy(row.take().unwrap()),
+            #[cfg(test)]
             Self::Ordinary {
                 prepared,
                 reservation,
@@ -383,7 +391,7 @@ impl<R> PendingRecord<'_, R> {
 pub(crate) struct WorkerRetirementFailure {
     cause: ManuallyDrop<BoundedWorkerError>,
     notification: ManuallyDrop<[Option<BoundedWorkerError>; 2]>,
-    physical: ManuallyDrop<Option<JointLocalGrant<super::QueryBlockingReservation>>>,
+    physical: ManuallyDrop<Option<JointLocalGrant<super::CpuQueueReservation>>>,
 }
 impl WorkerRetirementFailure {
     pub(crate) fn cause(&self) -> &BoundedWorkerError {
@@ -406,7 +414,7 @@ impl Drop for WorkerRetirementFailure {
 }
 struct WorkerEntry {
     join: Option<JoinHandle<()>>,
-    failure: Option<super::QueryBlockingWorkerFailure>,
+    failure: Option<super::CpuWorkerRetirementFailure>,
 }
 
 pub(crate) fn queue_record_layout<R>() -> std::alloc::Layout {
@@ -429,7 +437,7 @@ struct Shared<R> {
     state: Mutex<QueueState<R>>,
     ready: Condvar,
     worker_exit: Notify,
-    queue_slots: Arc<Semaphore>,
+    queue_slots: Arc<CpuQueueSlots>,
     worker_threads: usize,
     queue_capacity: usize,
 }
@@ -485,7 +493,7 @@ impl<R: Send + 'static> BoundedWorkerOwner<R> {
             }),
             ready: Condvar::new(),
             worker_exit: Notify::new(),
-            queue_slots: Arc::new(Semaphore::new(queue_capacity)),
+            queue_slots: Arc::new(CpuQueueSlots::new(queue_capacity)),
             worker_threads,
             queue_capacity,
         });
@@ -497,7 +505,7 @@ impl<R: Send + 'static> BoundedWorkerOwner<R> {
                 reason = "The bounded CPU pool owns and joins its process workers; submissions retain their original queue and completion owners."
             )]
             match thread::Builder::new()
-                .name(format!("bounded-worker-{index}"))
+                .name(format!("coordinator-cpu-{index}"))
                 // Decoding a result walks a nested value as deep as the type
                 // is, and these threads are workers like any other: the
                 // process sizes its runtime workers deliberately, and one
@@ -592,7 +600,7 @@ impl<R> BoundedWorkerOwner<R> {
         self.join_finished_workers()
     }
 
-    pub(crate) fn take_worker_failure(&mut self) -> Option<super::QueryBlockingWorkerFailure> {
+    pub(crate) fn take_worker_failure(&mut self) -> Option<super::CpuWorkerRetirementFailure> {
         let workers = self.workers.get_mut().unwrap_or_else(|e| e.into_inner());
         let failure = workers.iter_mut().find_map(|worker| worker.failure.take());
         workers.retain(|worker| worker.join.is_some() || worker.failure.is_some());
@@ -609,7 +617,7 @@ impl<R> BoundedWorkerOwner<R> {
             if let Some(join) = worker.join.take()
                 && let Err(original) = join.join()
             {
-                worker.failure = Some(super::QueryBlockingWorkerFailure::new(original));
+                worker.failure = Some(super::CpuWorkerRetirementFailure::new(original));
             }
             panicked_workers += usize::from(worker.failure.is_some());
         }
@@ -651,14 +659,29 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
     /// Waits only for bounded queue admission. Once this returns a receipt,
     /// the worker queue owns the job and dropping the caller future or receipt
     /// cannot cancel it.
+    #[cfg(test)]
     pub(crate) async fn submit(
         &self,
         job: BoundedWorkerJob<R>,
     ) -> Result<BoundedWorkerReceipt<R>, BoundedWorkerSubmitError<R>> {
+        self.submit_controlled(job, QueueWaitControl::default())
+            .await
+    }
+
+    pub(super) async fn submit_controlled(
+        &self,
+        job: BoundedWorkerJob<R>,
+        control: QueueWaitControl,
+    ) -> Result<BoundedWorkerReceipt<R>, BoundedWorkerSubmitError<R>> {
         if !self.accepts_call_type(job.call_type) {
             return Err(BoundedWorkerSubmitError::rejected(job));
         }
-        let queue_slot = match Arc::clone(&self.shared.queue_slots).acquire_owned().await {
+        let queue_slot = match self
+            .shared
+            .queue_slots
+            .acquire(CpuQueueClass::InternalResult, control)
+            .await
+        {
             Ok(slot) => slot,
             Err(_) => return Err(BoundedWorkerSubmitError::rejected(job)),
         };
@@ -725,13 +748,9 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
         let source: Arc<dyn Send + Sync> = self.shared.clone();
         Arc::downgrade(&source)
     }
+    #[cfg(test)]
     pub(crate) fn try_reserve(&self) -> Result<BoundedWorkerReservation, QueueReserveRefusal> {
-        let queue_slot = Arc::clone(&self.shared.queue_slots)
-            .try_acquire_owned()
-            .map_err(|error| match error {
-                tokio::sync::TryAcquireError::Closed => QueueReserveRefusal::Closed,
-                tokio::sync::TryAcquireError::NoPermits => QueueReserveRefusal::Full,
-            })?;
+        let queue_slot = Arc::clone(&self.shared.queue_slots).try_acquire_owned()?;
         let closed = self
             .shared
             .state
@@ -749,11 +768,25 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
 
     /// Wait in the same physical queue used by ordinary submissions. Dropping
     /// this future withdraws its semaphore waiter; it does not create a job.
+    #[cfg(test)]
     pub(crate) async fn reserve(&self) -> Result<BoundedWorkerReservation, QueueReserveRefusal> {
-        let queue_slot = Arc::clone(&self.shared.queue_slots)
-            .acquire_owned()
+        self.reserve_controlled(QueueWaitControl::default())
             .await
-            .map_err(|_| QueueReserveRefusal::Closed)?;
+            .map_err(|error| match error {
+                CpuQueueWaitError::Closed => QueueReserveRefusal::Closed,
+                _ => unreachable!("uncontrolled CPU wait has no external cancellation or deadline"),
+            })
+    }
+
+    pub(super) async fn reserve_controlled(
+        &self,
+        control: QueueWaitControl,
+    ) -> Result<BoundedWorkerReservation, CpuQueueWaitError> {
+        let queue_slot = self
+            .shared
+            .queue_slots
+            .acquire(CpuQueueClass::InternalResult, control)
+            .await?;
         if self
             .shared
             .state
@@ -761,7 +794,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
             .unwrap_or_else(|e| e.into_inner())
             .closed
         {
-            return Err(QueueReserveRefusal::Closed);
+            return Err(CpuQueueWaitError::Closed);
         }
         Ok(BoundedWorkerReservation {
             source: self.source(),
@@ -795,7 +828,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
     pub(crate) fn publish_joint_in(
         &self,
         prepared: &mut Option<BoundedWorkerPrepared<R>>,
-        physical: &mut Option<JointLocalGrant<super::QueryBlockingReservation>>,
+        physical: &mut Option<JointLocalGrant<super::CpuQueueReservation>>,
     ) -> Result<BoundedWorkerPublication<R>, QueuePublishRefusal> {
         let Some(job) = prepared.as_ref() else {
             return Err(QueuePublishRefusal::Empty);
@@ -823,10 +856,11 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
         }
         self.publish_record(&mut PendingRecord::Joint { prepared, physical })
     }
+    #[cfg(test)]
     pub(crate) fn publish_ordinary_in(
         &self,
         prepared: &mut Option<BoundedWorkerPrepared<R>>,
-        reservation: &mut Option<super::QueryBlockingReservation>,
+        reservation: &mut Option<super::CpuQueueReservation>,
         call: TypeId,
     ) -> Result<BoundedWorkerPublication<R>, QueuePublishRefusal> {
         let job = prepared.as_ref().ok_or(QueuePublishRefusal::Empty)?;
@@ -861,6 +895,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
         }
         // Ordinary publication cannot borrow a finite factory's stamp, even
         // when its erased call happens to have the same Rust type.
+        #[cfg(test)]
         if matches!(pending, PendingRecord::Ordinary { .. }) && state.closed_factory.is_some() {
             return Err(QueuePublishRefusal::FactoryMismatch);
         }
@@ -881,7 +916,7 @@ impl<R: Send + 'static> BoundedWorkerHandle<R> {
     fn enqueue(
         &self,
         job: BoundedWorkerJob<R>,
-        queue_slot: OwnedSemaphorePermit,
+        queue_slot: CpuQueuePermit,
     ) -> Result<BoundedWorkerReceipt<R>, BoundedWorkerSubmitError<R>> {
         let (completion, receiver) = oneshot::channel();
         let mut row = Some(LegacyQueuedJob {
@@ -957,6 +992,7 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
                 drop(queue_slot);
                 (job, completion, None, None)
             }
+            #[cfg(test)]
             QueuedJob::Ordinary(OrdinaryQueuedJob {
                 prepared,
                 mut reservation,
@@ -1075,7 +1111,7 @@ fn run_worker<R: Send + 'static>(shared: Arc<Shared<R>>) {
 }
 fn retire_failed_worker<R>(
     shared: &Shared<R>,
-    physical: Option<JointLocalGrant<super::QueryBlockingReservation>>,
+    physical: Option<JointLocalGrant<super::CpuQueueReservation>>,
     exit: Option<&BoundedWorkerActualExit>,
     cause: BoundedWorkerError,
     notification: Option<BoundedWorkerError>,
@@ -1088,17 +1124,20 @@ fn retire_failed_worker<R>(
 }
 fn retire_failed_worker_after_running<R>(
     shared: &Shared<R>,
-    physical: Option<JointLocalGrant<super::QueryBlockingReservation>>,
+    physical: Option<JointLocalGrant<super::CpuQueueReservation>>,
     exit: Option<&BoundedWorkerActualExit>,
     cause: BoundedWorkerError,
     notification: Option<BoundedWorkerError>,
 ) -> ! {
-    {
+    let wakes = {
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
-    }
-    shared.queue_slots.close();
+        shared.queue_slots.close()
+    };
     shared.ready.notify_all();
+    for waker in wakes {
+        waker.wake();
+    }
     let secondary = exit
         .and_then(|exit| exit.publish(2, Some(&cause)))
         .map(BoundedWorkerError::panicked);
@@ -1131,7 +1170,7 @@ async fn wait_for_worker_exit<R>(shared: &Shared<R>) {
 }
 
 fn close_queue<R>(shared: &Shared<R>) {
-    let discarded = {
+    let (discarded, wakes) = {
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         let count = state.jobs.len();
@@ -1148,15 +1187,16 @@ fn close_queue<R>(shared: &Shared<R>) {
                 // Same original FIFO/storage: workers perform the cancelled
                 // joint call's real destruction under its physical guard.
                 QueuedJob::Joint(row) => state.jobs.push_back(QueuedJob::Joint(row)),
+                #[cfg(test)]
                 QueuedJob::Ordinary(row) => state.jobs.push_back(QueuedJob::Ordinary(row)),
             }
         }
-        legacy
+        (legacy, shared.queue_slots.close())
     };
-    // Closing the original semaphore can wake foreign producer Wakers.
-    // Both that notification and actual input destruction are lock-free.
-    shared.queue_slots.close();
     shared.ready.notify_all();
+    for waker in wakes {
+        waker.wake();
+    }
     drop(discarded);
 }
 
@@ -1234,6 +1274,141 @@ mod tests {
     };
 
     use super::*;
+
+    #[tokio::test]
+    async fn cpu_queue_rotates_classes_and_updates_the_waiting_waker() {
+        use std::{future::Future, task::Wake};
+
+        struct Counter(AtomicUsize);
+        impl Wake for Counter {
+            fn wake(self: Arc<Self>) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (_owner, handle) = executor::<usize>(1, 1);
+        let slots = &handle.shared.queue_slots;
+        let initial = slots
+            .acquire(CpuQueueClass::InternalResult, Default::default())
+            .await
+            .unwrap();
+        let mut first = Box::pin(slots.acquire(CpuQueueClass::InternalResult, Default::default()));
+        let mut second = Box::pin(slots.acquire(CpuQueueClass::InternalResult, Default::default()));
+        let mut secondary = Box::pin(slots.acquire(CpuQueueClass::Secondary, Default::default()));
+        let previous = Arc::new(Counter(AtomicUsize::new(0)));
+        let latest = Arc::new(Counter(AtomicUsize::new(0)));
+        let previous_waker = Waker::from(previous.clone());
+        let latest_waker = Waker::from(latest.clone());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        assert!(
+            secondary
+                .as_mut()
+                .poll(&mut Context::from_waker(&previous_waker))
+                .is_pending()
+        );
+        assert!(
+            secondary
+                .as_mut()
+                .poll(&mut Context::from_waker(&latest_waker))
+                .is_pending()
+        );
+
+        drop(initial);
+        assert_eq!(previous.0.load(Ordering::SeqCst), 0);
+        assert_eq!(latest.0.load(Ordering::SeqCst), 1);
+        assert!(first.as_mut().poll(&mut cx).is_pending());
+        assert!(second.as_mut().poll(&mut cx).is_pending());
+        let Poll::Ready(Ok(position)) = secondary.as_mut().poll(&mut cx) else {
+            panic!("secondary class must take the next position");
+        };
+        drop(secondary);
+        assert_eq!(
+            slots.available_permits(),
+            0,
+            "delivered position belongs to its receiver"
+        );
+        let mut next_secondary =
+            Box::pin(slots.acquire(CpuQueueClass::Secondary, Default::default()));
+        assert!(next_secondary.as_mut().poll(&mut cx).is_pending());
+        drop(position);
+        assert!(
+            second.as_mut().poll(&mut cx).is_pending(),
+            "same-class FIFO"
+        );
+        assert!(
+            next_secondary.as_mut().poll(&mut cx).is_pending(),
+            "rotate to the first class"
+        );
+
+        drop(first); // Assigned but not delivered: the other class gets it.
+        let Poll::Ready(Ok(position)) = next_secondary.as_mut().poll(&mut cx) else {
+            panic!("withdrawing an assigned position must rotate again");
+        };
+        drop(position);
+        let Poll::Ready(Ok(position)) = second.as_mut().poll(&mut cx) else {
+            panic!("the next live request in the first class takes the position");
+        };
+        drop(position);
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cpu_queue_withdraws_pending_and_assigned_controlled_waiters() {
+        use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
+        use std::future::Future;
+
+        let (_owner, handle) = executor::<usize>(1, 1);
+        let slots = &handle.shared.queue_slots;
+        let held = slots
+            .acquire(CpuQueueClass::InternalResult, Default::default())
+            .await
+            .unwrap();
+        let cancellation = QueryCancellationSource::new();
+        let mut cancelled = Box::pin(slots.acquire(
+            CpuQueueClass::Secondary,
+            QueueWaitControl {
+                cancellation: Some(cancellation.view()),
+                deadline: None,
+            },
+        ));
+        let mut expired = Box::pin(slots.acquire(
+            CpuQueueClass::InternalResult,
+            QueueWaitControl {
+                cancellation: None,
+                deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+            },
+        ));
+        let mut dropped =
+            Box::pin(slots.acquire(CpuQueueClass::InternalResult, Default::default()));
+        let mut remaining =
+            Box::pin(slots.acquire(CpuQueueClass::InternalResult, Default::default()));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        assert!(expired.as_mut().poll(&mut cx).is_pending());
+        assert!(dropped.as_mut().poll(&mut cx).is_pending());
+        assert!(remaining.as_mut().poll(&mut cx).is_pending());
+        drop(dropped);
+        drop(held);
+        cancellation.request(QueryCancellationReason::ClientDisconnected);
+        assert!(matches!(
+            cancelled.as_mut().poll(&mut cx),
+            Poll::Ready(Err(CpuQueueWaitError::Cancelled(
+                QueryCancellationReason::ClientDisconnected
+            )))
+        ));
+        tokio::time::advance(Duration::from_millis(10)).await;
+        assert!(matches!(
+            expired.as_mut().poll(&mut cx),
+            Poll::Ready(Err(CpuQueueWaitError::DeadlineExceeded))
+        ));
+        let Poll::Ready(Ok(last)) = remaining.as_mut().poll(&mut cx) else {
+            panic!("must grant the next live waiter");
+        };
+        drop(last);
+        assert_eq!(slots.available_permits(), 1);
+    }
 
     fn executor<R: Send + 'static>(
         workers: usize,

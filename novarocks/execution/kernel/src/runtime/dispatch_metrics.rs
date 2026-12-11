@@ -51,7 +51,7 @@ impl TurnMetrics {
         let duration = HistogramVec::new(
             HistogramOpts::new(
                 DRIVER_TURN_DURATION_SECONDS,
-                "Time spent on the worker from turn entry through its final Work scope segment.",
+                "Time spent on the worker from turn entry through its final execution scope.",
             )
             .buckets(prometheus::exponential_buckets(1e-6, 4.0, 12).expect("turn buckets")),
             &["end"],
@@ -63,7 +63,7 @@ impl TurnMetrics {
         let steps = Histogram::with_opts(
             HistogramOpts::new(
                 DRIVER_TURN_STEPS,
-                "Actual operator calls and settlement pages in one driver turn.",
+                "Actual operator calls and funding checks in one driver turn.",
             )
             .buckets(vec![
                 0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 1024.0, 4096.0,
@@ -73,15 +73,13 @@ impl TurnMetrics {
         let step_duration = HistogramVec::new(
             HistogramOpts::new(
                 DRIVER_STEP_DURATION_SECONDS,
-                "Duration of an operator call, bounded control page, or out-of-scope settlement page.",
+                "Duration of an operator call or bounded control step.",
             )
             .buckets(prometheus::exponential_buckets(1e-6, 4.0, 12).expect("step buckets")),
             &["kind"],
         )
         .expect("construct driver step duration metrics");
-        for kind in DriverStepKind::ALL {
-            step_duration.with_label_values(&[kind.label()]);
-        }
+        step_duration.with_label_values(&["operator"]);
         Self {
             duration,
             steps,
@@ -96,9 +94,9 @@ impl TurnMetrics {
         self.steps.observe(steps as f64);
     }
 
-    fn record_step(&self, kind: DriverStepKind, elapsed: Duration) {
+    fn record_step(&self, elapsed: Duration) {
         self.step_duration
-            .with_label_values(&[kind.label()])
+            .with_label_values(&["operator"])
             .observe(elapsed.as_secs_f64());
     }
 
@@ -112,25 +110,6 @@ impl TurnMetrics {
         registry
             .register(Box::new(self.step_duration.clone()))
             .map_err(|error| format!("register driver step duration metrics: {error}"))
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum DriverStepKind {
-    Operator,
-    InlineSettlement,
-    SettlementPage,
-}
-
-impl DriverStepKind {
-    const ALL: [Self; 3] = [Self::Operator, Self::InlineSettlement, Self::SettlementPage];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::InlineSettlement => "inline_settlement",
-            Self::SettlementPage => "settlement_page",
-        }
     }
 }
 
@@ -167,8 +146,8 @@ pub(crate) fn observe_driver_turn(end: DriverTurnEnd, elapsed: Duration, steps: 
     TURN_METRICS.record_turn(end, elapsed, steps);
 }
 
-pub(crate) fn observe_driver_step(kind: DriverStepKind, elapsed: Duration) {
-    TURN_METRICS.record_step(kind, elapsed);
+pub(crate) fn observe_driver_step(elapsed: Duration) {
+    TURN_METRICS.record_step(elapsed);
 }
 
 pub fn register_driver_turn_metrics(registry: &Registry) -> Result<(), String> {

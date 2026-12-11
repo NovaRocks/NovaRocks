@@ -43,6 +43,7 @@ pub struct RequestAdmission {
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     property_inputs: SessionPropertyInputs,
+    node_query_memory_limit_bytes: Option<i64>,
 }
 
 impl RequestAdmission {
@@ -68,11 +69,21 @@ impl RequestAdmission {
             sql_semantics,
             presentation,
             property_inputs: SessionPropertyInputs::default(),
+            node_query_memory_limit_bytes: None,
         }
     }
 
     pub fn with_session_property_inputs(mut self, inputs: SessionPropertyInputs) -> Self {
         self.property_inputs = inputs;
+        self
+    }
+
+    /// Freeze the admitted setting for statement-owned MV computation.
+    pub fn with_session_memory_limit(
+        mut self,
+        settings: &crate::sql::session::SessionExecutionSettings,
+    ) -> Self {
+        self.node_query_memory_limit_bytes = settings.query_mem_limit_bytes();
         self
     }
 }
@@ -710,6 +721,7 @@ impl QueryResultCapacityBinding {
 #[derive(Clone)]
 pub struct QueryExecutionContext {
     session_properties: Arc<crate::sql::session::registry::SessionPropertyInputs>,
+    node_query_memory_limit_bytes: Option<i64>,
     prepared_parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     #[cfg(novarocks_dev_controls)]
     test_statement_nomination:
@@ -767,6 +779,7 @@ impl QueryExecutionContext {
             test_statement_nomination: None,
             result_capacity: None,
             session_properties: Arc::default(),
+            node_query_memory_limit_bytes: None,
             prepared_parameters: None,
             role,
             topology,
@@ -923,6 +936,10 @@ impl QueryExecutionContext {
         &self.session_properties
     }
 
+    pub const fn node_query_memory_limit_bytes(&self) -> Option<i64> {
+        self.node_query_memory_limit_bytes
+    }
+
     /// Settings frozen with the request so DML and coordinator-adjacent plan
     /// construction never consult process- or thread-local session state.
     pub fn sql_semantics(&self) -> &novarocks_sql::sql_mode::SqlSemanticSettings {
@@ -999,7 +1016,9 @@ impl RequestContext {
         statement.session = statement
             .session
             .with_property_inputs(admission.property_inputs);
-        statement.for_topology(admission.topology)
+        let mut request = statement.for_topology(admission.topology);
+        request.execution.node_query_memory_limit_bytes = admission.node_query_memory_limit_bytes;
+        request
     }
 
     /// Bind admission's runtime sidecar before source preparation begins.

@@ -21,7 +21,7 @@
 )]
 
 //! Actual original Analytic constructor under Server's sole GLOBAL allocator.
-//! Explicit test retirement does not prove production Work teardown.
+//! Live schema aliases survive the last original Task memory scope.
 use arrow::datatypes::{DataType, Field};
 use novarocks_execution::{
     runtime::function_set::ExecutionFunctionSetBuilder,
@@ -35,7 +35,7 @@ use novarocks_functions::{
     PureEngineFunctionCatalog, ScopedRelationalEffects, WindowCallOptions,
 };
 use novarocks_memory::{
-    AuthorityConfig, ExternalRef, MemoryAuthority,
+    AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
     lane::{RecordRef, global_store},
 };
 use novarocks_native_adapter::worker_task_execution::node_test_support::RpcNodePreparation;
@@ -61,23 +61,19 @@ impl PureCompileControl for Control {
     }
 }
 fn binding(bytes: u64) -> QueryMemoryBinding {
-    let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_governed_work(
-            ExternalRef::NONE,
-            std::num::NonZeroU64::new(bytes / 2).unwrap(),
+    let process_bytes = bytes;
+    let manager =
+        LocalMemoryManager::for_worker(process_bytes, process_bytes / 4, bytes / 2).unwrap();
+    let query_id = QueryId::new(37, 5);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let query = manager.open_query(ExternalRef::new(37, 5), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
         )
         .unwrap();
-    QueryMemoryBinding::try_new(
-        QueryExecutionId::new(QueryId::new(37, 5), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
-    )
-    .unwrap()
+    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
 }
 
 fn functions() -> PureEngineFunctionCatalog {
@@ -368,7 +364,6 @@ fn compile(
     let mut types = TypeMaterializationJournal::default();
     let mut type_host = TypeMaterializationHost::new(preparation, &mut types);
     let mut project_host = ProjectMetadataHost::new(preparation, journal);
-    let before = binding.authority().funding_domains_created();
     let program = binding.run_attributed(|| {
         novarocks_native_adapter::worker_task_execution::compile_rpc_package_with_metadata_hosts_for_test(
             &interpreter(),
@@ -384,7 +379,6 @@ fn compile(
         .unwrap()
     }).unwrap();
     binding.check_publication().unwrap();
-    assert_eq!(binding.authority().funding_domains_created(), before);
     program
 }
 fn token(value: &String) -> RecordRef {
@@ -455,8 +449,8 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
             "all aliases retain the actual funded label origin"
         );
         eprintln!(
-            "WINDOW_GLOBAL account={} schema_first={} slot_base={:p} slot_capacity={} arrow_base={:p} arrow_capacity={} slot_token={:?} arrow_token={:?} facts={:?}",
-            binding.account().id().get(),
+            "WINDOW_GLOBAL scope={:?} schema_first={} slot_base={:p} slot_capacity={} arrow_base={:p} arrow_capacity={} slot_token={:?} arrow_token={:?} facts={:?}",
+            binding.memory_scope().unwrap().record_ref(),
             schema_first,
             root_field.name().as_ptr(),
             root_field.name().capacity(),
@@ -469,7 +463,7 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         for reference in [first, second] {
             let snapshot = global_store().snapshot_ref(reference).unwrap();
             eprintln!("WINDOW_GLOBAL live token={reference:?} snapshot={snapshot:?}");
-            assert_eq!(snapshot.origin, binding.account().id().get());
+            assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
             assert!(snapshot.outstanding > 0 && snapshot.tagged_bytes > 0);
         }
         if let (DataType::Struct(original), DataType::Struct(copied)) = (
@@ -490,8 +484,13 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
         drop(occurrence);
         drop(earlier);
         drop(bytes);
-        binding.account().retire_after_owner_exit().unwrap();
-        assert!(binding.account().work_committed_bytes().unwrap() > 0);
+        let query = binding.memory_scope().unwrap().query().clone();
+        let retained_bytes = query.accounted_bytes();
+        assert!(retained_bytes > 0);
+        assert_eq!(query.pool().residual_bytes(), 0);
+        drop(binding);
+        assert_eq!(query.accounted_bytes(), 0);
+        assert_eq!(query.pool().residual_bytes(), retained_bytes);
         if schema_first {
             std::thread::spawn(move || drop(arrow)).join().unwrap();
             assert!(global_store().snapshot_ref(first).unwrap().outstanding > 0);
@@ -510,7 +509,8 @@ fn analytic_original_schema_independent_aliases_keep_query_origin_to_last_free()
                     .is_none_or(|record| record.outstanding == 0 && record.tagged_bytes == 0)
             );
         }
-        assert_eq!(binding.account().work_committed_bytes(), Some(0));
+        assert_eq!(query.pool().residual_bytes(), 0);
+        assert_eq!(query.pool().accounted_bytes(), 0);
     }
 }
 #[test]
@@ -587,8 +587,8 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         );
         for occurrence in &output.occurrences {
             eprintln!(
-                "WINDOW_GRAPH account={} label_bytes={} site={:?} facts={:?}",
-                binding.account().id().get(),
+                "WINDOW_GRAPH scope={:?} label_bytes={} site={:?} facts={:?}",
+                binding.memory_scope().unwrap().record_ref(),
                 label_bytes,
                 occurrence.site,
                 occurrence.journal.facts,
@@ -614,14 +614,8 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
                 a, b,
                 "distinct runtime schemas retain the original funded label"
             );
-            assert_eq!(
-                global_store().snapshot_ref(a).unwrap().origin,
-                binding.account().id().get()
-            );
-            assert_eq!(
-                global_store().snapshot_ref(b).unwrap().origin,
-                binding.account().id().get()
-            );
+            assert_eq!(a, binding.memory_scope().unwrap().record_ref());
+            assert_eq!(b, binding.memory_scope().unwrap().record_ref());
         }
         drop(output);
     }

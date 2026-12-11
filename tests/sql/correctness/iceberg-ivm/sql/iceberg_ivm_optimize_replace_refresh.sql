@@ -15,7 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- @sequential=true
 -- @order_sensitive=true
 -- Test Point: an incremental aggregate MV crosses an Iceberg OPTIMIZE replace
 -- snapshot and still accounts for the append before and after the rewrite.

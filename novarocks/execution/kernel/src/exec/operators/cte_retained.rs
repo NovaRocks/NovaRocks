@@ -17,7 +17,7 @@
 
 //! A producer lane's retained CTE data. Readers share immutable batches and
 //! acknowledge their positions independently. Cleanup remains lane-local and
-//! releases actual owners outside the lane lock, even after Work has stopped.
+//! releases actual owners outside the lane lock, including after Task failure.
 
 // Design: ADR-0286 (docs/adr/ADR-0286-retained-cte-output-breaks-structural-waits.md)
 
@@ -27,15 +27,11 @@ use std::{
 };
 
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
-use novarocks_memory::Account;
 
 use crate::{
     exec::{
         chunk::Chunk,
-        pipeline::{
-            driver_step::{DriverStep, check_work, run_work},
-            operator::InputConstructionFactory,
-        },
+        pipeline::{driver_step::DriverStep, operator::InputConstructionFactory},
     },
     runtime::{
         observable::Observable,
@@ -350,19 +346,26 @@ impl RetainedLane {
         if !self.has_demand() {
             return Ok(false);
         }
-        let account = step.delivery_account();
-        let chunk = run_work(account, || {
-            let projected = source.try_retained_projection(root_ordinals, || step.checkpoint())?;
-            super::retained_views::compact_growing_chunk(projected, factory, &step.kernel_control())
-        })
+        let projected = source
+            .try_retained_projection(root_ordinals, || step.checkpoint())
+            .map_err(|error| step.locate(error))?;
+        let chunk = super::retained_views::compact_growing_chunk(
+            projected,
+            factory,
+            &step.kernel_control(),
+        )
         .map_err(|error| step.locate(error))?;
-        self.append_prepared(chunk, account)
+        self.append_prepared(chunk, || step.check_publication())
             .map_err(|error| step.locate(error))
     }
 
-    fn append_prepared(&self, chunk: Chunk, account: Option<&Account>) -> ExecutionResult<bool> {
+    fn append_prepared(
+        &self,
+        chunk: Chunk,
+        check_publication: impl FnOnce() -> ExecutionResult<()>,
+    ) -> ExecutionResult<bool> {
         // Prepared values and replaced storage outlive the lock guard, even
-        // if the Work refuses publication or a reader withdraws concurrently.
+        // if the Task refuses publication or a reader withdraws concurrently.
         let mut segment = None;
         let mut replacement = None;
         let mut state = self.state.lock().expect("retained lane lock");
@@ -379,7 +382,7 @@ impl RetainedLane {
             .ok_or_else(|| invalid("retained output position exhausted"))?;
         let offset = position % SEGMENT_BATCHES;
         if offset == 0 || state.segments.is_empty() {
-            segment = Some(run_work(account, Segment::new)?);
+            segment = Some(Segment::new()?);
             if state.segments.len() == state.segments.capacity() {
                 let capacity = state
                     .segments
@@ -387,18 +390,18 @@ impl RetainedLane {
                     .checked_mul(2)
                     .ok_or(KernelFailure::ResourceExhausted)?
                     .max(INITIAL_DIRECTORY_CAPACITY);
-                replacement = Some(run_work(account, || {
+                replacement = Some({
                     let mut directory = VecDeque::new();
                     directory
                         .try_reserve_exact(capacity)
                         .map_err(|source| allocation::<Segment>(capacity, source))?;
-                    Ok(directory)
-                })?);
+                    directory
+                });
             }
         }
-        // Visibility, including a projection with no new backing, requires
-        // the original Work's synchronous publication decision.
-        check_work(account)?;
+        // Check the original Task after preparing new storage and before
+        // changing the published prefix, even for a zero-copy projection.
+        check_publication()?;
         if let Some(directory) = replacement.as_mut() {
             std::mem::swap(&mut state.segments, directory);
             state.segments.append(directory);

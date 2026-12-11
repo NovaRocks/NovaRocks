@@ -242,7 +242,6 @@ struct UnitConstruction<'a> {
     retained: &'a dyn InputConstructionOwner,
     temporary: &'a dyn InputConstructionOwner,
     control: Option<&'a dyn novarocks_functions::KernelEvaluationControl>,
-    ordinary_work: Option<&'a novarocks_memory::Account>,
 }
 
 impl UnitConstruction<'_> {
@@ -287,14 +286,6 @@ impl UnitConstruction<'_> {
         })
         .map_err(super::reader_structure::model_error)
     }
-
-    fn check_actual_backing(&self) -> Result<(), ExchangeFailure> {
-        if let Some(work) = self.ordinary_work {
-            work.check_work_publication()
-                .map_err(funding::capacity_failure)?;
-        }
-        Ok(())
-    }
 }
 impl UnitObserver for UnitConstruction<'_> {
     type Error = ExchangeFailure;
@@ -323,8 +314,7 @@ impl UnitObserver for UnitConstruction<'_> {
                 units: metadata.len(),
             },
         )?;
-        self.checkpoint()?;
-        self.check_actual_backing()
+        self.checkpoint()
     }
     fn copy_body(&mut self, _: &[u8]) -> Result<arrow::buffer::Buffer, Self::Error> {
         Err(failure::contract(
@@ -418,7 +408,6 @@ impl UnitObserver for UnitConstruction<'_> {
             GeometryProfile::Online,
             &mut GeometryObserver(self.temporary),
         )?;
-        self.check_actual_backing()?;
         drop(checked);
         Ok(())
     }
@@ -482,7 +471,6 @@ pub(crate) fn prepare_recipe(
         retained: owner.as_ref(),
         temporary: temporary.as_ref(),
         control: None,
-        ordinary_work: None,
     };
     let count = if output_columns.is_empty() {
         schema.slots().len()
@@ -566,7 +554,6 @@ pub(crate) fn encode(
         retained: retained.as_ref(),
         temporary: temporary.as_ref(),
         control: Some(control),
-        ordinary_work: None,
     };
     if recipe.declarations.len() != chunk.chunk_schema().slots().len() {
         return Err(failure::contract(
@@ -604,7 +591,7 @@ pub(crate) fn decode(
     factory: &dyn InputConstructionFactory,
 ) -> Result<Vec<Chunk>, ExchangeFailure> {
     let wire = AlignedExchangeUnit::copy_from(bytes, recipe, None)?;
-    let decoded = decode_chunk(recipe, &wire, expected, factory, None, None)?;
+    let decoded = decode_chunk(recipe, &wire, expected, factory, None)?;
     Ok(vec![decoded.chunk])
 }
 
@@ -621,16 +608,8 @@ pub(super) fn decode_aligned(
     expected: &ChunkSchemaRef,
     factory: &dyn InputConstructionFactory,
     control: &dyn novarocks_functions::KernelEvaluationControl,
-    ordinary_work: Option<&novarocks_memory::Account>,
 ) -> Result<DecodedExchangeUnit, ExchangeFailure> {
-    decode_chunk(
-        recipe,
-        wire,
-        expected,
-        factory,
-        Some(control),
-        ordinary_work,
-    )
+    decode_chunk(recipe, wire, expected, factory, Some(control))
 }
 
 fn decode_chunk(
@@ -639,7 +618,6 @@ fn decode_chunk(
     expected: &ChunkSchemaRef,
     factory: &dyn InputConstructionFactory,
     control: Option<&dyn novarocks_functions::KernelEvaluationControl>,
-    ordinary_work: Option<&novarocks_memory::Account>,
 ) -> Result<DecodedExchangeUnit, ExchangeFailure> {
     let begin = || -> Result<_, ExchangeFailure> {
         if let Some(control) = control {
@@ -664,7 +642,6 @@ fn decode_chunk(
         // All owned decode scopes above observe the driver, including
         // nested geometry work and retained array backing traversal.
         control: None,
-        ordinary_work,
     };
     observer.retained.observe_opaque_upper_bound(
         novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
@@ -675,7 +652,6 @@ fn decode_chunk(
         &mut observer,
     )
     .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
-    observer.check_actual_backing()?;
     for (column, declaration) in batch.columns().iter().zip(&recipe.declarations) {
         visit_nominal_binary_cells(column.as_ref(), declaration.value_type(), &mut observer)
             .map_err(|error| codec_error(error, failure::ArrowOperation::Decode))?;
@@ -698,7 +674,6 @@ fn decode_chunk(
             body_storage.clone(),
             &temporary,
         )?);
-        observer.check_actual_backing()?;
     }
     let batch = RecordBatch::try_new_with_options(
         batch.schema(),
@@ -740,7 +715,6 @@ fn decode_chunk(
         )?
     };
     observer.checkpoint()?;
-    observer.check_actual_backing()?;
     if control.is_none() {
         // The legacy fixture projection still creates a one-item Vec.
         output.request(Layout::new::<Chunk>())?;

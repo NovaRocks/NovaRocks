@@ -229,6 +229,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
         .enable_all()
         .build()
         .unwrap();
+    let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let blocking = ConnectorBlockingIoSupervisor::new(runtime.handle().clone());
     use novarocks_query::{
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
@@ -406,6 +407,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             Arc::new(UnifiedStatisticsResolver::default()),
             inventory.candidate_reader(),
             Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+            dispatcher.executor(),
             blocking.clone(),
             Arc::new(novarocks_query::view::QueryViewService::new()),
             trc_system_relations,

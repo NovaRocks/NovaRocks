@@ -53,7 +53,7 @@ fn explicit_grant_remainder_and_escape_keep_one_charge() {
         1_024 + OWNER_METADATA_BYTES
     );
     free(p, 1_024);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().query_committed, 0);
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }

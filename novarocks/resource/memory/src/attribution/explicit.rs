@@ -23,7 +23,12 @@ use std::{alloc::Layout, marker::PhantomData, rc::Rc};
 
 #[derive(Clone, Debug)]
 pub struct ExplicitOwner {
-    lane: Option<Lane>,
+    lane: Option<ExplicitRecord>,
+}
+#[derive(Clone, Debug)]
+enum ExplicitRecord {
+    Lane(Lane),
+    Prepaid(crate::sync::Arc<crate::lane::RecordOwner>),
 }
 impl Lane {
     /// Bind explicit allocator facts to this original lane without opening
@@ -48,14 +53,25 @@ impl Drop for ExplicitStep {
 }
 impl ExplicitOwner {
     pub(crate) fn new(lane: Lane) -> Self {
-        Self { lane: Some(lane) }
+        Self {
+            lane: Some(ExplicitRecord::Lane(lane)),
+        }
     }
+    pub(crate) fn for_prepaid(record: crate::sync::Arc<crate::lane::RecordOwner>) -> Self {
+        Self {
+            lane: Some(ExplicitRecord::Prepaid(record)),
+        }
+    }
+
     pub(crate) fn uncovered() -> Self {
         Self { lane: None }
     }
     /// This diagnostic identity grants no access after the owner is dropped.
     pub fn reference(&self) -> Option<RecordRef> {
-        self.lane.as_ref().map(Lane::reference)
+        self.lane.as_ref().map(|owner| match owner {
+            ExplicitRecord::Lane(lane) => lane.reference(),
+            ExplicitRecord::Prepaid(record) => record.reference(),
+        })
     }
     fn binding(&self) -> RecordRef {
         self.reference().unwrap_or(RecordRef::SHADOW)
@@ -88,6 +104,12 @@ impl ExplicitOwner {
 
     /// Attributes already covered backing ahead of an enclosing ordinary
     /// delivery group. The caller holds the exact original credit throughout.
+    pub(crate) fn try_run_precredited<T>(&self, step: impl FnOnce() -> T) -> Option<T> {
+        let binding = self.bind();
+        binding.previous?;
+        Some(step())
+    }
+
     pub(crate) fn run_precredited<T>(&self, step: impl FnOnce() -> T) -> T {
         let _binding = self.bind();
         step()
@@ -266,6 +288,6 @@ mod tests {
         }
         binding::flush_current();
         assert_eq!(domain.lane().record().snapshot().outstanding, 0);
-        authority.maintain(32);
+        authority.reclaim_idle_funding();
     }
 }

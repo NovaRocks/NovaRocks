@@ -1309,7 +1309,10 @@ mod tests {
             .unwrap();
         (workload, capacity, owner, session)
     }
-    fn action(preparation: PreparationFuture) -> ExplainStatementAction {
+    fn action(
+        dispatcher: &novarocks_query::cpu::DispatchExecutorOwner,
+        preparation: PreparationFuture,
+    ) -> ExplainStatementAction {
         ExplainStatementAction {
             family: novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
@@ -1322,11 +1325,7 @@ mod tests {
             ),
             provider_source:
                 crate::query_execution::completion_facts::CoordinatorCompletionCustody::new(),
-            planning_cpu: CoordinatorPlanningCpuSource::new(
-                crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor::new(
-                    tokio::runtime::Handle::current(),
-                ),
-            ),
+            planning_cpu: CoordinatorPlanningCpuSource::new(dispatcher.executor()),
             preparation_health: None,
             prefix: None,
             provider_close: None,
@@ -1355,12 +1354,16 @@ mod tests {
     async fn prepared_explain_wait_leaves_backend_runtime_free_to_poll_first_send() {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let (send, receive) = futures::channel::oneshot::channel();
-        let mut action = action(Box::pin(async move {
-            receive.await.unwrap();
-            Ok(Ok(PreparedExplain {
-                value: PreparedAsyncExplain::Lines(vec!["observed".into()]),
-            }))
-        }));
+        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let mut action = action(
+            &dispatcher,
+            Box::pin(async move {
+                receive.await.unwrap();
+                Ok(Ok(PreparedExplain {
+                    value: PreparedAsyncExplain::Lines(vec!["observed".into()]),
+                }))
+            }),
+        );
         let produce = futures::future::poll_fn(|cx| {
             let window = owner.result_window_alias();
             action.poll_action(&mut owner.action_context(window.as_ref()), cx)
@@ -1386,10 +1389,14 @@ mod tests {
         let (_workload, capacity, mut owner, _session) = statement().await;
         let polls = Arc::new(AtomicUsize::new(0));
         let inside = Arc::clone(&polls);
-        let mut action = action(Box::pin(futures::future::poll_fn(move |_| {
-            inside.fetch_add(1, Ordering::SeqCst);
-            Poll::Pending
-        })));
+        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let mut action = action(
+            &dispatcher,
+            Box::pin(futures::future::poll_fn(move |_| {
+                inside.fetch_add(1, Ordering::SeqCst);
+                Poll::Pending
+            })),
+        );
         owner
             .execution_owner_slot()
             .as_ref()

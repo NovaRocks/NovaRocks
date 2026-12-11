@@ -422,10 +422,10 @@ impl JoinProbe {
     }
     fn normal_after_output(&mut self, ctx: &DriverStep<'_>) -> ExecutionResult<StepResult> {
         if !self.normal {
-            self.frame()?.completion.normal_after_output_with_work(
+            self.frame()?.completion.normal_after_output_checked(
                 self.slot
                     .ok_or_else(|| build_contract("probe has no original Q slot"))?,
-                ctx.delivery_account(),
+                ctx.publication_memory(),
             )?;
             self.normal = true;
         }

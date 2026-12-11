@@ -40,13 +40,9 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution_types::{
     ParticipationRef,
     failure::{FailureClass, FailureFact, FailureProjection, SharedFailureCause},
-};
-use novarocks_memory::{
-    Account, AccountKind, CapacityError, ExternalRef, MemoryAuthority, NodeQueryMemoryLimit,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -130,32 +126,12 @@ struct Entry {
     observer_settled: bool,
 }
 
-// Design: ADR-0278 (docs/adr/ADR-0278-query-memory-follows-original-execution-ownership.md)
-/// The original Participation owns this account even if materialization
-/// cannot publish its QueryContext. Checked by the host removal gate.
-#[must_use = "The original query account must settle or remain in host custody"]
-struct QueryMemoryRetirementObligation(Account);
-
-enum QueryMemoryRetirement {
-    Pending(QueryMemoryRetirementObligation),
-    Settling,
-    Settled {
-        _receipt: novarocks_memory::TransferReceipt,
-    },
-    Unresolved {
-        _obligation: QueryMemoryRetirementObligation,
-        _error: novarocks_memory::TeardownError,
-    },
-}
-
 struct State {
     entries: BTreeMap<WorkId, Entry>,
     retained: Option<Arc<Inner>>,
     scan_requested: bool,
     scan_upper: Option<WorkId>,
     scan_after: Option<WorkId>,
-    query_memory: Option<QueryMemoryRetirement>,
-    query_binding: Option<QueryMemoryBinding>,
     delivery_failure: Option<SharedFailureCause>,
     delivery_failure_reported: bool,
 }
@@ -215,8 +191,6 @@ impl ParticipationWorkRegistry {
                 scan_requested: false,
                 scan_upper: None,
                 scan_after: None,
-                query_memory: None,
-                query_binding: None,
                 delivery_failure: None,
                 delivery_failure_reported: false,
             }),
@@ -511,97 +485,6 @@ impl ParticipationWorkRegistry {
             wake.notice.notify();
         }
     }
-
-    pub(super) fn has_unsettled_query_memory(&self) -> bool {
-        matches!(
-            self.0
-                .state
-                .lock()
-                .expect("Participation work registry lock")
-                .query_memory,
-            Some(
-                QueryMemoryRetirement::Pending(_)
-                    | QueryMemoryRetirement::Settling
-                    | QueryMemoryRetirement::Unresolved { .. }
-            )
-        )
-    }
-
-    pub(super) fn query_memory_observation(&self) -> Option<novarocks_memory::lane::LaneShards> {
-        self.0
-            .state
-            .lock()
-            .expect("Participation work registry lock")
-            .query_binding
-            .as_ref()
-            .map(|binding| binding.observation().clone())
-    }
-
-    pub(in crate::control_runtime) fn retire_memory_after_scope_exit(
-        &self,
-        retired_at: novarocks_worker_decisions::lease::MonotonicInstant,
-    ) {
-        let obligation = {
-            let mut state = self
-                .0
-                .state
-                .lock()
-                .expect("Participation work registry lock");
-            if !matches!(state.query_memory, Some(QueryMemoryRetirement::Pending(_))) {
-                return;
-            }
-            let Some(QueryMemoryRetirement::Pending(obligation)) =
-                state.query_memory.replace(QueryMemoryRetirement::Settling)
-            else {
-                unreachable!("pending original account under the same lock");
-            };
-            state.query_binding = None;
-            obligation
-        };
-        let outcome = match obligation.0.retire_after_owner_exit() {
-            Ok(receipt) => {
-                if let (Some(limit_bytes), Some(committed_bytes), Some(peak_committed_bytes)) = (
-                    obligation.0.work_limit_bytes(),
-                    obligation.0.work_committed_bytes(),
-                    obligation.0.work_peak_committed_bytes(),
-                ) {
-                    let execution = self.0.participation.query_execution_id();
-                    tracing::debug!(
-                        target: "novarocks::query_work",
-                        query = %execution.query_id(),
-                        attempt = execution.attempt_id().get(),
-                        backend = %self.0.participation.worker_process_id(),
-                        account = obligation.0.id().get(),
-                        committed_bytes,
-                        peak_committed_bytes,
-                        limit_bytes,
-                        "{}", novarocks_failpoint::observation_marker::QUERY_WORK_RETIREMENT,
-                    );
-                }
-                QueryMemoryRetirement::Settled { _receipt: receipt }
-            }
-            Err(error) => {
-                // Current attributed work and explicit external responsibility
-                // must be gone by the original execution-scope exit. Retain
-                // the account and surface a health fault if that contract fails.
-                tracing::error!(participation = ?self.0.participation, account = ?obligation.0.id(), ?retired_at, ?error, "Query memory retirement did not settle");
-                self.0.health.report_unresolved(
-                    ExecutionExitOrigin::Local,
-                    ParticipationWorkError::Unresolved.failure_fact(),
-                );
-                QueryMemoryRetirement::Unresolved {
-                    _obligation: obligation,
-                    _error: error,
-                }
-            }
-        };
-        self.0
-            .state
-            .lock()
-            .expect("Participation work registry lock")
-            .query_memory = Some(outcome);
-        self.notify();
-    }
 }
 
 /// Only Worker can issue this bundle for its original Participation. It moves
@@ -631,104 +514,13 @@ impl Drop for ParticipationInstanceGrant {
     }
 }
 
-/// Opens the query account and derives RF sender work for the exact instance.
-/// It exposes no general child authority, caller-supplied identity or capacity.
+/// Derives Runtime Filter sender work for the exact original instance.
 #[derive(Clone)]
 pub struct InstanceWorkIssuer {
     registry: ParticipationWorkRegistry,
     parent: Parent,
 }
 impl InstanceWorkIssuer {
-    /// Opens the original Participation's sole query account and records its
-    /// retirement obligation before returning anything to materialization.
-    pub fn open_query_memory_binding(
-        &self,
-        authority: &Arc<MemoryAuthority>,
-        effective_limit: Option<std::num::NonZeroU64>,
-    ) -> Result<QueryMemoryBinding, CapacityError> {
-        self.open_memory_binding(authority, None, |external| match effective_limit {
-            Some(cap) => authority.create_governed_work(external, cap),
-            None => authority.create_account(AccountKind::Work, external),
-        })
-    }
-
-    /// Attaches this Participation's one Work to the original logical query.
-    pub fn open_node_query_memory_binding(
-        &self,
-        authority: &Arc<MemoryAuthority>,
-        work_limit: std::num::NonZeroU64,
-        limit: NodeQueryMemoryLimit,
-    ) -> Result<QueryMemoryBinding, CapacityError> {
-        self.open_memory_binding(authority, Some((work_limit, limit)), |query| {
-            authority.create_node_query_work(query, work_limit, limit)
-        })
-    }
-
-    fn open_memory_binding(
-        &self,
-        authority: &Arc<MemoryAuthority>,
-        node_limits: Option<(std::num::NonZeroU64, NodeQueryMemoryLimit)>,
-        create: impl FnOnce(ExternalRef) -> Result<Account, CapacityError>,
-    ) -> Result<QueryMemoryBinding, CapacityError> {
-        let original = &self.registry.0;
-        let mut state = original
-            .state
-            .lock()
-            .expect("Participation work registry lock");
-        if state.query_memory.is_some() {
-            if let Some((work_limit, limit)) = node_limits
-                && let Some(existing) = &state.query_binding
-                && Arc::ptr_eq(existing.authority(), authority)
-                && existing.account().work_limit_bytes() == Some(work_limit.get())
-                && existing.account().node_query_memory_limit() == Some(limit)
-            {
-                return Ok(existing.clone());
-            }
-            return Err(CapacityError::Invalid {
-                detail: "query memory open conflicts with the original Participation binding",
-            });
-        }
-        let execution = original.participation.query_execution_id();
-        let query = execution.query_id();
-        let external = ExternalRef::new(query.high() as u64, query.low() as u64);
-        let account = create(external)?;
-        state.query_memory = Some(QueryMemoryRetirement::Pending(
-            QueryMemoryRetirementObligation(account.clone()),
-        ));
-        let binding = novarocks_execution::runtime::query_context::QueryMemoryAccount::new(
-            execution, account,
-        )
-        .bind(execution, authority.clone())
-        .map_err(|error| match error {
-            novarocks_execution::runtime::query_memory::QueryMemoryBindingError::Authority(
-                cause,
-            ) => cause,
-            _ => CapacityError::Invalid {
-                detail: "original query memory binding does not match its owner",
-            },
-        })?;
-        state.query_binding = Some(binding.clone());
-        Ok(binding)
-    }
-
-    /// Derives the governed accounting authority from this exact registered
-    /// Instance. A retired or observation-only Work supplies no authority.
-    pub fn memory_delivery(&self) -> Option<InstanceMemoryDelivery> {
-        let state = self
-            .registry
-            .0
-            .state
-            .lock()
-            .expect("Participation work registry lock");
-        let QueryMemoryRetirement::Pending(QueryMemoryRetirementObligation(account)) =
-            state.query_memory.as_ref()?
-        else {
-            return None;
-        };
-        account.work_limit_bytes()?;
-        Some(InstanceMemoryDelivery(account.clone()))
-    }
-
     pub fn runtime_filter_sender(&self) -> Result<RuntimeFilterSenderWork, ParticipationWorkError> {
         let (work, _, panic) = self
             .registry
@@ -736,40 +528,29 @@ impl InstanceWorkIssuer {
         Ok(RuntimeFilterSenderWork {
             work: Some(work),
             panic,
-            observation: self.registry.query_memory_observation(),
-            memory_delivery: self.memory_delivery(),
+            memory_scope: None,
             wake: ParticipationWorkWake {
                 registry: self.registry.clone(),
             },
         })
     }
 }
-/// Checked ordinary-production authority borrowed from the original
-/// Instance. Uninstalled production remains subject to the Work stop gate.
-#[derive(Clone)]
-pub struct InstanceMemoryDelivery(Account);
-
-impl InstanceMemoryDelivery {
-    pub fn account(&self) -> &Account {
-        &self.0
-    }
-}
-
 /// An original RF sender obligation and its supervising owner's panic/wake ports.
 pub struct RuntimeFilterSenderWork {
     work: Option<ExitObligation>,
     panic: PanicSink,
     wake: ParticipationWorkWake,
-    observation: Option<novarocks_memory::LaneShards>,
-    memory_delivery: Option<InstanceMemoryDelivery>,
+    memory_scope: Option<novarocks_memory::MemoryScope>,
 }
 impl RuntimeFilterSenderWork {
-    pub fn memory_delivery(&self) -> Option<&InstanceMemoryDelivery> {
-        self.memory_delivery.as_ref()
+    #[must_use]
+    pub fn with_memory_scope(mut self, scope: Option<&novarocks_memory::MemoryScope>) -> Self {
+        self.memory_scope = scope.cloned();
+        self
     }
 
-    pub fn observation(&self) -> Option<&novarocks_memory::LaneShards> {
-        self.observation.as_ref()
+    pub fn memory_scope(&self) -> Option<&novarocks_memory::MemoryScope> {
+        self.memory_scope.as_ref()
     }
 
     /// Submit the first typed refusal to the Participation that issued this

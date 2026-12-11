@@ -17,9 +17,8 @@
 
 mod common;
 use common::*;
-use novarocks_memory::*;
 #[test]
-fn an_independent_maintenance_entry_consumes_free_after_a_completed_sweep() {
+fn late_free_remains_reclaimable_after_an_earlier_collection() {
     let a = authority(32_768);
     let q = work(&a);
     let d = q.create_domain(1_024).unwrap();
@@ -29,33 +28,22 @@ fn an_independent_maintenance_entry_consumes_free_after_a_completed_sweep() {
     q.retire(&exited()).unwrap();
     drop(q);
     drop(d);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert!(a.pressure_projection().residual_committed > 0);
     free(p, 1_024);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(a.pressure_projection().residual_committed, 0);
 }
 #[test]
-fn three_drains_preserve_control_and_account_slack_is_reclaimed() {
-    for reason in [
-        MaintenanceReason::CapacityReduced,
-        MaintenanceReason::ShortageCandidate,
-        MaintenanceReason::ExplicitLocalReclaim,
-    ] {
-        let a = authority(32_768);
-        let control = a.install_control_branch(4_096).unwrap();
-        let q = work(&a);
-        q.prefund(8_192).unwrap();
-        let c = control.create_domain(1_024).unwrap();
-        a.request_maintenance(reason);
-        while !a.maintain(64).complete {}
-        assert_eq!(q.local_free_bytes(), 0);
-        assert_eq!(control.committed_bytes(), 4_096);
-        let mut w = a.take_capacity_writer().unwrap();
-        w.set_capacity(0).unwrap();
-        c.refill(1_024).unwrap();
-        assert!(a.root().create_domain(1).is_err());
-    }
+fn local_reclaim_returns_idle_account_slack() {
+    let a = authority(32_768);
+    let q = work(&a);
+    q.prefund(8_192).unwrap();
+    a.reclaim_idle_funding();
+    assert_eq!(q.local_free_bytes(), 0);
+    let mut writer = a.take_capacity_writer().unwrap();
+    writer.set_capacity(0).unwrap();
+    assert!(a.root().create_domain(1).is_err());
 }
 #[test]
 fn active_drain_is_deferred_to_the_scopes_safe_boundary() {
@@ -64,7 +52,7 @@ fn active_drain_is_deferred_to_the_scopes_safe_boundary() {
     let d = q.create_domain(4_096).unwrap();
     assert_eq!(a.pressure_projection().settled_idle_authorization, 4_096);
     let l = d.activate(1_024).unwrap();
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
     assert_eq!(d.snapshot().authorized, 4_096);
     let pending = a.pressure_projection();
     assert_eq!(pending.pending_drain_domains, 1);

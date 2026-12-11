@@ -24,36 +24,11 @@ use novarocks_spi::connector::{
 };
 use std::thread::ThreadId;
 
-use novarocks_query::cpu::{
-    QueryBlockingExecutorConfig, QueryBlockingExecutorOwner, QueryCpuExecutorConfig,
-    QueryCpuExecutorOwner,
-};
 use std::{
-    num::NonZeroUsize,
     sync::{atomic::AtomicUsize, mpsc},
     time::{Duration, Instant},
 };
 
-fn original_owners() -> (
-    QueryCpuExecutorOwner,
-    QueryBlockingExecutorOwner,
-    ConnectorBlockingIoSupervisor,
-) {
-    let cpu = QueryCpuExecutorOwner::try_new(QueryCpuExecutorConfig::with_idle_keepalive(
-        Duration::from_secs(1),
-    ))
-    .unwrap();
-    let blocking = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(1).unwrap(),
-        NonZeroUsize::new(1).unwrap(),
-    ))
-    .unwrap();
-    let supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
-    supervisor
-        .install_original_executors(cpu.executor(), blocking.executor())
-        .unwrap();
-    (cpu, blocking, supervisor)
-}
 struct Probe(Arc<AtomicUsize>);
 impl Drop for Probe {
     fn drop(&mut self) {
@@ -71,13 +46,13 @@ fn gated_apply(input: &mut ApplyInput, _: &ConnectorSourceCloseResult<'_>) -> Op
     Some(17)
 }
 #[tokio::test]
-async fn delete_withdraws_the_unpublished_blocking_input_and_retention() {
+async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
     use crate::query_execution::backend_execution_adapter::source_cohort::tests::{
         bind, drive, finish, fixture,
     };
     use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
 
-    let (mut cpu, mut blocking, supervisor) = original_owners();
+    let mut dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let (control, mut driver, capacity) = fixture();
     let root = control
         .try_begin_root(WorkRequest::new(WorkClass::Query))
@@ -106,35 +81,187 @@ async fn delete_withdraws_the_unpublished_blocking_input_and_retention() {
         _probe: Probe(Arc::clone(&drops)),
     });
     let mut job = None;
-    supervisor
-        .prepare_blocking_owned_in(&responsibility, &mut input, gated_apply, &mut job)
-        .unwrap();
+    ConnectorOperationJob::prepare_metadata_delete_in(
+        &dispatcher.executor(),
+        &responsibility,
+        &mut input,
+        gated_apply,
+        &mut job,
+    )
+    .unwrap();
     let mut job = job.unwrap();
     assert!(input.is_none());
-    assert!(job.withdraw_unpublished_blocking());
+    dispatcher
+        .executor()
+        .submitter()
+        .fail_next_thread_spawn_for_test(std::io::Error::from_raw_os_error(35));
+    let Poll::Ready(Err(error)) = job.poll_progress(&mut cx) else {
+        panic!("unpublished dispatcher thread refusal must reach the original caller");
+    };
+    assert_eq!(
+        error.failure_fact(),
+        novarocks_query::execution_error::QueryFailureReason::ExecutorThreadSpawnFailed
+            .failure_fact()
+    );
+    assert!(error.to_string().contains("dispatcher"));
+    assert_spawn_cause(&error, 35);
+    assert!(job.withdraw_unpublished());
     assert_eq!(drops.load(Ordering::Acquire), 1);
     assert!(matches!(
         seen.try_recv(),
         Err(mpsc::TryRecvError::Disconnected)
     ));
     assert!(!job.actual_exit_observed());
-    assert!(!job.withdraw_unpublished_blocking());
+    assert!(!job.withdraw_unpublished());
+    drop(error);
     drop(job);
+    let mut input = Some(Probe(Arc::clone(&drops)));
+    let mut published = None;
+    ConnectorOperationJob::prepare_metadata_delete_in(
+        &dispatcher.executor(),
+        &responsibility,
+        &mut input,
+        |_, _| {
+            assert!(
+                std::thread::current()
+                    .name()
+                    .unwrap()
+                    .starts_with("dispatcher-query-")
+            );
+            Some(17_usize)
+        },
+        &mut published,
+    )
+    .unwrap();
+    let mut published = published.unwrap();
+    let mut output = None;
+    published.finish_in(&mut output).await;
+    assert_eq!(output.unwrap().unwrap(), 17);
+    assert!(published.actual_exit_observed());
+    assert_eq!(drops.load(Ordering::Acquire), 2);
+    drop(published);
+    let mut input = Some(Probe(Arc::clone(&drops)));
+    let mut cancelled = None;
+    ConnectorOperationJob::<()>::prepare_metadata_delete_in(
+        &dispatcher.executor(),
+        &responsibility,
+        &mut input,
+        |_, _| panic!("cancelled input must never be published"),
+        &mut cancelled,
+    )
+    .unwrap();
+    root.owner
+        .cancel(novarocks_workload_control::CancellationReason::Requested);
+    let mut cancelled = cancelled.unwrap();
+    let Poll::Ready(Err(error)) = cancelled.poll_progress(&mut cx) else {
+        panic!("the original paid child's cancellation must stop its submission");
+    };
+    assert!(matches!(
+        error.admission_refusal(),
+        Some(WorkError::Cancelled(_))
+    ));
+    assert!(cancelled.withdraw_unpublished());
+    assert!(!cancelled.actual_exit_observed());
+    assert_eq!(drops.load(Ordering::Acquire), 3);
+    drop(error);
+    drop(cancelled);
     drop(responsibility);
     drop(window);
     finish(control, root, driver);
-    cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    blocking
+    dispatcher
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
 }
 
+fn assert_spawn_cause(error: &ConnectorBlockingIoError, expected: i32) {
+    use std::error::Error;
+    for view in [error as &dyn Error, error.original.as_ref() as &dyn Error] {
+        let mut original = view.source();
+        loop {
+            let cause = original.expect("typed original executor error");
+            if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+                assert_eq!(io.raw_os_error(), Some(expected));
+                break;
+            }
+            original = cause.source();
+        }
+    }
+}
+
+#[tokio::test]
+async fn connector_owner_runs_same_instance_progress_after_a_real_spawn_boundary_refusal() {
+    use novarocks_query::execution_error::QueryFailureReason;
+
+    let mut owner = ConnectorBlockingIoSupervisor::new(Handle::current());
+    let mut submitter = owner.clone();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(submitter.shutdown_until(deadline).await.is_err());
+    let observation = owner.observation();
+    assert_eq!(observation.kind(), ExecutorKind::ConnectorIo);
+    assert_eq!(observation.snapshot().threads, 0);
+    submitter
+        .executor_for_test()
+        .fail_next_thread_spawn_for_test(std::io::Error::from_raw_os_error(35));
+    let mut refused: ConnectorOperationJob<()> =
+        submitter.prepare_split_enumeration(Vec::new(), (), |_, _| {
+            panic!("OS-refused work must stay in the original caller")
+        });
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let Poll::Ready(Err(error)) = refused.poll_progress(&mut cx) else {
+        panic!("thread spawn failure should be typed on the original call");
+    };
+    assert_eq!(
+        error.failure_fact(),
+        QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact()
+    );
+    assert!(error.to_string().contains("connector_io"));
+    assert_spawn_cause(&error, 35);
+    assert!(refused.withdraw_unpublished());
+    assert_eq!(observation.snapshot().spawn_failures, 1);
+    assert_eq!(observation.snapshot().threads, 0);
+
+    let (at_a, a_entered) = mpsc::sync_channel(1);
+    let (b_done, from_b) = mpsc::sync_channel(1);
+    let mut a = submitter.prepare_split_enumeration(Vec::new(), (at_a, from_b), |input, _| {
+        let current = std::thread::current();
+        assert!(current.name().unwrap().starts_with("connector-io-"));
+        input.0.send(current.id()).unwrap();
+        Some(input.1.recv_timeout(Duration::from_secs(5)).unwrap())
+    });
+    assert!(a.poll_progress(&mut cx).is_pending());
+    let first_thread = a_entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(observation.snapshot().running_jobs, 1);
+    let mut b = submitter.prepare_split_enumeration(Vec::new(), b_done, |input, _| {
+        let current = std::thread::current();
+        assert!(current.name().unwrap().starts_with("connector-io-"));
+        input.send(current.id()).unwrap();
+        Some(current.id())
+    });
+    let mut b_out = None;
+    b.finish_in(&mut b_out).await;
+    let second_thread = b_out.unwrap().unwrap();
+    let mut a_out = None;
+    a.finish_in(&mut a_out).await;
+    assert_eq!(a_out.unwrap().unwrap(), second_thread);
+    assert_ne!(first_thread, second_thread);
+    assert!(a.actual_exit_observed() && b.actual_exit_observed());
+    owner.shutdown_until(deadline).await.unwrap();
+    assert_eq!(observation.snapshot().threads, 0);
+    let mut closed = submitter.prepare_split_enumeration(Vec::new(), (), |_, _| Some(()));
+    let Poll::Ready(Err(error)) = closed.poll_progress(&mut cx) else {
+        panic!("closed Connector owner must refuse a new call");
+    };
+    assert_eq!(
+        error.failure_fact(),
+        QueryFailureReason::ExecutorSourceContract.failure_fact()
+    );
+    assert!(closed.withdraw_unpublished());
+}
+
 #[tokio::test]
 async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
-    let (mut cpu, mut blocking, supervisor) = original_owners();
+    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let (control, root, window) = super::super::tests::admitted();
     let responsibility =
         ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
@@ -144,7 +271,7 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     let drops = Arc::new(AtomicUsize::new(0));
     let (entered, seen) = mpsc::sync_channel(1);
     let (release, released) = mpsc::sync_channel(1);
-    let mut job = supervisor.prepare_cpu_owned(
+    let mut job = supervisor.prepare_split_enumeration(
         vec![pin],
         ApplyInput {
             entered,
@@ -199,10 +326,7 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     });
     control.close_admission();
     assert!(control.shutdown().is_ok());
-    cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    blocking
+    supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
@@ -216,7 +340,7 @@ fn panicking_apply(input: &mut PanicInput, _: &ConnectorSourceCloseResult<'_>) -
 }
 #[tokio::test]
 async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
-    let (mut cpu, mut blocking, supervisor) = original_owners();
+    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let (control, root, window) = super::super::tests::admitted();
     let responsibility =
         ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
@@ -225,7 +349,7 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
     drop(responsibility);
     let input_drops = Arc::new(AtomicUsize::new(0));
     let cause_drops = Arc::new(AtomicUsize::new(0));
-    let mut job = supervisor.prepare_cpu_owned(
+    let mut job = supervisor.prepare_split_enumeration(
         vec![pin],
         PanicInput {
             _drops: Probe(Arc::clone(&input_drops)),
@@ -280,10 +404,7 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
     super::super::tests::until(|| control.snapshot().scopes.is_empty());
     control.close_admission();
     assert!(control.shutdown().is_ok());
-    cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    blocking
+    supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
@@ -356,7 +477,7 @@ fn close_original_source(
 }
 #[tokio::test]
 async fn real_source_box_exits_on_original_worker_and_typed_close_header_survives() {
-    let (mut cpu, mut blocking, supervisor) = original_owners();
+    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let cause_drops = Arc::new(AtomicUsize::new(0));
     let dropped = Arc::new(AtomicUsize::new(0));
     let calls = Arc::new(AtomicUsize::new(0));
@@ -367,7 +488,7 @@ async fn real_source_box_exits_on_original_worker_and_typed_close_header_survive
             calls: Arc::clone(&calls),
         }),
     );
-    let mut job = supervisor.prepare_cpu_retirement(Vec::new(), source, close_original_source);
+    let mut job = supervisor.prepare_split_source_close(Vec::new(), source, close_original_source);
     let mut output = None;
     job.finish_in(&mut output).await;
     assert!(output.take().unwrap().is_ok());
@@ -386,10 +507,7 @@ async fn real_source_box_exits_on_original_worker_and_typed_close_header_survive
     assert_eq!(cause_drops.load(Ordering::Acquire), 0);
     drop(primary);
     assert_eq!(cause_drops.load(Ordering::Acquire), 1);
-    cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    blocking
+    supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
@@ -454,7 +572,7 @@ impl ProviderReadRuntime for CanaryProvider {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread() {
-    let (mut cpu, mut blocking, supervisor) = original_owners();
+    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let (control, root, window) = super::super::tests::admitted();
     let responsibility =
         ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
@@ -491,7 +609,7 @@ async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread()
     let backing = responsibility.retain_backing();
     drop(responsibility);
     let mut job =
-        supervisor.prepare_cpu_retirement(vec![pin], (Some(split), backing), |input, _| {
+        supervisor.prepare_split_source_close(vec![pin], (Some(split), backing), |input, _| {
             drop(input.0.take());
             Some(())
         });
@@ -521,10 +639,7 @@ async fn unclaimed_original_opaque_split_drop_is_retired_off_the_waiter_thread()
     let after = control.snapshot();
     control.close_admission();
     let workload_exit = control.shutdown();
-    cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    blocking
+    supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();
@@ -600,12 +715,12 @@ async fn distinct_original_jobs_do_not_overwrite_each_others_raw_failure() {
     fn fail(input: &mut Option<Probe>, _: &ConnectorSourceCloseResult<'_>) -> Option<()> {
         std::panic::panic_any(input.take().unwrap());
     }
-    let (mut cpu, mut blocking, supervisor) = original_owners();
+    let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let dropped = Arc::new(AtomicUsize::new(0));
     let mut first =
-        supervisor.prepare_cpu_owned(Vec::new(), Some(Probe(Arc::clone(&dropped))), fail);
+        supervisor.prepare_split_enumeration(Vec::new(), Some(Probe(Arc::clone(&dropped))), fail);
     let mut second =
-        supervisor.prepare_cpu_owned(Vec::new(), Some(Probe(Arc::clone(&dropped))), fail);
+        supervisor.prepare_split_enumeration(Vec::new(), Some(Probe(Arc::clone(&dropped))), fail);
     let mut first_output = None;
     let mut second_output = None;
     first.finish_in(&mut first_output).await;
@@ -632,10 +747,7 @@ async fn distinct_original_jobs_do_not_overwrite_each_others_raw_failure() {
     assert_eq!(dropped.load(Ordering::Acquire), 1);
     drop(second_output);
     assert_eq!(dropped.load(Ordering::Acquire), 2);
-    cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
-        .await
-        .unwrap();
-    blocking
+    supervisor
         .shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
         .unwrap();

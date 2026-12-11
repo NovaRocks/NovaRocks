@@ -17,19 +17,32 @@
 
 //! Exact real admission refusal projected at the existing task-resource boundary.
 use super::memory_admission_failure_to_host;
-use crate::rpc_query_context::{RpcQueryContextRuntime, RpcTaskAdmissionError};
-use novarocks_execution::runtime::query_context::QueryMemoryAccountError;
+use crate::rpc_query_context::RpcTaskAdmissionError;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{TaskFailureCategory, TaskIdentity};
-use novarocks_memory::{AuthorityConfig, CapacityError, MemoryAuthority};
-use std::sync::Arc;
+use novarocks_memory::lane::{
+    CoverageError, RecordRegion, RecordStorePin, ResponsibilityClass, UNATTRIBUTED_RECORDS,
+};
 
 #[test]
-fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category() {
-    let mut config = AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29);
-    config.max_accounts = 1;
-    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let runtime = RpcQueryContextRuntime::new(authority);
+fn a_real_observation_record_refusal_keeps_the_task_resource_category() {
+    let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
+    let region = RecordRegion::Observation;
+    let (start, end) = store.store().region_bounds(region);
+    let owners = (start..end)
+        .map(|id| {
+            store
+                .acquire(u64::from(id), ResponsibilityClass::Query, region)
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(!owners.is_empty());
+    let cause = store
+        .acquire(u64::MAX, ResponsibilityClass::Query, region)
+        .err()
+        .unwrap();
+    assert_eq!(cause, CoverageError::RecordStoreExhausted { region });
+    let error = RpcTaskAdmissionError::Record(cause);
     let execution =
         QueryExecutionId::new(QueryId::new(97401, 97402), AttemptId::new(1).unwrap()).unwrap();
     let identity = TaskIdentity::new(
@@ -38,17 +51,6 @@ fn mem_a1_v2_actual_none_metadata_refusal_uses_existing_task_resource_category()
         TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let error = runtime
-        .establish_query_resources(execution, None)
-        .err()
-        .unwrap();
-    assert!(matches!(
-        &error,
-        RpcTaskAdmissionError::MemoryAccount(QueryMemoryAccountError::Capacity(
-            CapacityError::MetadataExhausted { .. }
-        ))
-    ));
-
     let expected = novarocks_execution_types::failure::FailureProjection::failure_fact(&error);
     let projected = memory_admission_failure_to_host(identity, error);
     assert_eq!(

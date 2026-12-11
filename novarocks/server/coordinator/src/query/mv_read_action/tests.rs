@@ -19,11 +19,9 @@
 use super::*;
 use crate::mv::domain::{iceberg_refresh::IcebergMvCorePorts, readiness::MvReadinessPort};
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
+use crate::state_store::executor::StateStoreExecutor;
 use novarocks_mv::management::ManagementEntrance;
-use novarocks_query::{
-    cancellation::QueryCancellationView,
-    cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner},
-};
+use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
 use novarocks_state_store::StateStoreProviderFactory;
 use novarocks_state_store_runtime::{
     StateStoreHost, StateStoreHostInput, StateStoreProviderRegistration,
@@ -69,7 +67,7 @@ struct Fixture {
     host: StateStoreHost,
     readiness_service: Option<novarocks_mv::readiness::MvKeyedReadinessService>,
     explain_ports: Option<IcebergMvCorePorts>,
-    ordinary: QueryBlockingExecutorOwner,
+    ordinary: StateStoreExecutor,
     cpu: InternalResultCpuOwner,
     control: WorkloadControl,
     driver: JointProgressDriver,
@@ -96,11 +94,7 @@ impl Fixture {
                 move |_| Ok(Box::new(SqliteStateStoreProviderFactory::new(path.clone()))),
             ))
             .unwrap();
-        let ordinary = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-            NonZeroUsize::new(1).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-        ))
-        .unwrap();
+        let ordinary = StateStoreExecutor::new();
         let executor = ordinary.executor();
         let mut prepared = StateStoreHost::prepare_original_open(
             &registry,
@@ -117,8 +111,7 @@ impl Fixture {
             &executor,
             prepared.vocabulary(),
             prepared.run_policy(),
-        )
-        .unwrap();
+        );
         let opening_context = opening.context(prepared.deadline());
         prepared.start_in(&opening_context).unwrap();
         tokio::time::timeout(
@@ -183,7 +176,7 @@ impl Fixture {
             .configure_result_capacity(ResultCapacityConfig::V1)
             .unwrap();
         let cpu = InternalResultCpuOwner::try_new(
-            QueryBlockingExecutorConfig::new(
+            CoordinatorCpuExecutorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ),
@@ -397,8 +390,7 @@ impl Fixture {
             vocabulary,
             instance,
             self.host.run_policy(),
-        )
-        .unwrap();
+        );
         let mut original = None;
         self.host
             .prepare_original_close_in(

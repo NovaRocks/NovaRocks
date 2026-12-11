@@ -186,20 +186,16 @@ mod tests {
     use novarocks_state_store_testkit::testing::InMemoryStateStore;
 
     use super::*;
+    use crate::state_store::executor::StateStoreExecutor;
 
     fn fixture(
         store: Arc<dyn StateStore>,
     ) -> (
         AbandonedAttemptSweeper,
         crate::state_store::execution::StateStoreOriginalOwner,
-        novarocks_query::cpu::QueryBlockingExecutorOwner,
+        StateStoreExecutor,
     ) {
-        use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
-        let workers = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-            NonZeroUsize::new(1).unwrap(),
-            NonZeroUsize::new(1).unwrap(),
-        ))
-        .unwrap();
+        let workers = StateStoreExecutor::new();
         let policy = StateStoreRunPolicy::default();
         let owner = crate::state_store::execution::StateStoreOriginalOwner::instance_evidence(
             &workers.executor(),
@@ -208,14 +204,13 @@ mod tests {
             ),
             store.attempts().scope(),
             policy,
-        )
-        .unwrap();
+        );
         let sweeper = AbandonedAttemptSweeper::new(store, owner.progress_handle(), policy);
         (sweeper, owner, workers)
     }
     async fn closed(
         mut owner: crate::state_store::execution::StateStoreOriginalOwner,
-        mut workers: novarocks_query::cpu::QueryBlockingExecutorOwner,
+        mut workers: StateStoreExecutor,
     ) {
         std::future::poll_fn(|cx| owner.poll_closed(cx))
             .await

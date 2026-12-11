@@ -82,20 +82,18 @@ fn work<'a>(
 }
 
 #[test]
-fn stopped_work_does_not_replace_assignment_directory_backing() {
+fn refused_task_publication_preserves_assignment_directory_backing() {
+    use crate::runtime::query_memory::test_task_memory_scope;
     use novarocks_failure_types::FailureClass;
-    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
-    use std::num::NonZeroU64;
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
 
-    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
-    config.max_accounts = 32;
-    config.metadata_budget_bytes = 16 * 1024;
-    config.max_active_owners = 4;
-    let authority = MemoryAuthority::new(config).unwrap();
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(4096).unwrap())
-        .unwrap();
-    account.retire_after_owner_exit().unwrap();
+    let scope = test_task_memory_scope(512);
+    let allocator = AttributingAllocator::new(System);
+    let layout = Layout::from_size_align(1024, 8).unwrap();
+    // The sibling is live when the prepared directory reaches publication.
+    let live = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!live.is_null());
 
     let (owner, tracker) = fixture();
     let work = work(owner.as_ref(), &tracker, &Control);
@@ -103,8 +101,17 @@ fn stopped_work_does_not_replace_assignment_directory_backing() {
     let mut storage = owner.storage_lifetime();
     let pointer = slots.as_ptr();
     let capacity = slots.capacity();
-    let cause = grow_directory(&mut slots, &mut storage, &work, Some(&account)).unwrap_err();
-    assert_eq!(cause.failure_fact().class(), FailureClass::Control);
+    let cause = grow_directory(
+        &mut slots,
+        &mut storage,
+        &work,
+        PublicationMemory::for_task(&scope),
+    )
+    .unwrap_err();
+    // SAFETY: the test still owns this exact pointer and layout.
+    unsafe { allocator.dealloc(live, layout) };
+    assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
+    assert_eq!(scope.query().accounted_bytes(), 0);
     assert_eq!(slots.as_ptr(), pointer);
     assert_eq!(slots.capacity(), capacity);
     assert_eq!(slots, vec![7; 64]);

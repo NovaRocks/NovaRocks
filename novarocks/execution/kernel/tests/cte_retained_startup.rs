@@ -15,32 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The real Work publisher observes std cursor storage only when its
+//! The Task publisher observes std cursor storage when its
 //! allocating process installs the real attribution hook. The allocator in
 //! this isolated test executable is not shared with the Execution unit tests.
 
 #![cfg(novarocks_dev_controls)]
 
-use novarocks_execution::runtime::task::{
-    LocalTaskLaunchStage, sink::prepare_retained_multicast_for_test,
+use novarocks_execution::runtime::{
+    query_memory::QueryMemoryBinding,
+    task::{LocalTaskLaunchStage, sink::prepare_retained_multicast_for_test},
 };
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_failure_types::{
     FailureClass, FailureEvidence, FailureProjection, ResourceDimension, ResourceScope,
 };
 use novarocks_memory::attribution::{
     ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES, AttributingAllocator,
 };
-use novarocks_memory::{Account, AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
-    num::{NonZeroU64, NonZeroUsize},
+    num::NonZeroUsize,
+    sync::Arc,
 };
 
 const LANES: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 const READERS: usize = 64;
 // One full cursor tree has two words per reader. Match the layout the
-// original std Vec actually submits, independently from Work diagnostics.
+// original std Vec submits. The probe checks the actual allocations.
 const CURSOR_REQUEST: usize = 2 * READERS * size_of::<usize>();
 const CURSOR_CHARGE: u64 = (CURSOR_REQUEST + ATTRIBUTION_TOKEN_BYTES) as u64;
 const _: () = assert!(CURSOR_REQUEST >= ATTRIBUTION_THRESHOLD_BYTES);
@@ -125,22 +128,25 @@ fn measure_cursor_storage<T>(run: impl FnOnce() -> T) -> (T, CursorAllocations) 
     (result, observed)
 }
 
-fn work(limit: u64) -> (MemoryAuthority, Account) {
-    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
-    config.max_accounts = 32;
-    config.metadata_budget_bytes = 16 * 1024;
-    config.max_active_owners = 4;
-    let authority = MemoryAuthority::new(config).unwrap();
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+fn task_memory(limit: u64) -> QueryMemoryBinding {
+    let manager = LocalMemoryManager::for_worker(128 * 1024, 0, limit).unwrap();
+    let execution =
+        QueryExecutionId::new(QueryId::new(21, 32), AttemptId::new(1).unwrap()).unwrap();
+    let query = manager.open_query(ExternalRef::new(21, 32), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
-    (authority, work)
+    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
 }
 
 #[test]
 fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape() {
     let actual = 2 * CURSOR_CHARGE;
-    let (_authority, allowed) = work(actual * 2);
+    let allowed = task_memory(actual * 2);
+    let allowed_scope = allowed.memory_scope().unwrap();
     let (published, accepted) =
         measure_cursor_storage(|| prepare_retained_multicast_for_test(LANES, READERS, &allowed));
     assert_eq!(
@@ -150,9 +156,9 @@ fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape
             released: 0
         }
     );
-    let factory = published.expect("the same cursor inventory fits the high Work");
+    let factory = published.expect("the same cursor inventory fits the upper limit");
     assert!(factory.is_sink());
-    assert_eq!(allowed.work_committed_bytes(), Some(actual));
+    assert_eq!(allowed_scope.query().accounted_bytes(), actual as i64);
     let ((), accepted_drop) = measure_cursor_storage(|| drop(factory));
     assert_eq!(
         accepted_drop,
@@ -161,10 +167,11 @@ fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape
             released: LANES.get()
         }
     );
-    assert_eq!(allowed.work_committed_bytes(), Some(0));
+    assert_eq!(allowed_scope.query().accounted_bytes(), 0);
 
     let limit = CURSOR_CHARGE;
-    let (_authority, refused) = work(limit);
+    let refused = task_memory(limit);
+    let refused_scope = refused.memory_scope().unwrap();
     let (unpublished, rejected) =
         measure_cursor_storage(|| prepare_retained_multicast_for_test(LANES, READERS, &refused));
     assert_eq!(
@@ -176,28 +183,27 @@ fn cte_retained_startup_checks_actual_cursor_storage_before_a_factory_can_escape
     );
     let failure = match unpublished {
         Err(failure) => failure,
-        Ok(_) => panic!("a driver factory escaped an original Work rejection"),
+        Ok(_) => panic!("a driver factory escaped the original Task refusal"),
     };
     assert_eq!(failure.stage(), LocalTaskLaunchStage::Materialize);
     let fact = failure.failure_fact();
     assert_eq!(fact.class(), FailureClass::Resource);
     assert_eq!(fact.evidence(), FailureEvidence::Originating);
-    assert_eq!((fact.reason().domain(), fact.reason().code()), (3, 1));
     let resource = fact
         .resource()
-        .expect("ordinary Work rejection retains its resource facts");
+        .expect("the original limit refusal retains its resource facts");
     assert_eq!(resource.dimension, ResourceDimension::Bytes);
-    assert_eq!(resource.request_scope, Some(ResourceScope::Query));
+    assert_eq!(resource.request_scope, None);
     assert_eq!(resource.constraint_scope, Some(ResourceScope::Query));
     assert_eq!(resource.limit, Some(limit));
-    assert_eq!(resource.committed, Some(actual));
-    assert_eq!(resource.requested, None);
+    assert_eq!(resource.committed, Some(0));
+    assert_eq!(resource.requested, Some(actual));
     assert_eq!(resource.required_growth, None);
     assert_eq!(resource.live, None);
-    assert!(matches!(
-        refused.work_terminal_failure(),
-        Some(CapacityError::QueryLimit(receipt))
-            if receipt.limit == limit && receipt.committed == actual
-    ));
-    assert_eq!(refused.work_committed_bytes(), Some(0));
+    let cause = refused_scope.check_limit().unwrap_err();
+    assert_eq!(
+        (cause.limit_bytes, cause.allocated_bytes, cause.delta_bytes),
+        (limit, 0, actual),
+    );
+    assert_eq!(refused_scope.query().accounted_bytes(), 0);
 }

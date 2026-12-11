@@ -31,6 +31,7 @@ mod exchange_input_order;
 pub mod finisher;
 pub mod identity;
 pub mod lease;
+pub mod local_memory;
 pub mod membership;
 pub mod operation;
 pub mod ordered_retained_stream;

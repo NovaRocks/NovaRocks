@@ -133,7 +133,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         pending_chunks_mem_tracker: None,
         pending_payload_mem_tracker: None,
         retained_payload_mem_tracker: None,
-        delivery_account: None,
+        memory_scope: None,
         send_buffer: fixture
             .state()
             .execution_runtime()
@@ -723,8 +723,7 @@ fn cumulative_grant_releases_multiple_original_payloads_in_one_message_without_a
 #[test]
 fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
     use crate::runtime::execution_runtime::{
-        ExecutionRuntime, test_execution_function_set, test_execution_runtime,
-        test_memory_authority,
+        ExchangeFlowLimits, ExecutionRuntime, test_execution_function_set, test_execution_runtime,
     };
 
     let payload_bytes = {
@@ -739,10 +738,14 @@ fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
     let mut config = test_execution_runtime().config().clone();
     config.exchange_send_buffer_bytes = payload_bytes + 1;
     let runtime = Arc::new(
-        ExecutionRuntime::new(
+        ExecutionRuntime::new_worker(
             config,
             test_execution_function_set(),
-            test_memory_authority(),
+            Arc::new(
+                novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 16 << 20, 16 << 20)
+                    .unwrap(),
+            ),
+            ExchangeFlowLimits::default(),
         )
         .unwrap(),
     );
@@ -803,24 +806,27 @@ fn coupled_factories_share_the_buffer_after_the_entire_broadcast_is_encoded() {
 fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer() {
     use crate::exec::pipeline::test_driver::TestDriver;
     use crate::runtime::execution_runtime::{
-        ExecutionRuntime, test_execution_function_set, test_execution_runtime,
-        test_memory_authority,
+        ExchangeFlowLimits, ExecutionRuntime, test_execution_function_set, test_execution_runtime,
     };
     use crate::runtime::query_memory::QueryMemoryBinding;
-
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     let mut config = test_execution_runtime().config().clone();
     config.exchange_send_buffer_bytes = 1;
     config.exchange_max_transmit_batched_bytes = 1;
-    let authority = test_memory_authority();
-    let work = authority
-        .create_governed_work(
-            novarocks_memory::ExternalRef::NONE,
-            std::num::NonZeroU64::new(4 * 1024 * 1024).unwrap(),
-        )
-        .unwrap();
+    let manager = Arc::new(LocalMemoryManager::for_worker(64 << 20, 16 << 20, 4 << 20).unwrap());
     let runtime = Arc::new(
-        ExecutionRuntime::new(config, test_execution_function_set(), authority.clone()).unwrap(),
+        ExecutionRuntime::new_worker(
+            config,
+            test_execution_function_set(),
+            manager.clone(),
+            ExchangeFlowLimits::default(),
+        )
+        .unwrap(),
     );
+    let _pump = runtime
+        .node_memory()
+        .attach_pool(manager.pool_handle().unwrap())
+        .unwrap();
     let (fixture, _task) = Fixture::with_runtime(runtime.clone());
     let state = fixture.state();
     let execution = state
@@ -828,7 +834,17 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
         .task_identity()
         .unwrap()
         .query_execution_id();
-    let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
+    let id = execution.query_id();
+    let query = manager
+        .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+        .unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
     let state = state.with_query_memory(Some(binding));
     let creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -877,11 +893,12 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     let mut stalled_driver = TestDriver::new(stalled.as_mut(), &state);
     let mut healthy_driver = TestDriver::new(healthy.as_mut(), &state);
 
-    stalled_driver
-        .accept_without_output(typed_int64_chunk(2))
+    scope
+        .run(|| stalled_driver.accept_without_output(typed_int64_chunk(2)))
+        .unwrap()
         .unwrap();
     assert!(matches!(
-        stalled_driver.advance_to_boundary().unwrap().next,
+        scope.run(|| stalled_driver.advance_to_boundary()).unwrap().unwrap().next,
         NextStep::Wait(wait) if wait.reason == WaitReason::Output
     ));
     let (retained, limit) = stalled_buffer.snapshot();
@@ -891,8 +908,9 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     assert_eq!(stalled_transport.demands().len(), 1);
 
     for sequence in 1..=3 {
-        healthy_driver
-            .input_without_output(typed_int64_chunk_from(sequence, 2))
+        scope
+            .run(|| healthy_driver.input_without_output(typed_int64_chunk_from(sequence, 2)))
+            .unwrap()
             .unwrap();
         let frames = healthy_transport.take_frames();
         assert_eq!(frames.len(), 1);
@@ -920,7 +938,7 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     let ends = stalled_transport.take_ends();
     assert_eq!(ends.len(), 1);
     assert_eq!(ends[0].1.sequence.get(), 2);
-    assert_eq!(work.work_terminal_failure(), None);
+    scope.check_limit().unwrap();
 }
 
 #[test]

@@ -157,8 +157,10 @@ pub(crate) fn prepare(
                 .into());
         }
     }
+    let dispatcher = kernel.dispatch_executor()?.clone();
     Ok(choice::prepare(choice::ChoiceStart {
         kernel,
+        dispatcher,
         input,
         target,
         reference,

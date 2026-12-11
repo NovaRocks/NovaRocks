@@ -17,28 +17,21 @@
 
 use super::super::step::{WaitFact, WaitReason};
 use crate::runtime::node_memory::{
-    DriverFundingRequest, FundingOperation, FundingRequest, FundingRequestFailure,
-    FundingRequestStatus, MemoryNotification, MemoryWaitHolder, NodeMemory,
+    DriverFundingRequest, FundingOperation, FundingRequest, FundingRequestStatus,
+    MemoryNotification, MemoryWaitHolder, NodeMemory,
 };
-use crate::runtime::task::ExecutionResult;
-use novarocks_memory::{MemoryAuthority, RecordVisitBudget};
 use std::collections::VecDeque;
 use std::sync::{Arc, Weak};
 
 pub enum FundingPoll<A> {
-    Ready(Result<A, FundingRequestFailure>),
+    Ready(crate::runtime::task::ExecutionResult<A>),
     Pending(WaitFact),
 }
 
-struct PendingFunding {
-    request: Weak<dyn DriverFundingRequest>,
-    first_page_due: bool,
-}
-
-/// The driver borrows original requests and advances their pages outside Work.
+/// The driver borrows original requests and retries outside Task memory scopes.
 pub(in crate::exec::pipeline) struct DriverFundingTurn {
     driver: Option<(u64, i32, Arc<NodeMemory>)>,
-    requests: VecDeque<PendingFunding>,
+    requests: VecDeque<Weak<dyn DriverFundingRequest>>,
 }
 
 impl DriverFundingTurn {
@@ -77,8 +70,7 @@ impl DriverFundingTurn {
         request: &FundingRequest<O>,
     ) -> Option<FundingPoll<O::Authorization>> {
         let notification = request.watch_result();
-        let mut budget = RecordVisitBudget::new(MemoryAuthority::admission_visits());
-        let status = request.begin_driver_attempt(&mut budget);
+        let status = request.begin_driver_attempt();
         if let Some(result) = request.take_result() {
             return Some(FundingPoll::Ready(result));
         }
@@ -89,19 +81,16 @@ impl DriverFundingTurn {
         if !self
             .requests
             .iter()
-            .any(|old| Weak::ptr_eq(&old.request, &candidate))
+            .any(|old| Weak::ptr_eq(old, &candidate))
         {
-            self.requests.push_back(PendingFunding {
-                request: candidate,
-                first_page_due: true,
-            });
+            self.requests.push_back(candidate);
         }
         Some(FundingPoll::Pending(memory_wait(notification)))
     }
 
     pub(in crate::exec::pipeline) fn has_pending(&self) -> bool {
         self.requests.iter().any(|entry| {
-            entry.request.upgrade().is_some_and(|request| {
+            entry.upgrade().is_some_and(|request| {
                 !matches!(
                     request.status(),
                     FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn
@@ -110,59 +99,21 @@ impl DriverFundingTurn {
         })
     }
 
-    fn page_budget(&self) -> ExecutionResult<RecordVisitBudget> {
-        let pending = self
-            .requests
-            .iter()
-            .filter(|entry| {
-                entry.request.upgrade().is_some_and(|request| {
-                    !matches!(
-                        request.status(),
-                        FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn
-                    )
-                })
-            })
-            .count();
-        let node = self.node().expect("pending funding belongs to a node");
-        let visits = node
-            .funding_authority()
-            .settlement_page(pending)
-            .map_err(|cause| super::work_failure(cause.into()))?;
-        Ok(RecordVisitBudget::new(visits))
-    }
-
-    pub(in crate::exec::pipeline) fn advance_first_pages(&mut self) -> ExecutionResult<()> {
-        // Ready still holds an unconsumed result. Retirement must be able to
-        // withdraw it until the original operator takes it from the request.
+    pub(in crate::exec::pipeline) fn prune(&mut self) {
+        // A ready request stays until consumed or withdrawn by retirement.
         self.requests.retain(|entry| {
             entry
-                .request
                 .upgrade()
                 .is_some_and(|request| !matches!(request.status(), FundingRequestStatus::Withdrawn))
         });
-        if !self.requests.iter().any(|entry| entry.first_page_due) {
-            return Ok(());
-        }
-        let mut budget = self.page_budget()?;
-        for entry in &mut self.requests {
-            if !entry.first_page_due {
-                continue;
-            }
-            entry.first_page_due = false;
-            if let Some(request) = entry.request.upgrade() {
-                request.advance_outside(&mut budget);
-            }
-        }
-        Ok(())
     }
 
     fn runnable_for(
-        entry: &PendingFunding,
+        entry: &Weak<dyn DriverFundingRequest>,
         operator: usize,
     ) -> Option<Arc<dyn DriverFundingRequest>> {
-        let request = entry.request.upgrade()?;
-        if entry.first_page_due
-            || !matches!(request.holder(), MemoryWaitHolder::Operator { operator: index, .. } if index == operator)
+        let request = entry.upgrade()?;
+        if !matches!(request.holder(), MemoryWaitHolder::Operator { operator: index, .. } if index == operator)
         {
             return None;
         }
@@ -170,50 +121,31 @@ impl DriverFundingTurn {
         (!matches!(status, FundingRequestStatus::Ready) && status.is_runnable()).then_some(request)
     }
 
-    pub(in crate::exec::pipeline) fn page_at(&self, operator: usize) -> bool {
+    pub(in crate::exec::pipeline) fn can_advance(&self, operator: usize) -> bool {
         self.requests
             .iter()
             .any(|entry| Self::runnable_for(entry, operator).is_some())
     }
 
-    pub(in crate::exec::pipeline) fn advance_page(
-        &mut self,
-        operator: usize,
-    ) -> ExecutionResult<()> {
+    pub(in crate::exec::pipeline) fn advance_at(&mut self, operator: usize) {
         let Some((index, request)) = self.requests.iter().enumerate().find_map(|(index, entry)| {
             Self::runnable_for(entry, operator).map(|request| (index, request))
         }) else {
-            return Ok(());
+            return;
         };
-        let mut budget = self.page_budget()?;
-        request.advance_outside(&mut budget);
+        request.advance_outside();
         self.requests.rotate_left(index + 1);
-        Ok(())
     }
 
     /// Snapshot actual waits and detect continuations that race the snapshot.
     pub(in crate::exec::pipeline) fn add_waits(&self, waits: &mut Vec<WaitFact>) -> bool {
         let mut retry = false;
-        for request in self
-            .requests
-            .iter()
-            .filter_map(|entry| entry.request.upgrade())
-        {
+        for request in self.requests.iter().filter_map(|entry| entry.upgrade()) {
             match request.status() {
                 FundingRequestStatus::Continue => retry = true,
-                FundingRequestStatus::Waiting {
-                    availability,
-                    activity,
-                    constraint,
-                } => {
-                    retry |= availability.is_ready()
-                        || activity.as_ref().is_some_and(MemoryNotification::is_ready)
-                        || constraint
-                            .as_ref()
-                            .is_some_and(MemoryNotification::is_ready);
+                FundingRequestStatus::Waiting(availability) => {
+                    retry |= availability.is_ready();
                     waits.push(memory_wait(availability));
-                    waits.extend(activity.into_iter().map(memory_wait));
-                    waits.extend(constraint.into_iter().map(memory_wait));
                 }
                 FundingRequestStatus::Ready | FundingRequestStatus::Withdrawn => {}
             }
@@ -223,7 +155,7 @@ impl DriverFundingTurn {
 
     pub(in crate::exec::pipeline) fn withdraw_through(&mut self, last_operator: usize) {
         self.requests.retain(|entry| {
-            let Some(slot) = entry.request.upgrade() else {
+            let Some(slot) = entry.upgrade() else {
                 return false;
             };
             if matches!(slot.holder(), MemoryWaitHolder::Operator { operator, .. } if operator <= last_operator) {

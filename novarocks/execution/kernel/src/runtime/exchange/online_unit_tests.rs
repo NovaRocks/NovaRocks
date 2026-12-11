@@ -69,19 +69,11 @@ fn consumed_unit_observes_driver_cancellation_and_preserves_fixed_values() {
     let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe, None).unwrap();
     assert_eq!(wire.as_slice(), bytes);
     assert_ne!(wire.as_slice().as_ptr(), bytes.as_ptr());
-    let cancelled = decode_aligned(
-        &recipe,
-        &wire,
-        &schema,
-        factory.as_ref(),
-        &Control::new(4),
-        None,
-    )
-    .unwrap_err();
+    let cancelled =
+        decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &Control::new(4)).unwrap_err();
     assert_eq!(cancelled.failure_fact().class(), FailureClass::Control);
 
-    let decoded =
-        decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control, None).unwrap();
+    let decoded = decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control).unwrap();
     let column = decoded.chunk.record_batch().column(0);
     let values = column.as_any().downcast_ref::<Int64Array>().unwrap();
     assert_eq!(
@@ -99,8 +91,7 @@ fn aligned_unit_decodes_nonzero_rows_without_columns() {
     let control = Control::new(usize::MAX);
     let bytes = encode(&recipe, &input, factory.as_ref(), &control).unwrap();
     let wire = AlignedExchangeUnit::copy_from(&bytes, &recipe, None).unwrap();
-    let decoded =
-        decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control, None).unwrap();
+    let decoded = decode_aligned(&recipe, &wire, &schema, factory.as_ref(), &control).unwrap();
     assert_eq!(decoded.chunk.record_batch().num_columns(), 0);
     assert_eq!(decoded.chunk.record_batch().num_rows(), 3);
 }
@@ -155,7 +146,7 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
     assert!(exited.load(Ordering::Acquire));
 
     let decode = |wire| {
-        decode_aligned(&recipe, wire, &schema, factory.as_ref(), &control, None)
+        decode_aligned(&recipe, wire, &schema, factory.as_ref(), &control)
             .unwrap()
             .chunk
     };
@@ -181,39 +172,30 @@ fn independent_units_let_a_binary_value_slice_outlive_transport_and_decoding() {
 
 #[test]
 fn wire_prepayment_refuses_atomically_and_cannot_cover_a_different_extent() {
-    use crate::runtime::query_memory::QueryMemoryBinding;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
-    use std::num::NonZeroU64;
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
+    };
 
-    let mut config = AuthorityConfig::new(65_536, 65_536, 0);
-    config.max_accounts = 4;
-    config.max_active_owners = 4;
-    config.metadata_budget_bytes = 16_384;
-    let authority = Arc::new(MemoryAuthority::new(config).unwrap());
-    let work = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(4_096).unwrap())
+    let manager = LocalMemoryManager::for_worker(65_536, 0, 4_096).unwrap();
+    let query = manager.open_query(ExternalRef::new(19, 7), None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let scope = query
+        .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let execution = QueryExecutionId::new(QueryId::new(19, 7), AttemptId::new(1).unwrap()).unwrap();
-    let binding = QueryMemoryBinding::try_new(execution, authority, work.clone()).unwrap();
     let chunk = typed_fixture::columns(&[], &[], &[], vec![], 1);
     let factory = test_receiver_creation_factory();
     let recipe = prepare_recipe(&chunk.chunk_schema_ref(), &[], factory.as_ref()).unwrap();
-    let committed = work.work_committed_bytes();
-    let refunded = work.work_refund_revision();
     assert!(matches!(
-        AlignedWireFunding::request(&binding, &recipe, 4_096),
-        Err(funding::ExchangeFundingUnavailable::Refused(
-            CapacityError::QueryLimit(_)
-        ))
+        AlignedWireFunding::request(&scope, &recipe, 4_096),
+        Err(funding::ExchangeFundingUnavailable::PooledRefused(_))
     ));
-    assert_eq!(work.work_committed_bytes(), committed);
-    assert_eq!(work.work_refund_revision(), refunded);
-    assert!(work.work_terminal_failure().is_none());
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+    assert_eq!(attempt.status(), MemoryLimitStatus::Open);
 
-    let first = AlignedWireFunding::request(&binding, &recipe, 128).unwrap();
+    let first = AlignedWireFunding::request(&scope, &recipe, 128).unwrap();
     assert!(AlignedExchangeUnit::copy_from(&[0; 127], &recipe, Some(first)).is_err());
-    let second = AlignedWireFunding::request(&binding, &recipe, 128).unwrap();
+    let second = AlignedWireFunding::request(&scope, &recipe, 128).unwrap();
     let bytes = [1; 128];
     let accepted = AlignedExchangeUnit::copy_from(&bytes, &recipe, Some(second)).unwrap();
     assert_eq!(accepted.as_slice(), bytes);

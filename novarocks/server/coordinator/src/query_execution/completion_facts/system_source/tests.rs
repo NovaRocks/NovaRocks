@@ -38,6 +38,7 @@ impl OwnedMvInventory for Cursor {
     }
 }
 async fn source(
+    dispatcher: novarocks_query::cpu::DispatchExecutor,
     blocking: ConnectorBlockingIoSupervisor,
     capacity: QueryResultCapacityBinding,
 ) -> Arc<CoordinatorSystemTableFacts> {
@@ -56,13 +57,15 @@ async fn source(
         capacity.clone(),
     )
     .unwrap();
-    source_in(blocking, scope).await
+    source_in(dispatcher, blocking, scope).await
 }
 async fn source_in(
+    dispatcher: novarocks_query::cpu::DispatchExecutor,
     blocking: ConnectorBlockingIoSupervisor,
     scope: StatementFactScope,
 ) -> Arc<CoordinatorSystemTableFacts> {
     source_in_registry(
+        dispatcher,
         blocking,
         scope,
         Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
@@ -70,6 +73,7 @@ async fn source_in(
     .await
 }
 async fn source_in_registry(
+    dispatcher: novarocks_query::cpu::DispatchExecutor,
     blocking: ConnectorBlockingIoSupervisor,
     scope: StatementFactScope,
     registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
@@ -87,6 +91,7 @@ async fn source_in_registry(
         Arc::new(UnifiedStatisticsResolver::default()),
         readiness.candidate_reader(),
         Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+        dispatcher,
         blocking,
         Arc::new(novarocks_query::view::QueryViewService::new()),
         registry,
@@ -105,7 +110,7 @@ async fn cancelled_inventory_borrow_and_cancelled_close_keep_the_same_cursor_unt
     );
     let (_control, _root, capacity, _capacity) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
-    let source = source(supervisor.clone(), capacity).await;
+    let source = source(executors.dispatcher(), supervisor.clone(), capacity).await;
     let gate = Arc::new(tokio::sync::Notify::new());
     let dropped = Arc::new(AtomicBool::new(false));
     source.io.lock().unwrap().inventory = Some(Box::new(Cursor {
@@ -140,7 +145,7 @@ async fn raw_provider_failure_and_cursor_remain_when_independent_health_is_unpro
     );
     let (_control, _root, capacity, _capacity) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
-    let source = source(supervisor.clone(), capacity).await;
+    let source = source(executors.dispatcher(), supervisor.clone(), capacity).await;
     let gate = Arc::new(tokio::sync::Notify::new());
     let dropped = Arc::new(AtomicBool::new(false));
     let original = ConnectorError::new(

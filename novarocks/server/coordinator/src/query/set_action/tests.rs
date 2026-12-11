@@ -111,10 +111,11 @@ struct Fixture {
 }
 impl Fixture {
     fn new(capacity: ResultCapacityConfig) -> Self {
-        let (executors, supervisor) = crate::task_execution::blocking_io::tests::original_executors(
-            tokio::runtime::Handle::current(),
-        );
-        let cpu = CoordinatorPlanningCpuSource::new(supervisor);
+        let (executors, _supervisor) =
+            crate::task_execution::blocking_io::tests::original_executors(
+                tokio::runtime::Handle::current(),
+            );
+        let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
         let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
             .unwrap()
             .owner;
@@ -926,7 +927,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let original = health
         .cause()
         .source()
-        .and_then(|cause| cause.downcast_ref::<novarocks_query::cpu::QueryBlockingFailure>())
+        .and_then(|cause| cause.downcast_ref::<novarocks_query::cpu::ExecutorJobFailure>())
         .expect("the same installed worker's original failure");
     assert!(original.original_payload_is::<OriginalSetCpuPanic>());
     assert!(

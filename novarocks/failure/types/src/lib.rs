@@ -163,8 +163,11 @@ pub mod memory_reason {
     use super::{FailureReason, domain};
     use std::num::NonZeroU16;
 
-    pub const NODE_QUERY_LIMIT: FailureReason =
-        FailureReason::new(domain::MEMORY, NonZeroU16::new(12).unwrap());
+    // Memory reason 12 is retired and must not be reused.
+    pub const EXCEEDED_LOCAL_MEMORY_LIMIT: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(13).unwrap());
+    pub const PREPAID_POOL_FULL: FailureReason =
+        FailureReason::new(domain::MEMORY, NonZeroU16::new(14).unwrap());
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

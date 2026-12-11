@@ -521,7 +521,7 @@ mod owned_catalog_cpu_tests {
             );
         let (_control, _root, capacity, _capacity_owner) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
-        let cpu = CoordinatorPlanningCpuSource::new(supervisor.clone());
+        let cpu = CoordinatorPlanningCpuSource::new(owners.dispatcher());
         let custody = CoordinatorCompletionCustody::new();
         custody.state.lock().unwrap().owned_catalog_cpu = Some(Arc::clone(&cpu));
         let gate = Arc::new(CatalogGate::default());
@@ -629,7 +629,7 @@ mod owned_catalog_cpu_tests {
             crate::task_execution::blocking_io::tests::original_executors(
                 tokio::runtime::Handle::current(),
             );
-        let cpu = CoordinatorPlanningCpuSource::new(supervisor.clone());
+        let cpu = CoordinatorPlanningCpuSource::new(owners.dispatcher());
         let custody = CoordinatorCompletionCustody::new();
         custody.close().await.expect("unused custody close");
         assert!(custody.state.lock().unwrap().owned_catalog_cpu.is_none());

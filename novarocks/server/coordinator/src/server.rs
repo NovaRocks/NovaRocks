@@ -89,9 +89,7 @@ pub struct CoordinatorManagementConfig {
     pub forwarded: ForwardedPolicy,
     pub management_read_enabled: bool,
     pub http_port: u16,
-    /// The one memory capacity authority this OS process was given, so the
-    /// management surface can report its facts without owning any of them.
-    pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
+    pub local_memory: Arc<novarocks_memory::LocalMemoryManager>,
     /// This process's allocator and physical memory readings for `/metrics`;
     /// `None` exports no process memory series.
     pub process_memory: Option<crate::metrics::CoordinatorProcessMemoryObservation>,
@@ -109,7 +107,6 @@ pub struct CoordinatorServingConfig {
     /// Upper bound for terminal resource cleanup after graceful/deadline drain.
     pub coordinator_cleanup_timeout: Duration,
     pub trino_listener: novarocks_trino_http::TrinoListenerSettings,
-    pub memory_authority: Arc<novarocks_memory::MemoryAuthority>,
     #[cfg(novarocks_dev_controls)]
     pub native_trust: Arc<RpcTrust>,
 }
@@ -217,10 +214,7 @@ async fn build_coordinator_role_products(
     host: &mut CoordinatorApplicationHost,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     system_catalog: Arc<novarocks_query::system_tables::SystemTableRegistry>,
-    client_query_history: Option<(
-        novarocks_query::query_control::ClientQueryHistoryConfig,
-        &novarocks_memory::MemoryAuthority,
-    )>,
+    client_query_history: Option<novarocks_query::query_control::ClientQueryHistoryConfig>,
 ) -> Result<CoordinatorRoleProducts, CoordinatorApplicationError> {
     let catalog_service =
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -236,16 +230,7 @@ async fn build_coordinator_role_products(
     use novarocks_query::query_control::QueryApplicationControl;
     let process = host.coordinator_process_id();
     let query_application_control = Arc::new(match client_query_history {
-        Some((config, memory)) => {
-            use novarocks_memory::{AccountKind, ExternalRef};
-            let account = memory
-                .create_account(AccountKind::Service, ExternalRef::NONE)
-                .map_err(|error| {
-                    tracing::warn!(?error, "Query history service account unavailable")
-                })
-                .ok();
-            QueryApplicationControl::with_client_query_history(process, config, account)
-        }
+        Some(config) => QueryApplicationControl::with_client_query_history(process, config),
         None => QueryApplicationControl::new(process),
     });
     let query_control = novarocks_query::session_control::QueryControlService::new(
@@ -380,6 +365,7 @@ async fn build_coordinator_role_products(
             unified_statistics.clone(),
             mv_candidate_reader.clone(),
             mv_storage_observation.clone(),
+            host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
@@ -404,6 +390,7 @@ async fn build_coordinator_role_products(
                 unified_statistics.clone(),
                 mv_candidate_reader.clone(),
                 mv_storage_observation.clone(),
+                host.dispatch_executor(),
                 host.connector_blocking_io_supervisor(),
                 view_service.clone(),
                 system_relations.clone(),
@@ -454,6 +441,7 @@ async fn build_coordinator_role_products(
             unified_statistics.clone(),
             mv_candidate_reader.clone(),
             mv_storage_observation.clone(),
+            host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
             view_service.clone(),
             system_relations.clone(),
@@ -531,6 +519,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&mv_readiness),
             mv_candidate_reader,
             Arc::clone(&mv_storage_observation),
+            host.dispatch_executor(),
             host.connector_blocking_io_supervisor(),
             host.constant_policy(),
             host.static_plan_carrier(),
@@ -599,7 +588,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         view_command_executor.clone(),
         iceberg_ref_command_executor.clone(),
         statistics_command_executor.clone(),
-        host.query_blocking_executor(),
+        host.dispatch_executor(),
         host.connector_blocking_io_supervisor(),
         host.state_store_original_binding(),
     );
@@ -628,6 +617,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         .with_write_runtime(
             host.connector_blocking_io_supervisor(),
             host.write_data_runtime(),
+            host.dispatch_executor(),
         ),
     );
     let query_service = crate::query::CoordinatorQueryService::new(
@@ -654,7 +644,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         dml_engines.add_files,
         dml_engines.ctas,
         dml_engines.truncate,
-        host.query_blocking_executor(),
+        host.dispatch_executor(),
         host.optimizer_query_mem_limit_bytes(),
         host.statement_clock(),
         host.serving_lifecycle().admission(),
@@ -806,6 +796,8 @@ pub fn start_coordinator_management_server(
         Some(&host.attempt_runtime()),
     )
     .map_err(CoordinatorApplicationError::server)?;
+    host.install_executor_observations(&metrics_registry)
+        .map_err(CoordinatorApplicationError::server)?;
     let lifecycle = host.serving_lifecycle();
     let admission = lifecycle.admission();
     let work = ManagementWork::default().with_role_stop(shutdown.clone(), move || {
@@ -854,7 +846,7 @@ pub fn start_coordinator_management_server(
             identity.clone(),
             #[cfg(novarocks_dev_controls)]
             Some(convergence_reader.clone()),
-            Arc::clone(&config.memory_authority),
+            config.local_memory.clone(),
             Some(host.catalog_activity_observer()),
             access,
             #[cfg(novarocks_dev_controls)]
@@ -997,9 +989,7 @@ pub async fn serve_ready_coordinator_session_factory(
         host,
         mv_storage_observation,
         system_catalog,
-        config
-            .client_query_history
-            .map(|history| (history, config.memory_authority.as_ref())),
+        config.client_query_history,
     )
     .await
     {

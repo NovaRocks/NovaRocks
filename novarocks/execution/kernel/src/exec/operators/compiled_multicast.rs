@@ -162,9 +162,8 @@ impl RetainedMulticast {
         width: NonZeroUsize,
         readers: usize,
         pages: WorkPages,
-        account: Option<&novarocks_memory::Account>,
+        memory: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
     ) -> ExecutionResult<Arc<Self>> {
-        use crate::exec::pipeline::driver_step::{check_work, run_work};
         use novarocks_value_arrays::ValueError;
 
         if readers == 0 || width.get().checked_mul(readers).is_none() {
@@ -175,7 +174,7 @@ impl RetainedMulticast {
             )
             .into());
         }
-        let state = run_work(account, || {
+        let prepare = || {
             let mut lanes = Vec::new();
             lanes.try_reserve_exact(width.get()).map_err(|source| {
                 ExecutionFailure::from_domain(ValueError::Allocation {
@@ -190,9 +189,14 @@ impl RetainedMulticast {
             Ok(Arc::new(Self {
                 lanes: lanes.into_boxed_slice(),
             }))
-        })?;
-        check_work(account)?;
-        Ok(state)
+        };
+        if let Some(memory) = memory {
+            let state = memory.run_attributed(prepare)??;
+            memory.check_publication()?;
+            Ok(state)
+        } else {
+            prepare()
+        }
     }
 
     pub(crate) fn append_factory(
@@ -296,7 +300,8 @@ impl SinkKernel for RetainedAppend {
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }
 
-    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+    fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+        ctx.check_publication()?;
         self.lane.seal();
         self.diagnostics.record(&self.lane, "seal", None);
         self.sealed = true;

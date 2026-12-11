@@ -562,16 +562,11 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         .enable_all()
         .build()
         .unwrap();
-    let memory = novarocks_memory::MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-        1 << 30,
-        3 << 28,
-        1 << 28,
-    ))
-    .unwrap();
+    let memory = novarocks_memory::LocalMemoryManager::for_coordinator(1 << 30);
     let stream_host = ScanStreamHost::new(
         Default::default(),
         runtime.handle().clone(),
-        memory.root().create_lane_shards(),
+        memory.create_service_observation(),
     );
     let instance = ConnectorInstanceId::try_from_canonical("test.carriers").unwrap();
     let fixture = Arc::new(ReadRuntime {

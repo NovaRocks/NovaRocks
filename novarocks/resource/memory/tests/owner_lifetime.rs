@@ -25,8 +25,7 @@ use common::*;
 use novarocks_memory::*;
 
 fn sweep(a: &MemoryAuthority) {
-    a.request_maintenance(MaintenanceReason::ExplicitLocalReclaim);
-    while !a.maintain(64).complete {}
+    a.reclaim_idle_funding();
 }
 
 #[test]
@@ -161,14 +160,14 @@ fn retired_funding_domain_releases_its_record_after_last_free() {
     let reference = token.reference();
     domain.stop_producing().unwrap();
     drop(domain);
-    a.maintain(usize::MAX);
+    a.reclaim_idle_funding();
     assert!(
         novarocks_memory::lane::global_store()
             .snapshot_ref(reference)
             .is_some()
     );
     free(token, 600);
-    a.maintain(usize::MAX);
+    a.reclaim_idle_funding();
     assert!(
         novarocks_memory::lane::global_store()
             .snapshot_ref(reference)

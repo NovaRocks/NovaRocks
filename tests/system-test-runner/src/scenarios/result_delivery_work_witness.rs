@@ -19,7 +19,7 @@ use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
 use novarocks_execution_types::{TaskIdentity, result_support::ResultSupportGeometry};
 use novarocks_failpoint::observation_marker::{
-    QUERY_WORK_RETIREMENT, ROOT_ASYNC_WORK_COMPLETED, lookup,
+    QUERY_MEMORY_RELEASED, ROOT_ASYNC_MEMORY_COMPLETED, lookup,
 };
 use serde::Serialize;
 use std::{
@@ -36,10 +36,10 @@ pub(super) struct Completion {
     stage: u64,
     task: u64,
     backend: String,
-    account: u64,
+    query_generation: u64,
     limit: u64,
-    before_committed: u64,
-    after_committed: u64,
+    before_accounted: u64,
+    after_accounted: u64,
     before_produced: u64,
     before_offered: u64,
     before_consumed: u64,
@@ -69,7 +69,7 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
     for line in log.lines() {
         let line = line?;
         let mut words = line.split_ascii_whitespace();
-        if words.next() != Some(ROOT_ASYNC_WORK_COMPLETED) {
+        if words.next() != Some(ROOT_ASYNC_MEMORY_COMPLETED) {
             continue;
         }
         let mut fields = BTreeMap::new();
@@ -82,7 +82,7 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
                 "duplicate Root completion field"
             );
         }
-        let keys = lookup(ROOT_ASYNC_WORK_COMPLETED).unwrap().keys;
+        let keys = lookup(ROOT_ASYNC_MEMORY_COMPLETED).unwrap().keys;
         ensure!(
             fields.len() == keys.len() && keys.iter().all(|key| fields.contains_key(key)),
             "Root completion differs from registered marker"
@@ -112,10 +112,10 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
             stage,
             task,
             backend: expected_backend.clone(),
-            account: number("account")?,
+            query_generation: number("query_generation")?,
             limit: number("limit")?,
-            before_committed: number("before_committed")?,
-            after_committed: number("after_committed")?,
+            before_accounted: number("before_accounted")?,
+            after_accounted: number("after_accounted")?,
             before_produced: number("before_produced")?,
             before_offered: number("before_offered")?,
             before_consumed: number("before_consumed")?,
@@ -128,7 +128,7 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
         };
         let segment = ResultSupportGeometry::V1.root_segment_backing_capacity_bytes;
         ensure!(
-            value.account > 0
+            value.query_generation > 0
                 && value.limit > 0
                 && matches!(value.before_positions, 1 | 2)
                 && value.before_produced == value.before_positions
@@ -139,8 +139,8 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
                 && value.after_produced == 3
                 && value.end_sequence == 3
                 && (value.before_positions * segment..=value.limit)
-                    .contains(&value.before_committed)
-                && (value.after_positions * segment..=value.limit).contains(&value.after_committed),
+                    .contains(&value.before_accounted)
+                && (value.after_positions * segment..=value.limit).contains(&value.after_accounted),
             "Root completion lost its original retained backing or stream frontier: {value:?}"
         );
         ensure!(
@@ -166,9 +166,9 @@ pub(super) fn observe_completion(
 
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub(super) struct Retirement {
-    account: u64,
-    committed_bytes: u64,
-    peak_committed_bytes: u64,
+    query_generation: u64,
+    accounted_bytes: u64,
+    peak_bytes: u64,
     limit_bytes: u64,
 }
 
@@ -183,7 +183,7 @@ fn parse_retirement(
     let mut retirement = None;
     for line in log.lines() {
         let line = line?;
-        let Some((_, tail)) = line.split_once(QUERY_WORK_RETIREMENT) else {
+        let Some((_, tail)) = line.split_once(QUERY_MEMORY_RELEASED) else {
             continue;
         };
         let fields: BTreeMap<_, _> = tail
@@ -203,18 +203,17 @@ fn parse_retirement(
                 .with_context(|| format!("invalid Root retirement field {key}"))
         };
         let actual = Retirement {
-            account: number("account")?,
-            committed_bytes: number("committed_bytes")?,
-            peak_committed_bytes: number("peak_committed_bytes")?,
+            query_generation: number("query_generation")?,
+            accounted_bytes: number("accounted_bytes")?,
+            peak_bytes: number("peak_bytes")?,
             limit_bytes: number("limit_bytes")?,
         };
         ensure!(
             fields.get("backend") == Some(&completion.backend.as_str())
-                && actual.account == completion.account
+                && actual.query_generation == completion.query_generation
                 && actual.limit_bytes == completion.limit
-                && actual.committed_bytes <= actual.peak_committed_bytes
-                && actual.peak_committed_bytes
-                    >= completion.before_committed.max(completion.after_committed),
+                && actual.accounted_bytes <= actual.peak_bytes
+                && actual.peak_bytes >= completion.before_accounted.max(completion.after_accounted),
             "retirement differs from the original async Root Work: {actual:?}"
         );
         ensure!(
@@ -257,8 +256,8 @@ mod tests {
 
     fn completion(root: TaskIdentity) -> String {
         format!(
-            "{ROOT_ASYNC_WORK_COMPLETED} execution_id={} stage=2 task=3 backend={} account=9 \
-            input_sealed=true limit=4194304 before_committed=2000000 after_committed=3000000 \
+            "{ROOT_ASYNC_MEMORY_COMPLETED} execution_id={} stage=2 task=3 backend={} query_generation=9 \
+            input_sealed=true limit=4194304 before_accounted=2000000 after_accounted=3000000 \
             before_produced=1 after_produced=3 before_offered=1 before_consumed=0 after_consumed=0 \
             before_positions=1 after_positions=2 end_sequence=3\n",
             execution_key(root),
@@ -270,11 +269,16 @@ mod tests {
     fn completion_requires_original_identity_seal_backing_and_frontier() {
         let root = root();
         let valid = completion(root);
-        assert_eq!(parse_completion(valid.as_bytes(), root).unwrap().account, 9);
+        assert_eq!(
+            parse_completion(valid.as_bytes(), root)
+                .unwrap()
+                .query_generation,
+            9
+        );
         for (from, to) in [
             ("task=3", "task=4"),
             ("input_sealed=true", "input_sealed=false"),
-            ("before_committed=2000000", "before_committed=1"),
+            ("before_accounted=2000000", "before_accounted=1"),
             ("before_consumed=0", "before_consumed=1"),
             ("end_sequence=3", "end_sequence=2"),
         ] {
@@ -290,16 +294,16 @@ mod tests {
         let completion = parse_completion(completion(root).as_bytes(), root).unwrap();
         assert_eq!(parse_retirement(&[][..], root, &completion).unwrap(), None);
         let line = format!(
-            "debug: {QUERY_WORK_RETIREMENT} query={} attempt=1 backend={} \
-            account=9 committed_bytes=0 peak_committed_bytes=3500000 limit_bytes=4194304\n",
+            "debug: {QUERY_MEMORY_RELEASED} query={} attempt=1 backend={} \
+            query_generation=9 accounted_bytes=0 peak_bytes=3500000 limit_bytes=4194304\n",
             root.query_execution_id().query_id(),
             root.worker_process_id()
         );
         let retired = parse_retirement(line.as_bytes(), root, &completion)
             .unwrap()
             .unwrap();
-        assert_eq!(retired.committed_bytes, 0);
-        let mismatch = line.replace("account=9", "account=8");
+        assert_eq!(retired.accounted_bytes, 0);
+        let mismatch = line.replace("query_generation=9", "query_generation=8");
         assert!(parse_retirement(mismatch.as_bytes(), root, &completion).is_err());
     }
 }

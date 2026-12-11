@@ -18,9 +18,7 @@
 //! Configured protections exposed by the memory owner during process preparation.
 
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroU64};
-
-use crate::{AuthorityConfig, NodeQueryMemoryLimit};
+use std::num::NonZeroU64;
 
 pub const COMPONENT: &str = env!("CARGO_PKG_NAME");
 
@@ -40,17 +38,15 @@ pub enum ProtectionScope {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MeteredMemory {
     UntrackedHeadroom,
-    QueryWork,
-    QueryWorkAndRevocable,
+    QueryUserMemory,
+    QueryTotalMemory,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProtectionEnforcement {
     /// Headroom is excluded from governed capacity for the process lifetime.
     ReserveOutsideGovernedCapacity,
-    /// Check accounted growth against both the original Work and the shared
-    /// process-local query ledger. An over-limit ordinary allocation already
-    /// observed by the allocator stops the Work at its safe boundary.
+    /// Stop a query that exceeds its accounted memory limit on this worker.
     QueryGrowthCap,
 }
 
@@ -71,112 +67,137 @@ pub struct UnavailableProtection {
 
 const WHOLE_QUERY_WORK: UnavailableProtection = UnavailableProtection {
     scope: ProtectionScope::QueryAcrossProcesses,
-    metered: MeteredMemory::QueryWork,
-    recovery: "Enforce one query's Work memory limit across execution processes",
+    metered: MeteredMemory::QueryUserMemory,
+    recovery: "Enforce one query's user memory limit across execution processes",
 };
 const WHOLE_QUERY_TOTAL: UnavailableProtection = UnavailableProtection {
     scope: ProtectionScope::QueryAcrossProcesses,
-    metered: MeteredMemory::QueryWorkAndRevocable,
-    recovery: "Enforce one query's combined Work and revocable memory limit across execution processes",
+    metered: MeteredMemory::QueryTotalMemory,
+    recovery: "Enforce one query's combined user and revocable memory limit across execution processes",
 };
 const WHOLE_QUERY_GAPS: &[UnavailableProtection] = &[WHOLE_QUERY_WORK, WHOLE_QUERY_TOTAL];
-const EXECUTION_GAPS_WITHOUT_NODE_LIMIT: &[UnavailableProtection] = &[
-    UnavailableProtection {
-        scope: ProtectionScope::QueryOnProcess,
-        metered: MeteredMemory::QueryWork,
-        recovery: "Bind the configured node query limit to the process-local query ledger",
-    },
-    WHOLE_QUERY_WORK,
-    WHOLE_QUERY_TOTAL,
-];
 const COORDINATION_GAPS: &[UnavailableProtection] = &[
     UnavailableProtection {
         scope: ProtectionScope::QueryOnProcess,
-        metered: MeteredMemory::QueryWork,
-        recovery: "Provide a process-local query memory ledger for coordination work",
+        metered: MeteredMemory::QueryUserMemory,
+        recovery: "Enforce a per-node query memory limit on the coordinator",
     },
     WHOLE_QUERY_WORK,
     WHOLE_QUERY_TOTAL,
 ];
 
 /// Enumerate the protection classes the selected execution host cannot offer.
-pub fn unavailable_protections(
-    host: ExecutionHost,
-    has_node_query_limit: bool,
-) -> &'static [UnavailableProtection] {
-    match (host, has_node_query_limit) {
-        (ExecutionHost::QueryExecution, true) => WHOLE_QUERY_GAPS,
-        (ExecutionHost::QueryExecution, false) => EXECUTION_GAPS_WITHOUT_NODE_LIMIT,
-        (ExecutionHost::Coordination, _) => COORDINATION_GAPS,
+pub fn unavailable_protections(host: ExecutionHost) -> &'static [UnavailableProtection] {
+    match host {
+        ExecutionHost::QueryExecution => WHOLE_QUERY_GAPS,
+        ExecutionHost::Coordination => COORDINATION_GAPS,
     }
 }
 
-/// Project the validated authority configuration and the optional query quota
-/// the execution host will bind. This function does not install an authority.
-pub fn enforced_protections(
-    host: ExecutionHost,
-    authority: &AuthorityConfig,
-    node_query: Option<NodeQueryMemoryLimit>,
-) -> (Vec<EnforcedProtection>, &'static [UnavailableProtection]) {
-    let mut protections = vec![EnforcedProtection {
-        scope: ProtectionScope::Process,
-        metered: MeteredMemory::UntrackedHeadroom,
-        enforcement: ProtectionEnforcement::ReserveOutsideGovernedCapacity,
-        bytes: authority.headroom_budget_bytes,
-    }];
-    if host == ExecutionHost::QueryExecution
-        && let Some(limit) = node_query
-    {
-        protections.push(EnforcedProtection {
+/// Project the protections provided by the worker's validated memory layout.
+pub fn enforced_protections(layout: WorkerMemoryLayout) -> [EnforcedProtection; 2] {
+    [
+        EnforcedProtection {
+            scope: ProtectionScope::Process,
+            metered: MeteredMemory::UntrackedHeadroom,
+            enforcement: ProtectionEnforcement::ReserveOutsideGovernedCapacity,
+            bytes: layout.headroom_bytes(),
+        },
+        EnforcedProtection {
             scope: ProtectionScope::QueryOnProcess,
-            metered: MeteredMemory::QueryWork,
+            metered: MeteredMemory::QueryUserMemory,
             enforcement: ProtectionEnforcement::QueryGrowthCap,
-            bytes: limit.effective_bytes(),
-        });
-    }
-    (
-        protections,
-        unavailable_protections(host, node_query.is_some()),
-    )
+            bytes: layout.node_query_limit_bytes().get(),
+        },
+    ]
 }
 
-const DEFAULT_QUERY_WORK_SHARE_PPM: NonZeroU32 = NonZeroU32::new(250_000).unwrap();
-
+/// Validated worker capacity. All inputs are in bytes after resolving
+/// deployment percentages against the process memory bound.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum QueryMemoryShareError {
-    ExceedsCapacity,
-    RoundsToZero,
+pub struct WorkerMemoryLayout {
+    process_bound_bytes: u64,
+    headroom_bytes: u64,
+    pool_capacity_bytes: u64,
+    node_query_limit_bytes: NonZeroU64,
 }
 
-impl fmt::Display for QueryMemoryShareError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::ExceedsCapacity => "query memory share exceeds the node capacity",
-            Self::RoundsToZero => "query memory share rounds to zero bytes",
+impl WorkerMemoryLayout {
+    pub fn new(
+        process_bound_bytes: u64,
+        headroom_bytes: Option<u64>,
+        node_query_limit_bytes: Option<u64>,
+    ) -> Result<Self, WorkerMemoryLayoutError> {
+        // Trino defaults both values to 30% of its corresponding process bound.
+        let default_bytes = || ((u128::from(process_bound_bytes) * 30) / 100) as u64;
+        let headroom_bytes = headroom_bytes.unwrap_or_else(default_bytes);
+        let query_limit = node_query_limit_bytes.unwrap_or_else(default_bytes);
+        let node_query_limit_bytes =
+            NonZeroU64::new(query_limit).ok_or(WorkerMemoryLayoutError::ZeroQueryLimit)?;
+        let pool_capacity_bytes = process_bound_bytes
+            .checked_sub(headroom_bytes)
+            .filter(|bytes| query_limit <= *bytes)
+            .ok_or(WorkerMemoryLayoutError::ExceedsProcessBound {
+                process_bound_bytes,
+                headroom_bytes,
+                node_query_limit_bytes: query_limit,
+            })?;
+        Ok(Self {
+            process_bound_bytes,
+            headroom_bytes,
+            pool_capacity_bytes,
+            node_query_limit_bytes,
         })
     }
-}
 
-impl std::error::Error for QueryMemoryShareError {}
-
-/// Apply the calibrated share to the configured governed capacity and round down.
-pub fn derive_query_work_limit(
-    configured_capacity: u64,
-    share_ppm: NonZeroU32,
-) -> Result<NonZeroU64, QueryMemoryShareError> {
-    const SCALE: u32 = 1_000_000;
-    if share_ppm.get() > SCALE {
-        return Err(QueryMemoryShareError::ExceedsCapacity);
+    pub const fn process_bound_bytes(self) -> u64 {
+        self.process_bound_bytes
     }
-    let product = u128::from(configured_capacity) * u128::from(share_ppm.get());
-    let bytes = u64::try_from(product / u128::from(SCALE))
-        .map_err(|_| QueryMemoryShareError::ExceedsCapacity)?;
-    NonZeroU64::new(bytes).ok_or(QueryMemoryShareError::RoundsToZero)
+
+    pub const fn headroom_bytes(self) -> u64 {
+        self.headroom_bytes
+    }
+
+    pub const fn pool_capacity_bytes(self) -> u64 {
+        self.pool_capacity_bytes
+    }
+
+    pub const fn cache_budget_bytes(self) -> u64 {
+        0
+    }
+
+    pub const fn node_query_limit_bytes(self) -> NonZeroU64 {
+        self.node_query_limit_bytes
+    }
 }
 
-/// The default administrator cap before a session supplies its own query limit.
-pub fn default_node_query_limit(
-    configured_capacity: u64,
-) -> Result<NonZeroU64, QueryMemoryShareError> {
-    derive_query_work_limit(configured_capacity, DEFAULT_QUERY_WORK_SHARE_PPM)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WorkerMemoryLayoutError {
+    ZeroQueryLimit,
+    ExceedsProcessBound {
+        process_bound_bytes: u64,
+        headroom_bytes: u64,
+        node_query_limit_bytes: u64,
+    },
 }
+
+impl fmt::Display for WorkerMemoryLayoutError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ZeroQueryLimit => formatter.write_str(
+                "Invalid memory configuration. Max query memory per node must be positive",
+            ),
+            Self::ExceedsProcessBound {
+                process_bound_bytes,
+                headroom_bytes,
+                node_query_limit_bytes,
+            } => write!(
+                formatter,
+                "Invalid memory configuration. The sum of max query memory per node ({} bytes) and heap headroom ({} bytes) cannot be larger than the available memory ({} bytes)",
+                node_query_limit_bytes, headroom_bytes, process_bound_bytes,
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorkerMemoryLayoutError {}

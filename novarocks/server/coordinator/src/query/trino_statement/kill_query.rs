@@ -50,7 +50,7 @@ impl CoordinatorQuerySession {
         let control = self.service.query_control.clone();
         let parameters = input.request.execution().prepared_parameters().cloned();
         let mut worker = Box::pin(execute_prepared_dml_statement(
-            self.service.query_blocking_executor.clone(),
+            self.service.dispatch_executor.clone(),
             input.cancellation.clone(),
             root,
             Some(window),

@@ -87,7 +87,6 @@ fn release_query_options() -> novarocks::QueryOptions {
         orc_use_column_names: false,
         enable_file_metacache: false,
         enable_file_pagecache: false,
-        work_memory_limit_bytes: Some(64 << 20),
     }
 }
 

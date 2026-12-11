@@ -1235,12 +1235,12 @@ fn callback_control_reexport_preserves_limits_refusal_and_wait_diagnostics() {
 #[test]
 fn counting_allocator_reexport_keeps_one_budget_for_allocations_and_opaque_reservations() {
     use novarocks_expression::testkit::CountingAllocator;
-    use novarocks_failure_types::memory_reason::NODE_QUERY_LIMIT;
+    use novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT;
     use novarocks_functions::{AggregateStateAllocator, KernelCapacityRefusal};
     use std::alloc::Layout;
 
-    let allocator = CountingAllocator::with_capacity_reason(16, NODE_QUERY_LIMIT);
-    let other = CountingAllocator::with_capacity_reason(16, NODE_QUERY_LIMIT);
+    let allocator = CountingAllocator::with_capacity_reason(16, EXCEEDED_LOCAL_MEMORY_LIMIT);
+    let other = CountingAllocator::with_capacity_reason(16, EXCEEDED_LOCAL_MEMORY_LIMIT);
     let layout = Layout::from_size_align(8, 8).unwrap();
     let block = allocator.allocate(layout).unwrap();
     let opaque = allocator.opaque_allocation_host().unwrap();
@@ -1253,7 +1253,7 @@ fn counting_allocator_reexport_keeps_one_budget_for_allocations_and_opaque_reser
     assert_eq!(
         opaque.reserve_opaque(3),
         Err(KernelFailure::Capacity(KernelCapacityRefusal::new(
-            NODE_QUERY_LIMIT,
+            EXCEEDED_LOCAL_MEMORY_LIMIT,
             3,
             16,
             17

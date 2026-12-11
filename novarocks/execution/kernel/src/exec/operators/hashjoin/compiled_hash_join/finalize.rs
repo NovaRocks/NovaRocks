@@ -421,12 +421,12 @@ impl SourceKernel for JoinFinalizeSource {
             control: &self.control,
         };
         let pages = ctx.pages();
-        let account = ctx.delivery_account();
+        let publication = ctx.publication_memory();
         let result = self
             .worker
             .as_mut()
             .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?
-            .step_with_delivery(&frame, pages, ctx.step_work(), &work, account);
+            .step_with_delivery(&frame, pages, ctx.step_work(), &work, publication);
         self.record_key_work();
         let step = match result {
             Ok(step) => step,

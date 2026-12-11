@@ -19,16 +19,19 @@
 use super::{CoverageError, RecordOwner, RecordRef, ResponsibilityClass, SlotCore};
 use crate::{
     Account, AccountId,
-    sync::{Arc, Mutex, Ordering},
+    sync::{Arc, AtomicU64, Mutex, Ordering},
 };
 
 #[derive(Debug)]
 pub(crate) struct LaneShared {
     pub record: RecordOwner,
-    pub affiliation: Mutex<Account>,
-    pub member: Mutex<Option<Arc<crate::membership::MemberNode>>>,
+    affiliation: Option<Mutex<Account>>,
+    member: Mutex<Option<Arc<crate::membership::MemberNode>>>,
+    service_metadata_bytes: Option<Arc<AtomicU64>>,
     pub query_origin: bool,
 }
+const SERVICE_LANE_METADATA_BYTES: u64 =
+    (std::mem::size_of::<LaneShared>() + 2 * std::mem::size_of::<usize>()) as u64;
 /// Sharing a lane retains access responsibility; it mints no authorization.
 #[derive(Clone, Debug)]
 pub struct Lane(pub(crate) Arc<LaneShared>);
@@ -58,8 +61,27 @@ impl Lane {
             record,
             member: Mutex::new(None),
             query_origin: query,
-            affiliation: Mutex::new(account.clone()),
+            affiliation: Some(Mutex::new(account.clone())),
+            service_metadata_bytes: None,
         })))
+    }
+
+    #[cfg(not(loom))]
+    pub(super) fn new_service(metadata_bytes: &Arc<AtomicU64>) -> Result<Self, CoverageError> {
+        let record = super::RecordStorePin::Global.acquire(
+            0,
+            ResponsibilityClass::Service,
+            super::RecordRegion::Observation,
+        )?;
+        let lane = Self(Arc::new(LaneShared {
+            record,
+            affiliation: None,
+            member: Mutex::new(None),
+            service_metadata_bytes: Some(metadata_bytes.clone()),
+            query_origin: false,
+        }));
+        metadata_bytes.fetch_add(SERVICE_LANE_METADATA_BYTES, Ordering::Relaxed);
+        Ok(lane)
     }
     pub fn reference(&self) -> RecordRef {
         self.0.record.reference()
@@ -71,11 +93,19 @@ impl Lane {
         AccountId::new(self.record().origin.load(Ordering::Acquire))
     }
     pub fn affiliation(&self) -> Account {
-        self.0.affiliation.lock().unwrap().clone()
+        self.affiliation_cell().lock().unwrap().clone()
     }
+
+    fn affiliation_cell(&self) -> &Mutex<Account> {
+        self.0
+            .affiliation
+            .as_ref()
+            .expect("funding lanes have an original account")
+    }
+
     pub(crate) fn set_affiliation(&self, account: Account) {
         let member = self.detach_member();
-        *self.0.affiliation.lock().unwrap() = account;
+        *self.affiliation_cell().lock().unwrap() = account;
         if let Some(member) = &member {
             self.affiliation().0.members.insert(member);
         }
@@ -247,7 +277,17 @@ const _: () = assert!(std::mem::size_of::<FactToken>() == 8);
 impl Drop for LaneShared {
     fn drop(&mut self) {
         if let Some(member) = self.member.lock().unwrap().take() {
-            self.affiliation.lock().unwrap().0.members.remove(&member);
+            self.affiliation
+                .as_ref()
+                .expect("funding member retains an account")
+                .lock()
+                .unwrap()
+                .0
+                .members
+                .remove(&member);
+        }
+        if let Some(metadata_bytes) = &self.service_metadata_bytes {
+            metadata_bytes.fetch_sub(SERVICE_LANE_METADATA_BYTES, Ordering::Relaxed);
         }
     }
 }

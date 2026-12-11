@@ -322,7 +322,7 @@ fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
     assert_eq!(step.take(pages.rows(), 1), 1);
     assert!(
         graph
-            .claim_with_delivery(&ports, None, pages, &mut step)
+            .claim_with_delivery(&ports, Default::default(), pages, &mut step)
             .unwrap()
             .is_none()
     );
@@ -333,7 +333,7 @@ fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
         let mut step = StepWork::default();
         assert!(
             graph
-                .claim_with_delivery(&ports, None, pages, &mut step)
+                .claim_with_delivery(&ports, Default::default(), pages, &mut step)
                 .unwrap()
                 .is_none()
         );
@@ -343,7 +343,7 @@ fn hash_materialization_charges_each_skipped_partition_to_the_shared_page() {
     let mut step = StepWork::default();
     assert!(matches!(
         graph
-            .claim_with_delivery(&ports, None, pages, &mut step)
+            .claim_with_delivery(&ports, Default::default(), pages, &mut step)
             .unwrap(),
         Some(Claim::Pending)
     ));
@@ -670,13 +670,11 @@ fn full_frontier_stops_route_data_without_stopping_eager_merge_progress() {
 
 #[test]
 fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
+    use crate::runtime::query_memory::test_task_memory_scope;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
+    use novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES;
     use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
-    use novarocks_memory::{AuthorityConfig, CapacityError, ExternalRef, MemoryAuthority};
-    use std::{
-        alloc::{GlobalAlloc, Layout, System},
-        num::NonZeroU64,
-    };
+    use std::alloc::{GlobalAlloc, Layout, System};
 
     let (owner, tracker) = fixture();
     let ports = work(owner.as_ref(), &tracker, &Control);
@@ -703,15 +701,8 @@ fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
     let mut merge = task(&graph, &ports);
     assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
 
-    let mut config = AuthorityConfig::new(128 * 1024, 64 * 1024, 64 * 1024);
-    config.max_accounts = 32;
-    config.metadata_budget_bytes = 16 * 1024;
-    config.max_active_owners = 4;
-    let authority = MemoryAuthority::new(config).unwrap();
     let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
-        .unwrap();
+    let scope = test_task_memory_scope(limit);
     let advanced = merge.advance(1, &ports).unwrap();
     assert_eq!(advanced, StepAdvance::Done);
     assert!(matches!(graph.claim(&ports).unwrap(), Claim::Pending));
@@ -719,25 +710,32 @@ fn refused_merge_delivery_never_reopens_the_committed_frontier_slot() {
     // Keep sibling ordinary backing live across this first shared handoff.
     let allocator = AttributingAllocator::new(System);
     let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
-    let backing = account
-        .run_work_scope(|| {
+    let backing = scope
+        .run(|| {
             // SAFETY: the checked layout is retained through its matching deallocation.
             unsafe { allocator.alloc(layout) }
         })
         .unwrap();
     assert!(!backing.is_null());
     let mut completion = merge.finish().unwrap();
-    let result = graph.complete_with_work(&mut completion, &ports, Some(&account));
+    let result = graph.complete_with_publication(
+        &mut completion,
+        &ports,
+        PublicationMemory::for_task(&scope),
+    );
     // SAFETY: the test still owns the original pointer and exact layout.
     unsafe { allocator.dealloc(backing, layout) };
 
     let cause = error(result);
     assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
-    assert!(
-        matches!(account.work_terminal_failure(), Some(CapacityError::QueryLimit(refusal))
-        if refusal.limit == limit && refusal.committed > limit)
+    let refusal = scope.check_limit().unwrap_err();
+    assert_eq!(refusal.limit_bytes, limit);
+    assert_eq!(refusal.allocated_bytes, 0);
+    assert_eq!(
+        refusal.delta_bytes,
+        (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64
     );
-    assert_eq!(account.work_committed_bytes(), Some(0));
+    assert_eq!(scope.query().accounted_bytes(), 0);
     assert!(error(graph.claim(&ports)).same_occurrence(&cause));
     assert_eq!(
         graph

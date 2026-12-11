@@ -30,8 +30,7 @@ use novarocks_memory::lane::REGION_LABELS;
 use novarocks_memory::observe::PhysicalMemoryReading;
 use once_cell::sync::Lazy;
 use prometheus::{
-    CounterVec, HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec,
-    Opts, Registry,
+    HistogramOpts, HistogramVec, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
     core::{Atomic, GenericCounterVec},
 };
 
@@ -326,6 +325,7 @@ fn update_exchange_counter(counter: &IntCounter, event: &str, value: u64) -> Res
 /// because the sources overlap and must never be summed.
 #[derive(Clone)]
 pub struct ProcessMemoryObservation {
+    pub memory_pool: Option<Arc<novarocks_memory::LocalMemoryManager>>,
     /// The allocator that serves this process, as a stable label.
     pub allocator: &'static str,
     /// Allocator settings that took effect, by stable name; empty when the
@@ -365,19 +365,15 @@ struct AttributionGauges {
     high_water: IntGaugeVec,
     draining: IntGaugeVec,
     segment_requested: IntGaugeVec,
-    work_records: IntGaugeVec,
-    work_bytes: IntGaugeVec,
-    work_revision: IntGaugeVec,
+    pool_capacity: IntGaugeVec,
+    pool_accounted: IntGaugeVec,
+    pool_residual: IntGaugeVec,
+    query_contexts: IntGaugeVec,
+    query_accounted: IntGaugeVec,
     metadata: IntGaugeVec,
-    batch_threshold: IntGaugeVec,
-    pinned_slots: IntGaugeVec,
-    slot_estimate: IntGaugeVec,
+    bound_threads: IntGaugeVec,
     sampled_at: IntGaugeVec,
     sequence: IntGaugeVec,
-    settlement_pages: IntCounterVec,
-    settlement_seconds: CounterVec,
-    settlement_record_visits: IntCounterVec,
-    settlement_activity_changes: IntCounterVec,
 }
 impl AttributionGauges {
     fn new(registry: &Registry) -> Result<Self, String> {
@@ -498,46 +494,46 @@ impl AttributionGauges {
                 "Requested backing of published record segments; excludes inline/control storage and is not resident memory.",
                 &[],
             )?,
-            work_records: gauge(
+            pool_capacity: gauge(
                 registry,
-                "novarocks_memory_work_records",
-                "Live Work attribution sources and the number with incomplete ordinary coverage.",
-                &["state"],
+                "novarocks_memory_pool_capacity_bytes",
+                "Frozen bytes available for the Worker query memory pool.",
+                &[],
             )?,
-            work_bytes: gauge(
+            pool_accounted: gauge(
                 registry,
-                "novarocks_memory_work_bytes",
-                "Versioned Work observations. Ordinary samples may be signed. Settled commitment is reported only when coverage is complete. Limit peaks are a sum of per-Work peaks.",
-                &["quantity"],
+                "novarocks_memory_pool_accounted_bytes",
+                "Reported query and residual bytes in the Worker memory pool.",
+                &[],
             )?,
-            work_revision: gauge(
+            pool_residual: gauge(
                 registry,
-                "novarocks_memory_work_observation_revision",
-                "Publication revision of the Work observation.",
+                "novarocks_memory_pool_residual_bytes",
+                "Reported bytes still live after their memory scopes close.",
+                &[],
+            )?,
+            query_contexts: gauge(
+                registry,
+                "novarocks_memory_query_contexts",
+                "Open QueryId memory contexts on this Worker.",
+                &[],
+            )?,
+            query_accounted: gauge(
+                registry,
+                "novarocks_memory_query_accounted_bytes",
+                "Pool bytes observed less residual bytes, from independently sampled balances.",
                 &[],
             )?,
             metadata: gauge(
                 registry,
                 "novarocks_memory_observation_metadata_bytes",
-                "This BE authority's observation-control storage estimate (registry backing and record/lane/member fees), absent when unsupplied. S1 excludes this diagnostic from capacity C.",
+                "Worker observation-control storage estimate, absent when unsupplied.",
                 &[],
             )?,
-            batch_threshold: gauge(
+            bound_threads: gauge(
                 registry,
-                "novarocks_memory_batch_threshold_bytes",
-                "Frozen per-slot batching quantum Q.",
-                &[],
-            )?,
-            pinned_slots: gauge(
-                registry,
-                "novarocks_memory_batch_pinned_slots",
-                "Approximate independently sampled slot pins; not an instantaneous concurrent bound.",
-                &[],
-            )?,
-            slot_estimate: gauge(
-                registry,
-                "novarocks_memory_batch_slot_balance_estimate_bytes",
-                "Q times sampled pins, excluding in-flight allocations. This estimate is not an instantaneous or concurrent mathematical upper bound and cannot establish settlement.",
+                "novarocks_memory_bound_threads",
+                "Sampled pins of thread-local allocation attribution slots.",
                 &[],
             )?,
             sampled_at: gauge(
@@ -552,33 +548,13 @@ impl AttributionGauges {
                 "Wrapping sum of independently sampled lane publication sequences; not a settlement or freshness proof.",
                 &[],
             )?,
-            settlement_pages: counter(
-                registry,
-                "novarocks_memory_settlement_pages_total",
-                "Cumulative settlement pages by step or legacy path.",
-                &["path"],
-            )?,
-            settlement_seconds: counter(
-                registry,
-                "novarocks_memory_settlement_page_seconds_total",
-                "Cumulative elapsed seconds spent advancing settlement pages by path.",
-                &["path"],
-            )?,
-            settlement_record_visits: counter(
-                registry,
-                "novarocks_memory_settlement_record_visits_total",
-                "Cumulative memory records visited by settlement path.",
-                &["path"],
-            )?,
-            settlement_activity_changes: counter(
-                registry,
-                "novarocks_memory_settlement_activity_changes_total",
-                "Cumulative settlement pages whose conservative observation was invalidated by an activity change, by path.",
-                &["path"],
-            )?,
         })
     }
-    fn publish(&self, sample: AttributionSnapshot) {
+    fn publish(
+        &self,
+        sample: AttributionSnapshot,
+        pool: Option<novarocks_memory::PoolMemorySnapshot>,
+    ) {
         fn absolute<P: Atomic>(counter: &GenericCounterVec<P>, labels: &[&str], value: P::T) {
             // These collectors are private to this registry. Its scrape lock
             // covers reset, absolute publication and collection as one operation.
@@ -640,22 +616,6 @@ impl AttributionGauges {
                     .set(gauge_value(*count));
             }
         }
-        if let Some(settlement) = sample.settlement {
-            for (path, facts) in [("step", settlement.step), ("legacy", settlement.legacy)] {
-                absolute(&self.settlement_pages, &[path], facts.pages);
-                absolute(
-                    &self.settlement_seconds,
-                    &[path],
-                    std::time::Duration::from_nanos(facts.elapsed_nanos).as_secs_f64(),
-                );
-                absolute(&self.settlement_record_visits, &[path], facts.record_visits);
-                absolute(
-                    &self.settlement_activity_changes,
-                    &[path],
-                    facts.activity_changes,
-                );
-            }
-        }
         let faults = sample.faults;
         for (kind, count) in [
             ("binding_failure", faults.binding_failures),
@@ -709,57 +669,15 @@ impl AttributionGauges {
             &self.segment_requested,
             i128::from(sample.record_segment_requested_bytes),
         );
-        if let Some(work) = sample.work_memory {
-            for (state, count) in [
-                ("active", work.active_records),
-                ("residual", work.residual_records),
-                ("incomplete", work.incomplete_records),
-            ] {
-                self.work_records
-                    .with_label_values(&[state])
-                    .set(gauge_value(count));
-            }
-            for (quantity, value) in [
-                ("limit_comparison", i128::from(work.upper_comparison)),
-                ("limit_peaks_sum", i128::from(work.limit_peaks)),
-                ("active_ordinary_sample", work.query_ordinary),
-                ("residual_ordinary_sample", work.residual_ordinary),
-                (
-                    "active_independent_funding",
-                    i128::from(work.query_independent),
-                ),
-                (
-                    "residual_independent_funding",
-                    i128::from(work.residual_independent),
-                ),
-            ] {
-                self.work_bytes
-                    .with_label_values(&[quantity])
-                    .set(signed_gauge_value(value));
-            }
-            if work.incomplete_records == 0 && work.revision_stable {
-                self.work_bytes
-                    .with_label_values(&["settled_commitment"])
-                    .set(gauge_value(work.upper_comparison));
-            } else {
-                let _ = self.work_bytes.remove_label_values(&["settled_commitment"]);
-            }
-            scalar(&self.work_revision, i128::from(work.revision));
-        } else {
-            self.work_records.reset();
-            self.work_bytes.reset();
-            self.work_revision.reset();
+        if let Some(pool) = pool {
+            scalar(&self.pool_capacity, i128::from(pool.capacity_bytes));
+            scalar(&self.pool_accounted, i128::from(pool.accounted_bytes));
+            scalar(&self.pool_residual, i128::from(pool.residual_bytes));
+            scalar(&self.query_contexts, pool.query_contexts as i128);
+            scalar(&self.query_accounted, pool.query_accounted_bytes);
         }
         optional(&self.metadata, sample.observation_metadata_bytes);
-        scalar(
-            &self.batch_threshold,
-            i128::from(sample.batch_threshold_bytes),
-        );
-        scalar(&self.pinned_slots, i128::from(sample.faults.pinned_slots));
-        scalar(
-            &self.slot_estimate,
-            i128::from(sample.slot_balance_estimate_excluding_in_flight_bytes),
-        );
+        scalar(&self.bound_threads, i128::from(sample.faults.pinned_slots));
         optional(
             &self.sampled_at,
             sample.sampled_at_unix_millis.map(|millis| millis / 1000),
@@ -1250,7 +1168,11 @@ impl WorkerMetricsRegistry {
         });
         if let Some((observation, gauges)) = &self.process_memory {
             let (counted, physical) = (observation.sample)();
-            publish_process_memory(gauges, counted, physical);
+            let pool = observation
+                .memory_pool
+                .as_deref()
+                .and_then(novarocks_memory::LocalMemoryManager::pool_snapshot);
+            publish_process_memory(gauges, counted, physical, pool);
         }
         if let Some((owner, bytes, covered)) = &self.transport_memory {
             let sample = owner.snapshot();
@@ -1964,6 +1886,7 @@ fn publish_process_memory(
     gauges: &ProcessMemoryGauges,
     counted: AttributionSnapshot,
     physical: PhysicalMemoryReading,
+    pool: Option<novarocks_memory::PoolMemorySnapshot>,
 ) {
     gauges
         .counted_live
@@ -1973,7 +1896,7 @@ fn publish_process_memory(
         .counted_live
         .with_label_values(&["tagged"])
         .set(gauge_value(counted.process.tagged.live_bytes));
-    gauges.attribution.publish(counted);
+    gauges.attribution.publish(counted, pool);
     gauges.common.publish(physical);
 }
 
@@ -2054,7 +1977,7 @@ mod tests {
         novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut())
             .unwrap();
         let runtime = Arc::new(
-            ExecutionRuntime::new_with_exchange_flow_limits(
+            ExecutionRuntime::new_worker(
                 ExecutionRuntimeConfig {
                     driver_threads: 1,
                     driver_time_slice: novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
@@ -2069,7 +1992,7 @@ mod tests {
                     sink_io_max_blocking_threads: 1,
                 },
                 Arc::new(functions.seal().unwrap()),
-                crate::worker_test_support::test_memory_authority(),
+                crate::worker_test_support::test_local_memory(),
                 ExchangeFlowLimits::try_new(
                     8 * 1024,
                     std::time::Duration::from_millis(7),
@@ -2538,6 +2461,7 @@ mod tests {
         sample: impl Fn() -> PhysicalMemoryReading + Send + Sync + 'static,
     ) -> ProcessMemoryObservation {
         ProcessMemoryObservation {
+            memory_pool: None,
             allocator,
             allocator_settings,
             visible_memory: Some((16 << 30, "cgroup")),
@@ -2619,17 +2543,6 @@ mod tests {
         sample.record_high_water = UNATTRIBUTED_RECORDS + 45;
         sample.draining_records = 3;
         sample.record_segment_requested_bytes = 262144;
-        let work = sample.work_memory.insert(Default::default());
-        work.query_ordinary = 420;
-        work.residual_ordinary = 120;
-        work.query_independent = 44;
-        work.residual_independent = 12;
-        work.upper_comparison = 704;
-        work.limit_peaks = 822;
-        work.active_records = 2;
-        work.residual_records = 1;
-        work.revision = 5;
-        work.revision_stable = true;
         sample.observation_metadata_bytes = Some(2048);
         sample.faults.binding_failures = 1;
         sample.faults.record_exhaustions = 2;
@@ -2639,7 +2552,6 @@ mod tests {
         sample.faults.reclaim_nonzero_events = 6;
         sample.faults.generation_exhaustions = 7;
         sample.faults.pinned_slots = 2;
-        sample.slot_balance_estimate_excluding_in_flight_bytes = 2 * sample.batch_threshold_bytes;
         sample.sampled_at_unix_millis = Some(1_700_000_000_000);
         sample.sequence_sum = 42;
         sample
@@ -2651,12 +2563,62 @@ mod tests {
         WorkerMetricsRegistry::new()
             .unwrap()
             .with_process_memory(ProcessMemoryObservation {
+                memory_pool: None,
                 allocator: "system",
                 allocator_settings: Vec::new(),
                 visible_memory: None,
                 sample: Arc::new(move || (sample(), PhysicalMemoryReading::default())),
             })
             .unwrap()
+    }
+
+    #[test]
+    fn worker_pool_gauges_follow_query_close_and_actual_refund() {
+        let memory =
+            Arc::new(novarocks_memory::LocalMemoryManager::for_worker(1000, 300, 400).unwrap());
+        let query = memory
+            .open_query(novarocks_memory::ExternalRef::new(7, 9), None)
+            .unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(novarocks_memory::AttemptMemoryLimit::new()),
+                novarocks_memory::MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let charge = scope.try_prepaid(300).unwrap();
+        let mut observation = process_memory("system", Vec::new(), PhysicalMemoryReading::default);
+        observation.memory_pool = Some(memory);
+        let backend = WorkerMetricsRegistry::new()
+            .unwrap()
+            .with_process_memory(observation)
+            .unwrap();
+
+        let text = render_metrics(&backend).unwrap();
+        for (name, value) in [
+            ("pool_capacity_bytes", 700),
+            ("pool_accounted_bytes", 300),
+            ("pool_residual_bytes", 0),
+            ("query_contexts", 1),
+            ("query_accounted_bytes", 300),
+        ] {
+            assert!(text.contains(&format!("novarocks_memory_{name} {value}\n")));
+        }
+        drop(query);
+        drop(scope);
+        let text = render_metrics(&backend).unwrap();
+        assert!(text.contains("novarocks_memory_pool_accounted_bytes 300\n"));
+        assert!(text.contains("novarocks_memory_pool_residual_bytes 300\n"));
+        assert!(text.contains("novarocks_memory_query_contexts 0\n"));
+        assert!(text.contains("novarocks_memory_query_accounted_bytes 0\n"));
+        drop(charge);
+        let rows: serde_json::Value =
+            serde_json::from_str(&render_metrics_json(&backend).unwrap()).unwrap();
+        for name in ["pool_accounted_bytes", "pool_residual_bytes"] {
+            assert!(rows.as_array().unwrap().iter().any(|row| {
+                row["tags"]["metric"] == format!("novarocks_memory_{name}")
+                    && row["value"].as_f64() == Some(0.0)
+            }));
+        }
     }
 
     #[test]
@@ -2790,18 +2752,6 @@ mod tests {
             ),
             ("memory_lane_records_draining", vec![], 3),
             ("memory_lane_record_segment_requested_bytes", vec![], 262144),
-            ("memory_work_records", vec![("state", "residual")], 1),
-            (
-                "memory_work_bytes",
-                vec![("quantity", "settled_commitment")],
-                704,
-            ),
-            (
-                "memory_work_bytes",
-                vec![("quantity", "active_ordinary_sample")],
-                420,
-            ),
-            ("memory_work_observation_revision", vec![], 5),
             ("memory_observation_metadata_bytes", vec![], 2048),
             (
                 "memory_attribution_faults_total",
@@ -2813,9 +2763,7 @@ mod tests {
                 vec![("kind", "generation_exhaustion")],
                 7,
             ),
-            ("memory_batch_threshold_bytes", vec![], 1048576),
-            ("memory_batch_pinned_slots", vec![], 2),
-            ("memory_batch_slot_balance_estimate_bytes", vec![], 2097152),
+            ("memory_bound_threads", vec![], 2),
             (
                 "memory_attribution_sample_unixtime_seconds",
                 vec![],
@@ -2873,8 +2821,8 @@ mod tests {
         assert!(!rendered.contains("novarocks_process_counted_live_bytes  "));
         assert!(!rendered.contains("novarocks_process_counted_live_bytes 80"));
         assert!(!rendered.contains("novarocks_memory_unattributed_bytes 56"));
-        assert!(rendered.contains("excluding in-flight allocations"));
-        assert!(rendered.contains("not an instantaneous or concurrent mathematical upper bound"));
+        assert!(rendered.contains("Pending slot balances and in-flight events"));
+        assert!(rendered.contains("Sampled pins of thread-local allocation attribution slots"));
     }
 
     #[test]
@@ -2898,7 +2846,6 @@ mod tests {
             current.regions[1].residual_r1_small_bytes = -19;
             current.ledger_blind_spot_bytes = -7;
             current.tagged_reconciliation_bytes = 8;
-            current.work_memory = None;
             current.observation_metadata_bytes = None;
             current.sampled_at_unix_millis = None;
         }
@@ -3160,11 +3107,11 @@ mod tests {
             )));
         }
         assert!(!prometheus.contains(r#"end="funding""#));
-        for kind in ["operator", "inline_settlement", "settlement_page"] {
-            assert!(prometheus.contains(&format!(
-                r#"{DRIVER_STEP_DURATION_SECONDS}_count{{kind="{kind}"}}"#
-            )));
-        }
+        assert!(prometheus.contains(&format!(
+            r#"{DRIVER_STEP_DURATION_SECONDS}_count{{kind="operator"}}"#
+        )));
+        assert!(!prometheus.contains(r#"kind="inline_settlement""#));
+        assert!(!prometheus.contains(r#"kind="settlement_page""#));
         assert!(prometheus.contains(&format!("# TYPE {DRIVER_READY_ENQUEUES_TOTAL} counter")));
         assert!(json.contains(DRIVER_READY_ENQUEUES_TOTAL));
         for cause in ["first_dispatch", "notify", "deadline_recheck", "yield"] {
@@ -3175,60 +3122,12 @@ mod tests {
     }
 
     #[test]
-    fn settlement_metrics_publish_absolute_counts_and_fractional_seconds_by_path() {
-        use novarocks_memory::{SettlementPageFacts, SettlementSnapshot};
-
-        let backend = attribution_backend(|| {
-            AttributionSnapshot::default().with_settlement(SettlementSnapshot {
-                step: SettlementPageFacts {
-                    pages: 2,
-                    elapsed_nanos: 125_000_000,
-                    record_visits: 17,
-                    activity_changes: 0,
-                },
-                legacy: SettlementPageFacts {
-                    pages: 1,
-                    elapsed_nanos: 250_000_000,
-                    record_visits: 5,
-                    activity_changes: 1,
-                },
-            })
-        });
-        let expected = [
-            ("pages", [2.0, 1.0]),
-            ("page_seconds", [0.125, 0.25]),
-            ("record_visits", [17.0, 5.0]),
-            ("activity_changes", [0.0, 1.0]),
-        ];
-        for _ in 0..2 {
-            let families = backend.gather_metrics().unwrap();
-            for (suffix, values) in expected {
-                let family = families
-                    .iter()
-                    .find(|family| {
-                        family.get_name() == format!("novarocks_memory_settlement_{suffix}_total")
-                    })
-                    .unwrap();
-                assert_eq!(
-                    family.get_field_type(),
-                    prometheus::proto::MetricType::COUNTER
-                );
-                assert_eq!(family.get_metric().len(), 2);
-                for (path, expected) in ["step", "legacy"].into_iter().zip(values) {
-                    let counter = family
-                        .get_metric()
-                        .iter()
-                        .find(|metric| {
-                            let labels = metric.get_label();
-                            labels.len() == 1
-                                && labels[0].get_name() == "path"
-                                && labels[0].get_value() == path
-                        })
-                        .expect("counter for the declared path");
-                    assert_eq!(counter.get_counter().get_value(), expected);
-                }
-            }
-        }
+    fn worker_metrics_omit_retired_memory_settlement_families() {
+        let backend = attribution_backend(attribution_fixture);
+        let metrics = render_metrics(&backend).unwrap();
+        assert!(!metrics.contains("novarocks_memory_settlement_"));
+        assert!(!metrics.contains("novarocks_memory_batch_"));
+        assert!(metrics.contains("novarocks_memory_bound_threads 2"));
     }
 
     #[test]

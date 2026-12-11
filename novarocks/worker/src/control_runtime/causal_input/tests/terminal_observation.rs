@@ -32,6 +32,7 @@ fn observation() -> crate::TaskTerminalObservation {
         },
         normal_close_validated: false,
         output_released: true,
+        final_memory: None,
         final_statistics: Some(crate::TaskTerminalStatistics {
             statistics: vec![
                 OperatorStatistics::new(1, SafeDetail::truncating("scan")).with_output_rows(7),

@@ -27,17 +27,17 @@ pub(crate) mod ledger;
 
 pub use driver::{JointProgress, JointProgressDriver};
 pub use ledger::{
-    AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, BlockingActionAdmission,
-    BlockingActionSource, ControlBindingProposal, InternalComputationAlias,
-    InternalComputationGrant, InternalCpuActionAdmission, InternalCpuActionSource,
-    InternalCpuFactoryBinding, InternalManifestBinding, InternalResultClosedFactoryDescriptor,
-    JointAdjustmentReceipt, JointAdmission, JointAdmissionFailure, JointAdmissionHandle,
-    JointClaim, JointClaimView, JointGrantedBatch, JointGrantedClaims, JointLocalGrant,
-    JointLocalOffer, JointProposal, JointProposalSlotSignal, JointProposalSlotWait, JointTryBegin,
-    RetainedPayloadAlias, RetainedPayloadGrant, RootDomainBinding, RootDomainInitialAdmission,
-    RootDomainInitialProposal, RootDomainInitialSource, RootPayloadAdmission,
-    RootPayloadInitialAdmission, RootPayloadInitialSource, RootPayloadProposal, RootPayloadReady,
-    RootPayloadSource, RootStageAdmission, RootStageProposal, RootStageReady, RootStageSource,
+    AsyncActionAdmission, AsyncActionGrant, AsyncActionSource, ControlBindingProposal,
+    InternalComputationAlias, InternalComputationGrant, InternalCpuActionAdmission,
+    InternalCpuActionSource, InternalCpuFactoryBinding, InternalManifestBinding,
+    InternalResultClosedFactoryDescriptor, JointAdjustmentReceipt, JointAdmission,
+    JointAdmissionFailure, JointAdmissionHandle, JointClaim, JointClaimView, JointGrantedBatch,
+    JointGrantedClaims, JointLocalGrant, JointLocalOffer, JointProposal, JointProposalSlotSignal,
+    JointProposalSlotWait, JointTryBegin, RetainedPayloadAlias, RetainedPayloadGrant,
+    RootDomainBinding, RootDomainInitialAdmission, RootDomainInitialProposal,
+    RootDomainInitialSource, RootPayloadAdmission, RootPayloadInitialAdmission,
+    RootPayloadInitialSource, RootPayloadProposal, RootPayloadReady, RootPayloadSource,
+    RootStageAdmission, RootStageProposal, RootStageReady, RootStageSource,
     RpcAsyncActionAdmission, RpcAsyncActionAuthority, RpcAsyncActionGrant, RpcAsyncActionQuote,
     RpcAsyncActionSource, RpcDispatchFrozen, RpcDispatchSource, RpcQueuedInputAdmission,
     RpcQueuedInputGrant, RpcQueuedInputQuote, RpcQueuedInputReady, RpcReplyGrant, SourceCohort,
@@ -66,12 +66,11 @@ pub enum JointResource {
     Residuals,
     Computations,
     AsyncIo,
-    BlockingJobs,
     InternalCpuJobs,
     PhysicalQueueRecords,
     PhysicalQueueBytes,
 }
-const RESOURCE_COUNT: usize = 15;
+const RESOURCE_COUNT: usize = JointResource::PhysicalQueueBytes as usize + 1;
 
 // Factory provenance remains distinct from ordinary responsibility facts.
 // This tag never removes a resource coordinate or changes a physical offer.

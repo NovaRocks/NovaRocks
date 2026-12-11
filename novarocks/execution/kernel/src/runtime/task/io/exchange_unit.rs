@@ -197,6 +197,13 @@ pub enum ExchangeDemandCallOutcome {
 pub struct ExchangeCallActivity {
     on_exit: Option<Box<dyn FnOnce() + Send + 'static>>,
     observation: Option<LaneShards>,
+    task_memory: Option<ExchangeCallMemory>,
+}
+
+#[derive(Clone)]
+pub(super) struct ExchangeCallMemory {
+    pub scope: novarocks_memory::MemoryScope,
+    pub control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
 
 impl ExchangeCallActivity {
@@ -207,6 +214,40 @@ impl ExchangeCallActivity {
         Self {
             on_exit: Some(Box::new(on_exit)),
             observation: observation.cloned(),
+            task_memory: None,
+        }
+    }
+
+    pub(super) fn with_task_memory(mut self, memory: Option<&ExchangeCallMemory>) -> Self {
+        self.task_memory = memory.cloned();
+        self
+    }
+
+    pub fn task_memory(&self) -> Option<&novarocks_memory::MemoryScope> {
+        self.task_memory.as_ref().map(|binding| &binding.scope)
+    }
+
+    pub fn report_memory_binding_failure(&self, cause: novarocks_memory::lane::CoverageError) {
+        if let Some(binding) = &self.task_memory {
+            binding.control.set_error(
+                crate::runtime::task::ExecutionFailure::pooled_memory_refusal(
+                    &binding.scope,
+                    cause.into(),
+                ),
+            );
+        }
+    }
+
+    pub fn report_memory_limit(&self) {
+        if let Some(binding) = &self.task_memory
+            && let Err(cause) = binding.scope.check_limit()
+        {
+            binding
+                .control
+                .set_error(crate::runtime::task::ExecutionFailure::task_memory_limit(
+                    &binding.scope,
+                    cause,
+                ));
         }
     }
 
@@ -220,11 +261,14 @@ impl ExchangeCallActivity {
     }
 
     #[cfg(any(test, novarocks_dev_controls))]
-    pub fn for_test_with_observation(
-        observation: &LaneShards,
+    pub fn for_test_with_task_memory(
+        scope: novarocks_memory::MemoryScope,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Self {
-        Self::new(Some(observation), on_exit)
+        Self::new(None, on_exit).with_task_memory(Some(&ExchangeCallMemory {
+            scope,
+            control: Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
+        }))
     }
 }
 

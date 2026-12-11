@@ -894,13 +894,9 @@ fn seed_delay_source_files(
     Ok(())
 }
 
-// Three normal DMLs share one real Blocking worker. Internal positions and
-// retained payload use the existing Result budget; transport values below are
-// the original defaults, not another admission model or a heap quote.
+// Three concurrent DMLs share the original internal result and transport budgets.
 
 const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] = &[
-    ("novarocks.runtime.query-blocking-worker-threads", 1),
-    ("novarocks.runtime.query-blocking-queue-capacity", 64),
     ("novarocks.runtime.task-dispatch-create-permits", 16),
     ("novarocks.runtime.task-dispatch-update-permits", 12),
     ("novarocks.runtime.task-dispatch-lifecycle-permits", 4),
@@ -1161,7 +1157,7 @@ impl Scenario for DistributedWriterConcurrentProgress {
             // stuck shared worker would legitimately prevent this progress;
             // this scenario promises normal async concurrency, not isolation
             // from an operation that never actually exits.
-            context.action("submit three independent INSERTs with one FE blocking worker");
+            context.action("submit three independent INSERTs");
             for ordinal in 0..concurrent_writers {
                 let selected = self.intent.take(ordinal)?;
                 let actor = WriterActor::start(
@@ -1275,7 +1271,7 @@ fn await_concurrent_append_holds(
         }
         anyhow::ensure!(
             Instant::now() < deadline,
-            "three INSERTs did not independently reach append hold with one blocking worker; exact hits={hit:?}"
+            "three INSERTs did not independently reach append hold; exact hits={hit:?}"
         );
         thread::sleep(
             Duration::from_millis(20).min(deadline.saturating_duration_since(Instant::now())),

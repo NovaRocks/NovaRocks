@@ -32,7 +32,7 @@ use novarocks_execution::{
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValue;
 use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
-use novarocks_memory::{AuthorityConfig, MemoryAuthority};
+use novarocks_memory::LocalMemoryManager;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
@@ -201,10 +201,9 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
     )
     .unwrap();
 
-    let memory =
-        Arc::new(MemoryAuthority::new(AuthorityConfig::new(64 << 20, 48 << 20, 16 << 20)).unwrap());
+    let memory = Arc::new(LocalMemoryManager::for_worker(64 << 20, 16 << 20, 16 << 20).unwrap());
     let runtime = Arc::new(
-        ExecutionRuntime::new(
+        ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
                 driver_threads: 1,
                 driver_time_slice:
@@ -221,6 +220,7 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
             },
             functions,
             memory,
+            novarocks_execution::runtime::execution_runtime::ExchangeFlowLimits::default(),
         )
         .unwrap(),
     );

@@ -19,6 +19,7 @@ use super::{
     artifact::{Artifact, KeySpace, Membership},
     contract,
 };
+use crate::exec::pipeline::driver_step::PublicationMemory;
 use crate::{
     exec::{
         chunk::{ChunkConstructionFailure, ChunkSchema},
@@ -43,7 +44,6 @@ use crate::{
 };
 use novarocks_functions::KernelFailure;
 use novarocks_local_program::{ProgramNodeId, SetOpKind, StaticLayout};
-use novarocks_memory::Account;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::{
     num::NonZeroUsize,
@@ -231,13 +231,14 @@ impl SetOpFrame {
         graph: BulkBuildGraph,
         obligation: &mut BeginObligation<SealedCapture, Artifact>,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<bool> {
         let mut phase = self.phase()?;
         match &*phase {
             Phase::Collecting if self.completion.remaining_demand()? == RemainingDemand::Needed => {
                 let graph = funded_shared(work.owner, graph)?;
-                self.inputs.complete_begin_with_work(obligation, account)?;
+                self.inputs
+                    .complete_begin_checked(obligation, publication)?;
                 *phase = Phase::Keys {
                     graph,
                     workers_remaining: self.completion.participants().finalizers.get(),
@@ -304,7 +305,7 @@ impl SetOpFrame {
         keys: Arc<KeySpace>,
         init: Arc<KeyBitmapInit>,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<bool> {
         let mut phase = self.phase()?;
         match &*phase {
@@ -319,7 +320,7 @@ impl SetOpFrame {
                         _storage: work.owner.storage_lifetime(),
                     },
                 )?;
-                crate::exec::pipeline::driver_step::check_work(account)?;
+                publication.check()?;
                 *phase = Phase::Bitmap(bitmap);
                 drop(phase);
                 self.completion.finalized_step();
@@ -346,7 +347,7 @@ impl SetOpFrame {
         &self,
         bits: KeyBitmap,
         work: &BulkWork<'_>,
-        account: Option<&Account>,
+        publication: PublicationMemory<'_>,
     ) -> ExecutionResult<Option<usize>> {
         let mut phase = self.phase()?;
         let published = match &*phase {
@@ -360,7 +361,7 @@ impl SetOpFrame {
                     },
                 )?;
                 let len = artifact.keys.len();
-                *phase = match self.inputs.publish_prepared(artifact, len, account)? {
+                *phase = match self.inputs.publish_prepared(artifact, len, publication)? {
                     PublishResult::Installed => Phase::Published,
                     PublishResult::NotNeeded(_) => Phase::Retired,
                 };

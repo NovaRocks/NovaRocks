@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use novarocks_cluster_types::ClusterRole;
 use novarocks_native_adapter::node_metrics::register_node_info;
+use novarocks_query::cpu::ElasticExecutorObservation;
 use once_cell::sync::Lazy;
 use prometheus::{
     Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
@@ -29,6 +30,7 @@ use crate::control_runtime::{CoordinatorAttemptRuntime, metrics::CoordinatorRunt
 
 pub(crate) mod dml_publication;
 
+mod executors;
 mod http;
 pub(crate) mod lifecycle_debug;
 mod management;
@@ -203,6 +205,15 @@ impl CoordinatorMetricsRegistry {
         observation
             .register(&self.registry)
             .map_err(|error| error.to_string())
+    }
+
+    pub(crate) fn install_executor_observations(
+        &self,
+        dispatcher: ElasticExecutorObservation,
+        connector: ElasticExecutorObservation,
+        state_store: Option<ElasticExecutorObservation>,
+    ) -> Result<(), String> {
+        executors::register(&self.registry, dispatcher, connector, state_store)
     }
 
     pub(crate) fn install_query_history(
@@ -401,6 +412,179 @@ mod tests {
                 .expect("render metrics")
                 .contains("novarocks_process_allocator_info")
         );
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test]
+    async fn elastic_executor_metrics_keep_role_local_owner_labels_and_absolute_counters() {
+        use crate::state_store::executor::StateStoreExecutor;
+        use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
+        use novarocks_query::cpu::{
+            CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner, DispatchExecutorOwner,
+            ElasticPublishRefusal, ExecutorJobReceipt,
+        };
+        use std::{num::NonZeroUsize, time::Instant};
+
+        type Job = Box<dyn FnOnce() + Send>;
+
+        fn expect_samples(registry: &CoordinatorMetricsRegistry, expected: &[[u64; 3]; 3]) {
+            let text = render_metrics(registry).unwrap();
+            let json: Vec<serde_json::Value> =
+                serde_json::from_str(&render_metrics_json(registry).unwrap()).unwrap();
+            let labels = ["dispatcher", "connector_io", "state_store"];
+            let metrics = [
+                "novarocks_coordinator_executor_threads",
+                "novarocks_coordinator_executor_running_jobs",
+                "novarocks_coordinator_executor_thread_spawn_failures_total",
+            ];
+            for (label, values) in labels.into_iter().zip(expected) {
+                for (metric, value) in metrics.into_iter().zip(values) {
+                    let sample = format!(r#"{metric}{{executor="{label}"}} {value}"#);
+                    assert!(text.lines().any(|line| line == sample), "missing {sample}");
+                    assert_eq!(
+                        json.iter()
+                            .filter(|row| row["tags"]
+                                == serde_json::json!({
+                                    "metric": metric,
+                                    "executor": label,
+                                }))
+                            .map(|row| row["value"].as_f64().unwrap())
+                            .collect::<Vec<_>>(),
+                        [*value as f64],
+                    );
+                }
+            }
+        }
+
+        async fn observe_job(
+            registry: &CoordinatorMetricsRegistry,
+            expected: &mut [[u64; 3]; 3],
+            owner_index: usize,
+            start: impl Fn(Job) -> Result<ExecutorJobReceipt<()>, ElasticPublishRefusal>,
+            fault: impl FnOnce(std::io::Error),
+        ) {
+            fault(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "reported thread failure",
+            ));
+            assert!(start(Box::new(|| panic!("a refused job must never run"))).is_err());
+            expected[owner_index][2] = 1;
+            expect_samples(registry, expected);
+
+            let (entered, running) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::sync_channel(1);
+            let mut receipt = start(Box::new(move || {
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(5))
+                    .expect("release test executor job");
+            }))
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), running)
+                .await
+                .unwrap()
+                .unwrap();
+            expected[owner_index] = [1, 1, 1];
+            expect_samples(registry, expected);
+
+            release.send(()).unwrap();
+            std::future::poll_fn(|cx| receipt.poll_result(cx))
+                .await
+                .unwrap();
+            std::future::poll_fn(|cx| receipt.poll_actual_exit(cx))
+                .await
+                .unwrap();
+            expected[owner_index] = [1, 0, 1];
+            expect_samples(registry, expected);
+        }
+
+        let mut dispatcher = DispatchExecutorOwner::new();
+        let mut connector = ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
+        let mut state_store = StateStoreExecutor::new();
+        let registry = coordinator_registry();
+        registry
+            .install_executor_observations(
+                dispatcher.observation(),
+                connector.observation(),
+                Some(state_store.observation()),
+            )
+            .unwrap();
+        let separate_dispatcher = DispatchExecutorOwner::new();
+        let separate_connector =
+            ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
+        let separate_registry = coordinator_registry();
+        separate_registry
+            .install_executor_observations(
+                separate_dispatcher.observation(),
+                separate_connector.observation(),
+                None,
+            )
+            .unwrap();
+
+        let mut expected = [[0; 3]; 3];
+        expect_samples(&registry, &expected);
+        let dispatch = dispatcher.executor();
+        let observe_dispatch = dispatch.submitter();
+        observe_job(
+            &registry,
+            &mut expected,
+            0,
+            |work| observe_dispatch.start_job(work),
+            |error| observe_dispatch.fail_next_thread_spawn_for_test(error),
+        )
+        .await;
+        observe_job(
+            &registry,
+            &mut expected,
+            1,
+            |work| connector.executor_for_test().start_job(work),
+            |error| {
+                connector
+                    .executor_for_test()
+                    .fail_next_thread_spawn_for_test(error)
+            },
+        )
+        .await;
+        let store = state_store.executor();
+        observe_job(
+            &registry,
+            &mut expected,
+            2,
+            |work| store.start_test_job(work),
+            |error| store.fail_next_thread_spawn_for_test(error),
+        )
+        .await;
+
+        expect_samples(&separate_registry, &[[0; 3]; 3]);
+
+        let one = NonZeroUsize::new(1).unwrap();
+        let mut cpu =
+            CoordinatorCpuExecutorOwner::try_new(CoordinatorCpuExecutorConfig::new(one, one))
+                .unwrap();
+        let cpu_executor = cpu.executor();
+        let (entered, running) = tokio::sync::oneshot::channel();
+        let (release, gate) = std::sync::mpsc::sync_channel(1);
+        let work = cpu_executor.execute_preserving(move || {
+            entered.send(()).unwrap();
+            gate.recv_timeout(Duration::from_secs(5))
+                .expect("release fixed CPU job");
+        });
+        let observe = async {
+            tokio::time::timeout(Duration::from_secs(5), running)
+                .await
+                .unwrap()
+                .unwrap();
+            expect_samples(&registry, &expected);
+            release.send(()).unwrap();
+        };
+        let (result, ()) = tokio::join!(work, observe);
+        result.unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        cpu.shutdown_until(deadline).await.unwrap();
+        dispatcher.shutdown_until(deadline).await.unwrap();
+        connector.shutdown_until(deadline).await.unwrap();
+        state_store.shutdown_until(deadline).await.unwrap();
+        expect_samples(&registry, &[[0, 0, 1]; 3]);
     }
 
     #[test]

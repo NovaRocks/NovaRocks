@@ -27,9 +27,7 @@ workspace = true
 [lib]
 doctest = false
 
-# The neutral memory core carries no dependencies at all: no Arrow, no SQL, no
-# query context, no scheduler, no async runtime. Crate structure and review
-# maintain this design contract. Allocation provenance is carrier-neutral.
+# The memory core is independent of Arrow, SQL, schedulers, and async runtimes.
 [dependencies]
 
 [target.'cfg(loom)'.dev-dependencies]

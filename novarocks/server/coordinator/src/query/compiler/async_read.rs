@@ -44,7 +44,7 @@ struct ReadSqlInput {
 }
 impl CoordinatorQueryCompiler {
     pub(crate) fn new_planning_cpu_source(&self) -> Arc<CoordinatorPlanningCpuSource> {
-        CoordinatorPlanningCpuSource::new(self.connector_blocking_io.clone())
+        CoordinatorPlanningCpuSource::new(self.dispatch_executor.clone())
     }
 
     pub(crate) async fn prepare_read_async(

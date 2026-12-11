@@ -287,6 +287,7 @@ fn success(output_released: bool) -> TerminalObservation {
         },
         normal_close_validated: false,
         output_released,
+        final_memory: None,
         final_statistics: Some(TerminalStatistics {
             statistics: statistics(7),
             truncated: false,
@@ -300,6 +301,7 @@ fn finish(output_released: bool) -> TerminalObservation {
         },
         normal_close_validated: false,
         output_released,
+        final_memory: None,
         final_statistics: Some(TerminalStatistics {
             statistics: statistics(7),
             truncated: true,
@@ -491,6 +493,7 @@ fn incomplete_positive_output_and_finish_without_a_prior_termination_are_rejecte
                     intent,
                     normal_close_validated: false,
                     output_released: true,
+                    final_memory: None,
                     final_statistics: None,
                 },
             },

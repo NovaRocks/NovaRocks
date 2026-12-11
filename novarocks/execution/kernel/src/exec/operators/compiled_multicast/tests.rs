@@ -409,7 +409,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
     use crate::runtime::query_memory::QueryMemoryBinding;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_functions::KernelFailure;
-    use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     use std::{num::NonZeroU64, sync::mpsc};
 
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -455,36 +455,45 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
     let timeout = Duration::from_secs(5);
     for (ordinal, cancel) in [false, true].into_iter().enumerate() {
         let fixture_id = 43_000 + ordinal as i64;
-        let authority = Arc::new(
-            MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap(),
-        );
-        let account = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(1 << 22).unwrap())
-            .unwrap();
+        let manager = LocalMemoryManager::for_worker(1 << 30, 1 << 29, 1 << 22).unwrap();
         let execution = QueryExecutionId::new(
             QueryId::new(fixture_id, fixture_id),
             AttemptId::new(1).unwrap(),
         )
         .unwrap();
-        let binding = QueryMemoryBinding::try_new(execution, authority, account).unwrap();
+        let query = manager
+            .open_query(ExternalRef::new(fixture_id as u64, fixture_id as u64), None)
+            .unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let binding =
+            QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
         let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let control = runtime.error_state();
-        let work = runtime.query_delivery_account().unwrap();
         let pages = WorkPages::new(novarocks_spi::connector::ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::new(8).unwrap(),
             ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
         });
-        let state = RetainedMulticast::prepare(NonZeroUsize::MIN, 1, pages, Some(work)).unwrap();
+        let state = RetainedMulticast::prepare(NonZeroUsize::MIN, 1, pages, runtime.query_memory())
+            .unwrap();
         let lane = state.lane(0);
         {
             let input = typed_i32(vec![5, 8]);
             let mut turn = DriverTurn::new(NonZeroU64::MIN);
             let mut conversions = Default::default();
             let mut step = DriverStep::new(&control, &mut turn, &mut conversions)
-                .with_delivery_account(Some(work));
-            for _ in 0..BACKLOG {
-                assert!(lane.append(&input, &[0], None, &mut step).unwrap());
-            }
+                .with_memory_scope(Some(&scope));
+            scope
+                .run(|| {
+                    for _ in 0..BACKLOG {
+                        assert!(lane.append(&input, &[0], None, &mut step).unwrap());
+                    }
+                })
+                .unwrap();
         }
         let before = lane.cleanup_events().generation();
         assert_eq!(lane.snapshot(Some(0)).unwrap().reader_lag, Some(BACKLOG));

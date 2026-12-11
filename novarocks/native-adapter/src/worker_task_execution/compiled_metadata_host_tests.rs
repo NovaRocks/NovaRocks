@@ -41,7 +41,7 @@ use novarocks_local_compiler::{
     FragmentCompileError, ProjectMetadataScope, ProjectOutputRequestFacts,
 };
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
-use novarocks_memory::{AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_scalar_types::{CompleteMetadataRequestFacts, MetadataRequestError};
 use std::{cell::Cell, sync::Arc};
 
@@ -62,21 +62,16 @@ impl PureCompileControl for Control {
     }
 }
 fn binding(limit: u64) -> QueryMemoryBinding {
-    let mut cfg = AuthorityConfig::new(128 << 20, 64 << 20, 64 << 20);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_account(AccountKind::Work, ExternalRef::NONE)
+    let manager = LocalMemoryManager::for_worker(128 << 20, 64 << 20, limit).unwrap();
+    let execution = QueryExecutionId::new(QueryId::new(37, 3), AttemptId::new(1).unwrap()).unwrap();
+    let query = manager.open_query(ExternalRef::new(37, 3), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
-    account.install_policy(limit, novarocks_memory::LimitDimension::Work);
-    QueryMemoryBinding::try_new(
-        QueryExecutionId::new(QueryId::new(37, 3), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
-    )
-    .unwrap()
+    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
 }
 fn compile(
     binding: &QueryMemoryBinding,
@@ -820,7 +815,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         {
             let _host = host;
         }
-        assert_eq!(binding.account().snapshot().granted_bytes, 0);
+        assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
         drop(raw);
     }
 }

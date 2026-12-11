@@ -50,13 +50,11 @@ use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
-    OptionalCommandFuture, QueryExecutionError, StatisticsCommandConsumer,
+    QueryExecutionError, StatisticsCommandConsumer,
 };
 use novarocks_query::api::{WorkerTopologyService, WorkerTopologySnapshot};
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationView};
-use novarocks_query::cpu::QueryBlockingExecutor;
-#[cfg(test)]
-use novarocks_query::cpu::QueryCpuRunError;
+use novarocks_query::cpu::{DispatchExecutor, ElasticPublishRefusal};
 use novarocks_query::protocol_delivery::{
     GovernedCompletionStatementResult, GovernedErrorStatementResult,
     GovernedImmediateStatementResult, QuerySessionOutput as StatementResult,
@@ -131,8 +129,100 @@ fn command_error(kind: CommandErrorKind, error: impl Into<String>) -> CommandErr
     CommandError::new(kind, error.into())
 }
 
+fn dispatch_submission_error(error: ElasticPublishRefusal) -> CommandError {
+    CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
+}
+
+enum SynchronousCommandFailure {
+    Command(Box<CommandError>),
+    Executor(novarocks_failure_types::SharedFailureCause),
+}
+
+impl From<CommandError> for SynchronousCommandFailure {
+    fn from(error: CommandError) -> Self {
+        Self::Command(Box::new(error))
+    }
+}
+
+impl SynchronousCommandFailure {
+    fn into_command_error(self) -> CommandError {
+        match self {
+            Self::Command(error) => *error,
+            Self::Executor(cause) => CommandError::from_failure_cause(cause),
+        }
+    }
+
+    fn into_specialized_call_error(self) -> RoutedExecutionError {
+        match self {
+            Self::Command(error) => RoutedExecutionError::Engine(error.to_string()),
+            Self::Executor(cause) => {
+                RoutedExecutionError::Application(QueryServiceError::from_failure_cause(cause))
+            }
+        }
+    }
+}
+
+async fn run_product_command<T, F, E>(
+    executor: DispatchExecutor,
+    request_context: RequestContext,
+    command_context: CommandContext,
+    call: F,
+) -> Result<T, SynchronousCommandFailure>
+where
+    T: Send + 'static,
+    F: FnOnce(&RequestContext, &CommandContext) -> Result<T, E> + Send + 'static,
+    E: Into<CommandError> + 'static,
+{
+    let cancellation = request_context.execution().cancellation().clone();
+    let scope = command_context.scope().clone();
+    let check_source = move || {
+        if cancellation.is_cancelled() {
+            return Err(command_error(
+                CommandErrorKind::Cancelled,
+                "product command was cancelled before synchronous execution began",
+            ));
+        }
+        scope.check().map_err(|error| {
+            command_error(
+                CommandErrorKind::Cancelled,
+                format!("product command scope is no longer active: {error}"),
+            )
+        })
+    };
+
+    check_source()?;
+    let submitter = executor.submitter();
+    let claim = submitter.claim_worker().map_err(|error| {
+        SynchronousCommandFailure::Executor(novarocks_failure_types::SharedFailureCause::new(
+            ElasticPublishRefusal::Claim(error),
+        ))
+    })?;
+    check_source()?;
+    let mut receipt = submitter
+        .start_claimed_job(claim, move || {
+            let window = command_context.result_window_alias();
+            let result = check_source()
+                .and_then(|()| call(&request_context, &command_context).map_err(Into::into));
+            // Preserve the original alias when the receiver leaves before the call.
+            (result, window)
+        })
+        .map_err(|error| {
+            SynchronousCommandFailure::Executor(novarocks_failure_types::SharedFailureCause::new(
+                error,
+            ))
+        })?;
+    let (result, _window) = std::future::poll_fn(|cx| receipt.poll_result(cx))
+        .await
+        .map_err(|error| {
+            SynchronousCommandFailure::Executor(novarocks_failure_types::SharedFailureCause::new(
+                error,
+            ))
+        })?;
+    result.map_err(SynchronousCommandFailure::from)
+}
+
 fn execute_product_command_edge<F, E>(
-    executor: QueryBlockingExecutor,
+    executor: DispatchExecutor,
     request_context: RequestContext,
     command_context: CommandContext,
     call: F,
@@ -142,95 +232,9 @@ where
     E: Into<CommandError> + 'static,
 {
     Box::pin(async move {
-        if request_context.execution().cancellation().is_cancelled() {
-            return Err(command_error(
-                CommandErrorKind::Cancelled,
-                "product command was cancelled before synchronous admission",
-            ));
-        }
-        command_context.scope().check().map_err(|error| {
-            command_error(
-                CommandErrorKind::Cancelled,
-                format!("product command scope is no longer active: {error}"),
-            )
-        })?;
-        let cancellation = request_context.execution().cancellation().clone();
-        let scope = command_context.scope().clone();
-        executor
-            .execute(move || {
-                if cancellation.is_cancelled() {
-                    return Err(command_error(
-                        CommandErrorKind::Cancelled,
-                        "product command was cancelled before synchronous execution began",
-                    ));
-                }
-                scope.check().map_err(|error| {
-                    command_error(
-                        CommandErrorKind::Cancelled,
-                        format!("product command scope is no longer active: {error}"),
-                    )
-                })?;
-                let window = command_context.result_window_alias();
-                let result = call(&request_context, &command_context).map_err(Into::into);
-                // The receipt retains this alias even if the awaiting future
-                // disappears while the blocking worker is still producing.
-                Ok((result, window))
-            })
+        run_product_command(executor, request_context, command_context, call)
             .await
-            .map_err(|error| command_error(CommandErrorKind::Failed, error))?
-            .and_then(|(result, _window)| result)
-    })
-}
-
-fn execute_optional_product_command_edge<F>(
-    executor: QueryBlockingExecutor,
-    request_context: RequestContext,
-    command_context: CommandContext,
-    call: F,
-) -> OptionalCommandFuture
-where
-    F: FnOnce(&RequestContext, &CommandContext) -> Result<Option<StatementResult>, CommandError>
-        + Send
-        + 'static,
-{
-    Box::pin(async move {
-        if request_context.execution().cancellation().is_cancelled() {
-            return Err(command_error(
-                CommandErrorKind::Cancelled,
-                "specialized command was cancelled before synchronous admission",
-            ));
-        }
-        command_context.scope().check().map_err(|error| {
-            command_error(
-                CommandErrorKind::Cancelled,
-                format!("specialized command scope is no longer active: {error}"),
-            )
-        })?;
-        let cancellation = request_context.execution().cancellation().clone();
-        let scope = command_context.scope().clone();
-        executor
-            .execute(move || {
-                if cancellation.is_cancelled() {
-                    return Err(command_error(
-                        CommandErrorKind::Cancelled,
-                        "specialized command was cancelled before synchronous execution began",
-                    ));
-                }
-                scope.check().map_err(|error| {
-                    command_error(
-                        CommandErrorKind::Cancelled,
-                        format!("specialized command scope is no longer active: {error}"),
-                    )
-                })?;
-                let window = command_context.result_window_alias();
-                let result = call(&request_context, &command_context);
-                // The receipt retains this alias even if the awaiting future
-                // disappears while the blocking worker is still producing.
-                Ok((result, window))
-            })
-            .await
-            .map_err(|error| command_error(CommandErrorKind::Failed, error))?
-            .and_then(|(result, _window)| result)
+            .map_err(SynchronousCommandFailure::into_command_error)
     })
 }
 
@@ -240,7 +244,7 @@ struct CoordinatorCatalogCommandConsumer {
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
     view: ViewCommandExecutor,
     iceberg_ref: IcebergRefCommandExecutor,
-    executor: QueryBlockingExecutor,
+    executor: DispatchExecutor,
     connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
 }
 
@@ -506,7 +510,7 @@ pub(crate) fn product_command_router(
     view: ViewCommandExecutor,
     iceberg_ref: IcebergRefCommandExecutor,
     statistics: StatisticsCommandExecutor,
-    executor: QueryBlockingExecutor,
+    executor: DispatchExecutor,
     connector_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
     state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
 ) -> ProductCommandRouter {
@@ -527,14 +531,14 @@ pub(crate) fn product_command_router(
 struct TypedCommandRoute {
     view: ViewCommandExecutor,
     mv_call: MvCommandExecutor,
-    executor: QueryBlockingExecutor,
+    executor: DispatchExecutor,
 }
 
 impl TypedCommandRoute {
     fn new(
         view: ViewCommandExecutor,
         mv_call: MvCommandExecutor,
-        executor: QueryBlockingExecutor,
+        executor: DispatchExecutor,
     ) -> Self {
         Self {
             view,
@@ -545,14 +549,14 @@ impl TypedCommandRoute {
 }
 
 impl TypedCommandRoute {
-    fn execute_maintenance_call(
+    async fn execute_maintenance_call(
         &self,
         statement: Arc<PreparedMaintenanceCall>,
         context: &RequestContext,
         command_context: &CommandContext,
-    ) -> OptionalCommandFuture {
+    ) -> Result<Option<StatementResult>, SynchronousCommandFailure> {
         let mv_call = self.mv_call.clone();
-        execute_optional_product_command_edge(
+        run_product_command(
             self.executor.clone(),
             context.clone(),
             command_context.clone(),
@@ -564,6 +568,7 @@ impl TypedCommandRoute {
                 )
             },
         )
+        .await
     }
 }
 
@@ -778,13 +783,9 @@ fn selected_execution_or_worker_fallback(
     }
 }
 
-/// Executes one declared synchronous command edge after its bounded admission.
-///
-/// Compilation and protocol delivery must not be captured here. Keeping this
-/// edge to one adapter-owned command call makes its queueing, cancellation, and
-/// statement-owner handoff explicit.
+/// Execute one synchronous command stage with the original statement owner.
 async fn execute_synchronous_stage<T, F>(
-    executor: QueryBlockingExecutor,
+    executor: DispatchExecutor,
     cancellation: QueryCancellationView,
     execution_owner: WorkOwner,
     result_window: Option<ResultWindowAlias>,
@@ -796,34 +797,90 @@ async fn execute_synchronous_stage<T, F>(
         WorkOwner,
         Option<ResultWindowAlias>,
     ),
-    String,
+    QueryServiceError,
 >
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, RoutedExecutionError> + Send + 'static,
 {
-    executor
-        .execute(move || {
-            let result = if cancellation.is_cancelled() {
-                Err(RoutedExecutionError::Engine(
-                    "typed statement was cancelled before synchronous command execution began"
-                        .to_owned(),
-                ))
-            } else {
-                if let Some(timing) = control_timing {
-                    timing.start_control();
-                }
-                call()
-            };
-            (result, execution_owner, result_window)
-        })
+    let cancelled = |reason| RoutedExecutionError::Application(cancellation_error(reason));
+    if let Some(reason) = cancellation.reason() {
+        return Ok((Err(cancelled(reason)), execution_owner, result_window));
+    }
+
+    let submitter = executor.submitter();
+    let mut claim = match submitter.claim_worker() {
+        Ok(claim) => claim,
+        Err(error) => {
+            let error = product_command_error(dispatch_submission_error(
+                ElasticPublishRefusal::Claim(error),
+            ));
+            return Ok((Err(error), execution_owner, result_window));
+        }
+    };
+    if let Some(reason) = cancellation.reason() {
+        return Ok((Err(cancelled(reason)), execution_owner, result_window));
+    }
+
+    // Until publication, this receiving slot still belongs to the submitter.
+    // The one assigned worker takes its contents after the publication wins.
+    let input = Arc::new(Mutex::new(Some((execution_owner, result_window))));
+    let worker_input = input.clone();
+    let mut receipt = None;
+    let work = move || {
+        let (owner, window) = worker_input
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one original command input");
+        let result = if let Some(reason) = cancellation.reason() {
+            Err(cancelled(reason))
+        } else {
+            if let Some(timing) = control_timing {
+                timing.start_control();
+            }
+            call()
+        };
+        (result, owner, window)
+    };
+    let mut prepared = Some(
+        submitter
+            .prepare_cpu_preserving_in(work, &input, &mut receipt)
+            .expect("command stage installs its first result receipt"),
+    );
+    match submitter.publish_claimed_in(&mut claim, &mut prepared) {
+        Ok(publication) => publication.notify(),
+        Err(error) => {
+            drop(prepared);
+            let (owner, window) = input
+                .lock()
+                .unwrap()
+                .take()
+                .expect("unpublished command input");
+            return Ok((
+                Err(product_command_error(dispatch_submission_error(error))),
+                owner,
+                window,
+            ));
+        }
+    }
+    let mut receipt = receipt.expect("published command retains its result receipt");
+    std::future::poll_fn(|cx| receipt.poll_result(cx))
         .await
+        .map_err(|error| {
+            QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
+                error,
+            ))
+        })
 }
 
 type TypedCommandWorker = Pin<
     Box<
         dyn Future<
-                Output = Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), String>,
+                Output = Result<
+                    (Result<StatementResult, RoutedExecutionError>, WorkOwner),
+                    QueryServiceError,
+                >,
             > + Send,
     >,
 >;
@@ -833,14 +890,14 @@ type TypedCommandWorker = Pin<
 /// second edge independently checks cancellation before it can cross the
 /// publication boundary.
 async fn execute_prepared_dml_statement<P, Prepare, Execute>(
-    executor: QueryBlockingExecutor,
+    executor: DispatchExecutor,
     cancellation: QueryCancellationView,
     execution_owner: WorkOwner,
     result_window: Option<ResultWindowAlias>,
     control_timing: Option<ClientQueryTiming>,
     prepare: Prepare,
     execute: Execute,
-) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), String>
+) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), QueryServiceError>
 where
     P: Send + 'static,
     Prepare: FnOnce() -> Result<P, RoutedExecutionError> + Send + 'static,
@@ -877,7 +934,7 @@ async fn execute_product_statement(
     command_context: CommandContext,
     execution_owner: WorkOwner,
     control_timing: Option<ClientQueryTiming>,
-) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), String> {
+) -> Result<(Result<StatementResult, RoutedExecutionError>, WorkOwner), QueryServiceError> {
     if let Some(timing) = control_timing
         && command_context.scope().check().is_ok()
     {
@@ -983,7 +1040,7 @@ pub struct CoordinatorQueryService {
     add_files_engine: Arc<dyn AddFilesEngine>,
     ctas_engine: Arc<dyn CtasEngine>,
     truncate_engine: Arc<dyn TruncateEngine>,
-    query_blocking_executor: QueryBlockingExecutor,
+    dispatch_executor: DispatchExecutor,
     /// Cost budget frozen from `[runtime]` and handed to statement admission
     /// whenever the session did not set one itself.
     optimizer_query_mem_limit_bytes: u64,
@@ -1046,7 +1103,7 @@ impl CoordinatorQueryService {
         add_files_engine: Arc<dyn AddFilesEngine>,
         ctas_engine: Arc<dyn CtasEngine>,
         truncate_engine: Arc<dyn TruncateEngine>,
-        query_blocking_executor: QueryBlockingExecutor,
+        dispatch_executor: DispatchExecutor,
         optimizer_query_mem_limit_bytes: u64,
         statement_clock: crate::application::StatementClock,
         serving_admission: CoordinatorServingAdmission,
@@ -1064,7 +1121,7 @@ impl CoordinatorQueryService {
             command_executor: Arc::new(TypedCommandRoute::new(
                 view_command_executor,
                 mv_command_executor,
-                query_blocking_executor.clone(),
+                dispatch_executor.clone(),
             )),
             product_command_router,
             alter_mv_guard,
@@ -1083,7 +1140,7 @@ impl CoordinatorQueryService {
             add_files_engine,
             ctas_engine,
             truncate_engine,
-            query_blocking_executor,
+            dispatch_executor,
             optimizer_query_mem_limit_bytes,
             statement_clock,
             serving_admission,
@@ -1387,14 +1444,14 @@ impl CoordinatorQuerySession {
             match tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), &mut worker)
                 .await
             {
-                Ok(result) => result.map_err(internal_error)?,
+                Ok(result) => result?,
                 Err(_) => {
                     let timeout_ms = statement.timeout_ms().unwrap_or_default();
                     self.cancel_current(QueryCancellationReason::DeadlineExceeded { timeout_ms });
                     // A timeout is not complete until the worker releases the
                     // statement lease. Waiting here also fences Backend abort
                     // acknowledgement before this session admits its next SQL.
-                    let (result, execution_owner) = worker.await.map_err(internal_error)?;
+                    let (result, execution_owner) = worker.await?;
                     statement.restore_execution_owner(execution_owner);
                     return Ok(self.governed_typed_error(
                         selected_execution_or_worker_fallback(
@@ -1415,7 +1472,7 @@ impl CoordinatorQuerySession {
             // first-wins typed cancellation to its already-admitted client.
             loop {
                 tokio::select! {
-                    result = &mut worker => break result.map_err(internal_error)?,
+                    result = &mut worker => break result?,
                     _ = tokio::time::sleep(Duration::from_millis(10)) => {
                         if cancellation.is_cancelled() {
                             let reason = cancellation
@@ -1427,9 +1484,7 @@ impl CoordinatorQuerySession {
                                 // has released the exact statement generation,
                                 // otherwise the next command races that lease
                                 // and is rejected as StatementBusy.
-                                break (&mut worker)
-                                    .await
-                                    .map_err(internal_error)?;
+                                break (&mut worker).await?;
                             }
                             return Ok(self.governed_typed_error(
                                 cancellation_error(reason),
@@ -1785,6 +1840,29 @@ fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> Q
     })
 }
 
+fn mv_write_query_options(
+    session_limit: Option<i64>,
+    content_verification_budget: Option<u64>,
+) -> Result<QueryOptions, &'static str> {
+    let node_query_memory_limit_bytes = match content_verification_budget {
+        Some(bytes) => {
+            let budget = i64::try_from(bytes)
+                .ok()
+                .filter(|value| *value > 0)
+                .ok_or("MV content verification budget has no representation")?;
+            Some(session_limit.map_or(budget, |session| session.min(budget)))
+        }
+        None => session_limit,
+    };
+    let options = novarocks_execution::runtime::query_options::QueryOptions {
+        node_query_memory_limit_bytes,
+        ..Default::default()
+    };
+    Ok(QueryOptions::from_proto(
+        crate::rpc::fragment_encoder::instance::encode_query_options(&options),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1970,6 +2048,30 @@ mod tests {
         assert_eq!(proto.runtime_filter_wait_timeout_ms, Some(3));
         assert!(proto.enable_scan_datacache);
         assert!(proto.enable_populate_datacache);
+    }
+
+    #[test]
+    fn mv_write_freezes_the_smaller_node_limit_for_each_attempt() {
+        use crate::query_execution::contract::ResolvedQueryOptions;
+        use crate::rpc::fragment_encoder::instance::encode_query_options;
+
+        for (session, budget, expected) in [
+            (None, None, None),
+            (Some(7), None, Some(7)),
+            (None, Some(10), Some(10)),
+            (Some(12), Some(10), Some(10)),
+            (Some(7), Some(10), Some(7)),
+            (Some(0), Some(10), Some(0)),
+        ] {
+            let frozen = mv_write_query_options(session, budget).unwrap();
+            let prepared = ResolvedQueryOptions::from_upstream(Some(frozen.clone()));
+            assert_eq!(frozen.as_proto().node_query_memory_limit_bytes, expected);
+            for _ in 0..2 {
+                let wire = encode_query_options(prepared.runtime_options());
+                let backend = novarocks_native_adapter::query_options::decode_query_options(&wire);
+                assert_eq!(backend.node_query_memory_limit_bytes, expected);
+            }
+        }
     }
 
     struct ChangingTopology {
@@ -2439,8 +2541,233 @@ mod tests {
         (workload, root, cancellation)
     }
 
+    #[tokio::test]
+    async fn drop_view_runs_the_original_synchronous_ddl_on_the_dispatcher() {
+        use crate::catalog_application::query_catalog::new_query_catalog_service;
+        use crate::query_execution::kernels::ViewExecutionKernel;
+        use novarocks_query::cpu::DispatchExecutorOwner;
+        use novarocks_query::session_control::ClientSessionKey;
+        use novarocks_query::view::{QueryViewService, ViewCommand};
+
+        let (_workload, root, cancellation) = test_governed_cancellation();
+        let mut dispatcher = DispatchExecutorOwner::new();
+        let request = RequestContext::admit(RequestAdmission::new(
+            None,
+            "default".to_owned(),
+            ClusterRole::Coordinator,
+            WorkerTopologySnapshot::empty(0),
+            None,
+            cancellation.clone(),
+            novarocks_sql::compiler::SessionOptimizerSettings::default(),
+            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            None,
+        ));
+        let command = CommandContext::new(
+            root.owner.scope(),
+            crate::connector::connector_request_context_for_query_on_runtime(
+                &tokio::runtime::Handle::current(),
+                cancellation,
+            )
+            .unwrap(),
+            StatementToken::new(SessionToken::new(ClientSessionKey::new(71).unwrap()), 1),
+            "dispatcher-ddl-test",
+        );
+        let view = ViewCommandExecutor::new(ViewExecutionKernel::new(
+            Arc::new(novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap()),
+            Arc::new(new_query_catalog_service()),
+            None,
+            Arc::new(novarocks_catalog::ConnectorControlHost::new()),
+            Arc::new(QueryViewService::new()),
+            crate::application::test_constant_policy(),
+            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
+            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        ));
+        let source = "DROP VIEW IF EXISTS dispatch_test";
+        let ast::TrinoStatement::DropView(node) =
+            novarocks_query::sql::parse_single_statement(source).unwrap()
+        else {
+            panic!("expected Trino DROP VIEW statement")
+        };
+        let result = execute_product_command_edge(
+            dispatcher.executor(),
+            request,
+            command,
+            move |request, command| {
+                assert!(
+                    std::thread::current()
+                        .name()
+                        .unwrap()
+                        .starts_with("dispatcher-query-")
+                );
+                view.execute_command(
+                    ViewCommand::Drop {
+                        source,
+                        node: &node,
+                    },
+                    request.session().current_catalog(),
+                    request.session().current_database(),
+                    request.session().sql_semantics().statement_session(),
+                    command.connector_context(),
+                    request,
+                )
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, StatementResult::Ok));
+        dispatcher
+            .shutdown_until(Instant::now() + Duration::from_secs(2))
+            .await
+            .unwrap();
+        root.owner.complete();
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    #[tokio::test]
+    async fn synchronous_dispatch_refusal_returns_original_statement_owner_and_typed_cause() {
+        use novarocks_coordination_types::{ExecutorKind, QueryFailureReason};
+        use novarocks_failure_types::FailureProjection;
+        use novarocks_query::cpu::{DispatchExecutorOwner, WorkerClaimError};
+        use std::error::Error;
+
+        let (_workload, root, cancellation) = test_governed_cancellation();
+        let original_scope = root.owner.scope();
+        let mut dispatcher = DispatchExecutorOwner::new();
+        let executor = dispatcher.executor();
+        executor
+            .submitter()
+            .fail_next_thread_spawn_for_test(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "dispatcher test thread unavailable",
+            ));
+        let (result, owner, _) = execute_synchronous_stage(
+            executor.clone(),
+            cancellation.clone(),
+            root.owner,
+            None,
+            None,
+            || -> Result<(), _> { panic!("a refused command must never execute") },
+        )
+        .await
+        .unwrap();
+        let service = routed_execution_service_error(result.unwrap_err());
+        let cause = service
+            .failure_cause()
+            .expect("retained executor submission failure");
+        let submission = cause.downcast_ref::<ElasticPublishRefusal>().unwrap();
+        assert!(matches!(
+            submission,
+            ElasticPublishRefusal::Claim(WorkerClaimError::Spawn {
+                executor: ExecutorKind::Dispatcher,
+                ..
+            })
+        ));
+        let source = submission.source().unwrap().source().unwrap();
+        assert_eq!(
+            source.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(
+            service.execution_failure().unwrap().fact(),
+            QueryFailureReason::ExecutorThreadSpawnFailed.failure_fact(),
+        );
+        assert_eq!(
+            service.execution_failure().unwrap().error_kind(),
+            novarocks_query::api::QueryExecutionErrorKind::Rejected,
+        );
+        assert!(owner.is_for_scope(&original_scope));
+        assert!(cancellation.reason().is_none());
+
+        dispatcher
+            .shutdown_until(Instant::now() + Duration::from_secs(2))
+            .await
+            .unwrap();
+        let (result, owner, _) = execute_synchronous_stage(
+            executor,
+            cancellation.clone(),
+            owner,
+            None,
+            None,
+            || -> Result<(), _> { panic!("a closed dispatcher must never execute") },
+        )
+        .await
+        .unwrap();
+        let closed = routed_execution_service_error(result.unwrap_err());
+        assert_eq!(
+            closed.execution_failure().unwrap().fact(),
+            QueryFailureReason::DispatchExecutorClosed.failure_fact(),
+        );
+        assert!(owner.is_for_scope(&original_scope));
+        assert!(cancellation.reason().is_none());
+        owner.complete();
+    }
+
+    #[tokio::test]
+    async fn synchronous_dispatch_preserves_business_failure_and_original_worker_panic() {
+        use novarocks_coordination_types::QueryFailureReason;
+        use novarocks_failure_types::FailureProjection;
+        use novarocks_query::cpu::{DispatchExecutorOwner, ExecutorJobFailure};
+
+        let (_workload, root, cancellation) = test_governed_cancellation();
+        let mut dispatcher = DispatchExecutorOwner::new();
+        let executor = dispatcher.executor();
+        let (result, owner, _) = execute_synchronous_stage(
+            executor.clone(),
+            cancellation.clone(),
+            root.owner,
+            None,
+            None,
+            || {
+                assert!(
+                    std::thread::current()
+                        .name()
+                        .unwrap()
+                        .starts_with("dispatcher-query-")
+                );
+                Err::<(), _>(RoutedExecutionError::Engine(
+                    "original command error".into(),
+                ))
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            routed_execution_service_error(result.unwrap_err()).message(),
+            "original command error"
+        );
+
+        let Err(failure) = execute_synchronous_stage(
+            executor,
+            cancellation,
+            owner,
+            None,
+            None,
+            || -> Result<(), _> { std::panic::panic_any(917_u32) },
+        )
+        .await
+        else {
+            panic!("worker panic must arrive as the original execution failure")
+        };
+        assert_eq!(
+            failure.execution_failure().unwrap().fact(),
+            QueryFailureReason::ExecutorWorkerPanicked.failure_fact(),
+        );
+        assert!(
+            failure
+                .failure_cause()
+                .unwrap()
+                .downcast_ref::<ExecutorJobFailure>()
+                .unwrap()
+                .original_payload_is::<u32>()
+        );
+        dispatcher
+            .shutdown_until(Instant::now() + Duration::from_secs(2))
+            .await
+            .unwrap();
+    }
+
     async fn assert_abandoned_synchronous_window() {
-        use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryBlockingExecutorOwner};
+        use novarocks_query::cpu::DispatchExecutorOwner;
         use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
@@ -2466,12 +2793,8 @@ mod tests {
         let (owner, business) = (root.owner, Some(root.business));
         let cancellation =
             QueryCancellationView::governed(owner.scope().cancellation().unwrap(), None);
-        let mut blocking = QueryBlockingExecutorOwner::try_new(QueryBlockingExecutorConfig::new(
-            std::num::NonZeroUsize::new(1).unwrap(),
-            std::num::NonZeroUsize::new(1).unwrap(),
-        ))
-        .unwrap();
-        let executor = blocking.executor();
+        let mut dispatcher = DispatchExecutorOwner::new();
+        let executor = dispatcher.executor();
         let alias = window.retain_alias();
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let worker_gate = Arc::clone(&gate);
@@ -2504,7 +2827,7 @@ mod tests {
         let (open, changed) = &*gate;
         *open.lock().unwrap() = true;
         changed.notify_all();
-        blocking
+        dispatcher
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
@@ -2517,7 +2840,7 @@ mod tests {
     }
 
     async fn assert_cancelled_cpu_window_until_worker_exit(class: ResultWindowClass) {
-        use novarocks_query::cpu::{QueryCpuExecutorConfig, QueryCpuExecutorOwner};
+        use novarocks_query::cpu::DispatchExecutorOwner;
         use novarocks_workload_control::{ResultCapacityConfig, WorkloadConfig, WorkloadControl};
 
         let workload = WorkloadControl::try_new(
@@ -2546,18 +2869,16 @@ mod tests {
             .unwrap();
         let source = QueryCancellationSource::new();
         let cancellation = source.view();
-        let mut cpu = QueryCpuExecutorOwner::try_new(QueryCpuExecutorConfig::with_idle_keepalive(
-            Duration::from_secs(1),
-        ))
-        .unwrap();
-        let executor = cpu.executor();
+        let mut dispatcher = DispatchExecutorOwner::new();
+        let executor = dispatcher.executor();
         let alias = window.retain_alias();
         let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
         let worker_gate = Arc::clone(&gate);
         let (started, running) = tokio::sync::oneshot::channel();
         let caller = tokio::spawn(async move {
             executor
-                .run_cancellable(cancellation, move || {
+                .submitter()
+                .run_cancellable_job(cancellation, move || {
                     started.send(()).unwrap();
                     let (open, changed) = &*worker_gate;
                     let (open, _) = changed
@@ -2577,7 +2898,7 @@ mod tests {
         source.request(QueryCancellationReason::ClientDisconnected);
         assert!(matches!(
             caller.await.unwrap(),
-            Err(QueryCpuRunError::Cancelled(
+            Err(novarocks_query::cpu::ExecutorRunError::Cancelled(
                 QueryCancellationReason::ClientDisconnected
             ))
         ));
@@ -2594,7 +2915,8 @@ mod tests {
         let (open, changed) = &*gate;
         *open.lock().unwrap() = true;
         changed.notify_all();
-        cpu.shutdown_until(Instant::now() + Duration::from_secs(2))
+        dispatcher
+            .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);

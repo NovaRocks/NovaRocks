@@ -104,6 +104,7 @@ enum ExchangeCause {
     Contract(BoundedDetail),
     Payload(BoundedDetail),
     Stopped,
+    FailedRoute,
     Poisoned(&'static str),
     Arrow {
         operation: ArrowOperation,
@@ -124,6 +125,7 @@ impl fmt::Display for ExchangeCause {
         match self {
             Self::Contract(detail) | Self::Payload(detail) => detail.fmt(f),
             Self::Stopped => f.write_str("exchange receiver was stopped"),
+            Self::FailedRoute => f.write_str("exchange receiver stopped for its Task failure"),
             Self::Poisoned(lock) => write!(f, "exchange {lock} lock is poisoned"),
             Self::Arrow { operation, source } => write!(f, "exchange {operation:?}: {source}"),
             #[cfg(test)]
@@ -164,6 +166,9 @@ impl FailureProjection for ExchangeCause {
             Self::Contract(_) => (FailureClass::Invariant, 100),
             Self::Payload(_) => (FailureClass::Data, 101),
             Self::Stopped => (FailureClass::Control, 102),
+            Self::FailedRoute => {
+                return crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
+            }
             Self::Poisoned(_) => (FailureClass::Unexpected, 103),
             Self::Arrow {
                 source: arrow::error::ArrowError::MemoryError(_),
@@ -207,6 +212,10 @@ pub(super) fn payload(detail: impl fmt::Display) -> ExchangeFailure {
 /// This is an ingress-control fact, not a new Task cancellation conclusion.
 pub(super) fn stopped() -> ExchangeFailure {
     from_cause(ExchangeCause::Stopped)
+}
+
+pub(super) fn failed_route() -> ExchangeFailure {
+    from_cause(ExchangeCause::FailedRoute)
 }
 pub(super) fn poisoned(lock: &'static str) -> ExchangeFailure {
     from_cause(ExchangeCause::Poisoned(lock))

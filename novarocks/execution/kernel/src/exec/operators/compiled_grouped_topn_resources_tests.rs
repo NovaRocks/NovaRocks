@@ -39,8 +39,8 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-fn shape() -> ArrowWorkShape {
-    ArrowWorkShape {
+fn shape() -> ArrowOperationShape {
+    ArrowOperationShape {
         rows: 3,
         cells: 3,
         payload_bytes: 24,
@@ -54,7 +54,7 @@ fn public_work_refuses_overflow_and_real_host_limit_without_leaving_a_charge() {
     let tracker = MemTracker::new_root("grouped-key-work-refusal");
     tracker.install_limit_once(1).unwrap();
     let host = expression_allocation_host(Arc::clone(&tracker));
-    let refusal = ArrowWorkBudget::admit(host.clone(), shape())
+    let refusal = ArrowOperationBudget::admit(host.clone(), shape())
         .err()
         .expect("actual host limit refuses the operation");
     let fact = novarocks_failure_types::FailureProjection::failure_fact(&refusal);
@@ -66,9 +66,9 @@ fn public_work_refuses_overflow_and_real_host_limit_without_leaving_a_charge() {
     assert!(fact.resource().unwrap().requested.unwrap() > 1);
     assert_eq!(tracker.current(), 0);
     assert!(matches!(
-        ArrowWorkBudget::admit(
+        ArrowOperationBudget::admit(
             host,
-            ArrowWorkShape {
+            ArrowOperationShape {
                 rows: usize::MAX,
                 ..shape()
             }
@@ -82,7 +82,7 @@ fn public_work_refuses_overflow_and_real_host_limit_without_leaving_a_charge() {
 fn returned_key_stock_survives_the_last_buffer_alias_on_another_thread() {
     let tracker = MemTracker::new_root("grouped-key-last-buffer");
     let host = expression_allocation_host(Arc::clone(&tracker));
-    let work = ArrowWorkBudget::admit(host, shape()).unwrap();
+    let work = ArrowOperationBudget::admit(host, shape()).unwrap();
     let array: ArrayRef = Arc::new(Int64Array::from(vec![Some(7), None, Some(9)]));
     let output = retain_new_key_array(array, &work, &Control(None)).unwrap();
     drop(work);
@@ -104,7 +104,7 @@ fn returned_key_stock_survives_the_last_buffer_alias_on_another_thread() {
 fn variable_key_array_alias_keeps_stock_after_the_processor_work_returns() {
     let tracker = MemTracker::new_root("grouped-key-last-array");
     let work =
-        ArrowWorkBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
+        ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
     let array: ArrayRef = Arc::new(StringArray::from(vec![Some(""), None, Some("海港")]));
     let output = retain_new_key_array(array, &work, &Control(None)).unwrap();
     let alias = output.slice(2, 1);
@@ -124,7 +124,8 @@ fn original_control_refusals_destroy_unpublished_stock_and_preserve_the_cause() 
     for cause in [KernelFailure::Cancelled, KernelFailure::DeadlineExceeded] {
         let tracker = MemTracker::new_root("grouped-key-control-refusal");
         let work =
-            ArrowWorkBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
+            ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape())
+                .unwrap();
         let array: ArrayRef = Arc::new(Int64Array::from(vec![Some(7), None, Some(9)]));
         let result = retain_new_key_array(array, &work, &Control(Some(cause.clone())));
         match (result, cause) {
@@ -158,7 +159,7 @@ fn a_late_completion_refusal_drops_the_built_source_and_unpublished_output() {
     }
     let tracker = MemTracker::new_root("grouped-key-completion-refusal");
     let work =
-        ArrowWorkBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
+        ArrowOperationBudget::admit(expression_allocation_host(tracker.clone()), shape()).unwrap();
     let completed = CompletionControl {
         calls: AtomicUsize::new(0),
         refuse_at: None,

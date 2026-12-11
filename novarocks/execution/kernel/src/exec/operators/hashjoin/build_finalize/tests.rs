@@ -886,7 +886,7 @@ fn join_begin_keeps_the_winning_worker_through_single_visit_preparation_pages() 
         let mut page = StepWork::default();
         assert_eq!(
             winner
-                .step_with_delivery(&frame, pages, &mut page, &work, None)
+                .step_with_delivery(&frame, pages, &mut page, &work, Default::default())
                 .unwrap(),
             FinalizeStep::Progressed
         );
@@ -897,7 +897,13 @@ fn join_begin_keeps_the_winning_worker_through_single_visit_preparation_pages() 
         if matches!(&*frame.state().unwrap(), State::Collecting) {
             assert_eq!(
                 sibling
-                    .step_with_delivery(&frame, pages, &mut StepWork::default(), &work, None)
+                    .step_with_delivery(
+                        &frame,
+                        pages,
+                        &mut StepWork::default(),
+                        &work,
+                        Default::default()
+                    )
                     .unwrap(),
                 FinalizeStep::Blocked
             );

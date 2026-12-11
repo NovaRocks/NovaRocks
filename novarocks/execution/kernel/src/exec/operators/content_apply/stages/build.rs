@@ -28,7 +28,7 @@ use crate::exec::{
     },
     operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerSet,
     pipeline::{
-        driver_step::DriverStep,
+        driver_step::{DriverStep, PublicationMemory},
         step::{NextStep, StepResult},
     },
     shared_stage::{
@@ -195,11 +195,11 @@ fn publish_index(
     frame: &Frame,
     index: ContentApplyIndex,
     work: &BulkWork<'_>,
-    account: Option<&novarocks_memory::Account>,
+    publication: PublicationMemory<'_>,
 ) -> ExecutionResult<StepResult> {
     let keys = index.len();
     let artifact = funded_shared(work.owner, index)?;
-    frame.inputs.publish_prepared(artifact, keys, account)?;
+    frame.inputs.publish_prepared(artifact, keys, publication)?;
     Ok(StepResult::new(None, NextStep::Finished, 0))
 }
 
@@ -213,7 +213,7 @@ pub(super) fn drive_finalize(
     let generation = observable.generation();
     let owner = host.owner()?;
     let work = host.work(owner.as_ref())?;
-    let account = ctx.delivery_account();
+    let publication = ctx.publication_memory();
     match state {
         Finalize::Collect => {
             let begin = match frame.inputs.claim_start()? {
@@ -260,7 +260,7 @@ pub(super) fn drive_finalize(
                 };
                 frame
                     .inputs
-                    .complete_begin_with_work(&mut begin, account)
+                    .complete_begin_checked(&mut begin, publication)
                     .map_err(|cause| begin.fail(cause))?;
             }
         }
@@ -275,7 +275,7 @@ pub(super) fn drive_finalize(
             ctx.pages(),
             ctx.step_work(),
             &work,
-            account,
+            publication,
         )? {
             KeyWorkerStep::Finished => {
                 let ready = graph
@@ -309,7 +309,7 @@ pub(super) fn drive_finalize(
                     };
                     return Ok(StepResult::new(None, NextStep::Runnable, 0));
                 }
-                return publish_index(frame, index, &work, account);
+                return publish_index(frame, index, &work, publication);
             }
             return Ok(StepResult::new(None, NextStep::Runnable, 0));
         }
@@ -344,7 +344,7 @@ pub(super) fn drive_finalize(
                 else {
                     unreachable!()
                 };
-                return publish_index(frame, index, &work, account);
+                return publish_index(frame, index, &work, publication);
             }
         }
         Finalize::Done => return Ok(StepResult::new(None, NextStep::Finished, 0)),

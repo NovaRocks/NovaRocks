@@ -27,7 +27,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::runtime_filter::participant::RuntimeFilterWorkDelivery;
+use crate::runtime_filter::participant::RuntimeFilterMemoryDelivery;
 use crate::{
     runtime_filter as worker_runtime_filter,
     runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile},
@@ -253,7 +253,7 @@ pub struct WorkerRuntimeFilterSession {
     coordinator_feedback_sink: Mutex<Option<Weak<dyn WorkerCoordinatorFeedbackSink>>>,
     coordinator_feedback_published: AtomicBool,
     events: Arc<dyn WorkerRuntimeFilterEventObserver>,
-    memory_delivery: Option<RuntimeFilterWorkDelivery>,
+    memory_delivery: Option<RuntimeFilterMemoryDelivery>,
 }
 
 impl WorkerRuntimeFilterSession {
@@ -372,7 +372,7 @@ impl WorkerRuntimeFilterSession {
 
     pub(crate) fn with_memory_delivery(
         mut self,
-        delivery: Option<RuntimeFilterWorkDelivery>,
+        delivery: Option<RuntimeFilterMemoryDelivery>,
     ) -> Self {
         self.memory_delivery = delivery;
         self

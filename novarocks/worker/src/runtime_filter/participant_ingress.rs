@@ -42,7 +42,7 @@ use super::domain::{
     WorkerRuntimeFilterEventObserver, WorkerRuntimeFilterSession,
 };
 use super::observation::RuntimeFilterObservationEmitter;
-use super::participant::RuntimeFilterWorkDelivery;
+use super::participant::RuntimeFilterMemoryDelivery;
 
 const DELIVERY_REJECTION: &str = "runtime filter ingress rejected [artifact-delivery]: delivery violates the installed artifact contract";
 const WORK_PUBLICATION_REJECTION: &str = "runtime filter ingress rejected [work-publication]: the installed sender Work refused retained delivery";
@@ -111,7 +111,7 @@ pub fn dispatch_delivery_frame(
     install: &BackendParticipantInstall,
     consumer_sessions: &BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
     delivery_dedupe: &BackendIngressDedupe,
-    memory_delivery: Option<&RuntimeFilterWorkDelivery>,
+    memory_delivery: Option<&RuntimeFilterMemoryDelivery>,
     route: DeliveryIngressRoute,
     frame: DeliveryIngressFrame<'_>,
 ) -> BackendIngressResult {

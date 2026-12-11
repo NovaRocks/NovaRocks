@@ -19,7 +19,8 @@ use crate::{
     columns::{columns_construction_backing_bound, columns_with_backing_limit},
     entry::{Outcome, QueryEntry},
     error_mapping::{
-        TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
+        TrinoErrorSource, TrinoQueryError, query_error_for_entry, query_error_for_query,
+        query_error_for_query_with_effect,
     },
     paging::{AppendOutcome, PageAppendError, PagePipeline, ResultSourceBacking},
     request::RequestSessionError,
@@ -228,9 +229,10 @@ pub(crate) async fn run(
             entry.retain_external_effect(error.external_effect_disposition());
             publish(
                 &entry,
-                failed(query_error_for_query(
-                    entry.id.as_str(),
+                failed(query_error_for_entry(
+                    &entry,
                     TrinoErrorSource::Service { error: &error, sql },
+                    None,
                 )),
             );
             return;
@@ -280,9 +282,8 @@ pub(crate) async fn run(
         }
     }
     let internal = |id: &str, message: &str| internal_with_effect(id, message, external_effect);
-    let query_error_for_query = |id: &str, source: TrinoErrorSource<'_>| {
-        query_error_for_query_with_effect(id, source, external_effect)
-    };
+    let error_for_entry =
+        |source: TrinoErrorSource<'_>| query_error_for_entry(&entry, source, external_effect);
     let (mut owner, produced) = match output {
         QuerySessionOutput::StreamingQuery(mut result) => {
             let original_stop = result.cancellation();
@@ -299,7 +300,7 @@ pub(crate) async fn run(
                 loop {
                     if let Some(disposition) = *commands.borrow() { return Err(DriverFailure::ProtocolCommand(disposition)); }
                     let delivery = tokio::select! {
-                        delivery = result.next_delivery() => delivery.map_err(|error| query_error_for_query(entry.id.as_str(), TrinoErrorSource::Execution { error: &error, sql }))?,
+                        delivery = result.next_delivery() => delivery.map_err(|error| error_for_entry(TrinoErrorSource::Execution { error: &error, sql }))?,
                         _ = commands.changed() => return Err(DriverFailure::ProtocolCommand((*commands.borrow()).unwrap_or(Disposition::Abandon))),
                         reason = original_stop.cancelled() => return Err(DriverFailure::OriginalCancellation(reason)),
                     };
@@ -362,8 +363,7 @@ pub(crate) async fn run(
             let (error, owner) = result.into_parts();
             (
                 SettlementOwner::Governed(Box::new(owner)),
-                Err(DriverFailure::Originating(query_error_for_query(
-                    entry.id.as_str(),
+                Err(DriverFailure::Originating(error_for_entry(
                     TrinoErrorSource::Service { error: &error, sql },
                 ))),
             )
@@ -411,8 +411,7 @@ pub(crate) async fn run(
         }
         Ok(()) => Ok(()),
         Err(DriverFailure::Originating(error)) => Err(error),
-        Err(DriverFailure::OriginalCancellation(reason)) => Err(query_error_for_query(
-            entry.id.as_str(),
+        Err(DriverFailure::OriginalCancellation(reason)) => Err(error_for_entry(
             TrinoErrorSource::OriginalCancellation(reason),
         )),
     };
@@ -438,10 +437,7 @@ pub(crate) async fn run(
             GovernedStatementVisibilitySealOutcome::Cancelled(_) => {
                 // The stable original scope supplies the actual cancellation class.
                 let error = match owner.cancellation_reason() {
-                    Some(reason) => query_error_for_query(
-                        entry.id.as_str(),
-                        TrinoErrorSource::OriginalCancellation(reason),
-                    ),
+                    Some(reason) => error_for_entry(TrinoErrorSource::OriginalCancellation(reason)),
                     None => internal(
                         entry.id.as_str(),
                         "sealed cancellation has no original cause",

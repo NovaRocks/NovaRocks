@@ -311,17 +311,10 @@ fn queued_cancel_and_refused_start_dispose_the_original_input_outside_queue_lock
     let scope = fixture.scope();
     let queue = PreparationQueue::new(2, 2, 1);
     let drops = Arc::new(AtomicUsize::new(0));
-    use novarocks_memory::{
-        AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority,
-    };
-    let authority = MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap();
-    let account = || {
-        authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap()
-    };
-    let owner_a = account().create_lane_shards();
-    let owner_b = account().create_lane_shards();
+    use novarocks_memory::{LaneShards, LocalMemoryManager};
+    let memory = LocalMemoryManager::for_coordinator(1 << 30);
+    let owner_a = memory.create_service_observation();
+    let owner_b = memory.create_service_observation();
     let create_input = |owner: &LaneShards| {
         TaskCreationInput::new(
             FrozenBytes::freeze(Bytes::new()),

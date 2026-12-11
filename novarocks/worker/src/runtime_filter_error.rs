@@ -34,7 +34,7 @@ pub enum RuntimeFilterContractErrorCode {
     /// installed, so there is nothing left to bind.
     ParticipantClosed,
     /// The installed sender Work refused the candidate retained publication.
-    WorkPublication,
+    MemoryFailure,
 }
 
 /// One runtime-filter contract refusal, with the detail its producer wrote.
@@ -42,7 +42,7 @@ pub enum RuntimeFilterContractErrorCode {
 pub struct RuntimeFilterContractError {
     code: RuntimeFilterContractErrorCode,
     detail: BoundedDetail,
-    work_publication: Option<SharedFailureCause>,
+    memory_failure: Option<SharedFailureCause>,
 }
 
 impl RuntimeFilterContractError {
@@ -50,7 +50,7 @@ impl RuntimeFilterContractError {
         Self {
             code,
             detail: BoundedDetail::truncating(&detail.into()),
-            work_publication: None,
+            memory_failure: None,
         }
     }
 
@@ -58,11 +58,11 @@ impl RuntimeFilterContractError {
         Self::new(RuntimeFilterContractErrorCode::InvalidContract, detail)
     }
 
-    pub fn from_work_publication(cause: SharedFailureCause) -> Self {
+    pub fn from_memory_failure(cause: SharedFailureCause) -> Self {
         Self {
-            code: RuntimeFilterContractErrorCode::WorkPublication,
+            code: RuntimeFilterContractErrorCode::MemoryFailure,
             detail: BoundedDetail::truncating_display(&cause),
-            work_publication: Some(cause),
+            memory_failure: Some(cause),
         }
     }
 
@@ -83,7 +83,7 @@ impl std::fmt::Display for RuntimeFilterContractError {
 
 impl std::error::Error for RuntimeFilterContractError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.work_publication
+        self.memory_failure
             .as_ref()
             .map(|cause| cause as &dyn std::error::Error)
     }
@@ -116,7 +116,7 @@ impl novarocks_execution_types::failure::FailureProjection for RuntimeFilterCont
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
         use novarocks_execution_types::failure::{FailureClass, FailureFact};
-        if let Some(cause) = &self.work_publication {
+        if let Some(cause) = &self.memory_failure {
             return cause.failure_fact();
         }
         let reason = match self.code {
@@ -126,7 +126,7 @@ impl novarocks_execution_types::failure::FailureProjection for RuntimeFilterCont
             RuntimeFilterContractErrorCode::ParticipantClosed => {
                 R::RuntimeFilterParticipantMismatch
             }
-            RuntimeFilterContractErrorCode::WorkPublication => R::RuntimeFilterInvalidContract,
+            RuntimeFilterContractErrorCode::MemoryFailure => R::RuntimeFilterInvalidContract,
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
     }

@@ -549,6 +549,7 @@ struct ProducerState {
     /// Accepted rows for a root with a single-record contract.
     single_record_rows: u8,
     sealed: bool,
+    channel_sealed: bool,
     /// The producer published its normal End. Its terminal is final: a later
     /// cancel (for example a pool shutdown racing the job's removal) cannot
     /// turn a completed producer into a failed one.
@@ -576,7 +577,7 @@ impl ProducerState {
         }
         let terminal = if self.completed {
             "finished"
-        } else if self.failed.is_some() && !self.abort_is_rollback {
+        } else if (self.failed.is_some() || self.channel_sealed) && !self.abort_is_rollback {
             "aborted"
         } else {
             return None;
@@ -588,13 +589,24 @@ impl ProducerState {
 // A notification snapshot can outlive the session subscription. Its guard
 // follows the real callback and its Weak control tails through that exit.
 struct WakeBridge {
+    channel: std::sync::Weak<RootResultChannel>,
     wake: RootProducerWake,
     input_readiness: novarocks_execution::runtime::task::io::RootInputReadinessNotifier,
     _metadata: Arc<RootMetadataReservation>,
 }
 impl WakeBridge {
     fn notify(&self) {
-        let _ = self.wake.wake_active();
+        if self
+            .channel
+            .upgrade()
+            .is_some_and(|channel| channel.is_closed())
+        {
+            // An installed producer can still be idle before its first input.
+            // Sealing must schedule its cleanup independently of Task Stop.
+            let _ = self.wake.request_cancel();
+        } else {
+            let _ = self.wake.wake_active();
+        }
         self.input_readiness.notify();
     }
 }
@@ -645,10 +657,10 @@ struct RpcRootWork {
 #[cfg(novarocks_dev_controls)]
 struct RootAsyncCompletion<'a> {
     observer: &'a dyn TestEventObserver,
-    work: &'a novarocks_memory::Account,
+    query: &'a novarocks_memory::QueryContext,
     task: novarocks_execution_types::TaskIdentity,
     stream: novarocks_execution_types::ordered_retained_stream::RetainedStreamSnapshot,
-    before_committed: u64,
+    before_accounted: i64,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -656,7 +668,7 @@ impl RootAsyncCompletion<'_> {
     fn emit(
         self,
         stream: novarocks_execution_types::ordered_retained_stream::RetainedStreamSnapshot,
-        after_committed: u64,
+        after_accounted: i64,
     ) {
         use std::fmt::Write;
 
@@ -675,7 +687,7 @@ impl RootAsyncCompletion<'_> {
                 Ok(())
             }
         }
-        let (Some(end), Some(limit)) = (stream.end_sequence, self.work.work_limit_bytes()) else {
+        let Some(end) = stream.end_sequence else {
             return;
         };
         let mut line = Line {
@@ -685,11 +697,11 @@ impl RootAsyncCompletion<'_> {
         let execution = self.task.query_execution_id();
         let query = execution.query_id();
         if write!(line,
-            "{} execution_id={}:{}:{} stage={} task={} backend={} account={} input_sealed=true limit={} before_committed={} after_committed={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
-            novarocks_failpoint::observation_marker::ROOT_ASYNC_WORK_COMPLETED,
+            "{} execution_id={}:{}:{} stage={} task={} backend={} query_generation={} input_sealed=true limit={} before_accounted={} after_accounted={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
+            novarocks_failpoint::observation_marker::ROOT_ASYNC_MEMORY_COMPLETED,
             query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
-            self.task.task_id().get(), self.task.worker_process_id(), self.work.id().get(),
-            limit, self.before_committed, after_committed, self.stream.produced_through,
+            self.task.task_id().get(), self.task.worker_process_id(), self.query.generation(),
+            self.query.limit_bytes(), self.before_accounted, after_accounted, self.stream.produced_through,
             stream.produced_through, self.stream.offered_through, self.stream.consumed_through,
             stream.consumed_through, self.stream.data_positions, stream.data_positions, end,
         ).is_ok() {
@@ -891,6 +903,7 @@ impl RpcRootResultSession {
                     write_totals: WriteCommitTotals::default(),
                     single_record_rows: 0,
                     sealed: false,
+                    channel_sealed: false,
                     completed: false,
                     cleanup_started: false,
                     abort_is_rollback: false,
@@ -914,6 +927,7 @@ impl RpcRootResultSession {
                 _metadata: metadata,
             });
             let bridge = WakeBridge {
+                channel: Arc::downgrade(&shared.channel),
                 wake,
                 input_readiness: shared.authority.readiness_notifier(),
                 _metadata: Arc::clone(&shared._metadata),
@@ -1200,12 +1214,17 @@ impl RootSessionState {
         RootCleanupProgress::Exited
     }
 
-    fn run_work<T>(&self, produce: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
-        let Some(account) = self.channel.work_account() else {
+    fn run_root_memory<T>(
+        &self,
+        produce: impl FnOnce() -> ExecutionResult<T>,
+    ) -> ExecutionResult<T> {
+        let Some(scope) = self.channel.memory_scope() else {
             return produce();
         };
-        account.run_work_scope(produce).map_err(|cause| {
-            ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(cause))
+        scope.run(produce).map_err(|cause| {
+            ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
+                novarocks_memory::PooledFundingError::Coverage(cause),
+            ))
         })?
     }
 
@@ -1214,7 +1233,15 @@ impl RootSessionState {
             return Ok(RootProducerTurn::Complete);
         }
         if self.channel.is_closed() {
-            return Err(RootSessionFailure::ObservedStop.into());
+            state.channel_sealed = true;
+            return Ok(RootProducerTurn::Complete);
+        }
+        if self
+            .channel
+            .memory_publication_pending()
+            .map_err(|cause| cause.into_execution())?
+        {
+            return Ok(RootProducerTurn::Yielded);
         }
         if let Some(input) = state.input.as_mut() {
             if self.spec().contract.kind() == RootOutputKind::CountOnly {
@@ -1271,7 +1298,7 @@ impl RootSessionState {
                 }
             }
             input.execution = InputExecution::Rendering;
-            let rendering = self.run_work(|| {
+            let rendering = self.run_root_memory(|| {
                 input
                     .encoder
                     .as_mut()
@@ -1456,7 +1483,7 @@ impl RootSessionState {
                     .as_ref()
                     .is_some_and(|proof| proof.is_for(&self.spec().contract, &types))
                 {
-                    let proof = self.run_work(|| {
+                    let proof = self.run_root_memory(|| {
                         let shared = client_types
                             .as_ref()
                             .and_then(|proof| proof.rebind_shared(types.clone()));
@@ -1547,7 +1574,7 @@ impl RootSessionState {
             if state.used != 0 {
                 return Err(RootSessionFailure::ScalarBytesWithoutRow.into());
             }
-            let bytes = self.run_work(|| {
+            let bytes = self.run_root_memory(|| {
                 let output = state.builder.as_mut().unwrap().output_at(0);
                 let written = ScalarLeafCursor::try_new(schema, BorrowedScalarLeaf::NoRows)
                     .and_then(|cursor| cursor.copy_range(0, output))
@@ -1767,13 +1794,13 @@ impl RootProducerJob for RpcRootWork {
                 return None;
             }
             let observer = self.shared.task_protocol_observer.get()?;
-            let work = self.shared.channel.work_account()?;
+            let query = self.shared.channel.memory_scope()?.query();
             Some(RootAsyncCompletion {
                 observer: observer.as_ref(),
-                work,
+                query,
                 task: self.shared.spec().task,
                 stream: before,
-                before_committed: work.work_committed_bytes()?,
+                before_accounted: query.accounted_bytes(),
             })
         })();
         let turn = match self.shared.advance(&mut state) {
@@ -1794,7 +1821,7 @@ impl RootProducerJob for RpcRootWork {
         #[cfg(novarocks_dev_controls)]
         let completion_observation = completion_observation
             .filter(|_| published_end)
-            .and_then(|sample| Some((sample.work.work_committed_bytes()?, sample)));
+            .map(|sample| (sample.query.accounted_bytes(), sample));
         drop(state);
         #[cfg(novarocks_dev_controls)]
         if let Some((committed, sample)) = completion_observation
@@ -1816,8 +1843,14 @@ impl RootProducerJob for RpcRootWork {
         turn
     }
     fn cancel(&self) {
-        self.shared
-            .request_abort(ResultAbort::Cancelled(String::new()));
+        // A sealed channel supplies a local terminal observation. Its cleanup
+        // must not propose a separate conclusion for the original Task.
+        if self.shared.channel.is_closed() {
+            self.shared.state().channel_sealed = true;
+        } else {
+            self.shared
+                .request_abort(ResultAbort::Cancelled(String::new()));
+        }
     }
     fn cleanup_step(
         &self,
@@ -2345,7 +2378,7 @@ pub(crate) mod terminal_observation_tests {
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observation: &LaneShards,
     ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
-        open_root_in_preparation_with_work(
+        open_root_in_preparation_with_memory(
             preparation,
             pool,
             spec,
@@ -2358,7 +2391,7 @@ pub(crate) mod terminal_observation_tests {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn open_root_in_preparation_with_work(
+    pub(super) fn open_root_in_preparation_with_memory(
         preparation: &TaskPreparationContext<'_>,
         pool: &Arc<RootProducerPool>,
         spec: RootResultWriteSpec,
@@ -2375,40 +2408,36 @@ pub(crate) mod terminal_observation_tests {
             )
             .unwrap();
         child.begin_root_birth().unwrap();
-        let open = || {
-            let channel = match RootResultChannel::try_open_with_work(
-            spec, budget, limits, health,
-            crate::worker_task_execution::prepared_owner::BackendPreparationChild::root_birth_metadata_bytes(),
-                crate::root_result_reader::precredited_root_send_metadata_bytes(),
+        use crate::worker_task_execution::prepared_owner::BackendPreparationChild;
+
+        let channel = match RootResultChannel::try_open_with_memory(
+            spec,
+            budget,
+            limits,
+            health,
+            BackendPreparationChild::root_birth_metadata_bytes(),
+            crate::root_result_reader::precredited_root_send_metadata_bytes(),
             binding,
         ) {
             Ok(channel) => channel,
-            Err(error) => { child.root_birth_refused(); return Err(io_error(error)); }
-        };
-            child.record_root_birth(&channel);
-            channel
-                .bind_preparation_exit_waker(preparation.readiness_waker())
-                .unwrap_or_else(|_| panic!("one original Root exit waker"));
-            let result = RpcRootResultSession::try_open_prepared(
-                channel.clone(),
-                pool,
-                preparation,
-                &child,
-                observation,
-            );
-            if result.is_err() {
-                channel.close(RootRetentionClose::ParticipationAborted);
+            Err(error) => {
+                child.root_birth_refused();
+                return Err(io_error(error));
             }
-            result
         };
-        let Some(work) = binding.and_then(|binding| binding.delivery_account()) else {
-            return open();
-        };
-        // RPC preparation enters the Work scope. Root's fixed layout
-        // allocation still uses its explicitly funded backing inside it.
-        let result = work.run_work_scope(open).unwrap();
-        if result.is_ok() {
-            work.check_work_publication().unwrap();
+        child.record_root_birth(&channel);
+        channel
+            .bind_preparation_exit_waker(preparation.readiness_waker())
+            .unwrap_or_else(|_| panic!("one original Root exit waker"));
+        let result = RpcRootResultSession::try_open_prepared(
+            channel.clone(),
+            pool,
+            preparation,
+            &child,
+            observation,
+        );
+        if result.is_err() {
+            channel.close(RootRetentionClose::ParticipationAborted);
         }
         result
     }
@@ -2773,6 +2802,38 @@ pub(crate) mod terminal_observation_tests {
                 "a stop request is not actual cold Root cleanup exit (rollback={rollback})"
             );
         }
+    }
+
+    #[test]
+    fn sealing_an_installed_root_retires_its_dormant_producer() {
+        let (fixture, task, _) = actual_task_fixture_with_gate(true);
+        assert!(task.status().accepted().is_none());
+        assert!(fixture.session.state().producer.is_none());
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+        fixture
+            .session
+            .channel()
+            .close(RootRetentionClose::ParticipationAborted);
+        assert_eq!(
+            fixture.session.producer_exit_progress(),
+            RootWorkExitProgress::Pending
+        );
+
+        fixture.release();
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let progress = fixture.session.producer_exit_progress();
+            if progress != RootWorkExitProgress::Pending || Instant::now() >= deadline {
+                assert_eq!(progress, RootWorkExitProgress::Exited);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(task.status().accepted().is_none());
+        assert_eq!(fixture.observations(), ["aborted"]);
     }
 
     // Runtime-origin reentry is covered by the actual adopted scalar

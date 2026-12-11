@@ -743,15 +743,7 @@ impl Scenario for CatalogListingCancellation {
         true
     }
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut config = listing_snapshot_launch_config();
-        // One synchronous SQL worker serializes view-row queries before the eight
-        // actors can reach the catalog generation's listing admission.
-        config.config_overlay.set(
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.query-blocking-worker-threads",
-            "8",
-        );
+        let config = listing_snapshot_launch_config();
         self.fixtures.launch(
             root,
             config,
@@ -1239,10 +1231,6 @@ mod snapshot_configuration_tests {
         assert_eq!(
             fe["novarocks.runtime.coordinator-workload.client-result-all-objects-bytes"],
             Some("201326592")
-        );
-        assert_eq!(
-            fe["novarocks.runtime.query-blocking-worker-threads"],
-            Some("8")
         );
         assert_eq!(
             be["novarocks.runtime.result-retained-bytes-per-root"],

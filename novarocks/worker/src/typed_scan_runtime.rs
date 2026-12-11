@@ -17,14 +17,13 @@
 
 //! Worker-owned runtime inputs for typed connector scans.
 
+use novarocks_execution_types::QueryExecutionId;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::runtime::mem_tracker::MemTracker;
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_memory::Account;
 use novarocks_spi::connector::read_stack::runtime::ConnectorReadAssignment;
 use novarocks_spi::connector::read_stack::{
     ConnectorReadDynamicFilter, ConnectorReadRelation, ConnectorSession,
@@ -158,7 +157,6 @@ struct WorkerConnectorResourceLedger {
 
 struct ConnectorResourceBinding {
     tracker: Arc<MemTracker>,
-    work: Option<Account>,
 }
 
 impl WorkerConnectorResourceLedger {
@@ -169,25 +167,16 @@ impl WorkerConnectorResourceLedger {
         }
     }
 
-    fn install(
-        &self,
-        tracker: Arc<MemTracker>,
-        work: Option<Account>,
-    ) -> Result<(), ConnectorResourceBindingError> {
+    fn install(&self, tracker: Arc<MemTracker>) -> Result<(), ConnectorResourceBindingError> {
         if let Some(existing) = self.binding.get() {
-            let same_work = match (&existing.work, &work) {
-                (Some(original), Some(candidate)) => original.is_same_account(candidate),
-                (None, None) => true,
-                _ => false,
-            };
-            return if Arc::ptr_eq(&existing.tracker, &tracker) && same_work {
+            return if Arc::ptr_eq(&existing.tracker, &tracker) {
                 Ok(())
             } else {
                 Err(ConnectorResourceBindingError::TrackerRebound)
             };
         }
         self.binding
-            .set(ConnectorResourceBinding { tracker, work })
+            .set(ConnectorResourceBinding { tracker })
             .map_err(|_| ConnectorResourceBindingError::InstallationRaced)
     }
 
@@ -307,24 +296,17 @@ impl ConnectorResourceLedger for WorkerConnectorResourceLedger {
 
     fn allocate_layout(
         &self,
-        layout: std::alloc::Layout,
+        _layout: std::alloc::Layout,
         allocate: &mut dyn FnMut() -> bool,
     ) -> Result<(), ConnectorError> {
-        let installed = self.binding.get().ok_or_else(|| {
+        self.binding.get().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector attempted to allocate before fragment admission",
             )
         })?;
-        match &installed.work {
-            Some(work) => work
-                .run_prepaid_allocation(layout, allocate)
-                .map_err(crate::host::connector_work_failure),
-            None => {
-                allocate();
-                Ok(())
-            }
-        }
+        allocate();
+        Ok(())
     }
 }
 
@@ -542,9 +524,8 @@ impl TypedScanRuntime {
     pub fn install_connector_resource_binding(
         &self,
         tracker: Arc<MemTracker>,
-        work: Option<Account>,
     ) -> Result<(), ConnectorResourceBindingError> {
-        self.connector_resource_ledger.install(tracker, work)
+        self.connector_resource_ledger.install(tracker)
     }
 
     pub fn register_read_execution(
@@ -583,7 +564,7 @@ mod tests {
         let fragment = MemTracker::new_child("fragment", &query);
         let ledger = WorkerConnectorResourceLedger::new();
         ledger
-            .install(fragment.clone(), None)
+            .install(fragment.clone())
             .expect("fragment tracker installation succeeds");
 
         let mut lease = ledger
@@ -619,14 +600,14 @@ mod tests {
         let other_fragment = MemTracker::new_root("other-fragment");
 
         ledger
-            .install(admitted_fragment.clone(), None)
+            .install(admitted_fragment.clone())
             .expect("first tracker installation succeeds");
         ledger
-            .install(admitted_fragment, None)
+            .install(admitted_fragment)
             .expect("exact tracker replay is idempotent");
 
         let error = ledger
-            .install(other_fragment, None)
+            .install(other_fragment)
             .expect_err("rebinding to another fragment must fail closed");
         assert_eq!(error, super::ConnectorResourceBindingError::TrackerRebound);
     }
@@ -638,7 +619,7 @@ mod tests {
         let foreign = MemTracker::new_root("foreign-fragment");
         assert!(ledger.admitted_resources(&admitted).is_err());
         ledger
-            .install(admitted.clone(), None)
+            .install(admitted.clone())
             .expect("install the admitted fragment");
         assert!(ledger.admitted_resources(&foreign).is_err());
         let resources = ledger

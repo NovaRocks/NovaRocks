@@ -37,18 +37,24 @@ use novarocks_control_runtime_core::{
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, TaskExecutionCounters, TaskIdentity,
+    FINAL_TASK_INFO_MAX_OPERATORS, TaskExecutionCounters, TaskIdentity, TaskResourceFacts,
 };
 use novarocks_worker_decisions::participation::{ParticipationInput, TerminalStatistics};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 pub(crate) const STATISTICS_INPUT_POSITIONS: usize = 1;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ExecutionSample {
+    counters: TaskExecutionCounters,
+    memory: Option<TaskResourceFacts>,
+}
 
 struct State {
     pending: Option<Arc<TerminalStatistics>>,
     latest: Option<Arc<TerminalStatistics>>,
-    pending_counters: Option<TaskExecutionCounters>,
-    sampled_counters: Option<TaskExecutionCounters>,
+    pending_counters: Option<ExecutionSample>,
+    sampled_counters: Option<ExecutionSample>,
     truncated: bool,
     sealed: bool,
 }
@@ -85,13 +91,13 @@ impl TaskStatisticsFinalizer {
         self,
         final_snapshot: Option<TerminalStatistics>,
     ) -> Option<TerminalStatistics> {
-        self.producer.seal(final_snapshot)
+        self.producer.seal(final_snapshot).0
     }
 
     pub fn seal_with_profile_diagnostics(
         self,
         profile: Option<&novarocks_execution::runtime::profile::RuntimeProfileTree>,
-    ) -> Option<TerminalStatistics> {
+    ) -> (Option<TerminalStatistics>, Option<TaskResourceFacts>) {
         if let Some(profile) = profile {
             let rows =
                 novarocks_execution::runtime::operator_statistics::project_operator_statistics(
@@ -104,7 +110,7 @@ impl TaskStatisticsFinalizer {
                 .measurements
                 .attach_profile_diagnostics(rows);
         }
-        self.seal_for_terminal(None)
+        self.producer.seal(None)
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,6 +130,14 @@ fn normalize_statistics(mut snapshot: TerminalStatistics) -> TerminalStatistics 
     snapshot
 }
 impl TaskStatisticsProducer {
+    pub fn memory_sampler(&self) -> Option<TaskMemorySampler> {
+        self.0
+            .custody
+            .measurements
+            .observes_memory()
+            .then(|| TaskMemorySampler(Arc::downgrade(&self.0)))
+    }
+
     pub fn identity(&self) -> TaskIdentity {
         self.0.custody.task
     }
@@ -151,7 +165,10 @@ impl TaskStatisticsProducer {
             return StatisticsSubmission::Sealed;
         }
         let counters_changed = if sample_execution {
-            let sample = self.0.custody.measurements.snapshot();
+            let sample = ExecutionSample {
+                counters: self.0.custody.measurements.snapshot(),
+                memory: self.0.custody.measurements.sample_memory(),
+            };
             if state.sampled_counters != Some(sample) {
                 state.sampled_counters = Some(sample);
                 state.pending_counters = Some(sample);
@@ -181,9 +198,12 @@ impl TaskStatisticsProducer {
     /// This is the actual terminal producer boundary. An absent final profile
     /// preserves the latest real sample, including one not yet dispatched.
     /// No sample may overwrite this final observation after the seal.
-    fn seal(&self, final_snapshot: Option<TerminalStatistics>) -> Option<TerminalStatistics> {
+    fn seal(
+        &self,
+        final_snapshot: Option<TerminalStatistics>,
+    ) -> (Option<TerminalStatistics>, Option<TaskResourceFacts>) {
         let final_snapshot = final_snapshot.map(normalize_statistics);
-        let (old_pending, latest, truncated) = {
+        let (old_pending, latest, truncated, memory) = {
             let mut state = self
                 .0
                 .custody
@@ -193,7 +213,8 @@ impl TaskStatisticsProducer {
             state.sealed = true;
             state.pending_counters = None;
             let old_pending = state.pending.take();
-            (old_pending, state.latest.take(), state.truncated)
+            let memory = self.0.custody.measurements.sample_memory();
+            (old_pending, state.latest.take(), state.truncated, memory)
         };
         let mut actual = final_snapshot.or_else(|| latest.as_deref().cloned());
         if let Some(snapshot) = actual.as_mut() {
@@ -201,7 +222,20 @@ impl TaskStatisticsProducer {
         }
         drop((old_pending, latest));
         self.0.custody.pending.pending();
-        actual
+        (actual, memory)
+    }
+}
+
+/// A sampling view of the original producer. A pending sample cannot retain
+/// the Task, its memory scope or its producer after their physical exit.
+#[derive(Clone)]
+pub struct TaskMemorySampler(Weak<Producer>);
+
+impl TaskMemorySampler {
+    pub(crate) fn sample(&self) {
+        if let Some(producer) = self.0.upgrade() {
+            TaskStatisticsProducer(producer).sample_execution(None);
+        }
     }
 }
 impl Drop for Producer {
@@ -310,7 +344,7 @@ pub(crate) struct TaskStatisticsInbox {
 /// against an older empty-slot observation after the last submit races it.
 struct StatisticsTurn {
     snapshot: Option<Arc<TerminalStatistics>>,
-    counters: Option<TaskExecutionCounters>,
+    counters: Option<ExecutionSample>,
     producer_exited: bool,
 }
 pub(crate) struct StatisticsBinding {
@@ -595,9 +629,10 @@ impl TaskStatisticsInbox {
             producer_exited,
         } = turn;
         let command = match (snapshot, counters) {
-            (snapshot, Some(counters)) => Some(ParticipationInput::ExecutionCounters {
+            (snapshot, Some(sample)) => Some(ParticipationInput::ExecutionCounters {
                 task: self.custody.task,
-                counters,
+                counters: sample.counters,
+                memory: sample.memory,
                 operators: snapshot.as_deref().cloned(),
             }),
             (Some(snapshot), None) => Some(ParticipationInput::OperatorStatistics {

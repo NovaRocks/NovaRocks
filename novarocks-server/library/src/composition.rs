@@ -45,7 +45,7 @@ use novarocks_iceberg::storage_inspector::{
 use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_native_adapter::worker_application::{BackendCatalogDeployment, WorkerServerConfig};
 use novarocks_query::coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig};
-use novarocks_query::cpu::{QueryBlockingExecutorConfig, QueryCpuExecutorConfig};
+use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_spi::connector::{
     ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
     ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext, ConnectorTableMetadata,
@@ -431,7 +431,7 @@ pub(crate) fn compose_worker_server_config(
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
     provider_manifest: std::sync::Arc<ServerProviderManifest>,
-    memory_authority: std::sync::Arc<novarocks_memory::MemoryAuthority>,
+    local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
     runtime: tokio::runtime::Handle,
     filesystem: FsAccessResources,
     scan_io: &ScanIoServices,
@@ -448,10 +448,6 @@ pub(crate) fn compose_worker_server_config(
         port: control_endpoint.port(),
     };
     let runtime_config = &config.runtime;
-    let configured_capacity_bytes = memory_authority.config().capacity_bytes;
-    let query_work_limit = runtime_config
-        .memory
-        .query_work_limit(configured_capacity_bytes)?;
     let frame_envelope = runtime_config.native_ingress.validate()?;
     tracing::info!(
         ordinary_frame_envelope_bytes = frame_envelope.ordinary_bytes,
@@ -513,9 +509,7 @@ pub(crate) fn compose_worker_server_config(
         native_trust: std::sync::Arc::clone(native_trust.trust()),
         node_version,
         function_set,
-        memory_authority: std::sync::Arc::clone(&memory_authority),
-        query_work_limit: Some(query_work_limit),
-        node_query_limit: runtime_config.memory.prepared_node_query_limit,
+        local_memory: std::sync::Arc::clone(&local_memory),
         rpc_transport: backend_rpc_transport(worker_trust.transport()),
         rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         announce,
@@ -572,15 +566,27 @@ pub(crate) fn compose_worker_server_config(
             &test_slots,
         )?,
         static_plan_interpreter: static_plan.backend_interpreter(),
-        process_memory: worker_process_memory_observation(memory_authority),
+        process_memory: worker_process_memory_observation(local_memory),
     })
+}
+
+pub(crate) fn compose_worker_local_memory(
+    layout: novarocks_memory::protection::WorkerMemoryLayout,
+) -> anyhow::Result<std::sync::Arc<novarocks_memory::LocalMemoryManager>> {
+    Ok(std::sync::Arc::new(
+        novarocks_memory::LocalMemoryManager::for_worker(
+            layout.process_bound_bytes(),
+            layout.headroom_bytes(),
+            layout.node_query_limit_bytes().get(),
+        )?,
+    ))
 }
 
 /// What the Backend `/metrics` endpoint reports about this process's memory:
 /// the allocator and the settings that took effect, the visible memory, and a
 /// sampler for the physical readings.
 fn worker_process_memory_observation(
-    memory_authority: std::sync::Arc<novarocks_memory::MemoryAuthority>,
+    local_memory: std::sync::Arc<novarocks_memory::LocalMemoryManager>,
 ) -> novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
     // An unreadable jemalloc configuration was already logged at start-up;
     // its settings are then not exported rather than guessed.
@@ -596,6 +602,7 @@ fn worker_process_memory_observation(
         Ok(None) | Err(_) => Vec::new(),
     };
     novarocks_native_adapter::worker_metrics::ProcessMemoryObservation {
+        memory_pool: Some(local_memory.clone()),
         allocator: crate::memory_observation::process_allocator().label(),
         allocator_settings,
         visible_memory: crate::memory_limit::visible_memory()
@@ -603,9 +610,7 @@ fn worker_process_memory_observation(
         sample: std::sync::Arc::new(move || {
             (
                 crate::memory_observation::attribution_snapshot()
-                    .with_observation_metadata_bytes(memory_authority.observation_metadata_bytes())
-                    .with_work_memory(memory_authority.work_memory_sample())
-                    .with_settlement(memory_authority.settlement_snapshot()),
+                    .with_observation_metadata_bytes(local_memory.observation_metadata_bytes()),
                 crate::memory_observation::sample_physical(),
             )
         }),
@@ -637,7 +642,6 @@ pub(crate) fn compose_coordinator_role_config(
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
     provider_manifest: std::sync::Arc<ServerProviderManifest>,
-    memory_authority: std::sync::Arc<novarocks_memory::MemoryAuthority>,
     runtime: tokio::runtime::Handle,
     filesystem: FsAccessResources,
     #[cfg(novarocks_dev_controls)] test_session: Option<
@@ -678,7 +682,6 @@ pub(crate) fn compose_coordinator_role_config(
     )
     .context("compose coordinator original-source workload capacity profile")?;
     // The fifth input and the actual pool consume one frozen configuration.
-    let query_blocking_config = capacity_profile.inputs().query_blocking_capacity();
     let logical_runtime = CoordinatorLogicalExecutionRuntimeConfig::new(
         logical_supervisor,
         workload,
@@ -744,15 +747,7 @@ pub(crate) fn compose_coordinator_role_config(
     .with_task_execution_budgets(
         task_execution_budgets.coordination,
         task_execution_budgets.transport,
-    )
-    .with_query_cpu_executor_config(QueryCpuExecutorConfig::with_idle_keepalive(
-        Duration::from_millis(
-            runtime_config
-                .coordinator_workload
-                .planning_idle_keepalive_ms,
-        ),
-    ))
-    .with_query_blocking_executor_config(query_blocking_config);
+    );
     let backend_open = ClusterWorkerOpenConfig::new(
         config.cluster.role,
         node_version.clone(),
@@ -784,7 +779,6 @@ pub(crate) fn compose_coordinator_role_config(
         execution
     };
     Ok(CoordinatorRoleConfig {
-        memory_authority: std::sync::Arc::clone(&memory_authority),
         application: CoordinatorApplicationOpenConfig {
             execution,
             backend_open,
@@ -813,7 +807,11 @@ pub(crate) fn compose_coordinator_role_config(
             forwarded: http.forwarded,
             management_read_enabled: http.management_read_enabled,
             http_port: config.server.http_port,
-            memory_authority: std::sync::Arc::clone(&memory_authority),
+            local_memory: std::sync::Arc::new(
+                novarocks_memory::LocalMemoryManager::for_coordinator(
+                    runtime_config.effective_process_mem_limit_bytes()?,
+                ),
+            ),
             process_memory: Some(coordinator_process_memory_observation()),
         },
         serving: CoordinatorServingConfig {
@@ -826,7 +824,6 @@ pub(crate) fn compose_coordinator_role_config(
             ),
             trino_listener,
             client_query_history: Some(runtime_config.coordinator_workload.query_history),
-            memory_authority: std::sync::Arc::clone(&memory_authority),
             #[cfg(novarocks_dev_controls)]
             native_trust: std::sync::Arc::clone(native_trust.trust()),
         },
@@ -962,9 +959,6 @@ fn compose_coordinator_workload_runtime(
             "runtime.coordinator_workload.logical_remote_cleanup_timeout_ms must be nonzero"
         );
     }
-    if input.planning_idle_keepalive_ms == 0 {
-        anyhow::bail!("runtime.coordinator_workload.planning_idle_keepalive_ms must be nonzero");
-    }
     let rows = LogicalExecutionRowsConfig::new(
         nonzero(
             "logical_rows_delivery_capacity",
@@ -987,17 +981,13 @@ fn compose_coordinator_workload_runtime(
     .with_remote_cleanup_timeout(Duration::from_millis(
         input.logical_remote_cleanup_timeout_ms,
     ));
-    let query_blocking = QueryBlockingExecutorConfig::new(
-        NonZeroUsize::new(runtime.actual_query_blocking_workers())
-            .ok_or_else(|| anyhow!("runtime.query_blocking_worker_threads must be nonzero"))?,
-        NonZeroUsize::new(runtime.query_blocking_queue_capacity)
-            .ok_or_else(|| anyhow!("runtime.query_blocking_queue_capacity must be nonzero"))?,
+    let cpu = CoordinatorCpuExecutorConfig::for_workers(
+        NonZeroUsize::new(runtime.actual_exec_threads())
+            .ok_or_else(|| anyhow!("coordinator CPU worker count must be nonzero"))?,
     );
-    let capacity_inputs = CoordinatorCapacityInputs::try_new(
-        compose_coordinator_capacity_config(runtime)?,
-        query_blocking,
-    )
-    .context("construct unvalidated coordinator RPC capacity inputs")?;
+    let capacity_inputs =
+        CoordinatorCapacityInputs::try_new(compose_coordinator_capacity_config(runtime)?, cpu)
+            .context("construct unvalidated coordinator RPC capacity inputs")?;
     Ok((supervisor, workload, result_profile, capacity_inputs))
 }
 
@@ -1129,9 +1119,9 @@ pub fn compose_connector_file_planning_resources(
 
 pub(crate) fn compose_backend_file_resources(
     runtime: tokio::runtime::Handle,
-    authority: &novarocks_memory::MemoryAuthority,
+    memory: &novarocks_memory::LocalMemoryManager,
 ) -> anyhow::Result<FsAccessResources> {
-    let transport = authority.root().create_lane_shards();
+    let transport = memory.create_service_observation();
     let observation =
         novarocks_spi::connector::read_stack::ConnectorWorkObservation::new(move |step| {
             transport.run_service(step)
@@ -1321,22 +1311,15 @@ mod tests {
     #[test]
     fn coordinator_configuration_with_one_worker_does_not_derive_a_topology_limit() {
         let mut config = crate::app_config::NovaRocksConfig::default();
-        config.runtime.query_blocking_worker_threads = 1;
-        config.runtime.query_blocking_queue_capacity = 1;
+        config.runtime.pipeline_exec_thread_pool_thread_num = 1;
         let (_, workload, result, inputs) =
             compose_coordinator_workload_runtime(&config.runtime).unwrap();
         let transport = compose_task_execution_budgets(&config).unwrap().transport;
         let profile =
             CoordinatorWorkloadCapacityProfile::try_for(inputs, &workload, result, transport)
                 .unwrap();
-        assert_eq!(
-            profile
-                .inputs()
-                .query_blocking_capacity()
-                .worker_threads()
-                .get(),
-            1
-        );
+        assert_eq!(profile.inputs().cpu_capacity().worker_threads().get(), 1);
+        assert_eq!(profile.inputs().cpu_capacity().queue_capacity().get(), 1);
         assert_eq!(profile.policy().scope_limit(), 8192);
         assert_eq!(transport.max_backend_queued_bytes(), 512 * 1024 * 1024);
     }
@@ -1352,8 +1335,8 @@ mod tests {
         assert_eq!(inputs.policy().scope_limit(), 8192);
         assert_eq!(inputs.policy().scope_limit(), workload.scope_records_limit);
         assert_eq!(
-            inputs.query_blocking_capacity().worker_threads().get(),
-            config.runtime.actual_query_blocking_workers()
+            inputs.cpu_capacity().worker_threads().get(),
+            config.runtime.actual_exec_threads()
         );
 
         config

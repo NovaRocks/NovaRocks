@@ -26,9 +26,7 @@ use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
     ResourceScope, domain, memory_reason,
 };
-use novarocks_memory::{
-    CapacityError, ConstraintKind, Refusal, ShortageReceipt, WorkPublicationError,
-};
+use novarocks_memory::{CapacityError, ConstraintKind, ExceededMemoryLimit, Refusal};
 use std::num::NonZeroU16;
 
 /// A borrowed projection, not a new failure occurrence or a capacity grant.
@@ -39,59 +37,102 @@ impl<'a> CapacityFailureProjection<'a> {
         Self(cause)
     }
 }
-/// Projects the original refusal without asserting that a receipt is fresh.
-#[derive(Clone, Copy, Debug)]
-pub struct ShortageFailureProjection<'a>(&'a ShortageReceipt);
-impl<'a> ShortageFailureProjection<'a> {
-    pub const fn new(receipt: &'a ShortageReceipt) -> Self {
-        Self(receipt)
-    }
-}
-
-/// A post-production decision has no requested allocation size or
-/// simultaneously observed physical live total.
-#[derive(Clone, Copy, Debug)]
-pub struct WorkPublicationFailureProjection<'a>(&'a WorkPublicationError);
-impl<'a> WorkPublicationFailureProjection<'a> {
-    pub const fn new(cause: &'a WorkPublicationError) -> Self {
-        Self(cause)
-    }
-}
-
-/// Keeps the typed cause with the original Task or independent Work owner.
+/// Retains the original generic capacity refusal at a caller boundary.
 #[derive(Debug)]
-pub struct WorkPublicationFailure(pub WorkPublicationError);
+pub struct CapacityFailure(pub CapacityError);
 
-impl std::fmt::Display for WorkPublicationFailure {
+impl std::fmt::Display for CapacityFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(formatter)
     }
 }
-impl std::error::Error for WorkPublicationFailure {}
-
-impl FailureProjection for WorkPublicationFailure {
+impl std::error::Error for CapacityFailure {}
+impl FailureProjection for CapacityFailure {
     fn failure_fact(&self) -> FailureFact {
-        WorkPublicationFailureProjection::new(&self.0).failure_fact()
+        CapacityFailureProjection::new(&self.0).failure_fact()
     }
 }
 
-impl FailureProjection for WorkPublicationFailureProjection<'_> {
+/// Resource facts from the first report to exceed a participation's limit.
+#[derive(Debug)]
+pub struct ExceededMemoryLimitFailure(pub ExceededMemoryLimit);
+
+impl std::fmt::Display for ExceededMemoryLimitFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "per-node query memory limit {} bytes exceeded from {} previously allocated bytes (delta {})",
+            self.0.limit_bytes, self.0.allocated_bytes, self.0.delta_bytes
+        )
+    }
+}
+
+impl std::error::Error for ExceededMemoryLimitFailure {}
+
+impl FailureProjection for ExceededMemoryLimitFailure {
     fn failure_fact(&self) -> FailureFact {
+        FailureFact::new(
+            FailureClass::Resource,
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+        )
+        .with_resource(ResourceFacts {
+            request_scope: None,
+            constraint_scope: Some(ResourceScope::Query),
+            dimension: ResourceDimension::Bytes,
+            requested: Some(self.0.delta_bytes),
+            required_growth: None,
+            limit: Some(self.0.limit_bytes),
+            live: None,
+            committed: u64::try_from(self.0.allocated_bytes).ok(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct PooledFundingFailure(pub novarocks_memory::PooledFundingError);
+
+impl std::fmt::Display for PooledFundingFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for PooledFundingFailure {}
+impl novarocks_failure_types::OuterFailureProjection for PooledFundingFailure {}
+
+impl FailureProjection for PooledFundingFailure {
+    fn failure_fact(&self) -> FailureFact {
+        use novarocks_memory::{PooledFundingError, PrepaidMemoryError, lane::CoverageError};
         match self.0 {
-            WorkPublicationError::Capacity(CapacityError::QueryLimit(refusal)) => {
-                let mut resources = refusal_facts(refusal);
-                resources.request_scope = Some(ResourceScope::Query);
-                resources.constraint_scope = Some(ResourceScope::Query);
-                if refusal.requested == 0 {
-                    resources.requested = None;
-                    resources.required_growth = None;
-                }
-                fact(FailureClass::Resource, 1).with_resource(resources)
+            PooledFundingError::Credit(PrepaidMemoryError::QueryLimit {
+                requested,
+                limit,
+                allocated,
+            }) => FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Request),
+                constraint_scope: Some(ResourceScope::Query),
+                dimension: ResourceDimension::Bytes,
+                requested: Some(requested),
+                required_growth: Some(requested),
+                limit: Some(limit),
+                live: None,
+                committed: u64::try_from(allocated).ok(),
+            }),
+            PooledFundingError::Credit(PrepaidMemoryError::PoolFull) => {
+                FailureFact::new(FailureClass::Resource, memory_reason::PREPAID_POOL_FULL)
             }
-            WorkPublicationError::Capacity(error) => {
-                CapacityFailureProjection::new(error).failure_fact()
-            }
-            WorkPublicationError::BindingUnavailable => fact(FailureClass::Invariant, 6),
+            PooledFundingError::Coverage(
+                CoverageError::RecordStoreExhausted { .. }
+                | CoverageError::RecordStorageUnavailable,
+            ) => fact(FailureClass::Resource, 5),
+            PooledFundingError::Closed => fact(FailureClass::Control, 4),
+            PooledFundingError::Coverage(_)
+            | PooledFundingError::WriterActive
+            | PooledFundingError::UnfundedBacking { .. } => fact(FailureClass::Invariant, 6),
         }
     }
 }
@@ -121,19 +162,6 @@ fn refusal_facts(refusal: &Refusal) -> ResourceFacts {
 impl FailureProjection for CapacityFailureProjection<'_> {
     fn failure_fact(&self) -> FailureFact {
         match self.0 {
-            CapacityError::NodeQueryLimit(refusal) => {
-                FailureFact::new(FailureClass::Resource, memory_reason::NODE_QUERY_LIMIT)
-                    .with_resource(ResourceFacts {
-                        request_scope: Some(ResourceScope::Request),
-                        constraint_scope: Some(ResourceScope::Query),
-                        dimension: ResourceDimension::Bytes,
-                        requested: Some(refusal.requested),
-                        required_growth: Some(refusal.required_growth),
-                        limit: Some(refusal.limit),
-                        live: None,
-                        committed: Some(refusal.committed),
-                    })
-            }
             CapacityError::QueryLimit(refusal) => {
                 let mut resources = refusal_facts(refusal);
                 if refusal.dimension == Some(novarocks_memory::LimitDimension::Work) {
@@ -168,72 +196,47 @@ impl FailureProjection for CapacityFailureProjection<'_> {
         }
     }
 }
-impl FailureProjection for ShortageFailureProjection<'_> {
-    fn failure_fact(&self) -> FailureFact {
-        fact(FailureClass::Resource, 7).with_resource(refusal_facts(&self.0.refusal))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn node_refusal_is_distinct_from_a_private_work_refusal() {
-        let cause = CapacityError::NodeQueryLimit(novarocks_memory::NodeQueryRefusal {
-            query: novarocks_memory::ExternalRef::from_u128(11),
-            account: novarocks_memory::AccountId::new(12),
-            requested: 60,
-            required_growth: 60,
-            committed: 60,
-            limit: 100,
-        });
-        let fact = CapacityFailureProjection::new(&cause).failure_fact();
-        assert_eq!(fact.reason(), memory_reason::NODE_QUERY_LIMIT);
-        assert_eq!(fact.class(), FailureClass::Resource);
-        let facts = fact.resource().unwrap();
-        assert_eq!(facts.request_scope, Some(ResourceScope::Request));
-        assert_eq!(facts.constraint_scope, Some(ResourceScope::Query));
-        assert_eq!(
-            (facts.requested, facts.required_growth),
-            (Some(60), Some(60))
-        );
-        assert_eq!((facts.committed, facts.limit), (Some(60), Some(100)));
-        assert_eq!(facts.live, None);
-    }
-
-    #[test]
-    fn ordinary_publication_reports_known_query_commitment_without_fabricated_bytes() {
+    fn attempt_cause_projects_the_allocated_and_delta_from_the_original_report() {
         use novarocks_memory::{
-            AuthorityConfig, ExternalRef, MemoryAuthority, attribution::AttributingAllocator,
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+            attribution::AttributingAllocator,
         };
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::num::NonZeroU64;
+        use std::{
+            alloc::{GlobalAlloc, Layout, System},
+            sync::Arc,
+        };
 
-        let authority =
-            MemoryAuthority::new(AuthorityConfig::new(1 << 26, 1 << 25, 1 << 25)).unwrap();
         let limit = 1024;
-        let work = authority
-            .create_governed_work(ExternalRef::NONE, NonZeroU64::new(limit).unwrap())
+        let manager = LocalMemoryManager::for_worker(8192, 0, limit).unwrap();
+        let query = manager.open_query(ExternalRef::new(0, 1), None).unwrap();
+        let attempt = Arc::new(AttemptMemoryLimit::new());
+        let scope = query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(1))
             .unwrap();
         let allocator = AttributingAllocator::new(System);
-        let layout = Layout::new::<[u8; 2048]>();
-        // SAFETY: the test returns this allocation exactly once with its layout.
-        let allocation = work
-            .run_work_scope(|| unsafe { allocator.alloc(layout) })
-            .unwrap();
+        let prepayment = scope.try_prepaid(512).unwrap();
+        let layout = Layout::new::<[u8; 768]>();
+        let allocation = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
         assert!(!allocation.is_null());
-        let committed = work.work_committed_bytes().unwrap();
-        let cause = WorkPublicationError::Capacity(work.check_work_publication().unwrap_err());
-        // SAFETY: allocation is owned by this test and uses the original layout.
+        let cause = scope.check_limit().unwrap_err();
         unsafe { allocator.dealloc(allocation, layout) };
-        assert!(committed > limit);
-        let projected = WorkPublicationFailureProjection::new(&cause).failure_fact();
+        drop(prepayment);
+        assert_eq!(scope.check_limit(), Err(cause));
+        let projected = ExceededMemoryLimitFailure(cause).failure_fact();
         assert_eq!(projected.class(), FailureClass::Resource);
+        assert_eq!(
+            projected.reason(),
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+        );
         let resources = projected.resource().unwrap();
         assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
-        assert_eq!(resources.committed, Some(committed));
-        assert_eq!(resources.requested, None);
+        assert_eq!(resources.committed, Some(512));
+        assert_eq!(resources.requested, Some(776));
         assert_eq!(resources.required_growth, None);
         assert_eq!(resources.live, None);
     }
@@ -264,7 +267,6 @@ mod tests {
     fn refusal_measurements_survive_projection_without_guessing_account_scope() {
         use novarocks_memory::{
             AccountKind, AuthorityConfig, ExternalRef, LimitDimension, MemoryAuthority,
-            RequestOutcome,
         };
         const MIB: u64 = 1024 * 1024;
         let authority =
@@ -276,29 +278,21 @@ mod tests {
         let work = group
             .create_child(AccountKind::Work, ExternalRef::NONE)
             .unwrap();
-        let RequestOutcome::Granted(held) = authority.request_domain_for_scope(&work, 11 * MIB, 64)
-        else {
-            panic!("fixture did not acquire its original funding");
+        let held = work.create_domain(11 * MIB).unwrap();
+        let cause = work.create_domain(17 * MIB).unwrap_err();
+        let CapacityError::ShortageCandidate(ref refusal) = cause else {
+            panic!("expected the original resource-group refusal, got {cause:?}");
         };
-        let RequestOutcome::SharedShortage(receipt) =
-            authority.request_domain_for_scope(&work, 17 * MIB, 64)
-        else {
-            panic!("fixture did not produce a resource group shortage");
-        };
-        assert_eq!(receipt.refusal.constraint_account, group.id());
-        let cause = CapacityError::ShortageCandidate(receipt.refusal.clone());
+        assert_eq!(refusal.constraint_account, group.id());
         let fact = CapacityFailureProjection::new(&cause).failure_fact();
         let resource = fact.resource().unwrap();
         assert_eq!(fact.class(), FailureClass::Resource);
         assert_eq!(resource.request_scope, None);
         assert_eq!(resource.constraint_scope, None);
         assert_eq!(resource.requested, Some(17 * MIB));
-        assert_eq!(
-            resource.required_growth,
-            Some(receipt.refusal.required_growth)
-        );
+        assert_eq!(resource.required_growth, Some(refusal.required_growth));
         assert_eq!(resource.limit, Some(20 * MIB));
-        assert_eq!(resource.committed, Some(receipt.refusal.committed));
+        assert_eq!(resource.committed, Some(refusal.committed));
         held.stop_producing().unwrap();
         assert_eq!(resource.live, None);
     }

@@ -610,6 +610,19 @@ impl CancellationView {
     pub fn reason(&self) -> Option<CancellationReason> {
         self.cancellation().reason(&self.reclaim)
     }
+
+    /// Inspects the original cancellation without propagating it or waking
+    /// observers. Capacity owners may call this under their admission lock.
+    pub fn check_reason(&self) -> Option<CancellationReason> {
+        let cell = self.cancellation();
+        {
+            let state = cell.state.lock().unwrap();
+            if state.success_sealed {
+                return state.reason.clone();
+            }
+        }
+        cell.check_reason()
+    }
     pub fn deadline(&self) -> Option<Instant> {
         self.cancellation().deadline()
     }

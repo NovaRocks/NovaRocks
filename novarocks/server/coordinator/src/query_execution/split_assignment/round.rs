@@ -471,6 +471,30 @@ impl RoundSplitAssignment {
         result.batch.map(|batch| batch.map(|batch| (scan, batch)))
     }
 
+    /// No worker used this lent request. Return the exact source to the same
+    /// slot before the assignment owner closes it.
+    pub(crate) fn restore_unpublished_enumeration(
+        &mut self,
+        request: RoundSplitEnumerationRequest,
+    ) {
+        let slot = self
+            .sources
+            .get_mut(request.slot)
+            .expect("an unpublished enumeration retains its original slot");
+        assert!(
+            slot.is_none(),
+            "an enumeration input can be returned only once"
+        );
+        *slot = Some(request.source);
+        if let Some(readiness) = request.readiness {
+            assert!(
+                self.waiting_sources
+                    .insert(request.slot, readiness)
+                    .is_none()
+            );
+        }
+    }
+
     /// Applies one already-enumerated batch and performs its TaskUpdate waits.
     ///
     /// This method must run outside Connector ordinary admission.

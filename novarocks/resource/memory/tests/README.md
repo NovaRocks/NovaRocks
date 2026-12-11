@@ -1,5 +1,14 @@
 # Memory behavior and evidence map
 
+The Worker pool coverage is maintained in `tests/it/query_context.rs`. It
+covers frozen QueryId limits, distinct attempts, signed reporting, prepaid
+backing and residual transfer. Runtime tests cover pool wakeups and Root
+send aliases. `tools/ci/memory-model-checks.sh --all` also selects the first
+failure and close/free Loom models and the real System allocator tails under
+Miri. Unix socket-pair wakeups run natively because Miri cannot open them.
+
+## Historical model evidence
+
 The historical M02a map below follows accepted spec revision 3 and approved
 implementation-plan revision 3. Current attribution/lifecycle changes are described
 in the M02b and M02c sections; historical receipts are not current-HEAD receipts. Execution receipts are
@@ -47,7 +56,7 @@ capacity 4, fulfilled 4, uncovered allocation 2, all released, then a new
 account must not obtain 6. That target belongs to the new conservation suites.
 P00 did not run this counterexample on the old implementation.
 
-## Implemented candidate suites
+## Historical M02a candidate suites
 
 | Stage / acceptance | Suite | Required behavior |
 |---|---|---|
@@ -64,7 +73,6 @@ P00 did not run this counterexample on the old implementation.
 | P03 / V1,V2 | `step_settlement` | Workset 4 / stock 1 / allocation 1.5 covered locally; genuine E reported below quantum threshold; funded attach/settle/detach remain local |
 | P03 / V5 | `hook_contract` | Every successful, failed, miss, threshold, remote-free and late-free branch has no heap allocation, blocking lock, parent traversal or callback |
 | P03 / V4,V6 | `idle_drain` | Capacity reduction, shortage candidate and explicit reclaim all progress; no later poll required; active rights/floor protected; one static scan plus bottom-up round converges |
-| P03 / V6 | `shortage_settlement` | Previously published covered free is settled before recheck; incomplete coverage gives Pending; completed shortage carries exact versions, coverage and age; new free starts follow-up |
 | P04 / V6 | `refusal_classification` | QueryLimit, Pool, ImpossibleRequest, Closed, Invalid and MetadataExhausted remain distinct; request and constraint identities/versions survive |
 | P04 / V6 | `snapshot_consistency` | Settled commitment and active live samples are separate; classification is one committed version; no fake instantaneous full-tree sample |
 | P04 / V6 | `pressure_projection` | Historical M02a rule: handoff preserved U/N. Current rule is U=ΣC_query; actual Work teardown can lower U while reclassification preserves root C/N; residual origin is diagnostic |
@@ -82,7 +90,7 @@ proof. Token identity, final access and record reuse require a separate
 lifetime review and Miri/ASan where supported; logical models alone do not prove
 address safety.
 
-## Consumer inventory and removal boundary
+## Historical M02a consumer inventory and removal boundary
 
 | Current consumer | Required neutral interface/behavior |
 |---|---|
@@ -157,7 +165,7 @@ from active scopes and hook live samples.
 | V5 政策隔离 | `domain_split`、`lane_lifecycle`、`attribution_scope`、`attribution_hook_contract`；Server/Worker 回归 | 创建/绑定观测 lane 不 qualify、不消费 stock；失败可见，不制造 SQL 拒绝 |
 | V6 原生装配 | system `memory-attribution/observation-families`、`task-lifecycle/distributed-baseline`、`query-cancel/client-abandonment`、`query-concurrency/16-64-256-governance`；Server smoke | cross-process 1FE+3BE 独立进程观测/取消/退出；all-in-one 仅 smoke |
 | V7 组成/对账 | `attribution_reconcile`（harness=false）、`attribution_explicit`、`domain_split`；lib `attribution::readout`、RPC adapter `backend_metrics` | 环境 small 只计进程；R1 small 成功后且仅一次；零尺寸无事实；flush 后 tagged 对账，盲区 signed |
-| V8 分类 | `lane_lifecycle`、`residual_handoff`、`pressure_projection`；L4、嵌套祖先 `owner_loom` | stop 不改 class，Task→存活 Work 仍 Query；Work teardown U 可降，root C/N 重分类不降；来源不改 |
+| V8 分类 | `it::query_context`、`lane_lifecycle`、`residual_handoff`；L4、`owner_loom` | 实际 Task scope 封口将裸存活分配转到节点残留，保持池总量和原 token，最后一次释放退还相应残留。资金域保留独立 owner 与晚释放验证 |
 | V9 关闭规模 | `lane_membership` | 按目标成员计访问步骤，与其他账户/历史 lane 无关；不用耗时充当 oracle |
 | V10 批量 | `attribution_batching`、lib `lane::slot` / `attribution::readout`；L1/L2/L3/L4 | hook 返回后余额 <Q，字节先于 count/unpin；在途无先验上界，Q×sampled pins 不是结清证明 |
 
@@ -173,7 +181,7 @@ tools/ci/memory-model-checks.sh --all
 MIRI_TOOLCHAIN=nightly-YYYY-MM-DD tools/ci/memory-model-checks.sh --miri
 ```
 
-脚本以 `--locked --offline` 执行 Cargo，Miri 预检已安装 nightly、miri、rust-src；缺项非零退出并报告，`--all` 在缺项时不先跑 Loom。Miri sysroot 在 rust-src 的 `library/` 内准备，使用其随附的 vendored std 依赖，不联网。Miri 使用 System 后端、Tree Borrows 与 strict provenance/symbolic alignment，并关闭 isolation（readout 读取 SystemTime；isolation 只限制宿主访问，不放宽 UB 检查）。选择 Tree Borrows 的原因见 ADR-0167：Stacked Borrows 把 std Box/Arc 交给 `dealloc` 的指针权限收窄到 `size_of::<T>()`，任何经该指针读取请求长度之后带内元数据的 allocator 都会被拒绝。Miri 覆盖 lib lane/TLS/readout、全部 `attribution_*`、旧 allocator observation，以及驱动资金域 FactToken 发布与释放的 `owner_lifetime`、`lane_lifecycle`；验证非对齐 token、realloc/受控失败、System segment、TLS，以及 owned store 在最后访问之后释放 backing。生产 store 的 segment 永不释放，回收后的逻辑晚访问不产生地址错误，Miri 看不到；这部分最终访问证明（I4）由 Loom 模型和静态复核承担。token 不含指针，不提供 provenance 豁免。独立 `attribution_reconcile` 避免 libtest 后台分配污染对账；压力测试不代替 Loom/Miri。
+脚本以 `--locked --offline` 执行 Cargo，Miri 预检已安装 nightly、miri、rust-src；缺项非零退出并报告，`--all` 在缺项时不先跑 Loom。Miri sysroot 在 rust-src 的 `library/` 内准备，使用其随附的 vendored std 依赖，不联网。Miri 使用 System 后端、Tree Borrows 与 strict provenance/symbolic alignment，并关闭 isolation（readout 读取 SystemTime；isolation 只限制宿主访问，不放宽 UB 检查）。选择 Tree Borrows 的原因见 ADR-0167：Stacked Borrows 把 std Box/Arc 交给 `dealloc` 的指针权限收窄到 `size_of::<T>()`，任何经该指针读取请求长度之后带内元数据的 allocator 都会被拒绝。Miri 覆盖 lib lane/TLS/readout、全部 `attribution_*`、allocator observation、`it::query_context` 的真实池与输出信用，以及驱动资金域 FactToken 发布与释放的 `owner_lifetime`、`lane_lifecycle`；验证非对齐 token、realloc/受控失败、System segment、TLS，以及 owned store 在最后访问之后释放 backing。生产 store 的 segment 永不释放，回收后的逻辑晚访问不产生地址错误，Miri 看不到；这部分最终访问证明（I4）由 Loom 模型和静态复核承担。token 不含指针，不提供 provenance 豁免。独立 `attribution_reconcile` 避免 libtest 后台分配污染对账；压力测试不代替 Loom/Miri。
 
 收敛边界：Miri 结论以 Tree Borrows 为别名模型，不等于 Rust 最终别名模型下的证明；当前不维护Linux成本采集入口；历史成本缺口保持未验证，不以本次功能通过关闭。P00 同一 33 套件选择集记录 822 cases /806 PASS /16 FAIL /0 SKIP，最终 SQL 必须与该失败集合比较，不能声称 all 全通过。当前指标/模型/定向测试不能证明所有生产 query/R1 已接线或硬内存治理交付。
 
@@ -190,7 +198,7 @@ MIRI_TOOLCHAIN=nightly-YYYY-MM-DD tools/ci/memory-model-checks.sh --miri
 | V7–V8 遮蔽 | `attribution_shadow`、`attribution_scope`；execution `kernel_memory_observation_tests` | 未覆盖/已封口 owner 嵌套服务与另一查询，构造/poll/Drop 不借用外层；显式 owner 优先，未覆盖 explicit 跨尺寸 resize 仍遮蔽；资金域失败保留原外层回落 |
 | V9 无效证据 | `teardown_deadlines` | 不关闭、不封口、不改资金状态；有效重试保持残留交接与真实释放 |
 | V10–V12 角色与读数 | `attribution_roles`、`attribution_hook_contract`；lib `attribution::roles` / `attribution::readout` | 表错误与显式冻结、角色 token 归属和跨线程/角色释放；锁住表时 hook 仍能完成；真实大块、R1-only小块与零字节强owner验证两区构成；真实块的buffered正负事实抵消后，独占slot pin仍保留记录，flush后才转待回收；按角色之和独立核对 |
-| V13–V14 隔离与恢复 | `lane_region_exhaustion`、`lane_exhaustion` | 真实生产记录容量的观测区占满后资金域与 request_domain 仍可授予；所有分片被 tagged、R1 small 或强句柄保留，释放后在追赶预算推出的调用界内恢复 |
+| V13–V14 隔离与恢复 | `lane_region_exhaustion`、`lane_exhaustion` | 真实生产记录容量的观测区占满后资金域仍可授予；所有分片被 tagged、R1 small 或强句柄保留，释放后在追赶预算推出的调用界内恢复 |
 | V15–V16 存储与配置 | `lane_loom`；lib `lane` / `authority` | 同一边界 segment CAS 唯一发布、旧地址稳定；配置上限不得超过资金区 |
 | V17–V18 出口 | RPC adapter `backend_metrics`；system `memory-attribution/observation-families` | 文本/JSON 保留 signed 样本、role刷新、两区状态；最终场景逐个 BE 检查256条永生记录、unknown>0、容量闭合和故障为零 |
 | V19–V20 消费者与地址安全 | execution 本地 allocator 消费者；`tools/ci/memory-model-checks.sh` | 定向覆盖真实本地 allocator；全部有界Loom和Tree Borrows Miri，模型不替代地址验证 |

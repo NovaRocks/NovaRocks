@@ -134,7 +134,7 @@ impl std::fmt::Display for HealthCause {
 impl novarocks_failure_types::FailureProjection for HealthCause {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         novarocks_failure_types::FailureProjection::failure_fact(
-            &novarocks_query::execution_error::QueryFailureReason::BlockingSourceContract,
+            &novarocks_query::execution_error::QueryFailureReason::ExecutorSourceContract,
         )
     }
 }

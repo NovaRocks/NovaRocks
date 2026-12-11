@@ -31,6 +31,7 @@ use crate::query_execution::planning::sql_compile_control_from_execution;
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
+use novarocks_query::cpu::DispatchExecutor;
 use novarocks_spi::connector::{
     ConnectorIoAdmissionPort, ConnectorPlanningContext, MvStorageObservationPort,
 };
@@ -130,8 +131,7 @@ pub(crate) struct CoordinatorQueryCompiler {
     mv_readiness: Arc<MvReadinessPort>,
     mv_candidate_reader: MvCandidateReader,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    /// The bounded lane every owner that may reach a remote catalog answers
-    /// on, so one slow catalog cannot stall the statement threads.
+    dispatch_executor: DispatchExecutor,
     connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
 }
 
@@ -189,10 +189,14 @@ impl CoordinatorQueryCompiler {
         mv_readiness: Arc<MvReadinessPort>,
         mv_candidate_reader: MvCandidateReader,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+        executors: (
+            DispatchExecutor,
+            crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
+        ),
         constant_policy: novarocks_functions::ConstantValidation,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
+        let (dispatch_executor, connector_blocking_io) = executors;
         Self {
             functions,
             sealed_functions,
@@ -204,6 +208,7 @@ impl CoordinatorQueryCompiler {
             mv_readiness,
             mv_candidate_reader,
             mv_storage_observation,
+            dispatch_executor,
             connector_blocking_io,
         }
     }
@@ -348,6 +353,7 @@ impl CoordinatorQueryCompiler {
             Arc::clone(self.query.unified_statistics()),
             self.mv_candidate_reader.clone(),
             Arc::clone(&self.mv_storage_observation),
+            self.dispatch_executor.clone(),
             self.connector_blocking_io.clone(),
             Arc::clone(self.view.view_service()),
             self.system_tables.system_relations().clone(),

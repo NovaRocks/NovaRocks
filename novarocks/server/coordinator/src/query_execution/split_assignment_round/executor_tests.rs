@@ -20,7 +20,7 @@ use crate::query_execution::connector_domain::TaskUpdateRequest;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
-use crate::task_execution::blocking_io::tests::{OriginalExecutorsFixture, admitted, until};
+use crate::task_execution::blocking_io::tests::{admitted, until};
 use novarocks_attempt::{
     failure::{AttemptFailure, AttemptFailureSite, ProtocolFailure},
     input::{AttemptInput, ExecutorFact},
@@ -309,9 +309,8 @@ impl OriginalSplitPublisher for PaidPublisher {
 }
 
 async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
-    let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let supervisor = data_runtime.connector_blocking_io().clone();
-    let mut workers = OriginalExecutorsFixture::install(&supervisor);
     let (control, root, window) = admitted();
     let responsibility =
         ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
@@ -568,7 +567,6 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
     assert!(custody.try_retire().unwrap());
     drop(publisher);
     drop(executor);
-    drop(data_runtime);
     // The same genuinely exited derived runner/causal headers must reap before
     // their original parent Source can retire. A report is not header reaping.
     ledger.reap_scope_ready(scope.id(), 32).unwrap();
@@ -591,7 +589,10 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
     until(|| control.snapshot().scopes.is_empty());
     control.close_admission();
     assert!(control.shutdown().is_ok());
-    workers.shutdown().await;
+    data_runtime
+        .shutdown_connector_io_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -21,7 +21,6 @@ use crate::{
     account::{MAX_DEPTH, Path, node_publish},
     domain::{FundingDomain, FundingState},
     error::{CapacityError, FundingAdmissionError},
-    stock::FundingScope,
 };
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepReceipt {
@@ -36,7 +35,6 @@ pub struct StepReceipt {
 enum RefillKind {
     Ordinary,
     External,
-    OptionalScope,
 }
 
 impl FundingDomain {
@@ -55,18 +53,10 @@ impl FundingDomain {
             {
                 s.settled_live = live;
                 let account = self.affiliation();
-                let path = Path::new(&account);
-                let stopped = path.work().and_then(|(_, owner, work)| {
-                    work.settle_funded(owner, account.id(), desired, desired)
-                });
                 return receipt(
                     &s,
                     live,
-                    if let Some(error) = stopped {
-                        Err(error)
-                    } else if self.0.lane.production_state()
-                        != crate::lane::ProductionState::Producing
-                    {
+                    if self.0.lane.production_state() != crate::lane::ProductionState::Producing {
                         Err(CapacityError::Closed {
                             account: account.id(),
                         })
@@ -90,12 +80,11 @@ impl FundingDomain {
             let desired = s
                 .authorized
                 .max(live.checked_add(s.external).expect("valid live+external"));
-            let work_stop = adjust_commitment(&path, &mut states, s.committed, desired);
+            adjust_commitment(&path, &mut states, s.committed, desired);
             s.committed = desired;
             s.settled_live = live;
-            let next = if let Some(error) = work_stop {
-                Err(error)
-            } else if self.0.lane.production_state() != crate::lane::ProductionState::Producing {
+            let next = if self.0.lane.production_state() != crate::lane::ProductionState::Producing
+            {
                 Err(CapacityError::Closed {
                     account: account.id(),
                 })
@@ -139,7 +128,7 @@ impl FundingDomain {
             let desired = s
                 .authorized
                 .max(live.checked_add(s.external).expect("valid live+external"));
-            let _ = adjust_commitment(&path, &mut states, s.committed, desired);
+            adjust_commitment(&path, &mut states, s.committed, desired);
             s.committed = desired;
             s.settled_live = live;
             let debt = live.saturating_add(s.external).saturating_sub(s.authorized);
@@ -151,59 +140,30 @@ impl FundingDomain {
             states[0].as_mut().unwrap().slack -= amount;
             // The domain's existing commitment is unchanged; revoking account
             // slack removes a distinct obligation, rather than minting F.
-            let _ = adjust_commitment(&path, &mut states, amount, 0);
+            adjust_commitment(&path, &mut states, amount, 0);
             return amount;
         }
     }
     /// Issue new local rights under all ancestor qualifications. The amount
     /// transferred from account slack has exactly one redeeming domain.
     pub fn refill(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.refill_rights(bytes, RefillKind::Ordinary, |_| Ok(()))
+        self.refill_rights(bytes, RefillKind::Ordinary)
             .map_err(|error| error.into_cause().with_requested(bytes))
-    }
-
-    /// Refill and protect optional backing from the same ledger transaction.
-    /// A prospective decline never enters or settles a production scope.
-    pub fn activate_optional(&self, bytes: u64) -> Result<FundingScope, FundingAdmissionError> {
-        let owner = self.affiliation();
-        owner.check_optional_funding()?;
-        self.refill_rights(bytes, RefillKind::OptionalScope, |state| {
-            self.activate_locked(state, 0)
-                .map_err(FundingAdmissionError::Failed)
-        })
-        .map_err(|error| {
-            if matches!(error, FundingAdmissionError::Failed(_)) {
-                // A real lifecycle failure may occur after the positive
-                // qualification and before the exact writer can enter.
-                self.trim_idle_to(0);
-            }
-            owner
-                .check_optional_funding()
-                .err()
-                .unwrap_or_else(|| error.with_requested(bytes))
-        })
     }
 
     /// Fund an increment and immediately bind it to existing external backing
     /// under the same domain lock. Idle reclamation cannot separate the two.
     pub(crate) fn refill_external(&self, bytes: u64) -> Result<(), CapacityError> {
-        self.refill_rights(bytes, RefillKind::External, |_| Ok(()))
+        self.refill_rights(bytes, RefillKind::External)
             .map_err(|error| error.into_cause().with_requested(bytes))
     }
 
-    fn refill_rights<T>(
-        &self,
-        bytes: u64,
-        kind: RefillKind,
-        ready: impl FnOnce(&mut FundingState) -> Result<T, FundingAdmissionError>,
-    ) -> Result<T, FundingAdmissionError> {
+    fn refill_rights(&self, bytes: u64, kind: RefillKind) -> Result<(), FundingAdmissionError> {
         loop {
             let account = self.affiliation();
             let path = Path::new(&account);
             let _gates = path.shared_gates();
-            let protected = account.0.control.load(Ordering::Acquire) != 0
-                && account.local_free_bytes() >= bytes;
-            crate::account::qualify(&account, &path, bytes, !protected)?;
+            crate::account::qualify(&account, &path, bytes, true)?;
             let mut s = self.0.state.lock().unwrap();
             if self.affiliation().id() != account.id() {
                 continue;
@@ -227,11 +187,7 @@ impl FundingDomain {
             }
             let mut states = path.requirement_locks(bytes);
             let growth = bytes.saturating_sub(states[0].as_ref().unwrap().slack);
-            let work_pressure = match kind {
-                RefillKind::OptionalScope => crate::account::WorkPressure::Optional,
-                _ => crate::account::WorkPressure::Excluded,
-            };
-            crate::account::grow_locked(&account, &path, &mut states, growth, true, work_pressure)?;
+            crate::account::grow_locked(&account, &path, &mut states, growth, true)?;
             states[0].as_mut().unwrap().slack -= bytes;
             s.authorized = s
                 .authorized
@@ -244,7 +200,7 @@ impl FundingDomain {
             if bytes != 0 {
                 self.0.lane.bump_sequence();
             }
-            return ready(&mut s);
+            return Ok(());
         }
     }
 }
@@ -253,12 +209,9 @@ pub(crate) fn adjust_commitment(
     states: &mut [Option<crate::account::LedgerGuard<'_>>; MAX_DEPTH],
     old: u64,
     new: u64,
-) -> Option<CapacityError> {
-    let stopped = path
-        .work()
-        .and_then(|(_, owner, work)| work.settle_funded(owner, path.node(0).id(), old, new));
+) {
     if old == new {
-        return stopped;
+        return;
     }
     for (i, state) in states.iter_mut().enumerate().take(path.len) {
         let state = state.as_mut().unwrap();
@@ -272,7 +225,6 @@ pub(crate) fn adjust_commitment(
         node_publish(path.node(i), state.committed);
         path.node(i).0.interactions.fetch_add(1, Ordering::Relaxed);
     }
-    stopped
 }
 fn receipt(s: &FundingState, live: u64, next_step: Result<(), CapacityError>) -> StepReceipt {
     StepReceipt {

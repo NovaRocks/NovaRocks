@@ -238,10 +238,8 @@ async fn actual_scan_receiving_cell_holds_child_through_original_close_job() {
     let (release, blocked) = std::sync::mpsc::channel();
     let entered = Arc::new(tokio::sync::Notify::new());
     let probe = Arc::clone(&entered);
-    let supervisor = ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
-    let mut physical =
-        crate::task_execution::blocking_io::tests::OriginalExecutorsFixture::install(&supervisor);
-    let mut job = supervisor.prepare_cpu_retirement(
+    let mut supervisor = ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
+    let mut job = supervisor.prepare_split_source_close(
         vec![responsibility.join_pin()],
         (probe, blocked),
         |input, _| {
@@ -274,7 +272,10 @@ async fn actual_scan_receiving_cell_holds_child_through_original_close_job() {
         "actual original close and final backing are the exit cut"
     );
     drop((admission, cohort, alias, grant, capacity, scope));
-    physical.shutdown().await;
+    supervisor
+        .shutdown_until(std::time::Instant::now() + std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
     finish(control, root, driver);
 }
 

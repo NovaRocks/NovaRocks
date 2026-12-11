@@ -199,30 +199,10 @@ impl novarocks_functions::KernelEvaluationControl for StepKernelControl<'_> {
     }
 }
 
-/// Bind the original Work when a producer runs outside the driver turn.
-pub(crate) fn run_work<T>(
-    account: Option<&novarocks_memory::Account>,
-    step: impl FnOnce() -> ExecutionResult<T>,
-) -> ExecutionResult<T> {
-    match account {
-        Some(account) => account.run_work_scope(step).map_err(work_failure)?,
-        None => step(),
-    }
-}
-
-pub(crate) fn check_work(account: Option<&novarocks_memory::Account>) -> ExecutionResult<()> {
-    if let Some(account) = account {
-        account
-            .check_work_publication()
-            .map_err(|cause| work_failure(cause.into()))?;
-    }
-    Ok(())
-}
-
 /// The caller holds the original queue lock and has checked closure. Any
 /// replacement storage must be ready before deciding first visibility.
 pub(crate) fn publish_to_queue<T>(
-    account: Option<&novarocks_memory::Account>,
+    step: Option<&DriverStep<'_>>,
     queue: &mut std::collections::VecDeque<T>,
     value: T,
 ) -> ExecutionResult<()> {
@@ -230,17 +210,17 @@ pub(crate) fn publish_to_queue<T>(
     if queue.len() == queue.capacity() {
         let mut next = std::collections::VecDeque::new();
         let capacity = queue.len().saturating_mul(2).max(4);
-        run_work(account, || {
-            next.try_reserve_exact(capacity).map_err(|source| {
-                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
-                    requested: capacity.saturating_mul(size_of::<T>()),
-                    source,
-                })
+        next.try_reserve_exact(capacity).map_err(|source| {
+            ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                requested: capacity.saturating_mul(size_of::<T>()),
+                source,
             })
         })?;
         replacement = Some(next);
     }
-    check_work(account)?;
+    if let Some(step) = step {
+        step.check_publication()?;
+    }
     if let Some(mut next) = replacement {
         next.append(queue);
         *queue = next;
@@ -249,8 +229,35 @@ pub(crate) fn publish_to_queue<T>(
     Ok(())
 }
 
-pub(crate) fn work_failure(failure: novarocks_memory::WorkPublicationError) -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::WorkPublicationFailure(failure))
+/// The original Task's memory check carried to the point of publication.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PublicationMemory<'a> {
+    scope: Option<&'a novarocks_memory::MemoryScope>,
+}
+
+impl<'a> PublicationMemory<'a> {
+    #[cfg(test)]
+    pub(crate) fn for_task(scope: &'a novarocks_memory::MemoryScope) -> Self {
+        Self { scope: Some(scope) }
+    }
+
+    pub(crate) fn check(self) -> ExecutionResult<()> {
+        match self.scope {
+            Some(scope) => scope
+                .check_limit()
+                .map_err(|cause| ExecutionFailure::task_memory_limit(scope, cause)),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn run<T>(self, run: impl FnOnce() -> ExecutionResult<T>) -> ExecutionResult<T> {
+        match self.scope {
+            Some(scope) => scope
+                .run(run)
+                .map_err(|cause| ExecutionFailure::pooled_memory_refusal(scope, cause.into()))?,
+            None => run(),
+        }
+    }
 }
 
 pub struct DriverStep<'a> {
@@ -258,7 +265,7 @@ pub struct DriverStep<'a> {
     work: &'a mut DriverTurn,
     value_conversions: &'a mut ValueConversionContext,
     site: Option<OperatorFailureSite>,
-    delivery_account: Option<&'a novarocks_memory::Account>,
+    memory_scope: Option<&'a novarocks_memory::MemoryScope>,
     control_page_allowed: bool,
     draining_source: bool,
 }
@@ -274,7 +281,7 @@ impl<'a> DriverStep<'a> {
             work,
             value_conversions,
             site: None,
-            delivery_account: None,
+            memory_scope: None,
             control_page_allowed: true,
             draining_source: false,
         }
@@ -294,11 +301,11 @@ impl<'a> DriverStep<'a> {
         self.control_page_allowed && self.step_work().take(limit, 1) != 0
     }
 
-    pub(crate) fn with_delivery_account(
+    pub(crate) fn with_memory_scope(
         mut self,
-        account: Option<&'a novarocks_memory::Account>,
+        scope: Option<&'a novarocks_memory::MemoryScope>,
     ) -> Self {
-        self.delivery_account = account;
+        self.memory_scope = scope;
         self
     }
 
@@ -313,15 +320,19 @@ impl<'a> DriverStep<'a> {
         self.draining_source
     }
 
-    pub(crate) fn delivery_account(&self) -> Option<&'a novarocks_memory::Account> {
-        self.delivery_account
+    pub(crate) fn publication_memory(&self) -> PublicationMemory<'a> {
+        PublicationMemory {
+            scope: self.memory_scope,
+        }
     }
 
     pub(crate) fn check_publication(&self) -> ExecutionResult<()> {
-        check_work(self.delivery_account).map_err(|error| self.locate(error))
+        self.publication_memory()
+            .check()
+            .map_err(|error| self.locate(error))
     }
 
-    /// Bind a new request to this operator and its original Work.
+    /// Bind a new request to this operator and its original Task memory.
     pub fn bind_funding_request<O: FundingOperation>(
         &self,
         operation: O,
@@ -331,17 +342,17 @@ impl<'a> DriverStep<'a> {
             .funding
             .node()
             .ok_or_else(missing_funding_context)?;
-        let account = self.delivery_account.ok_or_else(missing_funding_context)?;
         let holder = self
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal))
             .ok_or_else(missing_funding_context)?;
-        FundingRequest::new(node.clone(), account.clone(), holder, operation)
-            .map_err(|cause| work_failure(cause.into()))
+        let scope = self.memory_scope.ok_or_else(missing_funding_context)?;
+        FundingRequest::new_pooled(node.clone(), scope.clone(), holder, operation).map_err(
+            |cause| ExecutionFailure::from_domain(novarocks_memory_failure::CapacityFailure(cause)),
+        )
     }
 
-    /// Further attempts are driven by the original driver outside its Work
-    /// scope. The operator still owns custody of its input and result.
+    /// The original driver retries outside the Task memory scope. The operator still owns custody of its input and result.
     pub fn poll_funding_request<O: FundingOperation>(
         &mut self,
         request: &FundingRequest<O>,
@@ -354,11 +365,10 @@ impl<'a> DriverStep<'a> {
         let holder = self
             .site
             .and_then(|site| self.work.funding.holder(site.operator_ordinal));
-        if self.delivery_account.map(novarocks_memory::Account::id)
-            != Some(request.original_work().id())
-            || holder != Some(request.holder())
-            || !request.belongs_to(node)
-        {
+        let same_owner = self
+            .memory_scope
+            .is_some_and(|scope| request.original_memory().record_ref() == scope.record_ref());
+        if !same_owner || holder != Some(request.holder()) || !request.belongs_to(node) {
             return Err(self.locate(missing_funding_context()));
         }
         self.work.funding.poll(request).ok_or_else(|| {
@@ -382,7 +392,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
-            delivery_account: self.delivery_account,
+            memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: Some(OperatorFailureSite {
@@ -401,7 +411,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut ValueConversionContext::default(),
-            delivery_account: self.delivery_account,
+            memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self.site,
@@ -419,7 +429,7 @@ impl<'a> DriverStep<'a> {
             control: self.control,
             work: &mut *self.work,
             value_conversions: &mut *self.value_conversions,
-            delivery_account: self.delivery_account,
+            memory_scope: self.memory_scope,
             control_page_allowed: self.control_page_allowed,
             draining_source: self.draining_source,
             site: self
@@ -482,7 +492,7 @@ impl<'a> DriverStep<'a> {
 
 fn missing_funding_context() -> ExecutionFailure {
     KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-        "funding request does not belong to the current operator and Work",
+        "funding request does not belong to the current operator and Task memory",
     ))
     .into()
 }
@@ -537,6 +547,61 @@ mod tests {
             error.cause(),
             crate::runtime::task::ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
         ));
+    }
+
+    #[test]
+    fn operator_publication_reports_the_original_task_limit_with_its_failure_site() {
+        use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
+        use novarocks_memory::{
+            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer,
+        };
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::sync::Arc;
+
+        let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
+        let query = manager.open_query(ExternalRef::new(5, 8), None).unwrap();
+        let scope = query
+            .open_memory_scope(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let control = RuntimeErrorState::default();
+        let mut work = DriverTurn::new(NonZeroU64::MIN);
+        let mut conversions = ValueConversionContext::default();
+        let mut context =
+            DriverStep::new(&control, &mut work, &mut conversions).with_memory_scope(Some(&scope));
+        let step = context.operator_step(7, PipelineOperation::Pull);
+        let credit = scope.try_prepaid(1000).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        let layout = Layout::from_size_align(512, 8).unwrap();
+        scope
+            .run(|| {
+                let block = unsafe { allocator.alloc(layout) };
+                assert!(!block.is_null());
+                assert_eq!(query.accounted_bytes(), 1000);
+                let error = step.check_publication().unwrap_err();
+                assert_eq!(
+                    error.site(),
+                    Some(OperatorFailureSite {
+                        operator_ordinal: 7,
+                        operation: PipelineOperation::Pull,
+                    })
+                );
+                let fact = error.failure_fact();
+                assert_eq!(fact.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+                let facts = fact.resource().unwrap();
+                assert_eq!(facts.committed, Some(1000));
+                assert_eq!(
+                    facts.requested,
+                    Some((512 + ATTRIBUTION_TOKEN_BYTES) as u64)
+                );
+                unsafe { allocator.dealloc(block, layout) };
+            })
+            .unwrap();
+        drop(credit);
+        assert_eq!(query.accounted_bytes(), 0);
     }
 
     #[test]

@@ -203,6 +203,7 @@ fn final_info_with_snapshot(
                 },
                 normal_close_validated: false,
                 output_released: true,
+                final_memory: None,
                 final_statistics: None,
             },
         },

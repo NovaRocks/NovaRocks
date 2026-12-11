@@ -120,89 +120,6 @@ pub struct RecordStore {
     pub faults: FaultCounters,
 }
 
-/// Snapshot of stable Work sources. Ordinary samples can be signed while a
-/// producer's local consumption has yet to be published.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WorkMemorySample {
-    pub query_ordinary: i128,
-    pub residual_ordinary: i128,
-    pub query_independent: u64,
-    pub residual_independent: u64,
-    pub upper_comparison: u64,
-    pub limit_peaks: u64,
-    pub active_records: u64,
-    pub residual_records: u64,
-    pub incomplete_records: u64,
-    pub revision: u64,
-    pub revision_stable: bool,
-    inconsistent_records: u64,
-    start_activity_epoch: u64,
-    scanned_in_one_call: bool,
-}
-
-impl WorkMemorySample {
-    pub(crate) fn covered_extra(self) -> Option<(u64, u64)> {
-        if self.incomplete_records != 0 || !self.revision_stable {
-            return None;
-        }
-        self.quiescent_extra()
-    }
-
-    /// An activity may span an observation without changing the observed data.
-    /// The authority must also confirm quiescence and the data revision at use.
-    pub(crate) fn quiescent_extra(self) -> Option<(u64, u64)> {
-        if self.inconsistent_records != 0 || !self.revision_stable {
-            return None;
-        }
-        let query = u64::try_from(self.query_ordinary)
-            .ok()?
-            .checked_add(self.query_independent)?;
-        let residual = u64::try_from(self.residual_ordinary)
-            .ok()?
-            .checked_add(self.residual_independent)?;
-        Some((query, residual))
-    }
-
-    pub(crate) fn conservative_extra(self, activity_epoch: u64) -> Result<u64, ObservationGap> {
-        if !self.revision_stable {
-            return Err(ObservationGap::Revision);
-        }
-        if !self.scanned_in_one_call {
-            return Err(ObservationGap::PartialScan);
-        }
-        if self.start_activity_epoch != activity_epoch {
-            return Err(ObservationGap::Activity);
-        }
-        Ok(self.upper_comparison)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ObservationGap {
-    Revision,
-    Activity,
-    PartialScan,
-    NoSample,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct WorkScan {
-    cursor: u32,
-    start_revision: u64,
-    start_activity_epoch: u64,
-    sampled: WorkMemorySample,
-}
-
-impl WorkScan {
-    pub(crate) fn complete(
-        &mut self,
-        store: &RecordStore,
-        authority: &super::work::WorkAuthority,
-        budget: &mut crate::RecordVisitBudget,
-    ) -> Option<WorkMemorySample> {
-        store.advance_work_scan(authority, self, budget)
-    }
-}
 macro_rules! store_initializer {
     ($segments:expr, $unattributed:expr, $capacity:expr) => {
         Self {
@@ -423,7 +340,7 @@ impl RecordStore {
             self.faults.reclaim_nonzero();
         }
         // SAFETY: the reclaim claim excludes all readers of the old owner.
-        unsafe { record.clear_accounting(reference) };
+        unsafe { record.clear_accounting() };
         if generation == u32::MAX {
             // Permanently quarantine this index rather than wrap into an ABA.
             self.faults.generation_exhausted();
@@ -570,87 +487,6 @@ impl RecordStore {
                     record,
                 ))
             })
-    }
-
-    pub(crate) fn sample_work(&self, authority: &super::work::WorkAuthority) -> WorkMemorySample {
-        let mut scan = WorkScan::default();
-        self.advance_work_scan(
-            authority,
-            &mut scan,
-            &mut crate::RecordVisitBudget::new(usize::MAX),
-        )
-        .expect("the diagnostic sample visits the entire record prefix")
-    }
-
-    fn advance_work_scan(
-        &self,
-        authority: &super::work::WorkAuthority,
-        scan: &mut WorkScan,
-        budget: &mut crate::RecordVisitBudget,
-    ) -> Option<WorkMemorySample> {
-        // The draining gate keeps initialized Work cells stable through the
-        // sample. Installation separately publishes its initialized Work flag.
-        let _draining = self.draining.lock().unwrap();
-        let revision = authority.revision();
-        let activity = authority.activity_epoch();
-        let region = &self.regions[RecordRegion::Observation.index()];
-        if scan.cursor == 0 || scan.start_revision != revision {
-            *scan = WorkScan {
-                cursor: region.start,
-                start_revision: revision,
-                start_activity_epoch: activity,
-                sampled: WorkMemorySample::default(),
-            };
-        }
-        let is_one_observation_turn = scan.cursor == region.start;
-        let sampled = &mut scan.sampled;
-        while let Some(reference) = authority.next_source(scan.cursor) {
-            if !budget.spend(1) {
-                return None;
-            }
-            scan.cursor = reference.index + 1;
-            let Some(record) = self.resolve(reference) else {
-                continue;
-            };
-            if record.lifetime().claimed() {
-                continue;
-            }
-            // SAFETY: reclaim, including pointer removal, is excluded above.
-            let Some(work) = (unsafe { record.work_commitment() }) else {
-                continue;
-            };
-            if !work.belongs_to(authority) {
-                continue;
-            }
-            let before = record.sequence.load(Ordering::Acquire);
-            let idle = work.observation_idle();
-            let ordinary = record.tagged.load(Ordering::Acquire);
-            let independent = work.independent_funding_bytes();
-            let comparison = work.committed_bytes();
-            let idle = idle && work.observation_idle();
-            let after = record.sequence.load(Ordering::Acquire);
-            let covered = idle && before == after && ordinary >= 0;
-            sampled.incomplete_records += u64::from(!covered);
-            sampled.inconsistent_records += u64::from(before != after || ordinary < 0);
-            sampled.upper_comparison = sampled.upper_comparison.saturating_add(comparison);
-            sampled.limit_peaks = sampled.limit_peaks.saturating_add(work.peak());
-            if record.responsibility_class() == ResponsibilityClass::Residual {
-                sampled.residual_records += u64::from(ordinary != 0 || independent != 0);
-                sampled.residual_ordinary += i128::from(ordinary);
-                sampled.residual_independent += independent;
-            } else {
-                sampled.active_records += 1;
-                sampled.query_ordinary += i128::from(ordinary);
-                sampled.query_independent += independent;
-            }
-        }
-        sampled.revision = authority.revision();
-        sampled.revision_stable = sampled.revision == revision;
-        sampled.start_activity_epoch = scan.start_activity_epoch;
-        sampled.scanned_in_one_call = is_one_observation_turn;
-        let result = *sampled;
-        *scan = WorkScan::default();
-        Some(result)
     }
 }
 enum ReclaimResult {

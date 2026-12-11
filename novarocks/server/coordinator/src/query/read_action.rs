@@ -1382,11 +1382,8 @@ mod provider_close_tests {
     #[tokio::test]
     async fn uninstalled_provider_still_receives_original_close_before_local_read_exit() {
         let source = CoordinatorCompletionCustody::new();
-        let planning_cpu = CoordinatorPlanningCpuSource::new(
-            crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor::new(
-                tokio::runtime::Handle::current(),
-            ),
-        );
+        let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
+        let planning_cpu = CoordinatorPlanningCpuSource::new(dispatcher.executor());
         let mut future =
             Some(Box::pin(close_provider(Arc::clone(&source), planning_cpu)) as ProviderClose);
         let mut receipt = None;

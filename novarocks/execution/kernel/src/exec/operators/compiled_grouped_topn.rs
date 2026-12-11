@@ -50,7 +50,7 @@ use super::compiled_expression::{
     RuntimeKernelControl, evaluate_chunk_all, instances, root_value_type,
 };
 use super::compiled_grouped_topn_resources::{
-    ArrowWorkBudget, ArrowWorkShape, retain_new_key_array,
+    ArrowOperationBudget, ArrowOperationShape, retain_new_key_array,
 };
 use super::sort::creation::SortCreation;
 use crate::exec::chunk::{Chunk, ChunkSchemaRef, OutputColumnMetadata};
@@ -354,9 +354,9 @@ impl CompiledGroupedTopNProcessor {
         let host = self.control.allocator().ok_or_else(|| {
             internal("GroupedTopN allocation host must be bound before execution")
         })?;
-        let library = ArrowWorkBudget::admit(
+        let library = ArrowOperationBudget::admit(
             Arc::clone(&host),
-            ArrowWorkShape {
+            ArrowOperationShape {
                 rows: 0,
                 cells: 0,
                 payload_bytes: 0,
@@ -420,9 +420,9 @@ impl CompiledGroupedTopNProcessor {
         for array in &values[self.plan.groups..self.plan.groups * 2] {
             payload = add(payload, array.get_array_memory_size())?;
         }
-        let library = ArrowWorkBudget::admit(
+        let library = ArrowOperationBudget::admit(
             Arc::clone(&set.host),
-            ArrowWorkShape {
+            ArrowOperationShape {
                 rows: input.len(),
                 cells: multiply(input.len(), self.plan.groups)?,
                 payload_bytes: payload,
@@ -532,9 +532,9 @@ impl CompiledGroupedTopNProcessor {
             .construction
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let library = ArrowWorkBudget::admit(
+        let library = ArrowOperationBudget::admit(
             Arc::clone(&set.host),
-            ArrowWorkShape {
+            ArrowOperationShape {
                 rows: 1,
                 cells: add(self.plan.groups, self.plan.calls.len())?,
                 payload_bytes: candidate.key.len(),

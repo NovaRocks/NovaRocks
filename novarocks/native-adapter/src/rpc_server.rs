@@ -538,10 +538,16 @@ impl TransportExecutor {
         F: std::future::Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        hyper::rt::Executor::execute(
-            &TokioExecutor::new(),
-            observe_rpc_work(self.0.clone(), make),
-        );
+        let dispatch = || {
+            hyper::rt::Executor::execute(
+                &TokioExecutor::new(),
+                observe_rpc_work(self.0.clone(), make),
+            );
+        };
+        match &self.0 {
+            Some(owner) => owner.run_service(dispatch),
+            None => dispatch(),
+        }
     }
 }
 
@@ -565,7 +571,7 @@ pub(crate) fn observe_rpc_work<F: std::future::Future>(
     }
     let work = match owner {
         Some(owner) => Work::Observed(
-            novarocks_memory::attribution::future::AttributedFuture::new(owner, make),
+            novarocks_memory::attribution::future::AttributedFuture::new_service(owner, make),
         ),
         None => Work::Plain(make()),
     };

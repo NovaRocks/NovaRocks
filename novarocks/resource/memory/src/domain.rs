@@ -16,14 +16,13 @@
 // under the License.
 
 //! One independently redeemable authorization domain.
+
+pub(crate) mod pooled;
 use crate::sync::{Arc, Mutex, Ordering};
 use crate::{
     account::{Account, Path, grow_locked, qualify},
     error::{CapacityError, FundingAdmissionError, MetadataRegistryLabel},
-    lane::{
-        Lane,
-        work::{FundingOrigin, RecordAccounting},
-    },
+    lane::Lane,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,21 +73,9 @@ pub const OWNER_METADATA_BYTES: u64 = (std::mem::size_of::<Domain>()
     + 64) as u64;
 
 #[derive(Clone, Copy)]
-enum DomainAdmission<'a> {
+enum DomainAdmission {
     Reusable,
     ExplicitScope,
-    OptionalScope,
-    NodeRequest {
-        first_scope: bool,
-        sample: Option<crate::lane::store::WorkMemorySample>,
-        observation_gap: &'a std::cell::Cell<Option<crate::lane::store::ObservationGap>>,
-    },
-}
-
-pub(crate) enum RequestedDomain {
-    Granted(FundingDomain),
-    ObservationPending(crate::lane::store::ObservationGap),
-    Refused(CapacityError),
 }
 
 impl Account {
@@ -97,20 +84,6 @@ impl Account {
             .map_err(|error| error.into_cause().with_requested(authorized))
     }
 
-    /// Prefund the first retained allocation and the lane's metadata as one
-    /// request. No successful metadata-only grant precedes a declined block.
-    pub fn create_optional_domain(
-        &self,
-        authorized: u64,
-    ) -> Result<FundingDomain, FundingAdmissionError> {
-        self.check_optional_funding()?;
-        self.create_domain_from(authorized, None, DomainAdmission::OptionalScope)
-            .map_err(|error| {
-                self.check_optional_funding()
-                    .err()
-                    .unwrap_or_else(|| error.with_requested(authorized))
-            })
-    }
     pub(crate) fn create_explicit_scope_domain(
         &self,
         authorized: u64,
@@ -118,35 +91,11 @@ impl Account {
         self.create_domain_from(authorized, None, DomainAdmission::ExplicitScope)
             .map_err(|error| error.into_cause().with_requested(authorized))
     }
-    pub(crate) fn create_requested_domain(
-        &self,
-        authorized: u64,
-        first_scope: bool,
-        sample: Option<crate::lane::store::WorkMemorySample>,
-    ) -> RequestedDomain {
-        let observation_gap = std::cell::Cell::new(None);
-        let result = self.create_domain_from(
-            authorized,
-            None,
-            DomainAdmission::NodeRequest {
-                first_scope,
-                sample,
-                observation_gap: &observation_gap,
-            },
-        );
-        if let Some(gap) = observation_gap.get() {
-            return RequestedDomain::ObservationPending(gap);
-        }
-        match result {
-            Ok(domain) => RequestedDomain::Granted(domain),
-            Err(error) => RequestedDomain::Refused(error.into_cause().with_requested(authorized)),
-        }
-    }
     fn create_domain_from(
         &self,
         authorized: u64,
         source: Option<&FundingDomain>,
-        admission: DomainAdmission<'_>,
+        admission: DomainAdmission,
     ) -> Result<FundingDomain, FundingAdmissionError> {
         let shared = &self.0.shared;
         let record = Arc::new(Domain {
@@ -177,32 +126,12 @@ impl Account {
                 committed: authorized,
                 active: false,
                 registered_active: true,
-                awaiting_funded_scope: matches!(
-                    admission,
-                    DomainAdmission::ExplicitScope
-                        | DomainAdmission::OptionalScope
-                        | DomainAdmission::NodeRequest {
-                            first_scope: true,
-                            ..
-                        }
-                ),
+                awaiting_funded_scope: matches!(admission, DomainAdmission::ExplicitScope),
                 generation: 0,
                 blocked: None,
                 drain_requested: false,
             }),
         });
-        let accounting = match Path::new(self)
-            .work()
-            .and_then(|(_, _, work)| work.node_query_origin())
-        {
-            Some(origin) => Arc::new(RecordAccounting::Funding {
-                observer: shared.funding_observer.clone(),
-                origin: Some(FundingOrigin::new(origin)),
-            }),
-            None => shared.unbound_funding_accounting.clone(),
-        };
-        // SAFETY: this funding domain has not exposed its record.
-        unsafe { record.lane.record().install_accounting(accounting) };
         let member = crate::membership::MemberNode::lane(&record.lane.0, Some(&record));
         let path = Path::new(self);
         let _gates = path.shared_gates();
@@ -241,11 +170,7 @@ impl Account {
                     detail: "domain size overflow",
                 }))?
         };
-        let protected = {
-            let s = self.0.ledger.lock().unwrap();
-            self.0.control.load(Ordering::Acquire) != 0 && s.floor >= need && s.slack >= need
-        };
-        qualify(self, &path, authorized, !protected)?;
+        qualify(self, &path, authorized, true)?;
         let mut states = path.requirement_locks(need);
         let mut registry = shared.domains.lock().unwrap();
         if registry.active >= shared.max_active_owners || registry.free_slots.is_empty() {
@@ -272,21 +197,7 @@ impl Account {
         // A concurrent sibling cannot change this account's slack while the
         // ledger is held; prefix locks are sufficient for the exact demand.
         if growth != 0 {
-            let work_pressure = match admission {
-                DomainAdmission::OptionalScope => crate::account::WorkPressure::Optional,
-                DomainAdmission::NodeRequest {
-                    sample,
-                    observation_gap,
-                    ..
-                } => crate::account::WorkPressure::Node {
-                    sample,
-                    observation_gap,
-                },
-                _ => crate::account::WorkPressure::Excluded,
-            };
-            grow_locked(self, &path, &mut states, growth, true, work_pressure)?;
-        } else if let Some((_, owner, work)) = path.work() {
-            work.authorize_funded(owner, self.id(), authorized, 0)?;
+            grow_locked(self, &path, &mut states, growth, true)?;
         }
         states[0].as_mut().unwrap().slack -= need;
         if let Some(s) = &mut source_state {
@@ -362,10 +273,6 @@ impl FundingDomain {
                 .ok_or(CapacityError::Invalid {
                     detail: "a funding transfer exceeds the destination's width",
                 })?;
-        if let Some((_, owner, work)) = path.work() {
-            work.authorize_funded(owner, account.id(), bytes, 0)
-                .map_err(FundingAdmissionError::into_cause)?;
-        }
         source.authorized -= bytes;
         source.committed -= bytes;
         destination.authorized = new_destination;

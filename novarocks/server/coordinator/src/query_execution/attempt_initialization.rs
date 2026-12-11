@@ -1881,7 +1881,11 @@ mod tests {
             recipe: AttemptSourceRecipe<Self::Recipe>,
             supervisor: &ConnectorBlockingIoSupervisor,
         ) -> Self::Opening {
-            supervisor.prepare_cpu_owned(Vec::new(), Some(recipe), Self::open_fixture_source)
+            supervisor.prepare_split_enumeration(
+                Vec::new(),
+                Some(recipe),
+                Self::open_fixture_source,
+            )
         }
         fn poll_open_in(
             opening: &mut Self::Opening,
@@ -1927,7 +1931,7 @@ mod tests {
             }
             let supervisor = self.accepted[0].supervisor.clone();
             let accepted = std::mem::take(&mut self.accepted);
-            *job = Some(supervisor.prepare_cpu_retirement(
+            *job = Some(supervisor.prepare_split_source_close(
                 Vec::new(),
                 accepted,
                 Self::close_fixture_sources,

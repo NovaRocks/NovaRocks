@@ -47,7 +47,7 @@
 
 use novarocks_control_runtime::exit_custody::ExitObligation;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
-use novarocks_execution::runtime::query_context::QueryContext;
+use novarocks_execution::runtime::participation_resources::ParticipationResources;
 use novarocks_worker::{InstanceWorkIssuer, ParticipationInstanceGrant, RuntimeFilterSenderWork};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -144,7 +144,8 @@ struct InstalledParticipation {
     instance_owned: bool,
     credentials: Arc<ParticipationCredentialSlot>,
     facts: Mutex<ParticipationFacts>,
-    query_context: Mutex<Option<Arc<QueryContext>>>,
+    query_context: Mutex<Option<Arc<ParticipationResources>>>,
+    memory_limit: std::sync::OnceLock<Arc<novarocks_memory::AttemptMemoryLimit>>,
 }
 
 /// Observe the same release decision as in-flight shared-fact installation.
@@ -171,6 +172,7 @@ impl InstalledParticipation {
             credentials: Arc::new(ParticipationCredentialSlot::new()),
             facts: Mutex::new(ParticipationFacts::default()),
             query_context: Mutex::new(None),
+            memory_limit: std::sync::OnceLock::new(),
         }
     }
 
@@ -189,6 +191,7 @@ impl InstalledParticipation {
             instance_owned: false,
             credentials: Arc::new(ParticipationCredentialSlot::new()),
             query_context: Mutex::new(None),
+            memory_limit: std::sync::OnceLock::new(),
             facts: Mutex::new(ParticipationFacts {
                 released: true,
                 ..ParticipationFacts::default()
@@ -686,7 +689,32 @@ impl RpcParticipationHost {
                 "Release follows actual Task resource retirement"
             );
         }
+        #[cfg(novarocks_dev_controls)]
+        let memory = context.as_ref().and_then(|context| {
+            let query = context.memory_binding().memory_scope()?.query();
+            Some((
+                query.generation(),
+                query.accounted_bytes(),
+                query.peak_bytes(),
+                query.limit_bytes(),
+            ))
+        });
         drop(context);
+        #[cfg(novarocks_dev_controls)]
+        if let Some((query_generation, accounted_bytes, peak_bytes, limit_bytes)) = memory {
+            let execution = participation.query_execution_id();
+            tracing::debug!(
+                target: "novarocks::query_memory",
+                query = %execution.query_id(),
+                attempt = execution.attempt_id().get(),
+                backend = %participation.worker_process_id(),
+                query_generation,
+                accounted_bytes,
+                peak_bytes,
+                limit_bytes,
+                "{}", novarocks_failpoint::observation_marker::QUERY_MEMORY_RELEASED,
+            );
+        }
         self.publish_catalog_lease_metrics();
         evidence
     }
@@ -760,17 +788,20 @@ impl RpcParticipationHost {
 
         let context = self
             .queries
-            .establish_participation_query_resources(execution_id, (&options).into(), issuer)
+            .establish_participation_query_resources(
+                execution_id,
+                (&options).into(),
+                installed
+                    .memory_limit
+                    .get_or_init(|| Arc::new(novarocks_memory::AttemptMemoryLimit::new())),
+            )
             .map_err(|error| {
                 HostRejection::from_domain(super::execution_host::failure_category(&error), error)
             })?;
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.as_deref() {
-            self.replacement_memory.establish(
-                controls,
-                participation,
-                context.memory_binding().account(),
-            )?;
+            self.replacement_memory
+                .establish(controls, participation, context.memory_binding())?;
         }
         {
             let facts = installed
@@ -786,9 +817,9 @@ impl RpcParticipationHost {
                 .expect("original Participation query resources");
             assert!(
                 resources.is_none(),
-                "one original Participation QueryContext"
+                "one original Participation ParticipationResources"
             );
-            *resources = Some(context);
+            *resources = Some(context.clone());
         }
         self.still_establishing(installed)?;
 
@@ -810,7 +841,8 @@ impl RpcParticipationHost {
         if let Some(decoded) = self.decode_contribution(participation, installed, contribution)? {
             let sender = issuer
                 .runtime_filter_sender()
-                .map_err(participation_work_rejection)?;
+                .map_err(participation_work_rejection)?
+                .with_memory_scope(context.memory_binding().memory_scope());
             let participant = (self.runtime_filter_installer)(execution_id, decoded, sender)
                 .map_err(runtime_filter_rejection)?;
             self.adopt_participant(participation, installed, participant)?;
@@ -902,10 +934,28 @@ impl RpcParticipationHost {
                     )
                 }
             })?;
-        let creator =
-            crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
-                .map_err(|cause| participation_type_construction_rejection(&cause))?;
-        decoded_contribution(participation.query_execution_id(), contribution, &creator)
+        let decode = || {
+            let creator =
+                crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
+                    .map_err(|cause| participation_type_construction_rejection(&cause))?;
+            decoded_contribution(participation.query_execution_id(), contribution, &creator)
+        };
+        let memory = context.memory_binding();
+        let Some(scope) = memory.memory_scope() else {
+            return decode();
+        };
+        let contribution = scope.run(decode).map_err(|cause| {
+            super::execution_host::execution_rejection(
+                novarocks_execution::runtime::task::ExecutionFailure::pooled_memory_refusal(
+                    scope,
+                    cause.into(),
+                ),
+            )
+        })??;
+        memory
+            .check_live_limit()
+            .map_err(super::execution_host::execution_rejection)?;
+        Ok(contribution)
     }
 
     /// Publishes a freshly installed participant, or closes it if it lost.
@@ -1908,7 +1958,7 @@ impl TaskParticipationFacts for RpcParticipationHost {
     fn query_context(
         &self,
         execution: QueryExecutionId,
-    ) -> Result<Arc<QueryContext>, HostRejection> {
+    ) -> Result<Arc<ParticipationResources>, HostRejection> {
         let participation = self.participation_for_execution(execution).ok_or_else(|| {
             participation_facts_rejection(ParticipationFactsFailure::TaskParticipationUnavailable(
                 execution,
@@ -1929,9 +1979,9 @@ impl TaskParticipationFacts for RpcParticipationHost {
     fn prepare_replacement_memory(
         &self,
         identity: TaskIdentity,
-        work: &novarocks_memory::Account,
+        memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<(), HostRejection> {
-        self.replacement_memory.prepare_task(identity, work, || {
+        self.replacement_memory.prepare_task(identity, memory, || {
             self.participation_for_execution(identity.query_execution_id())
         })
     }
@@ -2545,7 +2595,7 @@ mod tests {
 
         fn with_policies(
             config: novarocks_worker::CatalogManagerConfig,
-            work_limit: Option<std::num::NonZeroU64>,
+            node_limit: Option<std::num::NonZeroU64>,
         ) -> Self {
             let catalog_factory = ScriptedFactory::new();
             let filter_factory = RecordingFilterFactory::new();
@@ -2560,11 +2610,21 @@ mod tests {
                 .expect("legal factory set"),
             );
             let filter_installer = Arc::clone(&filter_factory);
+            let queries = match node_limit {
+                Some(limit) => crate::rpc_query_context::RpcQueryContextRuntime::new(Arc::new(
+                    novarocks_memory::LocalMemoryManager::for_worker(
+                        128 << 20,
+                        32 << 20,
+                        limit.get(),
+                    )
+                    .unwrap(),
+                )),
+                None => crate::rpc_query_context::RpcQueryContextRuntime::new(
+                    crate::worker_test_support::test_local_memory(),
+                ),
+            };
             let host = Arc::new(RpcParticipationHost::new(
-                crate::rpc_query_context::RpcQueryContextRuntime::new(
-                    crate::worker_test_support::test_memory_authority(),
-                )
-                .with_query_work_limit(work_limit),
+                queries,
                 Arc::clone(&catalog_manager),
                 factories,
                 Arc::new(move |execution_id, contribution, work| {
@@ -3126,31 +3186,35 @@ mod tests {
                 participation,
                 Vec::new(),
                 no_contribution(),
-                proto::QueryOptions {
-                    work_memory_limit_bytes: Some(4096),
-                    ..Default::default()
-                },
+                proto::QueryOptions::default(),
                 &credential(1, ANNOUNCED_SCOPE, live_until()),
             )
             .expect("admitted participation initializes its real execution resources");
+        let context = fixture
+            .host
+            .query_context(participation.query_execution_id())
+            .unwrap();
+        let memory = context.memory_binding().memory_scope().unwrap();
         let tracker = fixture
             .host
             .queries
-            .type_construction_tracker(
-                &fixture
-                    .host
-                    .query_context(participation.query_execution_id())
-                    .unwrap(),
-                Some(4096),
-            )
+            .type_construction_tracker(&context, None)
             .expect("the first task can borrow the already-established tracker");
         let installed = fixture.host.active_participation(participation).unwrap();
         let control = super::ParticipationTypeConstructionControl(&installed);
         let creator =
-            crate::type_construction::TypeConstruction::try_with_control(tracker.clone(), &control)
+            crate::type_construction::TypeConstruction::try_with_control(tracker, &control)
                 .unwrap();
-        let held = tracker.current();
-        assert!(held > 0);
+        let backing = memory
+            .run(|| {
+                creator
+                    .request_layout(std::alloc::Layout::new::<[u8; 1024]>())
+                    .unwrap();
+                Box::new([0_u8; 1024])
+            })
+            .unwrap();
+        let held = memory.accounted_bytes();
+        assert!(held >= 1024);
         fixture.release(participation);
         assert!(matches!(
             creator.request_layout(std::alloc::Layout::new::<u64>()),
@@ -3159,12 +3223,13 @@ mod tests {
             ))
         ));
         assert_eq!(
-            tracker.current(),
+            memory.accounted_bytes(),
             held,
             "release does not manufacture construction exit"
         );
         drop(creator);
-        assert_eq!(tracker.current(), 0);
+        drop(backing);
+        assert_eq!(memory.accounted_bytes(), 0);
         assert!(
             fixture
                 .host
@@ -3175,32 +3240,37 @@ mod tests {
 
     #[test]
     fn later_tasks_borrow_the_same_instance_resources_and_metrics_follow_actual_guards() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_policies(
+            novarocks_worker::CatalogManagerConfig::default(),
+            std::num::NonZeroU64::new(16 << 20),
+        );
         let participation = participation(81_011);
         let execution = participation.query_execution_id();
         assert_eq!(
             fixture.host.query_resource_snapshot(),
             RpcQueryExecutionResourceSnapshot::default()
         );
+        let query_options = |bytes| proto::QueryOptions {
+            node_query_memory_limit_bytes: Some(bytes),
+            ..Default::default()
+        };
+        let original = crate::query_options::decode_query_options(&query_options(4096));
         fixture
             .establish_with_options(
                 participation,
                 Vec::new(),
                 no_contribution(),
-                proto::QueryOptions {
-                    work_memory_limit_bytes: Some(4096),
-                    ..Default::default()
-                },
+                query_options(4096),
                 &empty_credential(),
             )
             .unwrap();
         let context = fixture.host.query_context(execution).unwrap();
         let weak = Arc::downgrade(&context);
-        let account = context.memory_binding().account().id();
+        let query = context.memory_binding().memory_scope().unwrap().query();
         let first = fixture
             .host
             .queries
-            .prepare_query_memory_typed(&context, Some(4096))
+            .prepare_query_memory_typed(&context, &original)
             .unwrap();
         assert_eq!(
             fixture.host.query_resource_snapshot(),
@@ -3216,18 +3286,19 @@ mod tests {
         let later_task = fixture
             .host
             .queries
-            .prepare_query_memory_typed(&later, None)
+            .prepare_query_memory_typed(&later, &original)
             .unwrap();
-        assert_eq!(later_task.binding().account().id(), account);
-        assert_eq!(
-            later_task.binding().account().snapshot().policy_limit_bytes,
-            Some(4096)
-        );
+        let later_query = later_task.binding().memory_scope().unwrap().query();
+        assert!(later_query.same_query(query));
+        assert_eq!(later_query.limit_bytes(), 4096);
         assert!(
             fixture
                 .host
                 .queries
-                .prepare_query_memory_typed(&later, Some(8192))
+                .prepare_query_memory_typed(
+                    &later,
+                    &crate::query_options::decode_query_options(&query_options(8192)),
+                )
                 .is_err()
         );
         assert_eq!(
@@ -3235,14 +3306,7 @@ mod tests {
             1,
             "a rejected limit cannot create another actual Task reference"
         );
-        assert_eq!(
-            context
-                .memory_binding()
-                .account()
-                .snapshot()
-                .policy_limit_bytes,
-            Some(4096)
-        );
+        assert_eq!(query.limit_bytes(), 4096);
         drop(later_task);
         drop(later);
         fixture.release(participation);
@@ -3257,7 +3321,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .contains_key(&participation),
-            "cold instance metadata is not an active QueryContext"
+            "cold instance metadata is not an active ParticipationResources"
         );
         drop(context);
         assert!(
@@ -3301,7 +3365,7 @@ mod tests {
     }
 
     #[test]
-    fn runtime_filter_contribution_uses_the_original_smaller_query_work_limit() {
+    fn runtime_filter_contribution_uses_the_original_smaller_node_query_limit() {
         let node_limit = std::num::NonZeroU64::new(8 << 20).unwrap();
         let query_limit = 1 << 20;
         let fixture = Fixture::with_policies(
@@ -3315,7 +3379,7 @@ mod tests {
                 Vec::new(),
                 participant_contribution(1),
                 proto::QueryOptions {
-                    work_memory_limit_bytes: Some(query_limit),
+                    node_query_memory_limit_bytes: Some(query_limit),
                     ..Default::default()
                 },
                 &empty_credential(),
@@ -3326,7 +3390,10 @@ mod tests {
             .query_context(participation.query_execution_id())
             .expect("the original query context is installed");
         assert_eq!(
-            context.memory_binding().account().work_limit_bytes(),
+            context
+                .memory_binding()
+                .memory_scope()
+                .map(|scope| scope.query().limit_bytes()),
             Some(query_limit as u64),
         );
         assert_eq!(
@@ -3342,10 +3409,13 @@ mod tests {
 
     #[test]
     fn an_establish_installs_the_query_options_for_every_task() {
-        let fixture = Fixture::new();
+        let fixture = Fixture::with_policies(
+            novarocks_worker::CatalogManagerConfig::default(),
+            std::num::NonZeroU64::new(16 << 20),
+        );
         let participation = participation(1);
         let wire = proto::QueryOptions {
-            work_memory_limit_bytes: Some(8192),
+            node_query_memory_limit_bytes: Some(8192),
             pipeline_dop: 3,
             runtime_filter_wait_timeout_ms: Some(0),
             ..proto::QueryOptions::default()
@@ -3364,7 +3434,7 @@ mod tests {
             .host
             .query_options(participation.query_execution_id())
             .expect("the active participation owns its query options");
-        assert_eq!(options.runtime().exec_mem_limit(), Some(8192));
+        assert_eq!(options.runtime().node_query_memory_limit_bytes, Some(8192));
         assert_eq!(options.runtime().pipeline_dop(), Some(3));
         assert_eq!(
             options.fingerprint(),
@@ -3383,14 +3453,11 @@ mod tests {
     }
 
     #[test]
-    fn an_establish_decodes_runtime_filters_with_the_original_narrow_work_limit() {
-        let mut fixture = Fixture::new();
-        Arc::get_mut(&mut fixture.host)
-            .expect("fixture has not shared its host")
-            .queries = crate::rpc_query_context::RpcQueryContextRuntime::new(
-            crate::worker_test_support::test_memory_authority(),
-        )
-        .with_query_work_limit(std::num::NonZeroU64::new(64 << 20));
+    fn an_establish_decodes_runtime_filters_with_the_original_narrow_node_query_limit() {
+        let fixture = Fixture::with_policies(
+            novarocks_worker::CatalogManagerConfig::default(),
+            std::num::NonZeroU64::new(64 << 20),
+        );
         let participation = participation(1);
         let session_limit = 4 << 20;
         fixture
@@ -3399,18 +3466,21 @@ mod tests {
                 Vec::new(),
                 participant_contribution(1),
                 proto::QueryOptions {
-                    work_memory_limit_bytes: Some(session_limit),
+                    node_query_memory_limit_bytes: Some(session_limit),
                     ..Default::default()
                 },
                 &credential(1, ANNOUNCED_SCOPE, live_until()),
             )
-            .expect("Runtime Filter decoding uses the established Work limit");
+            .expect("Runtime Filter decoding uses the established node query limit");
         let context = fixture
             .host
             .query_context(participation.query_execution_id())
             .unwrap();
         assert_eq!(
-            context.memory_binding().account().work_limit_bytes(),
+            context
+                .memory_binding()
+                .memory_scope()
+                .map(|scope| scope.query().limit_bytes()),
             Some(session_limit as u64),
         );
         assert_eq!(

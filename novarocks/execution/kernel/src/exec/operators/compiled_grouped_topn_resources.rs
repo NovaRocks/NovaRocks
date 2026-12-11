@@ -31,7 +31,7 @@ use novarocks_functions::{
     PreparedSourceCustody, ScalarResourceError, SourceBackingOwner, source_custody_prefix_facts,
 };
 
-pub(super) use crate::exec::arrow_work::{ArrowWorkBudget, ArrowWorkShape};
+pub(super) use crate::exec::arrow_operation_budget::{ArrowOperationBudget, ArrowOperationShape};
 
 /// The actual array is destroyed before its stock charge. SourceBackingOwner
 /// and the original Arrow custody author retain this owner through the last
@@ -61,7 +61,7 @@ fn source_model_failure(error: ScalarResourceError) -> KernelFailure {
 /// charged by the same host.allocate, never duplicated as opaque bytes.
 pub(super) fn retain_new_key_array(
     array: ArrayRef,
-    work_budget: &ArrowWorkBudget,
+    work_budget: &ArrowOperationBudget,
     control: &dyn KernelEvaluationControl,
 ) -> Result<ArrayRef, KernelFailure> {
     let host = &work_budget.host;

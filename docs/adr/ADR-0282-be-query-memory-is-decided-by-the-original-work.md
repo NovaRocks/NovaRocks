@@ -6,7 +6,7 @@ status: active
 supersedes: []
 partially-supersedes: [ADR-0167, ADR-0197]
 superseded-by: null
-partially-superseded-by: [ADR-0298]
+partially-superseded-by: [ADR-0298, ADR-0318]
 date: 2026-11-28
 provenance:
   - "discussion: 2026-11-27, unified BE query memory admission at original publication boundaries"

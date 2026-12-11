@@ -24,13 +24,10 @@
 //!
 //! Search boundary: one to three spawned participants, up to two serialized
 //! scope turns or one lifecycle operation per participant, a one-member
-//! maintenance batch during races, and two preemptions. max_branches is an
+//! explicit reclaim during races and two preemptions. max_branches is an
 //! error limit, not truncation accepted as a pass; neither wall-clock nor
-//! permutation limits are set. The final
-//! complete quiescent sweep is deterministic and verifies true convergence:
-//! first finish any race-time epoch, then cover one entire successor epoch.
-//! A late free after a cursor passed is not included in the old epoch's
-//! remaining account slots; completion of that remainder is not a fresh sweep.
+//! permutation limits are set. After the outliving work has exited, explicit
+//! reclaim observes that release and verifies final registry convergence.
 //! The production sync seam models locks, atomic facts and strong/weak
 //! admission. Stable std backing does not model allocator address reuse; this
 //! is a logical last-access proof boundary and does not replace Miri/ASan.
@@ -83,133 +80,11 @@ fn assert_empty_registry(authority: &MemoryAuthority) {
     assert!(registry.records.iter().all(Option::is_none));
 }
 
-fn complete_quiescent_successor(authority: &MemoryAuthority) {
-    // All race participants have joined. At most four members exist, so a
-    // batch of eight finishes an outstanding epoch without retries. Start one
-    // successor epoch to cover late frees or dropped pins behind its cursor.
-    let previous = authority.maintain(8);
-    assert!(previous.complete);
-    let successor = authority.maintain(8);
-    assert!(successor.complete);
-    assert!(successor.epoch > previous.epoch);
-}
-
-#[test]
-fn collector_cannot_leave_a_drain_after_a_serialized_writer_turn() {
-    model(|| {
-        let authority = Arc::new(authority(2));
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let baseline = authority.root().committed_bytes();
-        let domain = account.create_domain(1).unwrap();
-        let first = domain.activate(1).unwrap();
-
-        let (collector_ready, wait_for_collector) = loom::sync::mpsc::channel();
-        let collector = authority.clone();
-        let maintenance = thread::spawn(move || {
-            collector_ready.send(()).unwrap();
-            collector.maintain(1);
-        });
-        wait_for_collector.recv().unwrap();
-
-        // Match the aggregate allocator's single writer: finish and trim are
-        // both complete before the next turn activates this same domain.
-        first.finish();
-        domain.trim_idle_to(0);
-        maintenance.join().unwrap();
-
-        let next = domain
-            .activate(0)
-            .expect("collector must never defer a drain to an already detached writer");
-        next.finish();
-        domain.trim_idle_to(0);
-
-        // A later sweep would hide the lost handoff.
-        let (active, pending, authorized, committed) = {
-            let state = domain.0.state.lock().unwrap();
-            (
-                state.active,
-                state.drain_requested,
-                state.authorized,
-                state.committed,
-            )
-        };
-        assert_eq!(
-            (active, pending, authorized, committed),
-            (false, false, 0, 0)
-        );
-        assert_eq!(
-            authority.root().committed_bytes(),
-            baseline + OWNER_METADATA_BYTES
-        );
-        complete_quiescent_successor(&authority);
-    });
-}
-
-#[test]
-fn detach_reactivation_and_collector_keep_drain_responsibility() {
-    model(|| {
-        let authority = Arc::new(authority(2));
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let baseline = authority.root().committed_bytes();
-        let domain = account.create_domain(1).unwrap();
-        let (entered, await_entry) = loom::sync::mpsc::channel();
-        let (finish, await_finish) = loom::sync::mpsc::channel();
-        let (reactivate, await_reactivation) = loom::sync::mpsc::channel();
-
-        let original = domain.clone();
-        let original_scope = thread::spawn(move || {
-            let scope = original.activate(1).unwrap();
-            entered.send(()).unwrap();
-            await_finish.recv().unwrap();
-            scope.finish();
-        });
-        let collector = authority.clone();
-        let maintenance = thread::spawn(move || {
-            await_entry.recv().unwrap();
-            // The original scope stays active until this real cursor visit has
-            // requested a drain. Both subsequent actors race the detach gap.
-            let coverage = collector.maintain(1);
-            assert_eq!(coverage.deferred_active, 1);
-            finish.send(()).unwrap();
-            reactivate.send(()).unwrap();
-        });
-        let next = domain.clone();
-        let next_scope = thread::spawn(move || {
-            await_reactivation.recv().unwrap();
-            match next.activate(0) {
-                Ok(scope) => {
-                    scope.finish();
-                }
-                Err(crate::CapacityError::Invalid { .. }) => {
-                    // Active or pending-drain refusal is legitimate. No retry
-                    // hides a lost flag or makes this actor acquire new rights.
-                }
-                Err(error) => panic!("unexpected reactivation refusal: {error}"),
-            }
-        });
-        original_scope.join().unwrap();
-        maintenance.join().unwrap();
-        next_scope.join().unwrap();
-
-        // Assert before a successor sweep: detach itself must retain and
-        // complete this responsibility, rather than relying on a later scan.
-        let state = domain.0.state.lock().unwrap();
-        assert!(!state.active);
-        assert!(!state.drain_requested);
-        assert_eq!(state.authorized, 0);
-        assert_eq!(state.committed, 0);
-        drop(state);
-        assert_eq!(
-            authority.root().committed_bytes(),
-            baseline + OWNER_METADATA_BYTES
-        );
-        complete_quiescent_successor(&authority);
-        assert_eq!(domain.snapshot().committed, 0);
-    });
+fn reclaim_after_join(authority: &MemoryAuthority) {
+    // All race participants have joined. Recheck after the first pass has
+    // drained idle funding and made any released records eligible.
+    authority.reclaim_idle_funding();
+    authority.reclaim_idle_funding();
 }
 
 #[test]
@@ -223,7 +98,7 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
         let mut wire_scope = domain.activate(1).unwrap();
         let wire = wire_scope.record_allocation(1);
         let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
+        let maintenance = thread::spawn(move || collector.reclaim_idle_funding());
         assert!(wire_scope.finish_retaining_unused().next_step.is_ok());
         maintenance.join().unwrap();
         assert_eq!(domain.trim_funded_continuation_to(1), 1);
@@ -245,37 +120,6 @@ fn phased_funding_cannot_lose_its_already_paid_continuation_to_a_drain() {
         unsafe { wire.record_deallocation(1) };
         domain.stop_producing().unwrap();
         assert_eq!(domain.snapshot().committed, 0);
-    });
-}
-
-#[test]
-fn maintenance_and_detach_do_not_leave_a_late_drain() {
-    model(|| {
-        let authority = authority(2);
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let domain = account.create_domain(1).unwrap();
-        let (entered, await_entry) = loom::sync::mpsc::channel();
-        let (finish, await_finish) = loom::sync::mpsc::channel();
-
-        let writer = domain.clone();
-        let active_scope = thread::spawn(move || {
-            let scope = writer.activate(1).unwrap();
-            entered.send(()).unwrap();
-            await_finish.recv().unwrap();
-            scope.finish();
-        });
-
-        await_entry.recv().unwrap();
-        finish.send(()).unwrap();
-        authority.maintain(1);
-        active_scope.join().unwrap();
-
-        // Both owners have finished. The next writer must not require a
-        // second maintenance pass to clear a drain from the previous scope.
-        domain.activate(0).unwrap().finish();
-        assert_eq!(domain.snapshot().authorized, 0);
     });
 }
 
@@ -318,126 +162,6 @@ fn seal_and_activation_share_the_production_local_handshake() {
 }
 
 #[test]
-fn remote_free_query_retirement_and_cursor_keep_exact_liability() {
-    model(|| {
-        let authority = Arc::new(authority(2));
-        let storage = authority.root().committed_bytes();
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let domain = account.create_domain(1).unwrap();
-        let origin = retain_one(&domain);
-
-        let retiring = account.clone();
-        let retirement = thread::spawn(move || retiring.retire(&exited()).unwrap());
-        let free = thread::spawn(move || {
-            // SAFETY: the original allocation stays outstanding until here.
-            unsafe { origin.record_deallocation(1) };
-        });
-        let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
-        retirement.join().unwrap();
-        free.join().unwrap();
-        maintenance.join().unwrap();
-
-        assert!(account.is_retired());
-        assert_eq!(account.committed_bytes(), 0);
-        assert!(domain.snapshot().residual);
-        assert_eq!(domain.affiliation().id(), authority.root().id());
-        // A handle still pins metadata, but the real free must remove payload.
-        complete_quiescent_successor(&authority);
-        assert_eq!(domain.snapshot().committed, 0);
-        assert_eq!(
-            authority.root().committed_bytes(),
-            storage + crate::ACCOUNT_METADATA_BYTES + OWNER_METADATA_BYTES
-        );
-        drop(domain);
-        complete_quiescent_successor(&authority);
-        assert_empty_registry(&authority);
-        assert_eq!(
-            authority.root().committed_bytes(),
-            storage + crate::ACCOUNT_METADATA_BYTES
-        );
-        // Slot retirement does not free an externally held Account Arc box.
-        drop(account);
-        assert_eq!(authority.root().committed_bytes(), storage);
-    });
-}
-
-#[test]
-fn last_free_and_metadata_reclamation_do_not_require_the_origin_thread() {
-    model(|| {
-        let authority = Arc::new(authority(2));
-        let storage = authority.root().committed_bytes();
-        let account = authority
-            .create_account(AccountKind::Work, ExternalRef::NONE)
-            .unwrap();
-        let domain = account.create_domain(1).unwrap();
-        let origin = retain_one(&domain);
-        domain.stop_producing().unwrap();
-        drop(domain);
-        // Only registry publication and the outstanding allocation now keep
-        // the origin address alive. Reclamation races its real final access.
-        let free = thread::spawn(move || {
-            // SAFETY: exactly one free, with no subsequent origin access.
-            unsafe { origin.record_deallocation(1) };
-        });
-        let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
-        free.join().unwrap();
-        maintenance.join().unwrap();
-
-        complete_quiescent_successor(&authority);
-        assert_empty_registry(&authority);
-        assert_eq!(account.committed_bytes(), 0);
-        assert_eq!(
-            authority.root().committed_bytes(),
-            storage + crate::ACCOUNT_METADATA_BYTES
-        );
-        drop(account);
-        assert_eq!(authority.root().committed_bytes(), storage);
-    });
-}
-
-#[test]
-fn protected_last_free_returns_backing_but_never_residual_debt_to_floor() {
-    model(|| {
-        let authority = Arc::new(authority(2));
-        let floor = OWNER_METADATA_BYTES + 2;
-        authority.install_control_branch(floor).unwrap();
-        let baseline = authority.root().committed_bytes();
-        let control = authority.control_branch().unwrap();
-        let domain = control.create_domain(1).unwrap();
-        let mut scope = domain.activate(1).unwrap();
-        let origin = scope.record_allocation(2);
-        assert_eq!(scope.finish().debt, 1);
-        domain.stop_producing().unwrap();
-        let residual = domain.snapshot();
-        assert_eq!(
-            (residual.authorized, residual.committed, residual.debt),
-            (1, 2, 1)
-        );
-        assert_eq!(authority.root().committed_bytes(), baseline + 1);
-        drop(domain);
-
-        let free = thread::spawn(move || {
-            // SAFETY: this allocation is released once, before final access.
-            unsafe { origin.record_deallocation(2) };
-        });
-        let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
-        free.join().unwrap();
-        maintenance.join().unwrap();
-
-        complete_quiescent_successor(&authority);
-        assert_empty_registry(&authority);
-        assert_eq!(control.local_free_bytes(), floor);
-        assert_eq!(control.committed_bytes(), floor);
-        assert_eq!(authority.root().committed_bytes(), baseline);
-    });
-}
-
-#[test]
 fn ancestor_retirement_and_reclamation_revalidate_affiliation() {
     model(|| {
         let authority = Arc::new(authority(3));
@@ -460,11 +184,11 @@ fn ancestor_retirement_and_reclamation_revalidate_affiliation() {
         let retiring = parent.clone();
         let retirement = thread::spawn(move || retiring.retire(&exited()).unwrap());
         let collector = authority.clone();
-        let maintenance = thread::spawn(move || collector.maintain(1));
+        let maintenance = thread::spawn(move || collector.reclaim_idle_funding());
         retirement.join().unwrap();
         maintenance.join().unwrap();
 
-        complete_quiescent_successor(&authority);
+        reclaim_after_join(&authority);
         assert!(parent.is_retired());
         assert_eq!(parent.committed_bytes(), 0);
         assert_eq!(account.committed_bytes(), 0);
@@ -508,7 +232,7 @@ fn nested_ancestor_and_child_retirement_cannot_lose_a_moving_lane() {
         // SAFETY: the one retained allocation has one genuine final release.
         unsafe { allocation.record_deallocation(1) };
         drop(domain);
-        complete_quiescent_successor(&authority);
+        reclaim_after_join(&authority);
         assert_empty_registry(&authority);
     });
 }

@@ -558,7 +558,7 @@ fn prepare_pipeline_execution_from_graph(
             instance_ordinal,
         )
     });
-    if let Some(account) = runtime_state.query_delivery_account() {
+    if let Some(memory) = runtime_state.query_memory() {
         let slots = graph
             .pipelines
             .iter()
@@ -572,7 +572,7 @@ fn prepare_pipeline_execution_from_graph(
                 )
             })?;
         let scheduler = ctx.event_scheduler();
-        super::driver_step::run_work(Some(account), || {
+        memory.run_attributed(|| {
             scheduler.reserve_driver_slots(slots).map_err(|source| {
                 ExecutionFailure::from_domain(
                     novarocks_functions::allocation_failure::AllocationRefusal::new(
@@ -581,8 +581,8 @@ fn prepare_pipeline_execution_from_graph(
                     ),
                 )
             })
-        })?;
-        super::driver_step::check_work(Some(account))?;
+        })??;
+        memory.check_publication()?;
     }
     let mut sink = Some(sink);
 
@@ -694,7 +694,7 @@ pub fn run_compiled_write_layout_component_for_test(
     + 'static,
 ) -> ExecutionResult<Vec<crate::exec::chunk::Chunk>> {
     use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
-    use crate::runtime::execution_runtime::test_execution_runtime_with_functions;
+    use crate::runtime::execution_runtime::component_worker_runtime;
     use crate::runtime::function_set::ExecutionFunctionSetBuilder;
     use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::CompiledWriterBindings;
@@ -751,7 +751,7 @@ pub fn run_compiled_write_layout_component_for_test(
         .catalog_builder_mut()
         .register(definition.clone())
         .unwrap();
-    let runtime = test_execution_runtime_with_functions(Arc::new(functions.seal().unwrap()));
+    let (runtime, _memory, _pump) = component_worker_runtime(Arc::new(functions.seal().unwrap()));
     let result = run_compiled_component_with_writers(
         program,
         Arc::clone(&runtime),

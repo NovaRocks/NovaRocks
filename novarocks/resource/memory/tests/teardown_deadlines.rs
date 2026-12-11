@@ -131,9 +131,8 @@ fn invalid_io_bounds_preserve_production_for_corrected_evidence() {
 }
 
 #[test]
-fn root_and_control_owner_checks_precede_evidence_validation() {
+fn root_owner_check_precedes_evidence_validation() {
     let a = authority(32_768);
-    let control = a.install_control_branch(4_096).unwrap();
     let evidence = TeardownEvidence {
         tasks_exited: false,
         ..exited()
@@ -142,10 +141,5 @@ fn root_and_control_owner_checks_precede_evidence_validation() {
         a.root().retire(&evidence),
         Err(TeardownError::CannotRetireRoot)
     );
-    assert_eq!(
-        control.retire(&evidence),
-        Err(TeardownError::ProtectedControlOwner)
-    );
     assert!(!a.root().is_closed_to_growth());
-    assert!(!control.is_closed_to_growth());
 }

@@ -20,10 +20,7 @@
 use crate::sync::{Arc, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::cell::UnsafeCell;
 
-use super::{
-    RecordRef,
-    work::{FundingOrigin, RecordAccounting, WorkCommitment, WorkCommitmentRef},
-};
+use super::accounting::RecordAccounting;
 
 pub(crate) const COUNT_BITS: u32 = 40;
 pub(crate) const COUNT_MASK: u64 = (1 << COUNT_BITS) - 1;
@@ -37,7 +34,8 @@ pub(crate) const CLASS_MASK: u32 = 3 << CLASS_SHIFT;
 pub(crate) const DRAINING: u32 = 1 << 4;
 pub(crate) const IMMORTAL: u32 = 1 << 5;
 const ACCOUNTING_ORIGIN: u32 = 1 << 6;
-pub(crate) const ACTIVE_SCOPE: u32 = 1 << 7;
+const LIVE_ROUTE: u32 = 1 << 7;
+pub(crate) const ACTIVE_SCOPE: u32 = 1 << 8;
 const ACTIVE_SCOPE_MASK: u32 = !(ACTIVE_SCOPE - 1);
 
 #[repr(u32)]
@@ -127,30 +125,21 @@ macro_rules! record_initializer {
 }
 impl LaneRecord {
     /// The caller exclusively owns this generation and has not exposed it.
-    pub(crate) unsafe fn install_work(&self, work: WorkCommitmentRef) {
-        unsafe { self.install_accounting(Arc::new(RecordAccounting::Work(work))) };
-    }
-
-    /// The caller exclusively owns this generation and has not exposed it.
     pub(crate) unsafe fn install_accounting(&self, accounting: Arc<RecordAccounting>) {
+        let flags = if matches!(&*accounting, RecordAccounting::Live(_)) {
+            ACCOUNTING_ORIGIN | LIVE_ROUTE
+        } else {
+            ACCOUNTING_ORIGIN
+        };
         unsafe { self.accounting.get().write(Some(accounting)) };
-        self.flags.fetch_or(ACCOUNTING_ORIGIN, Ordering::Release);
+        self.flags.fetch_or(flags, Ordering::Release);
     }
 
-    /// The caller protects this exact generation with its owner or backing.
-    /// A store observation may also read it while excluding reclamation.
-    pub(crate) unsafe fn work_commitment(&self) -> Option<&WorkCommitment> {
+    /// The caller protects the generation with its original owner or backing.
+    pub(crate) unsafe fn funded_origin(&self) -> Option<&crate::domain::pooled::PoolFundingOrigin> {
         match unsafe { self.accounting() }? {
-            RecordAccounting::Work(work) => Some(work.get()),
-            RecordAccounting::Funding { .. } => None,
-        }
-    }
-
-    /// Same exact generation and lifetime requirement as `work_commitment`.
-    pub(crate) unsafe fn funded_origin(&self) -> Option<&FundingOrigin> {
-        match unsafe { self.accounting() }? {
-            RecordAccounting::Work(_) => None,
-            RecordAccounting::Funding { origin, .. } => origin.as_ref(),
+            RecordAccounting::Live(_) => None,
+            RecordAccounting::Prepaid(origin) => Some(origin),
         }
     }
 
@@ -158,16 +147,14 @@ impl LaneRecord {
         unsafe { self.accounting_with_flags(self.flags.load(Ordering::Acquire)) }
     }
 
-    /// Caller protects the exact generation until the observation is published.
-    pub(crate) unsafe fn observation_commitment(&self) -> Option<&WorkCommitment> {
-        unsafe { self.observation_commitment_with_flags(self.flags.load(Ordering::Acquire)) }
+    pub(crate) fn has_live_route(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & LIVE_ROUTE != 0
     }
 
-    unsafe fn observation_commitment_with_flags(&self, flags: u32) -> Option<&WorkCommitment> {
-        match unsafe { self.accounting_with_flags(flags) }? {
-            RecordAccounting::Work(observer) | RecordAccounting::Funding { observer, .. } => {
-                Some(observer.get())
-            }
+    /// Caller protects the original generation until the report completes.
+    pub(crate) unsafe fn report_live(&self, delta: i64) {
+        if let Some(RecordAccounting::Live(route)) = unsafe { self.accounting() } {
+            route.report(delta);
         }
     }
 
@@ -179,52 +166,12 @@ impl LaneRecord {
     }
 
     /// Reclamation has claimed this generation and excluded all hook readers.
-    pub(crate) unsafe fn clear_accounting(&self, reference: RecordRef) {
-        if let Some(accounting) = unsafe { (*self.accounting.get()).take() }
-            && let RecordAccounting::Work(work) = &*accounting
-        {
-            work.get().forget_source(reference);
-        }
+    pub(crate) unsafe fn clear_accounting(&self) {
+        unsafe { (*self.accounting.get()).take() };
     }
 
     pub(crate) fn bump_sequence(&self) {
-        self.bump_sequence_with_flags(self.flags.load(Ordering::Acquire));
-    }
-
-    fn bump_sequence_with_flags(&self, flags: u32) {
         self.sequence.fetch_add(1, Ordering::Release);
-        // SAFETY: callers retain the exact generation's owner, backing or pin.
-        if let Some(work) = unsafe { self.observation_commitment_with_flags(flags) } {
-            work.note_observation();
-        }
-    }
-
-    /// Caller holds the original known record generation through its final
-    /// use. A count-neutral operation retains that backing throughout.
-    #[cfg(not(loom))]
-    pub(crate) unsafe fn adjust_ordinary_direct(&self, bytes: i64, count: i64) {
-        // SAFETY: the caller keeps this exact record alive.
-        let Some(work) = (unsafe { self.work_commitment() }) else {
-            return;
-        };
-        work.begin_direct_event();
-        if bytes < 0 {
-            work.refund(bytes.unsigned_abs());
-        } else {
-            work.record_growth(bytes as u64);
-        }
-        self.tagged.fetch_add(bytes, Ordering::AcqRel);
-        self.sequence.fetch_add(1, Ordering::Release);
-        work.finish_direct_event();
-        // Last use of the record. Its final backing may have just exited.
-        self.state
-            .fetch_add(LifetimeState::delta(count, 0), Ordering::Release);
-    }
-
-    pub(crate) fn adjust_work_credit_pin(&self, count: i64) {
-        self.sequence.fetch_add(1, Ordering::Release);
-        self.state
-            .fetch_add(LifetimeState::delta(count, 0), Ordering::Release);
     }
 
     #[cfg(not(loom))]
@@ -285,31 +232,28 @@ impl LaneRecord {
         }
     }
     pub(crate) fn seal(&self) {
-        let before = self
+        let _ = self
             .flags
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 (flags & PRODUCTION_MASK == 0).then_some(flags | ProductionState::Sealed as u32)
-            })
-            .unwrap_or_else(|flags| flags);
-        self.bump_sequence_with_flags(before);
+            });
+        self.bump_sequence();
     }
     pub(crate) fn stop(&self) {
-        let before = self
+        let _ = self
             .flags
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 Some((flags & !PRODUCTION_MASK) | ProductionState::Stopped as u32)
-            })
-            .unwrap_or_else(|flags| flags);
-        self.bump_sequence_with_flags(before);
+            });
+        self.bump_sequence();
     }
     pub(crate) fn set_class(&self, class: ResponsibilityClass) {
-        let before = self
+        let _ = self
             .flags
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |flags| {
                 Some((flags & !CLASS_MASK) | ((class as u32) << CLASS_SHIFT))
-            })
-            .unwrap_or_else(|flags| flags);
-        self.bump_sequence_with_flags(before);
+            });
+        self.bump_sequence();
     }
     pub(crate) fn enter(&self) -> bool {
         self.flags
@@ -323,8 +267,8 @@ impl LaneRecord {
             .is_ok()
     }
     pub(crate) fn leave(&self) {
-        let before = self.flags.fetch_sub(ACTIVE_SCOPE, Ordering::AcqRel);
-        self.bump_sequence_with_flags(before);
+        self.flags.fetch_sub(ACTIVE_SCOPE, Ordering::AcqRel);
+        self.bump_sequence();
     }
     pub(crate) fn scope_active(&self) -> bool {
         self.flags.load(Ordering::Acquire) & ACTIVE_SCOPE_MASK != 0

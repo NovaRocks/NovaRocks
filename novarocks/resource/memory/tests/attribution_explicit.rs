@@ -25,7 +25,6 @@ use novarocks_memory::lane::{
 };
 use std::{
     alloc::{Layout, System},
-    num::NonZeroU64,
     ptr::NonNull,
     sync::{
         Arc,
@@ -36,18 +35,19 @@ use std::{
 static WRAPPED: AttributingAllocator<System> = AttributingAllocator::new(System);
 
 #[test]
-fn shared_record_indexes_grow_outside_the_callers_work() {
-    let authority = authority(16 << 20);
-    let make_work = || {
-        authority
-            .create_governed_work(
-                novarocks_memory::ExternalRef::NONE,
-                NonZeroU64::new(4 << 20).unwrap(),
-            )
+fn shared_record_indexes_grow_outside_the_callers_task() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(16 << 20, 0, 4 << 20).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let open_task = |stage| {
+        query
+            .open_memory_scope(&attempt, MemoryConsumer::Stage(stage))
             .unwrap()
     };
-    let first = make_work();
-    let second = make_work();
+    let first = open_task(1);
+    let second = open_task(2);
     let store = RecordStorePin::owned(1024);
     let mut initial: Vec<_> = (0..256)
         .map(|origin| {
@@ -62,24 +62,16 @@ fn shared_record_indexes_grow_outside_the_callers_work() {
         .collect();
     let remaining = initial.split_off(128);
 
-    first.run_work_scope(|| drop(initial)).unwrap();
-    second.run_work_scope(|| drop(remaining)).unwrap();
-    second.check_work_publication().unwrap();
+    first.run(|| drop(initial)).unwrap();
+    second.run(|| drop(remaining)).unwrap();
+    second.check_limit().unwrap();
     assert_eq!(store.store().draining_len(), 256);
 
-    assert_eq!(
-        first.run_work_scope(|| store.store().reclaim(128)).unwrap(),
-        128
-    );
-    assert_eq!(
-        second
-            .run_work_scope(|| store.store().reclaim(128))
-            .unwrap(),
-        128
-    );
-    second.check_work_publication().unwrap();
-    assert_eq!(first.work_committed_bytes(), Some(0));
-    assert_eq!(second.work_committed_bytes(), Some(0));
+    assert_eq!(first.run(|| store.store().reclaim(128)).unwrap(), 128);
+    assert_eq!(second.run(|| store.store().reclaim(128)).unwrap(), 128);
+    second.check_limit().unwrap();
+    assert_eq!(first.accounted_bytes(), 0);
+    assert_eq!(second.accounted_bytes(), 0);
     assert_eq!(store.store().draining_len(), 0);
 }
 

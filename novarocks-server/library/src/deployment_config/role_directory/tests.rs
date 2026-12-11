@@ -22,6 +22,42 @@ use super::*;
 use crate::deployment_config::declared;
 
 #[test]
+fn retired_executor_keys_report_the_original_sidecar_key() {
+    for key in [
+        "novarocks.runtime.query-blocking-worker-threads",
+        "novarocks.runtime.query-blocking-queue-capacity",
+        "novarocks.runtime.coordinator-workload.planning-idle-keepalive-ms",
+        "novarocks.runtime.frontend-workload.planning-idle-keepalive-ms",
+    ] {
+        let temporary = tempfile::tempdir().unwrap();
+        let cwd = temporary.path().canonicalize().unwrap();
+        fs::write(cwd.join("config.properties"), "").unwrap();
+        let sidecar = cwd.join("novarocks.properties");
+        let read = || {
+            RoleDirectory::read_with_env(
+                &cwd,
+                &cwd,
+                &cwd,
+                ClusterRole::Coordinator,
+                cfg!(novarocks_dev_controls),
+                |key| panic!("Unexpected environment lookup {key}"),
+            )
+            .unwrap()
+            .finish()
+        };
+        fs::write(&sidecar, format!("{key}=1\n")).unwrap();
+        let diagnostic = read().unwrap_err();
+        assert_eq!(diagnostic.kind, DiagnosticKind::UnknownKey);
+        assert_eq!(diagnostic.source.purpose, FilePurpose::Sidecar);
+        assert_eq!(diagnostic.source.key.as_deref(), Some(key));
+        assert!(diagnostic.to_string().contains(key));
+
+        fs::write(&sidecar, "").unwrap();
+        read().unwrap();
+    }
+}
+
+#[test]
 fn node_wins_before_reference_resolution_and_data_root_is_literal() {
     let temporary = tempfile::tempdir().unwrap();
     let cwd = temporary.path().canonicalize().unwrap();

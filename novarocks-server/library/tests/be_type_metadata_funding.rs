@@ -28,7 +28,7 @@ use arrow::array::{ArrayRef, Int64Array, StructArray};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_memory::lane::{RecordRef, global_store};
-use novarocks_memory::{AuthorityConfig, ExternalRef, MemoryAuthority, WorkPublicationError};
+use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_native_adapter::worker_task_execution::node_test_support::{
     PreparationStop, RpcNodePreparation,
 };
@@ -39,7 +39,7 @@ use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_package_v2::test_support::types_projection_limits;
 use novarocks_proto::{physical_package_v2 as package, physical_type_v2 as wire, plan};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use std::{num::NonZeroU64, sync::Arc};
+use std::sync::Arc;
 
 struct Control;
 impl PureCompileControl for Control {
@@ -47,22 +47,19 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn binding(work_limit: u64) -> QueryMemoryBinding {
-    let bytes = 64 << 20;
-    let mut cfg = AuthorityConfig::new(bytes, bytes * 3 / 4, bytes / 4);
-    cfg.max_accounts = 8;
-    cfg.max_active_owners = 16;
-    cfg.metadata_budget_bytes = 1 << 20;
-    let authority = Arc::new(MemoryAuthority::new(cfg).unwrap());
-    let account = authority
-        .create_governed_work(ExternalRef::NONE, NonZeroU64::new(work_limit).unwrap())
+fn binding(limit: u64) -> QueryMemoryBinding {
+    let process_bytes = 64 << 20;
+    let manager = LocalMemoryManager::for_worker(process_bytes, process_bytes / 4, limit).unwrap();
+    let query_id = QueryId::new(37, 1);
+    let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
+    let query = manager.open_query(ExternalRef::new(37, 1), None).unwrap();
+    let scope = query
+        .open_memory_scope(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap();
-    QueryMemoryBinding::try_new(
-        QueryExecutionId::new(QueryId::new(37, 1), AttemptId::new(1).unwrap()).unwrap(),
-        authority,
-        account,
-    )
-    .unwrap()
+    QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap()
 }
 fn source() -> package::FragmentPackage {
     use novarocks_proto::value_type as logical;
@@ -167,7 +164,6 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     );
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
-    let minted = binding.authority().funding_domains_created();
     let table = binding
         .run_attributed(|| {
             materialize_package_types_for_test(
@@ -183,7 +179,6 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
         .unwrap();
     binding.check_publication().unwrap();
     assert!(journal.facts.is_some());
-    assert_eq!(binding.authority().funding_domains_created(), minted);
     let field = Arc::clone(table.source_field(2).unwrap());
     let reference = token(field.name());
     assert_ne!(reference, source_token);
@@ -207,7 +202,7 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
         assert_eq!(token(value), reference);
     }
     let before = global_store().snapshot_ref(reference).unwrap();
-    assert_eq!(before.origin, binding.account().id().get());
+    assert_eq!(reference, binding.memory_scope().unwrap().record_ref());
     assert!(before.outstanding > 64);
     let array = StructArray::new(
         vec![Arc::clone(&field)].into(),
@@ -221,11 +216,17 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
     drop(source);
     let retained = global_store().snapshot_ref(reference).unwrap();
     assert!(retained.outstanding > 64 && retained.tagged_bytes > 0);
-    binding.account().retire_after_owner_exit().unwrap();
-    assert!(binding.account().work_committed_bytes().unwrap() > 0);
+    let query = binding.memory_scope().unwrap().query().clone();
+    let retained_bytes = query.accounted_bytes();
+    assert!(retained_bytes > 0);
+    assert_eq!(query.pool().residual_bytes(), 0);
+    drop(binding);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().residual_bytes(), retained_bytes);
     let worker = std::thread::spawn(move || drop(alias));
     worker.join().unwrap();
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(query.pool().residual_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
     assert!(
         global_store()
             .snapshot_ref(reference)
@@ -234,13 +235,12 @@ fn original_large_field_alias_keeps_real_origin_to_cross_thread_last_free() {
 }
 
 #[test]
-fn materialized_type_metadata_hits_original_work_limit_before_publication() {
+fn materialized_type_metadata_hits_original_task_limit_before_publication() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     let source = source();
     let binding = binding(16 << 10);
     let owner = RpcNodePreparation::new(preparation_identity(binding.execution()));
     let mut journal = TypeMaterializationJournal::default();
-    let minted = binding.authority().funding_domains_created();
     let table = binding
         .run_attributed(|| {
             materialize_package_types_for_test(
@@ -255,19 +255,23 @@ fn materialized_type_metadata_hits_original_work_limit_before_publication() {
         .unwrap()
         .unwrap();
     // The original type host produced real retained field metadata in the
-    // same Work. The native receiver uses this publication check once after
+    // original Task scope. The native receiver uses this publication check after
     // preparing the complete package and dormant execution.
-    let committed = binding.account().work_committed_bytes().unwrap();
-    assert!(committed > binding.account().work_limit_bytes().unwrap());
+    use novarocks_execution_types::failure::FailureProjection;
+    let scope = binding.memory_scope().unwrap();
+    assert!(scope.query().accounted_bytes() > scope.query().limit_bytes() as i64);
+    let exceeded = scope.check_limit().unwrap_err();
     let before = binding.check_publication().unwrap_err();
-    assert!(matches!(
-        before,
-        WorkPublicationError::Capacity(novarocks_memory::CapacityError::QueryLimit(_))
-    ));
+    let facts = before.failure_fact().resource().unwrap();
+    assert_eq!(facts.limit, Some(exceeded.limit_bytes));
+    assert_eq!(
+        facts.committed,
+        u64::try_from(exceeded.allocated_bytes).ok()
+    );
+    assert_eq!(facts.requested, Some(exceeded.delta_bytes));
     assert!(journal.facts.is_some());
-    assert_eq!(binding.authority().funding_domains_created(), minted);
     drop(table);
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
 }
 
 #[test]
@@ -296,7 +300,7 @@ fn original_type_host_preserves_original_worker_stop() {
         panic!("expected original Worker interruption: {error:?}");
     };
     assert!(std::ptr::eq(original.cause(), accepted.cause()));
-    assert_eq!(binding.account().work_committed_bytes(), Some(0));
+    assert_eq!(binding.memory_scope().unwrap().query().accounted_bytes(), 0);
 }
 
 fn preparation_identity(

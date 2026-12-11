@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 // Match the Worker's original metric publication cadence. Sampling is
 // best-effort and stays independent of the user-selected profile cadence.
@@ -27,7 +28,7 @@ const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
-    PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters,
+    PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
 use novarocks_spi::connector::ConnectorIoBytes;
@@ -39,6 +40,8 @@ pub struct TaskExecutionMeasurements {
     last_sample_ns: AtomicI64,
     operators: Mutex<TaskOperators>,
     multicast_sink: OnceLock<PlanNodeId>,
+    memory: OnceLock<novarocks_memory::MemoryScopeObservation>,
+    memory_samples: Mutex<MemorySamples>,
 }
 
 impl Default for TaskExecutionMeasurements {
@@ -50,11 +53,64 @@ impl Default for TaskExecutionMeasurements {
             last_sample_ns: AtomicI64::new(-SAMPLE_INTERVAL_NS),
             operators: Mutex::new(TaskOperators::default()),
             multicast_sink: OnceLock::new(),
+            memory: OnceLock::new(),
+            memory_samples: Mutex::new(MemorySamples::default()),
         }
     }
 }
 
+#[derive(Default)]
+struct MemorySamples {
+    previous: Option<(Instant, u64)>,
+    byte_millis: f64,
+    measured: bool,
+}
+
+impl MemorySamples {
+    fn sample(&mut self, now: Instant, current: Option<u64>, peak: u64) -> TaskResourceFacts {
+        let mut sample = TaskResourceFacts::empty().with_peak_memory_reservation_bytes(peak);
+        if let Some(current) = current {
+            if let Some((previous_at, previous)) = self.previous {
+                let elapsed_ms = now.duration_since(previous_at).as_secs_f64() * 1000.0;
+                self.byte_millis += (previous as f64 + current as f64) * 0.5 * elapsed_ms;
+            }
+            self.previous = Some((now, current));
+            self.measured = true;
+            sample = sample.with_memory_reservation_bytes(current);
+        } else {
+            self.previous = None;
+        }
+        if self.measured {
+            sample = sample
+                .try_with_cumulative_user_memory_byte_millis(self.byte_millis)
+                .expect("Task duration and byte counts fit finite byte milliseconds");
+        }
+        sample
+    }
+}
+
 impl TaskExecutionMeasurements {
+    pub fn bind_memory(&self, memory: novarocks_memory::MemoryScopeObservation) {
+        assert!(
+            self.memory.set(memory).is_ok(),
+            "one memory observer per Task"
+        );
+    }
+
+    pub fn observes_memory(&self) -> bool {
+        self.memory.get().is_some()
+    }
+
+    pub fn sample_memory(&self) -> Option<TaskResourceFacts> {
+        let memory = self.memory.get()?;
+        let mut samples = self.memory_samples.lock().expect("Task memory samples");
+        Some(samples.sample(
+            Instant::now(),
+            u64::try_from(memory.accounted_bytes()).ok(),
+            memory.peak_bytes(),
+        ))
+    }
+
     pub(crate) fn claim_sample(&self, now_ns: i64) -> bool {
         let last = self.last_sample_ns.load(Ordering::Relaxed);
         now_ns.saturating_sub(last) >= SAMPLE_INTERVAL_NS
@@ -401,6 +457,22 @@ impl OperatorMeasurement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_samples_integrate_known_intervals_and_preserve_absent_current() {
+        let now = Instant::now();
+        let mut samples = MemorySamples::default();
+        let initial = samples.sample(now, Some(8), 8);
+        let later = samples.sample(now + std::time::Duration::from_millis(2), Some(4), 10);
+        let missing = samples.sample(now + std::time::Duration::from_millis(4), None, 10);
+        let resumed = samples.sample(now + std::time::Duration::from_millis(6), Some(1), 10);
+        assert_eq!(initial.cumulative_user_memory_byte_millis(), Some(0.0));
+        assert_eq!(later.cumulative_user_memory_byte_millis(), Some(12.0));
+        assert_eq!(missing.memory_reservation_bytes(), None);
+        assert_eq!(missing.cumulative_user_memory_byte_millis(), Some(12.0));
+        assert_eq!(resumed.cumulative_user_memory_byte_millis(), Some(12.0));
+        assert_eq!(resumed.peak_memory_reservation_bytes(), Some(10));
+    }
 
     fn counter(name: &str, value: i64) -> OperatorCounter {
         OperatorCounter::new(SafeDetail::new(name).unwrap(), value)

@@ -47,6 +47,10 @@ impl ProcessMemoryGauges {
         })
     }
 
+    pub(super) fn sample(&self) -> (&'static str, PhysicalMemoryReading) {
+        (self.observation.allocator, (self.observation.sample)())
+    }
+
     pub(super) fn publish(&self) {
         self.common.publish((self.observation.sample)());
     }

@@ -63,6 +63,11 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
                 task: task(1),
                 counters,
                 operators: None,
+                memory: Some(
+                    TaskResourceFacts::empty()
+                        .with_memory_reservation_bytes(5)
+                        .with_peak_memory_reservation_bytes(9),
+                ),
             },
             &mut port,
         )
@@ -78,6 +83,8 @@ fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_era
     assert!(tick.effects.iter().any(|effect| matches!(effect,
         ParticipationEffect::PublishMetrics { facts, writer: Some(value), snapshot, .. }
             if facts.running_drivers() == Some(2) && *value == writer
+            && facts.memory_reservation_bytes() == Some(5)
+            && facts.peak_memory_reservation_bytes() == Some(9)
             && snapshot.version() > before.version()
             && snapshot.execution_counters() == Some(counters)
     )));

@@ -98,6 +98,43 @@ impl PartialEq for FailureOccurrence {
 }
 impl Eq for FailureOccurrence {}
 
+#[derive(Debug)]
+struct TaskMemoryLimitFailure {
+    source: TaskMemoryLimitSource,
+    consumers: novarocks_execution_types::status::SafeDetail,
+}
+
+#[derive(Debug)]
+enum TaskMemoryLimitSource {
+    Reported(novarocks_memory_failure::ExceededMemoryLimitFailure),
+    Prepaid(novarocks_memory_failure::PooledFundingFailure),
+}
+
+impl fmt::Display for TaskMemoryLimitFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.source {
+            TaskMemoryLimitSource::Reported(source) => source.fmt(f),
+            TaskMemoryLimitSource::Prepaid(source) => source.fmt(f),
+        }
+    }
+}
+
+impl Error for TaskMemoryLimitFailure {}
+impl novarocks_failure_types::OuterFailureProjection for TaskMemoryLimitFailure {}
+
+impl novarocks_failure_types::FailureProjection for TaskMemoryLimitFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        match &self.source {
+            TaskMemoryLimitSource::Reported(source) => {
+                novarocks_failure_types::FailureProjection::failure_fact(source)
+            }
+            TaskMemoryLimitSource::Prepaid(source) => {
+                novarocks_failure_types::FailureProjection::failure_fact(source)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionFailure {
     // Rich source material is allocated only when a failure occurs. Clones
@@ -118,6 +155,90 @@ impl ExecutionFailure {
             )),
             context: None,
             expression_node: None,
+        }
+    }
+
+    pub fn task_memory_limit(
+        scope: &novarocks_memory::MemoryScope,
+        exceeded: novarocks_memory::ExceededMemoryLimit,
+    ) -> Self {
+        Self::from_domain(Self::memory_limit(
+            scope,
+            exceeded.allocated_bytes,
+            TaskMemoryLimitSource::Reported(novarocks_memory_failure::ExceededMemoryLimitFailure(
+                exceeded,
+            )),
+        ))
+    }
+
+    pub fn pooled_memory_refusal(
+        scope: &novarocks_memory::MemoryScope,
+        cause: novarocks_memory::PooledFundingError,
+    ) -> Self {
+        let source = novarocks_memory_failure::PooledFundingFailure(cause);
+        if let novarocks_memory::PooledFundingError::Credit(
+            novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
+        ) = cause
+        {
+            return Self::from_domain(Self::memory_limit(
+                scope,
+                allocated,
+                TaskMemoryLimitSource::Prepaid(source),
+            ));
+        }
+        Self::from_domain(source)
+    }
+
+    pub(crate) fn pooled_kernel_refusal(
+        scope: &novarocks_memory::MemoryScope,
+        cause: novarocks_memory::PooledFundingError,
+    ) -> KernelFailure {
+        let source = novarocks_memory_failure::PooledFundingFailure(cause);
+        if let novarocks_memory::PooledFundingError::Credit(
+            novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
+        ) = cause
+        {
+            return KernelFailure::from_domain(Self::memory_limit(
+                scope,
+                allocated,
+                TaskMemoryLimitSource::Prepaid(source),
+            ));
+        }
+        KernelFailure::from_domain(source)
+    }
+
+    fn memory_limit(
+        scope: &novarocks_memory::MemoryScope,
+        allocated: i64,
+        source: TaskMemoryLimitSource,
+    ) -> TaskMemoryLimitFailure {
+        use novarocks_execution_types::local_memory::{
+            LocalMemoryConsumer, LocalMemoryConsumerBytes, LocalMemoryConsumers,
+        };
+        let consumers: Vec<_> = scope
+            .query()
+            .top_consumers()
+            .into_iter()
+            .map(|entry| {
+                let consumer = match entry.consumer {
+                    novarocks_memory::MemoryConsumer::Stage(stage) => LocalMemoryConsumer::Stage(
+                        novarocks_execution_types::StageId::new(stage)
+                            .expect("task memory scope carries its original nonzero stage"),
+                    ),
+                    novarocks_memory::MemoryConsumer::Named(name) => {
+                        LocalMemoryConsumer::Named(name)
+                    }
+                };
+                LocalMemoryConsumerBytes {
+                    consumer,
+                    bytes: entry.bytes,
+                }
+            })
+            .collect();
+        TaskMemoryLimitFailure {
+            source,
+            consumers: LocalMemoryConsumers::encode_with_allocated(&consumers, allocated)
+                .expect("worker memory labels fit the Task failure carrier"),
         }
     }
 
@@ -273,6 +394,42 @@ impl ExecutionFailure {
         &self,
         fact: novarocks_failure_types::FailureFact,
     ) -> novarocks_execution_types::status::SafeDetail {
+        if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+            && let ExecutionFailureCause::Connector(source) = self.cause()
+            && let Some(detail) = source.cause().public_failure_detail()
+        {
+            return novarocks_execution_types::status::SafeDetail::truncating(detail);
+        }
+        if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+            && let ExecutionFailureCause::Kernel(KernelFailure::Source(source)) = self.cause()
+            && let Some(memory) = source
+                .source()
+                .and_then(|cause| cause.downcast_ref::<TaskMemoryLimitFailure>())
+        {
+            return memory.consumers.clone();
+        }
+        if fact.reason() == novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+            && let ExecutionFailureCause::Domain(source) = self.cause()
+        {
+            if let Some(detail) = source.prefixed_public_detail() {
+                return novarocks_execution_types::status::SafeDetail::truncating(detail);
+            }
+            if let Some(memory) = source.downcast_ref::<TaskMemoryLimitFailure>() {
+                return memory.consumers.clone();
+            }
+            if let Some(memory) = source.downcast_ref::<ExecutionFailure>() {
+                return memory.safe_detail_for_fact(fact);
+            }
+            if let Some(novarocks_memory_failure::PooledFundingFailure(
+                novarocks_memory::PooledFundingError::Credit(
+                    novarocks_memory::PrepaidMemoryError::QueryLimit { allocated, .. },
+                ),
+            )) = source.downcast_ref::<novarocks_memory_failure::PooledFundingFailure>()
+            {
+                return novarocks_execution_types::local_memory::LocalMemoryConsumers::encode_with_allocated(&[], *allocated)
+                    .expect("empty consumer list fits the Task failure carrier");
+            }
+        }
         struct Summary<'a>(&'a ExecutionFailure, novarocks_failure_types::FailureFact);
         impl fmt::Display for Summary<'_> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
