@@ -24,11 +24,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::ConnectorMutationRouteInput;
 use novarocks_connector_api::connector::write_stack::ConnectorMutationContributionGroup;
-use novarocks_connector_api::connector::{
-    ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-};
 use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
 use crate::analysis::OutputColumn;
 

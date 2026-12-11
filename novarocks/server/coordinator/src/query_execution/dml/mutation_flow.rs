@@ -139,8 +139,8 @@ impl DmlChangeStreamPreparations {
 }
 
 impl DmlRowMutationEffectSet {
-    fn effects(self) -> Vec<novarocks_connector_api::connector::ConnectorRowMutationEffect> {
-        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+    fn effects(self) -> Vec<novarocks_connector_types::ConnectorRowMutationEffect> {
+        use novarocks_connector_types::ConnectorRowMutationEffect;
 
         match self {
             Self::UpdateMor => vec![ConnectorRowMutationEffect::Replace],

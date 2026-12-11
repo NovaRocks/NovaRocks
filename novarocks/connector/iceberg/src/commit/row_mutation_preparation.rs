@@ -25,11 +25,11 @@ use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
     ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField,
-    ConnectorMutationTargetField, ConnectorOperationControl, ConnectorRowMutationEffect,
-    ConnectorRowMutationPreparation, ConnectorRowMutationPreparationIdentity,
-    ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest,
-    ConnectorRowMutationStrategy,
+    ConnectorMutationTargetField, ConnectorOperationControl, ConnectorRowMutationPreparation,
+    ConnectorRowMutationPreparationIdentity, ConnectorRowMutationPreparationOutcome,
+    ConnectorRowMutationPreparationRequest, ConnectorRowMutationStrategy,
 };
+use novarocks_connector_types::ConnectorRowMutationEffect;
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorTableHandle,
     ConnectorWriteFieldToken,

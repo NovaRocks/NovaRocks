@@ -18,8 +18,8 @@
 //! Shared validation and row-count facts for a distributed write's results.
 //!
 use crate::connector::write_stack::runtime::ConnectorCommitFragment;
-use crate::connector::write_stack::target::WriteTargetOrdinal;
 use crate::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::WriteTargetOrdinal;
 
 /// Checked accumulation of the rows a distributed write actually accepted.
 ///

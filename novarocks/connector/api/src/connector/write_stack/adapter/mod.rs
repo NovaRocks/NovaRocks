@@ -25,12 +25,12 @@
 //! a generic downcast operation, so a role host structurally cannot read or
 //! forge provider write state.
 
+use novarocks_connector_types::ConnectorWriteBinding;
 use std::fmt::Debug;
 use std::sync::Arc;
 
 use crate::connector::write_stack::runtime::{
-    ConnectorCommitFragment, ConnectorWriteBinding, ConnectorWriteCommitSession,
-    ConnectorWriterHandle, OpaqueWritePayload,
+    ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriterHandle, OpaqueWritePayload,
 };
 use crate::connector::{
     CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,

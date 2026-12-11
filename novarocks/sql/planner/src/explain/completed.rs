@@ -1291,7 +1291,7 @@ fn render_sink(
                     "    route id={} target={} effects=[{}] input=[{}] colocation={} keys=[{}] layout={} layout-keys=[{}] edge=edge{}",
                     format_hex(&route.route_id.to_bytes()),
                     route.write_target_ordinal.get(),
-                    joined(&route.accepted_effects, ",", |effect: &novarocks_connector_api::connector::ConnectorRowMutationEffect, output: &mut fmt::Formatter<'_>| output.write_str(connector_row_mutation_effect(*effect))),
+                    joined(&route.accepted_effects, ",", |effect: &novarocks_connector_types::ConnectorRowMutationEffect, output: &mut fmt::Formatter<'_>| output.write_str(connector_row_mutation_effect(*effect))),
                     joined(&route.input_mapping, ",", |(token, value): &(novarocks_connector_types::ConnectorWriteFieldToken, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "{}->{}", format_hex(&token.to_bytes()), context.value_name(fragment_id, *value))),
                     match &route.requirements.colocation {
                         novarocks_physical_plan::WriteColocation::None => "none",
@@ -1698,12 +1698,12 @@ fn connector_relation_kind(
 }
 
 fn connector_row_mutation_effect(
-    effect: novarocks_connector_api::connector::ConnectorRowMutationEffect,
+    effect: novarocks_connector_types::ConnectorRowMutationEffect,
 ) -> &'static str {
     match effect {
-        novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete => "delete",
-        novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace => "replace",
-        novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert => "insert",
+        novarocks_connector_types::ConnectorRowMutationEffect::Delete => "delete",
+        novarocks_connector_types::ConnectorRowMutationEffect::Replace => "replace",
+        novarocks_connector_types::ConnectorRowMutationEffect::Insert => "insert",
     }
 }
 

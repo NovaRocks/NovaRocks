@@ -994,7 +994,9 @@ pub trait ConnectorCatalogMutation: Send + Sync {
     fn incarnation(&self) -> ProviderBindingEpoch;
     /// Pure initial route facts from this original mutation generation.
     /// They grant no I/O, credentials, concurrency, or publication authority.
-    fn initial_dependencies(&self) -> Result<Vec<super::SharedDependency>, ConnectorError> {
+    fn initial_dependencies(
+        &self,
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "connector catalog mutation has no original initial dependency facts",
@@ -1181,7 +1183,9 @@ impl ConnectorCatalogMutationSession {
     }
 
     /// Pure route facts from the same original generation lease.
-    pub fn initial_dependencies(&self) -> Result<Vec<super::SharedDependency>, ConnectorError> {
+    pub fn initial_dependencies(
+        &self,
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         self.mutation.initial_dependencies()
     }
 
@@ -2083,8 +2087,8 @@ mod tests {
             }
             fn initial_dependencies(
                 &self,
-            ) -> Result<Vec<crate::connector::SharedDependency>, ConnectorError> {
-                Ok(vec![crate::connector::SharedDependency::LocalHost])
+            ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
+                Ok(vec![novarocks_resource_api::SharedDependency::LocalHost])
             }
             fn table_property_declarations(
                 &self,
@@ -2149,7 +2153,7 @@ mod tests {
         assert_eq!(lease.control_runtime_id(), runtime);
         assert_eq!(
             lease.initial_dependencies().unwrap(),
-            vec![crate::connector::SharedDependency::LocalHost]
+            vec![novarocks_resource_api::SharedDependency::LocalHost]
         );
         let properties = lease.table_property_declarations().unwrap();
         assert_eq!(properties.len(), 1);
@@ -2176,7 +2180,7 @@ mod tests {
         retained.table_property_declarations().unwrap();
         assert_eq!(
             retained.initial_dependencies().unwrap(),
-            vec![crate::connector::SharedDependency::LocalHost]
+            vec![novarocks_resource_api::SharedDependency::LocalHost]
         );
         drop(retained);
         assert!(released.load(Ordering::SeqCst));

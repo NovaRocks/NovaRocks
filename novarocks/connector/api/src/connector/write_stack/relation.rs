@@ -45,6 +45,7 @@
 //! kind, two non-null payloads, two null payloads, or an ordinal outside the
 //! sealed target set is rejected at the nearest ingress — never repaired.
 
+use novarocks_connector_types::arrow_schemas_exact;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -59,7 +60,7 @@ pub const ROOT_WRITE_RESULT_COLUMN_COUNT: usize = 12;
 /// The typed tail is intentionally wide, but still bounded before allocations
 /// at every plan boundary.
 pub const MAX_WRITER_AUXILIARY_CHANNELS: usize = 4_096;
-pub use novarocks_connector_types::WRITE_FIELD_ALLOCATION_CHARGE;
+use novarocks_connector_types::WRITE_FIELD_ALLOCATION_CHARGE;
 
 /// The first reserved id of the write relation's columns.
 ///
@@ -628,8 +629,6 @@ impl RootWriteResultSchema {
     }
 }
 
-pub use novarocks_connector_types::arrow_schemas_exact;
-
 fn corrupt(message: &'static str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::CorruptData, message)
 }
@@ -783,9 +782,7 @@ const _: () = assert!(
     novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS > 0
         && novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS - 1 <= i32::MAX as usize
 );
-pub fn target_ordinal_to_wire(
-    target: crate::connector::write_stack::target::WriteTargetOrdinal,
-) -> i32 {
+pub fn target_ordinal_to_wire(target: novarocks_connector_types::WriteTargetOrdinal) -> i32 {
     target.get() as i32
 }
 
@@ -793,14 +790,16 @@ pub fn target_ordinal_to_wire(
 /// out-of-bounds one.
 pub fn target_ordinal_from_wire(
     target: i32,
-) -> Result<crate::connector::write_stack::target::WriteTargetOrdinal, ConnectorError> {
+) -> Result<novarocks_connector_types::WriteTargetOrdinal, ConnectorError> {
     let target = u32::try_from(target).map_err(|_| {
         ConnectorError::new(
             ConnectorErrorKind::CorruptData,
             "connector write target ordinal is negative",
         )
     })?;
-    Ok(crate::connector::write_stack::target::WriteTargetOrdinal::try_new(target)?)
+    Ok(novarocks_connector_types::WriteTargetOrdinal::try_new(
+        target,
+    )?)
 }
 
 /// The schema every `TableWriter` operator emits. `write_target_ordinal` is
@@ -1310,8 +1309,8 @@ mod tests {
             ConnectorErrorKind::CorruptData
         );
 
-        let target = crate::connector::write_stack::target::WriteTargetOrdinal::try_new(3)
-            .expect("bounded ordinal");
+        let target =
+            novarocks_connector_types::WriteTargetOrdinal::try_new(3).expect("bounded ordinal");
         assert_eq!(target_ordinal_to_wire(target), 3);
         assert_eq!(
             target_ordinal_from_wire(3).expect("widen").get(),

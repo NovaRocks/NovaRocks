@@ -24,10 +24,10 @@ mod router_runtime_tests {
     use crate::runtime::exchange::{ExchangeColumnBinding, ExchangePopResult};
     use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use crate::runtime::task::sink::materialize_compiled_sink_for_pipeline;
+    use novarocks_connector_types::ConnectorWriteFieldToken;
+    use novarocks_connector_types::{ConnectorRowMutationEffect as Effect, ConnectorWriteRouteId};
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_physical_plan as p;
-    use novarocks_connector_api::connector::{ConnectorRowMutationEffect as Effect, ConnectorWriteRouteId};
-    use novarocks_connector_types::ConnectorWriteFieldToken;
     use novarocks_scalar_types::EvaluationDemand;
 
     const SOURCE: UniqueId = UniqueId::new(0x761, 1);

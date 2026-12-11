@@ -28,11 +28,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::connector::write_stack::limits::{
-    MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-};
-use crate::connector::write_stack::target::WriteTargetOrdinal;
+use crate::connector::write_stack::limits::MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES;
 use crate::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
+use novarocks_connector_types::WriteTargetOrdinal;
 
 /// Verify one canonical writer-handle encoding against the single-handle cap.
 ///

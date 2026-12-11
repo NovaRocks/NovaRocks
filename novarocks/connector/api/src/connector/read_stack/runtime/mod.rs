@@ -1267,7 +1267,9 @@ pub trait ConnectorReadRequestControlFactory: Send + Sync {
     /// only appends facts to that same proposal; it grants no effect authority.
     fn visit_planning_dependencies(
         &self,
-        _visit: &mut dyn FnMut(&crate::connector::SharedDependency) -> Result<(), ConnectorError>,
+        _visit: &mut dyn FnMut(
+            &novarocks_resource_api::SharedDependency,
+        ) -> Result<(), ConnectorError>,
     ) -> Result<(), ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,

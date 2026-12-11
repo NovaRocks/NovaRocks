@@ -22,20 +22,8 @@
 //! frozen by the NCP-6 design and must not be widened, narrowed, or traded for
 //! truncation, compression, spill, or partial commit.
 
-/// The largest canonical encoding of one logical [`ConnectorWriterHandle`].
-///
-/// Charged once per *unique logical* handle. Copying the same canonical handle
-/// into additional physical writer placements does not charge again.
-///
-/// [`ConnectorWriterHandle`]: super::ConnectorWriterHandle
-pub use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
-
 /// The largest total canonical encoding of all unique logical writer handles in
 /// one sealed query plan. The coordinator is the only owner of this budget: a
 /// backend sees one carrier at a time and cannot reconstruct the query-wide
 /// unique set.
 pub const MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES: usize = 64 * 1024 * 1024;
-
-/// The largest number of logical write targets one begin session may seal.
-/// Target ordinals are dense, so this also bounds the highest legal ordinal.
-pub use novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS;

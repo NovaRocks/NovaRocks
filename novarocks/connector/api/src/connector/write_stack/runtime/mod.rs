@@ -41,7 +41,7 @@ use std::any::Any;
 use std::fmt::{Debug, Formatter};
 use std::sync::Arc;
 
-pub use novarocks_connector_types::ConnectorWriteBinding;
+use novarocks_connector_types::ConnectorWriteBinding;
 
 // Both fields occupy the same Arc pointee. Field order destroys the actual
 // Provider value before returning its original caller-owned retention.

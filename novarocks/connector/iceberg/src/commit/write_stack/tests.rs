@@ -41,9 +41,8 @@ use novarocks_connector_api::connector::write_stack::{
 use novarocks_connector_api::connector::{
     ConnectorDistributedRewriteShape, ConnectorManagedPublicationEmptyInputDisposition,
     ConnectorManagedPublicationTechnique, ConnectorMutationRouteInput, ConnectorRequestContext,
-    ConnectorRowMutationEffect, ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose,
-    ConnectorWriteRouteId, ExternalMutationEffect, ExternalMutationFinalization,
-    ExternalMutationOutcome,
+    ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ExternalMutationEffect,
+    ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::WriteTargetOrdinal;
@@ -52,6 +51,7 @@ use novarocks_connector_types::{
     ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
     ConnectorWriteInputShape, ProviderBindingEpoch,
 };
+use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
 use crate::access_binding::IcebergReadBinding;

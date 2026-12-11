@@ -26,8 +26,8 @@
 use std::collections::BTreeSet;
 use std::mem::size_of;
 
-use novarocks_connector_api::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPayloadRetentionGuard};
+use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLimits, ConnectorFieldPath,
 };

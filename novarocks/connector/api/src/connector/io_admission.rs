@@ -21,10 +21,7 @@
 //! The coordinator drives the same Root's paid proposal outside provider polls.
 
 use super::{ConnectorError, ConnectorOperationControl, ConnectorRequestContext};
-pub use novarocks_resource_api::{
-    HdfsServiceOrigin, NetworkServiceOrigin, SelectedThriftServiceOrigin, SharedDependency,
-    ThriftServiceOrigin,
-};
+use novarocks_resource_api::SharedDependency;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};

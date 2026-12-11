@@ -16229,15 +16229,14 @@ mod tests {
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
         use novarocks_catalog_types::schema::ColumnDef;
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
         use novarocks_connector_api::connector::write_stack::{
             ConnectorMutationContributionGroup, ConnectorWriteColocation,
             ConnectorWriteLayoutPreference, ConnectorWriteRouteFacts,
             ConnectorWriteRouteRequirements,
         };
-        use novarocks_connector_api::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-        };
         use novarocks_connector_types::ConnectorMutationContributionGroupId;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
         use novarocks_connector_types::{
             ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
         };
@@ -16545,10 +16544,9 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
-        use novarocks_connector_api::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-        };
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
         use novarocks_connector_types::ConnectorWriteFieldToken;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
         let input = column(1, "order_id", DataType::Int64, false);
         let data = column(2, "order_id", DataType::Int64, false);
@@ -16851,10 +16849,11 @@ mod tests {
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
         use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_api::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-            write_stack::{ConnectorWriteColocation, ConnectorWriteRouteRequirements},
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+        use novarocks_connector_api::connector::write_stack::{
+            ConnectorWriteColocation, ConnectorWriteRouteRequirements,
         };
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
         let input = column(1, "state", DataType::FixedSizeBinary(16), true);
         let data = column(2, "state", DataType::FixedSizeBinary(16), true);
@@ -16960,10 +16959,9 @@ mod tests {
         use crate::planner::physical::{
             DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
         };
-        use novarocks_connector_api::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-        };
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
         use novarocks_connector_types::ConnectorWriteFieldToken;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
         let input = column(1, "order_id", DataType::Int64, false);
         let data = column(2, "order_id", DataType::Int64, false);

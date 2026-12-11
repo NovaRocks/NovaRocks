@@ -829,17 +829,11 @@ mod tests {
     #[test]
     fn imv_change_stream_effect_set_can_include_zero_row_route() {
         let effects = [
-            novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
-            novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
+            novarocks_connector_types::ConnectorRowMutationEffect::Delete,
+            novarocks_connector_types::ConnectorRowMutationEffect::Replace,
         ];
-        assert!(
-            effects
-                .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete)
-        );
-        assert!(
-            effects
-                .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace)
-        );
+        assert!(effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Delete));
+        assert!(effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Replace));
     }
 
     /// D's own effective SQL, not the order the caller happens to pass base

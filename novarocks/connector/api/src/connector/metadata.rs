@@ -486,7 +486,7 @@ pub trait ConnectorMetadata: Send + Sync {
     /// These facts grant no I/O, mutation, or publication authority.
     fn read_planning_initial_dependencies(
         &self,
-    ) -> Result<Vec<super::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         Err(ConnectorError::new(
             super::ConnectorErrorKind::Unsupported,
             "connector metadata has no original read planning dependency facts",

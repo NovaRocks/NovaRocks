@@ -27,6 +27,9 @@
 //! or reconcile a write. A backend has no commit session and no catalog
 //! mutation capability at all.
 
+use novarocks_connector_types::{
+    ConnectorRowMutationEffect, ConnectorWriteBinding, ConnectorWriteRouteId,
+};
 use std::sync::Arc;
 
 use arrow_schema::DataType;
@@ -35,15 +38,13 @@ use novarocks_connector_types::ConnectorMutationContributionGroupId;
 use crate::connector::distributed_rewrite::ConnectorDistributedRewriteShape;
 use crate::connector::write_stack::prepared::ConnectorWriteProductionProof;
 use crate::connector::write_stack::runtime::{
-    ConnectorCommitFragment, ConnectorWriteBinding, ConnectorWriteCommitSession,
-    ConnectorWriterHandle,
+    ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriterHandle,
 };
-use crate::connector::write_stack::target::{WriteTargetOrdinal, validate_dense_target_ordinals};
+use crate::connector::write_stack::target::validate_dense_target_ordinals;
 use crate::connector::{
-    ConnectorDocumentPublicationDeclaration, ConnectorRowMutationEffect, ConnectorTableHandle,
-    ConnectorWriteAbortOutcome, ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion,
-    ConnectorWriteInputRequest, ConnectorWriteInputShape, ConnectorWriteIntent,
-    ConnectorWriteReceipt, ConnectorWriteRouteId, ConnectorWriteTargetRef,
+    ConnectorDocumentPublicationDeclaration, ConnectorTableHandle, ConnectorWriteAbortOutcome,
+    ConnectorWriteAdmissionPurpose, ConnectorWriteBaseVersion, ConnectorWriteInputRequest,
+    ConnectorWriteInputShape, ConnectorWriteIntent, ConnectorWriteReceipt, ConnectorWriteTargetRef,
 };
 use crate::connector::{
     ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
@@ -54,6 +55,7 @@ use crate::connector::{
     ExternalMutationEvidence, ExternalMutationOutcome, StatisticsArtifactDraft,
     StatisticsRequiredAggregation,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
 
 /// An actual KnownCommitted receipt after its necessary finalization ended.
 /// Safe cleanup has its own original continuation and is absent from this fact.
@@ -1139,7 +1141,7 @@ pub trait ConnectorWriteControl: Send + Sync {
     /// reports no SDK layout, byte allowance or concurrency quota.
     fn rewrite_begin_initial_dependencies(
         &self,
-    ) -> Result<Vec<crate::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
             "selected Rewrite begin factory has no original route facts",

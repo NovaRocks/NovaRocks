@@ -25,10 +25,10 @@
 
 use std::collections::BTreeSet;
 
-pub use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::WriteTargetOrdinal;
 
-use crate::connector::write_stack::limits::MAX_CONNECTOR_WRITE_TARGETS;
 use crate::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS;
 
 /// Validate one *query's* expected target set: non-empty, inside the frozen
 /// target bound, and free of duplicates.

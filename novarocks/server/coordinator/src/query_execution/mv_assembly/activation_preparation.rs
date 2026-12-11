@@ -609,7 +609,7 @@ mod original_failure_tests {
         // no simulated SQL/control error stands in for the Connector request.
         let fixture = fixture_with_outcome(
             1,
-            novarocks_connector_api::connector::write_stack::MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1,
+            novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1,
             known_committed(),
         );
         let error = seal_analysis_write_targets(&fixture.session)

@@ -31,10 +31,10 @@ use arrow_schema::SchemaRef;
 use novarocks_connector_types::ConnectorMutationContributionGroupId;
 
 use crate::connector::write_stack::runtime::{ConnectorCommitFragment, ConnectorWriterHandle};
-use crate::connector::write_stack::target::WriteTargetOrdinal;
 use crate::connector::{
     CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorRequestContext,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
 
 /// Where, in this exact execution attempt, a writer is running.
 ///

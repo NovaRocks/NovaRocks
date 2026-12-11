@@ -1267,12 +1267,12 @@ fn bind_ctas_write_projection(
 /// application reconstructs identity from display names.
 #[derive(Clone, Debug)]
 pub struct DmlChangeStreamRoute {
-    pub route_id: novarocks_connector_api::connector::ConnectorWriteRouteId,
+    pub route_id: novarocks_connector_types::ConnectorWriteRouteId,
     /// The begin session's dense, query-local ordinal for the logical write
     /// target this branch feeds. It is the branch's whole identity: nothing
     /// downstream recovers a cohort, an operation, or a placement from it.
     pub write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
-    pub accepted_effects: Vec<novarocks_connector_api::connector::ConnectorRowMutationEffect>,
+    pub accepted_effects: Vec<novarocks_connector_types::ConnectorRowMutationEffect>,
     /// Provider-signed bindings from target-field token to the exact producer
     /// output occurrence. SQL validates these ordinals against the completed
     /// producer; it never recovers them from display names.
@@ -1616,9 +1616,9 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
 
 #[derive(Clone, Debug)]
 pub struct DmlFinalChangeStreamWriterRoute {
-    pub route_id: novarocks_connector_api::connector::ConnectorWriteRouteId,
+    pub route_id: novarocks_connector_types::ConnectorWriteRouteId,
     pub write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
-    pub accepted_effects: Vec<novarocks_connector_api::connector::ConnectorRowMutationEffect>,
+    pub accepted_effects: Vec<novarocks_connector_types::ConnectorRowMutationEffect>,
     pub writer_fragment_id: novarocks_physical_plan::FragmentId,
 }
 
@@ -2190,7 +2190,7 @@ fn build_delete_change_event_expand(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::optimizer::OptimizedOperatorNode, crate::compiler::SqlCompileError> {
     use arrow::datatypes::DataType;
-    use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+    use novarocks_connector_types::ConnectorRowMutationEffect;
 
     let mut arena = clone_scalar_arena(&child, "DELETE")?;
     let mut outputs = Vec::with_capacity(5);
@@ -2375,7 +2375,7 @@ fn build_update_change_event_expand(
         effect.column_id,
         vec![crate::optimizer::operator::ChangeEventSpec {
             predicate: None,
-            effect: novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Replace,
             assignments,
         }],
     )
@@ -2502,7 +2502,7 @@ fn build_merge_change_event_expand(
                 control,
                 functions,
             )?),
-            effect: novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Replace,
             assignments: reuse_assignments,
         });
     }
@@ -2515,7 +2515,7 @@ fn build_merge_change_event_expand(
                 control,
                 functions,
             )?),
-            effect: novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Delete,
             assignments: delete_assignments,
         });
     }
@@ -2528,7 +2528,7 @@ fn build_merge_change_event_expand(
                 control,
                 functions,
             )?),
-            effect: novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
+            effect: novarocks_connector_types::ConnectorRowMutationEffect::Insert,
             assignments: fresh_assignments,
         });
     }
@@ -3492,7 +3492,7 @@ mod tests {
     fn plain_delete_emits_exactly_one_event_per_selected_row() {
         use crate::optimizer::operator::{Operator, ValuesOp};
         use arrow::datatypes::{DataType, Fields};
-        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         let mut producer = mor_match_producer();
         producer.output_columns = [
             ("file_slot", DataType::Utf8, false),
@@ -3551,7 +3551,7 @@ mod tests {
     fn mor_update_and_merge_carry_old_file_slots_only_on_deletion() {
         use crate::optimizer::operator::Operator;
         use arrow::datatypes::{DataType, Fields};
-        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         let mut producer = mor_match_producer();
         let first = producer.output_columns.len();
         for (index, ty) in [DataType::Int32, DataType::Struct(Fields::empty())]
@@ -3627,7 +3627,7 @@ mod tests {
         producer: &crate::optimizer::OptimizedOperatorNode,
     ) {
         use crate::optimizer::operator::Operator;
-        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         let Operator::PhysicalChangeEventExpand(expand) = &producer.op else {
             panic!("expected change-event expand");
         };
@@ -5102,7 +5102,7 @@ mod tests {
                 colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
                 layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
-            route_id: novarocks_connector_api::connector::ConnectorWriteRouteId::from_bytes([
+            route_id: novarocks_connector_types::ConnectorWriteRouteId::from_bytes([
                 u8::try_from(target + 1).expect("small target");
                 32
             ]),
@@ -5110,7 +5110,7 @@ mod tests {
                 novarocks_connector_types::WriteTargetOrdinal::try_new(target)
                     .expect("bounded target"),
             accepted_effects: vec![
-                novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
+                novarocks_connector_types::ConnectorRowMutationEffect::Insert,
             ],
             input_ordinals: Vec::new(),
 

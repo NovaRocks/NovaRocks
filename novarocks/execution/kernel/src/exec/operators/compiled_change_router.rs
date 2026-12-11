@@ -41,7 +41,7 @@ use arrow::{
     array::{Array, Int8Array},
     datatypes::DataType,
 };
-use novarocks_connector_api::connector::ConnectorRowMutationEffect as Effect;
+use novarocks_connector_types::ConnectorRowMutationEffect as Effect;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{LogicalChangeCounts, StaticRouterRoute};
 use std::sync::Arc;

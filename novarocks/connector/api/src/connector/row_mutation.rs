@@ -25,7 +25,7 @@ use arrow_schema::{DataType, Field, IntervalUnit, Schema, SchemaRef, TimeUnit, U
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
-pub use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
+use novarocks_connector_types::ConnectorRowMutationEffect;
 
 use super::{
     ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ConnectorRequestContext,

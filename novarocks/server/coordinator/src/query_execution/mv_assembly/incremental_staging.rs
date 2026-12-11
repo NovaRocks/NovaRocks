@@ -146,13 +146,13 @@ mod tests {
         ConnectorWriteRouteFacts, ConnectorWriteTargetPlan, ProviderWriteRuntime,
         WriteRuntimeAdapter,
     };
-    use novarocks_connector_api::connector::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
     use novarocks_connector_types::WriteTargetOrdinal;
     use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
         ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
         ConnectorWriteInputShape,
     };
+    use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
     use super::change_stream_routed_targets;
 

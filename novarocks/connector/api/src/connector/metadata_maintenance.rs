@@ -67,14 +67,14 @@ impl ConnectorMetadataMaintenanceIoGeometry {
 #[derive(Clone)]
 pub struct ConnectorMetadataMaintenanceIoProfile {
     geometry: ConnectorMetadataMaintenanceIoGeometry,
-    initial_dependencies: std::sync::Arc<[super::SharedDependency]>,
+    initial_dependencies: std::sync::Arc<[novarocks_resource_api::SharedDependency]>,
 }
 impl ConnectorMetadataMaintenanceIoProfile {
     pub fn try_new(
         max_concurrent_io: std::num::NonZeroUsize,
         metadata_bytes: std::num::NonZeroU64,
         initial_owned_bytes: std::num::NonZeroU64,
-        initial_dependencies: Vec<super::SharedDependency>,
+        initial_dependencies: Vec<novarocks_resource_api::SharedDependency>,
     ) -> Result<Self, ConnectorError> {
         Self::from_geometry(
             ConnectorMetadataMaintenanceIoGeometry::new(
@@ -87,7 +87,7 @@ impl ConnectorMetadataMaintenanceIoProfile {
     }
     pub fn from_geometry(
         geometry: ConnectorMetadataMaintenanceIoGeometry,
-        initial_dependencies: Vec<super::SharedDependency>,
+        initial_dependencies: Vec<novarocks_resource_api::SharedDependency>,
     ) -> Result<Self, ConnectorError> {
         if initial_dependencies.is_empty()
             || initial_dependencies
@@ -117,7 +117,7 @@ impl ConnectorMetadataMaintenanceIoProfile {
     pub fn initial_owned_bytes(&self) -> std::num::NonZeroU64 {
         self.geometry.initial_owned_bytes()
     }
-    pub fn initial_dependencies(&self) -> &[super::SharedDependency] {
+    pub fn initial_dependencies(&self) -> &[novarocks_resource_api::SharedDependency] {
         &self.initial_dependencies
     }
 }
@@ -1194,7 +1194,7 @@ mod tests {
         assert!(ConnectorMetadataMaintenanceIoProfile::from_geometry(geometry, vec![]).is_err());
         let profile = ConnectorMetadataMaintenanceIoProfile::from_geometry(
             geometry,
-            vec![super::super::SharedDependency::LocalHost],
+            vec![novarocks_resource_api::SharedDependency::LocalHost],
         )
         .unwrap();
         assert_eq!(*profile.geometry(), geometry);
@@ -1203,14 +1203,14 @@ mod tests {
         assert_eq!(profile.initial_owned_bytes().get(), 13);
         assert_eq!(
             profile.initial_dependencies(),
-            &[super::super::SharedDependency::LocalHost]
+            &[novarocks_resource_api::SharedDependency::LocalHost]
         );
         assert!(
             ConnectorMetadataMaintenanceIoProfile::from_geometry(
                 geometry,
                 vec![
-                    super::super::SharedDependency::LocalHost,
-                    super::super::SharedDependency::LocalHost
+                    novarocks_resource_api::SharedDependency::LocalHost,
+                    novarocks_resource_api::SharedDependency::LocalHost
                 ],
             )
             .is_err()

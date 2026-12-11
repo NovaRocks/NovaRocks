@@ -827,10 +827,10 @@ fn mor_branch(
     novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan,
     novarocks_connector_types::ConnectorError,
 > {
-    use novarocks_connector_api::connector::ConnectorRowMutationEffect;
     use novarocks_connector_api::connector::write_stack::{
         ConnectorWriteRouteFacts, ConnectorWriteTargetPlan,
     };
+    use novarocks_connector_types::ConnectorRowMutationEffect;
     use novarocks_connector_types::WriteTargetOrdinal;
 
     let (input, effects) = if ordinal == MOR_DATA_ORDINAL {
@@ -878,7 +878,7 @@ fn mor_branch(
         return Ok(plan);
     }
     Ok(plan.with_route(ConnectorWriteRouteFacts::try_new(
-        novarocks_connector_api::connector::ConnectorWriteRouteId::from_bytes(
+        novarocks_connector_types::ConnectorWriteRouteId::from_bytes(
             [u8::try_from(ordinal).expect("bounded ordinal"); 32],
         ),
         effects,
@@ -1326,20 +1326,16 @@ fn a_row_mutation_session_routes_each_branch_to_its_own_write_target_ordinal() {
         // that exact ordinal, not the one sitting at the same position.
         assert_eq!(
             route.route_id(),
-            novarocks_connector_api::connector::ConnectorWriteRouteId::from_bytes(
+            novarocks_connector_types::ConnectorWriteRouteId::from_bytes(
                 [u8::try_from(write_target.ordinal().get()).expect("bounded ordinal"); 32]
             ),
         );
     }
     let data_effects = routed[0].1.accepted_effects();
-    assert!(
-        data_effects
-            .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert)
-    );
+    assert!(data_effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Insert));
     let delete_effects = routed[1].1.accepted_effects();
     assert!(
-        delete_effects
-            .contains(&novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete)
+        delete_effects.contains(&novarocks_connector_types::ConnectorRowMutationEffect::Delete)
     );
 }
 

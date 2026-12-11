@@ -131,8 +131,7 @@ pub use io_admission::{
     ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoPermit,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
     ConnectorIoStreamCustody, ConnectorIoWeakPhase, ConnectorMetadataBacking,
-    ConnectorOwnedMetadata, ConnectorOwnedMetadataInventory, HdfsServiceOrigin,
-    NetworkServiceOrigin, SelectedThriftServiceOrigin, SharedDependency, ThriftServiceOrigin,
+    ConnectorOwnedMetadata, ConnectorOwnedMetadataInventory,
 };
 pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
@@ -226,10 +225,10 @@ pub use resources::{
 pub use row_mutation::{
     CONNECTOR_ROW_MUTATION_CONTRACT_VERSION, ConnectorMutationEffectField,
     ConnectorMutationMatchContract, ConnectorMutationRouteInput, ConnectorMutationSourceField,
-    ConnectorMutationTargetField, ConnectorRowMutationCurrent, ConnectorRowMutationEffect,
-    ConnectorRowMutationIntent, ConnectorRowMutationPreparation,
-    ConnectorRowMutationPreparationIdentity, ConnectorRowMutationPreparationOutcome,
-    ConnectorRowMutationPreparationRequest, ConnectorRowMutationStrategy, ConnectorWriteRouteId,
+    ConnectorMutationTargetField, ConnectorRowMutationCurrent, ConnectorRowMutationIntent,
+    ConnectorRowMutationPreparation, ConnectorRowMutationPreparationIdentity,
+    ConnectorRowMutationPreparationOutcome, ConnectorRowMutationPreparationRequest,
+    ConnectorRowMutationStrategy,
 };
 pub use scoped_begin::ConnectorScopedBeginCause;
 pub use staged_create::{

@@ -1871,7 +1871,7 @@ fn add_join_incremental_change_stream_effect(
     use crate::common::{CHANGE_OP_DELETE, LiteralValue};
     use crate::optimizer::operator::{ChangeEventOutputExpr, ChangeEventSpec};
     use crate::optimizer::scalar::{HashableLiteral, ScalarNode};
-    use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+    use novarocks_connector_types::ConnectorRowMutationEffect;
 
     let content_apply = matches!(
         &optimized_tree.op,
@@ -3394,15 +3394,14 @@ mod tests {
         use crate::planning::dml::{
             DmlChangeStreamRoute, DmlWritePlanInput, DmlWriteTarget, DmlWriteTargetField,
         };
+        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
         use novarocks_connector_api::connector::write_stack::{
             ConnectorWriteColocation, ConnectorWriteLayoutPreference,
             ConnectorWriteRouteRequirements,
         };
-        use novarocks_connector_api::connector::{
-            ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-        };
         use novarocks_connector_types::ConnectorWriteFieldToken;
         use novarocks_connector_types::WriteTargetOrdinal;
+        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
         let column = novarocks_catalog_types::schema::ColumnDef {
             name: "k".into(),
             data_type: DataType::Int64,
@@ -3618,7 +3617,7 @@ mod tests {
 
     fn incremental_events(
         producer: &crate::optimizer::OptimizedOperatorNode,
-    ) -> Vec<novarocks_connector_api::connector::ConnectorRowMutationEffect> {
+    ) -> Vec<novarocks_connector_types::ConnectorRowMutationEffect> {
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
         else {
             panic!("the change-stream producer root must be the ChangeEventExpand");
@@ -3640,7 +3639,7 @@ mod tests {
 
         assert_eq!(
             incremental_events(&producer),
-            vec![novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert]
+            vec![novarocks_connector_types::ConnectorRowMutationEffect::Insert]
         );
         let crate::optimizer::operator::Operator::PhysicalChangeEventExpand(expand) = &producer.op
         else {
@@ -3683,9 +3682,9 @@ mod tests {
         assert_eq!(
             incremental_events(&producer),
             vec![
-                novarocks_connector_api::connector::ConnectorRowMutationEffect::Delete,
-                novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
-                novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
+                novarocks_connector_types::ConnectorRowMutationEffect::Delete,
+                novarocks_connector_types::ConnectorRowMutationEffect::Insert,
+                novarocks_connector_types::ConnectorRowMutationEffect::Replace,
             ],
             "a deleted row, a row landing where none stands, and a row replacing one"
         );
@@ -3708,7 +3707,7 @@ mod tests {
         };
         use crate::optimizer::operator::{ContentApplyOp, Operator};
         use arrow::datatypes::{DataType, Fields};
-        use novarocks_connector_api::connector::ConnectorRowMutationEffect;
+        use novarocks_connector_types::ConnectorRowMutationEffect;
         use novarocks_scalar_types::FunctionValueType;
 
         let mut file = incremental_column(2, ICEBERG_FILE_PATH_COL);

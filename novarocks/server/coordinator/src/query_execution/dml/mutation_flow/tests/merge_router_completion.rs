@@ -24,9 +24,8 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
         array::{Array, StringArray},
         datatypes::Field,
     };
-    use novarocks_connector_api::connector::{
-        ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-    };
+    use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+    use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
     use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
     use novarocks_functions::ConstantPool;
     use novarocks_query::preparation::{

@@ -362,7 +362,7 @@ mod tests {
                 branch: 0,
                 layout: ProgramWriteLayoutPreference::None,
                 accepted_effects: Arc::from([
-                    novarocks_connector_api::connector::ConnectorRowMutationEffect::Insert,
+                    novarocks_connector_types::ConnectorRowMutationEffect::Insert,
                 ]),
             }],
         )

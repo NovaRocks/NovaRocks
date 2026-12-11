@@ -756,13 +756,9 @@ mod typed_assignment_tests {
         )
         .unwrap();
         DmlChangeStreamRoute {
-            route_id: novarocks_connector_api::connector::ConnectorWriteRouteId::from_bytes(
-                [1; 32],
-            ),
+            route_id: novarocks_connector_types::ConnectorWriteRouteId::from_bytes([1; 32]),
             write_target_ordinal: WriteTargetOrdinal::try_new(1).unwrap(),
-            accepted_effects: vec![
-                novarocks_connector_api::connector::ConnectorRowMutationEffect::Replace,
-            ],
+            accepted_effects: vec![novarocks_connector_types::ConnectorRowMutationEffect::Replace],
             input_ordinals: Vec::new(),
             requirements: ConnectorWriteRouteRequirements {
                 colocation: ConnectorWriteColocation::None,

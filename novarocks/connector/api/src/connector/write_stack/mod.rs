@@ -42,8 +42,8 @@
 //!
 //! | layer | value | lifetime |
 //! |---|---|---|
-//! | exact provider generation | [`ConnectorWriteBinding`] | query / commit session |
-//! | logical target association | [`WriteTargetOrdinal`] | one sealed query plan |
+//! | exact provider generation | [`ConnectorWriteBinding`](novarocks_connector_types::ConnectorWriteBinding) | query / commit session |
+//! | logical target association | [`WriteTargetOrdinal`](novarocks_connector_types::WriteTargetOrdinal) | one sealed query plan |
 //! | physical execution context | [`ConnectorWriterPhysicalContext`] | one execution attempt |
 // Design: ADR-0133 (docs/adr/ADR-0133-dataflow-connector-writer-and-frontend-commit.md)
 
@@ -60,10 +60,7 @@ pub mod writer;
 
 pub use adapter::{ProviderWriteRuntime, WriteRuntimeAdapter};
 pub use budget::{UniqueWriterHandleLedger, validate_writer_handle_bytes};
-pub use limits::{
-    MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, MAX_CONNECTOR_WRITE_TARGETS,
-    MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-};
+pub use limits::MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES;
 pub use prepared::{
     ConnectorWriteProductionProof, ConnectorWriteRowChange, WriteRowCountAccumulator,
     validate_write_fragment_targets,
@@ -88,16 +85,13 @@ pub use relation::{
     WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_COLUMN, WRITE_RELATION_KIND_INDEX,
     WRITE_RELATION_ROW_COUNT_COLUMN, WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_COLUMN,
     WRITE_RELATION_TARGET_INDEX, WRITER_MULTIPLEX_SCHEMA_VERSION, WriterAuxiliaryChannel,
-    WriterMultiplexSchema, WriterRowKind, arrow_schemas_exact, root_output_schema,
-    root_write_result_column_id, root_write_result_schema, row_count_from_wire, row_count_to_wire,
-    target_ordinal_from_wire, target_ordinal_to_wire, validate_artifact_draft_nested_values,
-    validate_root_row, validate_root_write_result_row, validate_writer_multiplex_row,
-    validate_writer_row, write_relation_column_id, writer_output_schema,
+    WriterMultiplexSchema, WriterRowKind, root_output_schema, root_write_result_column_id,
+    root_write_result_schema, row_count_from_wire, row_count_to_wire, target_ordinal_from_wire,
+    target_ordinal_to_wire, validate_artifact_draft_nested_values, validate_root_row,
+    validate_root_write_result_row, validate_writer_multiplex_row, validate_writer_row,
+    write_relation_column_id, writer_output_schema,
 };
-pub use runtime::{
-    ConnectorCommitFragment, ConnectorWriteBinding, ConnectorWriteCommitSession,
-    ConnectorWriterHandle,
-};
+pub use runtime::{ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriterHandle};
 pub use session::{
     ConnectorManagedPublicationShape, ConnectorMutationContributionGroup,
     ConnectorWriteAbortProduction, ConnectorWriteBeginRequest, ConnectorWriteCleanupState,
@@ -110,9 +104,7 @@ pub use session::{
     ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan, WriteStatisticsArtifact,
     WriteStatisticsContract,
 };
-pub use target::{
-    WriteTargetOrdinal, validate_dense_target_ordinals, validate_query_target_ordinals,
-};
+pub use target::{validate_dense_target_ordinals, validate_query_target_ordinals};
 pub use writer::{
     ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPositionShardSource,
     ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,

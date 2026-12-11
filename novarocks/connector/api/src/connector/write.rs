@@ -101,7 +101,7 @@ pub enum ConnectorWriteAdmissionPurpose {
     MaterializedViewRefresh,
 }
 
-pub use novarocks_connector_types::ConnectorWriteFieldBinding;
+use novarocks_connector_types::ConnectorWriteFieldBinding;
 
 /// SQL-owned input requirements submitted to the Provider during admission.
 /// Each variant contains the entire required set so callers cannot represent a
@@ -128,7 +128,7 @@ pub enum ConnectorWriteInputRequest {
     },
 }
 
-pub use novarocks_connector_types::ConnectorWriteInputShape;
+use novarocks_connector_types::ConnectorWriteInputShape;
 
 /// Opaque provider version captured during write admission.
 #[derive(Clone, Debug, Eq, PartialEq)]

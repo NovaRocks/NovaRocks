@@ -54,7 +54,9 @@ pub trait ConnectorCleanupMaintenance: Send + Sync {
     }
     /// Initial routes selected by THIS original cleanup factory. This is
     /// neither a byte allowance nor an I/O/concurrency grant.
-    fn initial_dependencies(&self) -> Result<Vec<super::SharedDependency>, ConnectorError> {
+    fn initial_dependencies(
+        &self,
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "cleanup factory has no original selected route facts",
@@ -158,7 +160,9 @@ impl ConnectorCleanupMaintenanceSession {
             }),
         })
     }
-    pub fn initial_dependencies(&self) -> Result<Vec<super::SharedDependency>, ConnectorError> {
+    pub fn initial_dependencies(
+        &self,
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         if self.cleanup.descriptor() != &self.descriptor
             || self.cleanup.binding_key() != &self.provider_binding_key
         {

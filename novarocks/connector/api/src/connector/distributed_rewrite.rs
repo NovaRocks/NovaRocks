@@ -577,7 +577,7 @@ pub trait ConnectorDistributedRewrite: Send + Sync {
     /// Root before their first actual dispatch.
     fn planning_initial_dependencies(
         &self,
-    ) -> Result<Vec<crate::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         Err(ConnectorError::new(
             crate::connector::ConnectorErrorKind::Unsupported,
             "selected Rewrite planning factory has no original route facts",
@@ -756,7 +756,7 @@ impl SharedConnectorDistributedRewrite {
     }
     pub fn planning_initial_dependencies(
         &self,
-    ) -> Result<Vec<crate::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         if self.rewrite.descriptor() != &self.descriptor
             || self.rewrite.binding_key() != &self.provider_binding_key
         {

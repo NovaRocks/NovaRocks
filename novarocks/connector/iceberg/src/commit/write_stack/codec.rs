@@ -46,13 +46,14 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorCommitFragment, ConnectorWriterHandle, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
+    ConnectorCommitFragment, ConnectorWriterHandle,
 };
 use novarocks_connector_api::connector::{
     ConnectorDecodeContext, ConnectorPayloadRetentionGuard, ConnectorPrivateDecoder,
     ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
     ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
 };
+use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
     ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,

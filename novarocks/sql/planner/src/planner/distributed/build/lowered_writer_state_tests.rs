@@ -31,14 +31,13 @@ use crate::planner::physical::{
     DistributedChangeEventExpandNode, DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
 };
 use arrow::datatypes::{Field, Schema};
-use novarocks_connector_api::connector::{
-    ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-};
+use novarocks_connector_api::connector::ConnectorMutationRouteInput;
 use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
 };
 use novarocks_connector_types::ConnectorWriteFieldToken;
 use novarocks_connector_types::StatisticsScanColumn;
+use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 use novarocks_functions::{EngineFunctionCatalogBuilder, FunctionArgument};
 use novarocks_iceberg_functions::{ICEBERG_THETA_AGGREGATE_NAME, iceberg_theta_registration};
 use novarocks_physical_plan::{PhysicalCallSite, PhysicalNode, WriterAggregateCall};
