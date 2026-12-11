@@ -30,7 +30,7 @@ pub(crate) fn begin_test_turn(host: &mut ConnectorTurnTestControl) {
     host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
 }
 
-pub(crate) fn connector_test_turn() -> (ConnectorTurn) {
+pub(crate) fn connector_test_turn() -> (ConnectorTurnTestControl, ConnectorTurn) {
     let (mut host, turn) = ConnectorTurnTestControl::new();
     begin_test_turn(&mut host);
     (host, turn)
