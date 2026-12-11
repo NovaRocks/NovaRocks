@@ -413,7 +413,7 @@ fn bind_filtered(
             runtime,
             scan_sources: novarocks_worker::TaskScanSourceIssuer::for_test(
                 runtime.execution_id(),
-                novarocks_cluster_types::UniqueId::new(3, 4),
+                runtime.queues().key().task_key(),
             ),
             query_options: &options,
             stop: ConnectorStopOwner::new().view(),

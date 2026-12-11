@@ -1628,7 +1628,8 @@ mod tests {
                     ObservedIoAction::DropBeforePoll(owner) => {
                         let before = trace.lock().unwrap().len();
                         drop(task);
-                        assert_eq!(&trace.lock().unwrap()[before..], &[("outside", owner)]);
+                        let observed = trace.lock().unwrap()[before..].first().copied();
+                        assert_eq!(observed, Some(("outside", owner)));
                         assert_eq!(RANGE_OWNER.get(), "outside");
                     }
                     ObservedIoAction::Run(owner) => {

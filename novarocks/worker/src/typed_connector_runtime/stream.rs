@@ -515,7 +515,7 @@ impl Stream for TypedConnectorScanStream {
         let this = self.get_mut();
         let _context = this.shared.stream_host.runtime().enter();
         loop {
-            if this.ended {
+            if this.ended || this.shared.scan_stop.is_stopped() {
                 return Poll::Ready(None);
             }
             if let Err(error) = this.shared.check_liveness(ConnectorOperation::ReadPage) {
