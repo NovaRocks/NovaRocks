@@ -27,15 +27,17 @@ use crate::state_store_limits::resolve_state_store_limits;
 use novarocks_attempt::config::{CoordinationBudgets, DispatchBudget, TaskUpdateRetryPolicy};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
-    ConnectorTableMetadata, MvCreatedTargetObservation, MvCurrentStorageMapping,
-    MvMaintenanceMetadataObservation, MvObservedField, MvObservedMaintenancePolicy,
-    MvObservedPartitionField, MvObservedPartitionSpec, MvObservedPartitionTransform,
-    MvObservedRefreshMarker, MvObservedSnapshot, MvObservedSourceField, MvObservedStorageMapping,
-    MvRefreshBaseObservation, MvRefreshTargetObservation, MvSchemaValidationObservation,
-    MvSourceBindingObservation, MvSourceFieldPath, MvSourceSchemaObservation,
-    MvStorageColumnRequest, MvStorageObservationPort,
+    ConnectorTableMetadata, MvCreatedTargetObservation, MvMaintenanceMetadataObservation,
+    MvObservedField, MvObservedMaintenancePolicy, MvObservedPartitionField,
+    MvObservedPartitionSpec, MvObservedPartitionTransform, MvObservedRefreshMarker,
+    MvObservedSnapshot, MvObservedSourceField, MvRefreshBaseObservation,
+    MvRefreshTargetObservation, MvSchemaValidationObservation, MvSourceBindingObservation,
+    MvSourceFieldPath, MvSourceSchemaObservation, MvStorageObservationPort,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnRequest,
+};
 use novarocks_coordinator::{
     ClusterWorkerOpenConfig, CoordinatorApplicationOpenConfig, CoordinatorCapacityInputs,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
@@ -157,10 +159,10 @@ impl MvStorageObservationPort for IcebergMvStorageObservationAdapter {
     fn map_reset_storage(
         &self,
         target: &novarocks_connector_api::connector::ConnectorPreparedMvStorageReset,
-        columns: &[novarocks_connector_api::connector::MvStorageColumnRequest],
+        columns: &[novarocks_connector_types::MvStorageColumnRequest],
         context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
-        Vec<novarocks_connector_api::connector::MvObservedStorageMapping>,
+        Vec<novarocks_connector_types::MvObservedStorageMapping>,
         novarocks_connector_types::ConnectorError,
     > {
         self.inspector.map_reset_storage(target, columns, context)
