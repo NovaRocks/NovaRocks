@@ -63,7 +63,11 @@ impl BackendSubscriptionFailure {
     pub(super) fn kind(&self) -> ObservationFailureKind {
         match self {
             Self::WrongClient { .. } => ObservationFailureKind::ProtocolViolation,
-            Self::ForeignProcess(_) => ObservationFailureKind::ProcessMismatch,
+            // The responder refused the request before sending any covered
+            // facts. Only topology can establish process replacement.
+            Self::ForeignProcess(_) => ObservationFailureKind::RecoverableTransport {
+                observed_connection_loss: false,
+            },
             Self::Channel(error) => ObservationFailureKind::RecoverableTransport {
                 observed_connection_loss: error.observed_connection_loss(),
             },
@@ -276,19 +280,20 @@ mod tests {
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let participation = ParticipationRef::new(query, coordinator, old);
 
-        for (round, expected_kind) in [
-            (1, ObservationFailureKind::RpcRejected),
-            (2, ObservationFailureKind::ProcessMismatch),
-        ] {
+        for (round, foreign_process) in [(1, false), (2, true)] {
             // Rotate to the original slot before each opening.
             for _ in 1..coordinator_lane_connections(CoordinatorRpcLane::Observation) {
                 old_client.grpc_for_covered_subscription().await.unwrap();
             }
-            if expected_kind == ObservationFailureKind::ProcessMismatch {
+            let expected_kind = if foreign_process {
                 peer.expect_covered_foreign_process(replacement);
+                ObservationFailureKind::RecoverableTransport {
+                    observed_connection_loss: false,
+                }
             } else {
                 peer.expect_covered_rejection(tonic::Code::FailedPrecondition);
-            }
+                ObservationFailureKind::RpcRejected
+            };
             let generation = NonZeroU64::new(round).unwrap();
             let key = StreamKey {
                 participation,
@@ -312,10 +317,8 @@ mod tests {
             };
             assert_eq!(failure.kind, expected_kind);
             assert_eq!(failure.cause.original, failures.reference());
-            assert_eq!(
-                original.is_retired(),
-                expected_kind == ObservationFailureKind::ProcessMismatch
-            );
+            assert_eq!(original.is_retired(), foreign_process);
+            assert_eq!(failures.is_terminal_candidate(), !foreign_process);
             assert!(!successor.is_retired());
         }
         assert_eq!(peer.subscription_requests().len(), 2);

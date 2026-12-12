@@ -46,7 +46,7 @@ worker 如何加入 coordinator，coordinator 又凭什么决定某个地址上�
 3. **替换在登记代内单向推进。** 当前进程被确认替换后进入该行的退休集合，旧地址通道代次与旧进程通道失效。后续新探测得到任何退休身份只更新诊断。登记过期释放行及其退休集合。正在运行的 attempt 继续读取被冻结的原代替换事实，单独过期只撤销新放置。
 4. **HTTPS 入口显式可信。** RPC 采用 `automatic` 或 `pem` 时公告入口全用 HTTPS。worker 校验系统根与主机名，显式 `SSL_CERT_FILE` 或 `SSL_CERT_DIR` 所选集合有加载或导入失败时停用受影响的 HTTPS 客户端。两变量作用于整个 worker 进程，未来采用原生根的 Iceberg 或 S3 客户端也可能继承同一来源。HTTP 公告不跟随重定向或环境代理。受信反代可承接 TLS 和路径前缀，附加转发头时 coordinator 的主监听明确选择 `IGNORE`。
 
-数据地址重用后，旧状态订阅的连接可能在 Control 拉取完成前重连到继任者。worker 在查询本地 Participation 前核对订阅中的目标进程。目标不同即以 `FAILED_PRECONDITION` 和应答进程的 `WorkerProcessId` 结构化详情拒绝。coordinator 保管原拒绝并退役发出该请求的准确通道代次，继任者的通道继续有效。成员替换仍由 Control 拉取确认。
+数据地址重用后，旧状态订阅的连接可能在 Control 拉取完成前重连到继任者。worker 在查询本地 Participation 前核对订阅中的目标进程。目标不同即以 `FAILED_PRECONDITION` 和应答进程的 `WorkerProcessId` 结构化详情拒绝。coordinator 保管原拒绝并退役发出该请求的准确通道代次，继任者的通道继续有效。原 attempt 按可恢复的传输失败处理此次拒绝，成员替换仍由 Control 拉取确认。
 
 ## 接受的妥协（诚实记录）
 
