@@ -15,29 +15,29 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# The machine owns the external network; HMS owns only its container and volume.
-x-labels: &labels
-  novarocks.fixture.owner: ${NOVA_FIXTURE_OWNER}
-  novarocks.fixture.key: ${NOVA_FIXTURE_KEY}
-  novarocks.fixture.kind: hms
+name: nr-fixture-hms
 services:
   hms:
     image: ${HMS_IMAGE:?local HMS image required}
+    platform: linux/amd64
     pull_policy: never
-    labels: *labels
     environment:
       SERVICE_NAME: metastore
       SERVICE_OPTS: >-
         -Djavax.jdo.option.ConnectionURL=jdbc:derby:/opt/hive/data/metastore_db;create=true
         -Dhive.metastore.warehouse.dir=${NOVA_HMS_WAREHOUSE}
-    ports: ['127.0.0.1:${NOVA_ENV_HMS_PORT}:9083']
+    ports: ['127.0.0.1:${NOVA_ENV_HMS_PORT:-28005}:9083']
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/127.0.0.1/9083"]
+      interval: 5s
+      timeout: 3s
+      retries: 24
     volumes:
       - metastore:/opt/hive/data
       - ${NOVA_HMS_CONFIG}:/opt/hive/conf/core-site.xml:ro
 volumes:
-  metastore:
-    labels: *labels
+  metastore: {}
 networks:
   default:
     external: true
-    name: ${NOVA_HMS_SHARED_NETWORK:?machine network required}
+    name: ${NOVA_HMS_SHARED_NETWORK:?shared fixture network required}

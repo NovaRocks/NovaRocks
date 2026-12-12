@@ -26,8 +26,6 @@ CI_SERVER_INSTALLATION_ID=""
 CI_SERVER_PROCESS_ID=""
 CI_EXTERNAL_PREPARED=""
 CI_EXTERNAL_PROOF=""
-CI_EXTERNAL_RUN_CONTEXT=""
-CI_EXTERNAL_ENV_FILE=""
 CI_EXTERNAL_STOP_FAILED=0
 
 ci_novarocks_binary_path() {
@@ -177,9 +175,10 @@ prepared = Path(sys.argv[1]).resolve(strict=True)
 proof = Path(sys.argv[2])
 host, port, pid = sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 main_http_port, installation_id, process_id = int(sys.argv[6]), sys.argv[7], sys.argv[8]
-run = json.loads(prepared.read_text())["run_context"]
-remaining = run["deadline_unix_ms"] / 1000 - run["cleanup_grace_seconds"] - time.time()
-deadline = time.monotonic() + min(15, remaining)
+binding = json.loads(prepared.read_text())
+if binding.get("version") != 6:
+    raise SystemExit("unsupported external fixture role preparation")
+deadline = time.monotonic() + 15
 origin = ("http", host, port)
 headers = {"X-Trino-User": "root"}
 rows = []
@@ -251,7 +250,7 @@ import sys
 with open(sys.argv[1]) as source:
     prepared = json.load(source)
 role = sys.argv[2]
-if prepared.get("version") != 5 or role not in ("coordinator", "worker"):
+if prepared.get("version") != 6 or role not in ("coordinator", "worker"):
     raise SystemExit("unsupported external fixture role preparation")
 index = 0 if role == "worker" else None
 [directory] = [item["etc_dir"] for item in prepared["roles"]
@@ -262,36 +261,18 @@ PYTHON
 
 # A launcher owns one runner invocation and keeps the observed process until its exit.
 ci_start_external_sql_fixture() {
-  local directory="$1" runner="$2" coordinator_etc_dir="$3" worker_etc_dir="$4" fixture_env="$5"
-  shift 5
-  local generated_coordinator generated_worker startup_seconds code=0
+  local directory="$1" runner="$2" coordinator_etc_dir="$3" worker_etc_dir="$4"
+  shift 4
+  local generated_coordinator generated_worker code=0
   [ -z "$CI_SERVER_PID" ] && [ -z "$CI_EXTERNAL_PREPARED" ] || return 1
   (umask 077; mkdir "$directory") || return
-  (
-    unset NOVA_FIXTURE_RUN_CONTEXT NOVA_FIXTURE_RUN_STORAGE
-    "$runner" "$@" --prepare-fixture-catalogs "$directory" --external-coordinator-etc-dir "$coordinator_etc_dir" --external-worker-etc-dir "$worker_etc_dir"
-  ) >"$directory/prepare.log" 2>&1 || return $?
+  "$runner" "$@" --prepare-fixture-catalogs "$directory" \
+    --external-coordinator-etc-dir "$coordinator_etc_dir" --external-worker-etc-dir "$worker_etc_dir" \
+    >"$directory/prepare.log" 2>&1 || return $?
   CI_EXTERNAL_PREPARED="$directory/prepared.json"
-  CI_EXTERNAL_ENV_FILE="$fixture_env"
   generated_coordinator="$(ci_external_role_directory "$CI_EXTERNAL_PREPARED" coordinator)" || return 1
   generated_worker="$(ci_external_role_directory "$CI_EXTERNAL_PREPARED" worker)" || return 1
-  CI_EXTERNAL_RUN_CONTEXT="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["run_context"], separators=(",",":")))' "$CI_EXTERNAL_PREPARED")" || return
-  (
-    unset NOVA_FIXTURE_RUN_STORAGE
-    export NOVA_FIXTURE_RUN_CONTEXT="$CI_EXTERNAL_RUN_CONTEXT"
-    python3 "$REPO_ROOT/docker/iceberg-rest/fixture_run.py" sweep-start --env-file "$fixture_env"
-  ) >"$directory/startup-sweep.log" 2>&1 || return 1
-  startup_seconds="$(python3 - "$CI_EXTERNAL_PREPARED" <<'PY'
-import json, sys, time
-with open(sys.argv[1]) as source:
-    run = json.load(source)["run_context"]
-remaining = run["deadline_unix_ms"] / 1000 - run["cleanup_grace_seconds"] - time.time()
-if remaining < 1:
-    raise SystemExit("external fixture run expired before server launch")
-print(min(60, int(remaining)))
-PY
-)" || return 1
-  ci_start_all_in_one_server "$generated_coordinator" "$generated_worker" "$directory/server.log" "$startup_seconds" \
+  ci_start_all_in_one_server "$generated_coordinator" "$generated_worker" "$directory/server.log" 60 \
     "${NOVA_CI_CARGO_PROFILE:-dev}" || return 1
   ci_external_sql_launch_proof "$CI_EXTERNAL_PREPARED" "$directory/proof.json" 127.0.0.1 "$CI_SERVER_PORT" "$CI_SERVER_PID" \
     "$CI_SERVER_HTTP_PORT" "$CI_SERVER_INSTALLATION_ID" "$CI_SERVER_PROCESS_ID" \
@@ -313,20 +294,6 @@ ci_stop_external_sql_fixture() {
     CI_EXTERNAL_STOP_FAILED="$code"
     return "$code"
   fi
-  if [ -n "$CI_EXTERNAL_RUN_CONTEXT" ]; then
-    local cleanup_log="${CI_EXTERNAL_PREPARED%/*}/cleanup.log"
-    (
-      unset NOVA_FIXTURE_RUN_STORAGE
-      export NOVA_FIXTURE_RUN_CONTEXT="$CI_EXTERNAL_RUN_CONTEXT"
-      python3 "$REPO_ROOT/docker/iceberg-rest/fixture_run.py" cleanup-run --env-file "$CI_EXTERNAL_ENV_FILE"
-    ) >"$cleanup_log" 2>"${CI_EXTERNAL_PREPARED%/*}/cleanup.stderr.log" || code=$?
-    if [ "$code" -ne 0 ]; then
-      CI_EXTERNAL_STOP_FAILED="$code"
-      return "$code"
-    fi
-  fi
   CI_EXTERNAL_PREPARED=""
   CI_EXTERNAL_PROOF=""
-  CI_EXTERNAL_RUN_CONTEXT=""
-  CI_EXTERNAL_ENV_FILE=""
-}
+    }

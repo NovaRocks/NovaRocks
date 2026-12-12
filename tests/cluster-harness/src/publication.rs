@@ -22,6 +22,7 @@ use crate::publication_catalog::{FixtureControl, PublicationCatalogFixture};
 use crate::publication_service::Control;
 use anyhow::{Context, Result};
 use std::path::Path;
+use std::time::Instant;
 
 pub struct PublicationFixture {
     rest: IsolatedIcebergRestFixture,
@@ -31,6 +32,12 @@ pub struct PublicationFixture {
 impl PublicationFixture {
     pub fn start(root: &Path) -> Result<Self> {
         let (rest, uri) = IsolatedIcebergRestFixture::start_with_publication_hook(root)?;
+        Self::start_proxy(rest, uri)
+    }
+
+    pub fn start_until(root: &Path, deadline: Instant) -> Result<Self> {
+        let (rest, uri) =
+            IsolatedIcebergRestFixture::start_with_publication_hook_until(root, deadline)?;
         Self::start_proxy(rest, uri)
     }
 

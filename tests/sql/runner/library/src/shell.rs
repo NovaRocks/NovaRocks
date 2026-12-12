@@ -16,6 +16,8 @@
 // under the License.
 
 use crate::types::QueryExecution;
+use novarocks_cluster_harness::reference_inputs::ResolvedReference;
+use std::collections::HashMap;
 use std::process::Command;
 use std::time::Instant;
 
@@ -30,305 +32,169 @@ pub fn is_shell_step(sql: &str) -> bool {
 /// existing text assertions and golden files continue to see the same value.
 #[cfg(test)]
 pub fn execute_shell_step(sql: &str) -> (bool, Option<QueryExecution>, String) {
-    let cmd = sql
-        .trim_start()
-        .strip_prefix("shell:")
-        .expect("shell steps must start with shell:")
-        .trim();
-    execute_command(
-        Command::new("sh")
-            .arg("-c")
-            .arg(cmd)
-            .env_remove("NOVA_TRINO_REFERENCE_IMAGE"),
-    )
-}
-
-/// The controlled caller supplies its existing absolute scenario clock.
-#[cfg(test)]
-pub(crate) fn execute_shell_step_until(
-    sql: &str,
-    deadline: Option<Instant>,
-) -> (bool, Option<QueryExecution>, String) {
-    execute_shell_step_in_context(sql, deadline, None, false)
+    execute_shell_step_observed_with_inputs(sql, None, &HashMap::new(), None)
 }
 
 #[cfg(test)]
-pub(crate) fn execute_shell_step_in_context(
-    sql: &str,
-    deadline: Option<Instant>,
-    context: Option<&str>,
-    cleanup: bool,
-) -> (bool, Option<QueryExecution>, String) {
-    let storage = std::env::var(novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV).ok();
-    execute_shell_step_observed(sql, deadline, context, storage.as_deref(), cleanup, None)
+fn execute_shell_step_until(sql: &str, deadline: Option<Instant>) -> ShellExecution {
+    execute_shell_step_observed_with_inputs(sql, deadline, &HashMap::new(), None)
 }
 
 type ShellExecution = (bool, Option<QueryExecution>, String);
 
-pub(crate) fn execute_shell_step_observed(
+const REFERENCE_VARIABLES: [&str; 5] = [
+    "NOVA_TRINO_REFERENCE_IMAGE",
+    "NOVA_TRINO_JDBC_DRIVER",
+    "NOVA_TRINO_REFERENCE_COORDINATOR_ETC",
+    "NOVA_TRINO_REFERENCE_WORKER_ETC",
+    "NOVA_TRINO_REFERENCE_PYTHON",
+];
+
+/// The selected batch supplies endpoint and helper inputs. Reference image
+/// acquisition and all fixture setup remain outside the child command.
+pub(crate) fn execute_shell_step_observed_with_inputs(
     sql: &str,
     deadline: Option<Instant>,
-    context: Option<&str>,
-    storage: Option<&str>,
-    cleanup: bool,
-    writer_exit: Option<&std::sync::atomic::AtomicBool>,
-) -> (bool, Option<QueryExecution>, String) {
-    execute_shell_step_observed_with_reference(
-        sql,
-        deadline,
-        context,
-        storage,
-        cleanup,
-        writer_exit,
-        None,
-    )
+    environment: &HashMap<String, String>,
+    reference: Option<&ResolvedReference>,
+) -> ShellExecution {
+    let inputs = ShellInputs {
+        environment,
+        reference,
+    };
+    execute_shell_step_core(sql, deadline, None, inputs).0
 }
 
-pub(crate) fn execute_shell_step_observed_with_reference(
-    sql: &str,
-    deadline: Option<Instant>,
-    context: Option<&str>,
-    storage: Option<&str>,
-    cleanup: bool,
-    writer_exit: Option<&std::sync::atomic::AtomicBool>,
-    trino_image: Option<&str>,
-) -> (bool, Option<QueryExecution>, String) {
-    execute_shell_step_core(
-        sql,
-        deadline,
-        context,
-        storage,
-        cleanup,
-        writer_exit,
-        None,
-        trino_image,
-    )
-    .0
-}
-
-/// Only a concrete domain owner can combine this local observation with its
-/// own remote producer exit. It does not update the generic writer gate.
-pub(crate) fn execute_shell_step_with_group_observation(
+/// Publication steps observe the local helper process group within the
+/// caller's application deadline. Remote settlement remains separate.
+pub(crate) fn execute_shell_step_with_inputs_and_group_observation(
     sql: &str,
     work_deadline: Instant,
     complete_deadline: Instant,
-    context: Option<&str>,
-    storage: Option<&str>,
+    environment: &HashMap<String, String>,
+    reference: Option<&ResolvedReference>,
 ) -> (ShellExecution, bool) {
     execute_shell_step_core(
         sql,
         Some(work_deadline),
-        context,
-        storage,
-        false,
-        None,
-        Some(GroupObservation::Lifetime(work_deadline, complete_deadline)),
-        None,
-    )
-}
-
-/// D21 only: preserve the original shell clock while observing its actual group.
-pub(crate) fn execute_hms_shell_step_observed(
-    sql: &str,
-    deadline: Instant,
-    context: Option<&str>,
-    storage: Option<&str>,
-    cleanup: bool,
-    writer_exit: &std::sync::atomic::AtomicBool,
-) -> (ShellExecution, bool) {
-    execute_shell_step_core(
-        sql,
-        Some(deadline),
-        context,
-        storage,
-        cleanup,
-        Some(writer_exit),
-        Some(GroupObservation::Until(deadline)),
-        None,
+        Some(complete_deadline),
+        ShellInputs {
+            environment,
+            reference,
+        },
     )
 }
 
 #[derive(Clone, Copy)]
-enum GroupObservation {
-    Lifetime(Instant, Instant),
-    Until(Instant),
+struct ShellInputs<'a> {
+    environment: &'a HashMap<String, String>,
+    reference: Option<&'a ResolvedReference>,
+}
+
+impl ShellInputs<'_> {
+    fn reference_vars(&self) -> impl Iterator<Item = (&'static str, &std::ffi::OsStr)> {
+        let reference = self.reference;
+        [
+            reference
+                .and_then(|r| r.trino_image.as_ref())
+                .map(|image| (REFERENCE_VARIABLES[0], std::ffi::OsStr::new(&image.alias))),
+            reference
+                .and_then(|r| r.trino_jdbc_driver.as_ref())
+                .map(|driver| (REFERENCE_VARIABLES[1], driver.path.as_os_str())),
+            reference
+                .and_then(|r| r.trino_helm_directories.as_ref())
+                .map(|directories| (REFERENCE_VARIABLES[2], directories.coordinator.as_os_str())),
+            reference
+                .and_then(|r| r.trino_helm_directories.as_ref())
+                .map(|directories| (REFERENCE_VARIABLES[3], directories.worker.as_os_str())),
+            reference
+                .and_then(|r| r.trino_python_client.as_ref())
+                .map(|python| (REFERENCE_VARIABLES[4], python.path.as_os_str())),
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 
 fn execute_shell_step_core(
     sql: &str,
     deadline: Option<Instant>,
-    context: Option<&str>,
-    storage: Option<&str>,
-    cleanup: bool,
-    writer_exit: Option<&std::sync::atomic::AtomicBool>,
-    observation: Option<GroupObservation>,
-    trino_image: Option<&str>,
+    complete_deadline: Option<Instant>,
+    inputs: ShellInputs<'_>,
 ) -> (ShellExecution, bool) {
-    let mut group_exit_observed = false;
-    let mut hms_host_control_confirmed = false;
-    let require_group = matches!(observation, Some(GroupObservation::Until(_)));
-    let result = (|| -> ShellExecution {
-        let Some(deadline) = deadline else {
-            let mut command = Command::new("sh");
-            command
-                .arg("-c")
-                .arg(
-                    sql.trim_start()
-                        .strip_prefix("shell:")
-                        .expect("shell step")
-                        .trim(),
-                )
-                .env_remove("NOVA_TRINO_REFERENCE_IMAGE");
-            if let Some(image) = trino_image {
-                command.env("NOVA_TRINO_REFERENCE_IMAGE", image);
-            }
-            return execute_command(&mut command);
-        };
-        #[cfg(not(unix))]
-        {
-            let _ = (deadline, writer_exit);
-            return (
+    let cmd = sql
+        .trim_start()
+        .strip_prefix("shell:")
+        .expect("shell step")
+        .trim();
+    let Some(deadline) = deadline else {
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(cmd).envs(inputs.environment);
+        for key in REFERENCE_VARIABLES {
+            command.env_remove(key);
+        }
+        command.envs(inputs.reference_vars());
+        return (execute_command(&mut command), false);
+    };
+
+    #[cfg(not(unix))]
+    {
+        let _ = (deadline, complete_deadline);
+        return (
+            (
                 false,
                 None,
                 "bounded shell commands require Unix process ownership".into(),
-            );
-        }
-        #[cfg(unix)]
+            ),
+            false,
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let started = Instant::now();
+        let directory = match tempfile::Builder::new()
+            .prefix("nr-sql-shell-")
+            .tempdir_in("/tmp")
         {
-            let started = Instant::now();
-            let directory = match tempfile::Builder::new()
-                .prefix("nr-sql-shell-")
-                .tempdir_in("/tmp")
-            {
-                Ok(directory) => directory,
-                Err(error) => return (false, None, format!("prepare shell output: {error}")),
-            };
-            let mut command = novarocks_test_support::ManagedCommand::new("sh");
-            match observation {
-                Some(GroupObservation::Lifetime(work, complete)) => {
-                    command.terminate_at(work, complete);
-                }
-                Some(GroupObservation::Until(complete)) => {
-                    command.observe_group_exit_until(complete);
-                }
-                None => {}
-            }
-            command.arg("-c").arg(
-                sql.trim_start()
-                    .strip_prefix("shell:")
-                    .expect("shell step")
-                    .trim(),
-            );
-            // Reference authority comes only from the selected suite declaration.
-            command.env_remove("NOVA_TRINO_REFERENCE_IMAGE");
-            if let Some(image) = trino_image {
-                command.env("NOVA_TRINO_REFERENCE_IMAGE", image);
-            }
-            if let Some(context) = context {
-                command
-                    .env(
-                        novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV,
-                        context,
-                    )
-                    .env(
-                        "NOVA_FIXTURE_CLEANUP_MODE",
-                        if cleanup { "true" } else { "false" },
-                    );
-            }
-            if let Some(storage) = storage {
-                command.env(
-                    novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV,
-                    storage,
+            Ok(directory) => directory,
+            Err(error) => {
+                return (
+                    (false, None, format!("prepare shell output: {error}")),
+                    false,
                 );
             }
-            let capture = (|| -> anyhow::Result<_> {
-                use std::os::unix::fs::OpenOptionsExt;
-                let stdout = std::fs::OpenOptions::new()
-                    .write(true)
-                    .read(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(directory.path().join("stdout"))?;
-                let stderr = std::fs::OpenOptions::new()
-                    .write(true)
-                    .read(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .open(directory.path().join("stderr"))?;
-                novarocks_test_support::capture_command_until(command, stdout, stderr, deadline)
-            })();
-            match capture {
-                Ok(outcome) => {
-                    group_exit_observed = outcome.group_exit_observed();
-                    let timed_out = outcome.timed_out || Instant::now() >= deadline;
-                    let failures = &outcome.failures;
-                    if require_group {
-                        hms_host_control_confirmed = group_exit_observed
-                            && !timed_out
-                            && failures.is_empty()
-                            && Instant::now() < deadline;
-                    }
-                    // A failed producer may have reported an unknown remote writer
-                    // outcome even after its host CLI exited. Keep files until its
-                    // original owner can supply a successful completion fact.
-                    if (!failures.is_empty() || !outcome.output.status.success())
-                        && let Some(observed) = writer_exit
-                    {
-                        observed.store(false, std::sync::atomic::Ordering::Release);
-                    }
-                    let result = render_command_output(&outcome.output, started.elapsed());
-                    if require_group && !hms_host_control_confirmed {
-                        if let Some(observed) = writer_exit {
-                            observed.store(false, std::sync::atomic::Ordering::Release);
-                        }
-                        let path = directory.keep();
-                        return (
-                            false,
-                            result.1,
-                            format!(
-                                "HMS shell timely host completion unconfirmed (actual_group_exit={group_exit_observed}, capture_timeout={timed_out}); original result: {}; actual output retained at {}",
-                                result.2,
-                                path.display()
-                            ),
-                        );
-                    }
-                    if timed_out || Instant::now() >= deadline || !failures.is_empty() {
-                        let path = directory.keep();
-                        return (
-                            false,
-                            result.1,
-                            format!(
-                                "shell original deadline expired={timed_out}; cleanup={failures:?}; actual output retained at {}",
-                                path.display()
-                            ),
-                        );
-                    }
-                    if !result.0 {
-                        let path = directory.keep();
-                        return (
-                            result.0,
-                            result.1,
-                            format!(
-                                "{}\nactual shell output retained at {}",
-                                result.2,
-                                path.display()
-                            ),
-                        );
-                    }
-                    if let Err(error) = outcome.release_diagnostics() {
-                        return (
-                            false,
-                            result.1,
-                            format!("release successful shell diagnostics: {error:#}"),
-                        );
-                    }
-                    result
-                }
-                Err(error) => {
-                    if let Some(observed) = writer_exit {
-                        observed.store(false, std::sync::atomic::Ordering::Release);
-                    }
-                    let path = directory.keep();
+        };
+        let mut command = novarocks_test_support::ManagedCommand::new("sh");
+        if let Some(complete_deadline) = complete_deadline {
+            command.terminate_at(deadline, complete_deadline);
+        }
+        command.arg("-c").arg(cmd).envs(inputs.environment);
+        for key in REFERENCE_VARIABLES {
+            command.env_remove(key);
+        }
+        command.envs(inputs.reference_vars());
+        let capture = (|| -> anyhow::Result<_> {
+            use std::os::unix::fs::OpenOptionsExt;
+            let stdout = std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(directory.path().join("stdout"))?;
+            let stderr = std::fs::OpenOptions::new()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(directory.path().join("stderr"))?;
+            novarocks_test_support::capture_command_until(command, stdout, stderr, deadline)
+        })();
+        let outcome = match capture {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let path = directory.keep();
+                return (
                     (
                         false,
                         None,
@@ -336,19 +202,56 @@ fn execute_shell_step_core(
                             "bounded shell command failed: {error:#}; original output retained at {}",
                             path.display()
                         ),
-                    )
-                }
+                    ),
+                    false,
+                );
             }
+        };
+        let group_exit_observed = outcome.group_exit_observed();
+        let timed_out = outcome.timed_out || Instant::now() >= deadline;
+        let failures = &outcome.failures;
+        let result = render_command_output(&outcome.output, started.elapsed());
+        if timed_out || !failures.is_empty() {
+            let path = directory.keep();
+            return (
+                (
+                    false,
+                    result.1,
+                    format!(
+                        "shell original deadline expired={timed_out}; cleanup={failures:?}; actual output retained at {}",
+                        path.display()
+                    ),
+                ),
+                group_exit_observed,
+            );
         }
-    })();
-    (
-        result,
-        if require_group {
-            hms_host_control_confirmed
-        } else {
-            group_exit_observed
-        },
-    )
+        if !result.0 {
+            let path = directory.keep();
+            return (
+                (
+                    false,
+                    result.1,
+                    format!(
+                        "{}\nactual shell output retained at {}",
+                        result.2,
+                        path.display()
+                    ),
+                ),
+                group_exit_observed,
+            );
+        }
+        if let Err(error) = outcome.release_diagnostics() {
+            return (
+                (
+                    false,
+                    result.1,
+                    format!("release successful shell diagnostics: {error:#}"),
+                ),
+                group_exit_observed,
+            );
+        }
+        (result, group_exit_observed)
+    }
 }
 
 fn render_command_output(
@@ -405,106 +308,74 @@ fn execute_command(command: &mut Command) -> (bool, Option<QueryExecution>, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{execute_shell_step, execute_shell_step_observed};
-    use std::time::{Duration, Instant};
+    use super::*;
+    use novarocks_cluster_harness::reference_inputs::TrinoImageRef;
+    use std::time::Duration;
 
     #[test]
-    fn declared_reference_is_child_local_and_unrelated_steps_do_not_receive_it() {
-        let sql = "shell: printf '%s' \"${NOVA_TRINO_REFERENCE_IMAGE:-absent}\"";
-        let run = |image| {
-            super::execute_shell_step_observed_with_reference(
-                sql,
-                Some(Instant::now() + Duration::from_secs(5)),
-                None,
-                None,
-                false,
-                None,
-                image,
-            )
+    fn declared_reference_and_selected_endpoints_are_child_local() {
+        let reference = ResolvedReference {
+            trino_image: Some(TrinoImageRef {
+                alias: "declared-image".into(),
+                image_id: None,
+                version: "test-version".into(),
+            }),
+            ..Default::default()
         };
-        let supplied = run(Some("sha256:declared-image"));
+        let sql = "shell: printf '%s/%s' \"${NOVA_TRINO_REFERENCE_IMAGE:-absent}\" \"$NOVA_ENV_COMPOSE_PROJECT\"";
+        let env = |name: &str| {
+            HashMap::from([
+                ("NOVA_ENV_COMPOSE_PROJECT".into(), name.into()),
+                ("NOVA_TRINO_REFERENCE_IMAGE".into(), "ambient-image".into()),
+            ])
+        };
+        let supplied =
+            execute_shell_step_observed_with_inputs(sql, None, &env("shared"), Some(&reference));
         assert!(supplied.0, "{}", supplied.2);
-        assert_eq!(supplied.1.unwrap().text_output, "0\nsha256:declared-image");
-        let unrelated = run(None);
+        assert_eq!(supplied.1.unwrap().text_output, "0\ndeclared-image/shared");
+        let unrelated = execute_shell_step_observed_with_inputs(
+            sql,
+            Some(Instant::now() + Duration::from_secs(5)),
+            &env("exclusive"),
+            None,
+        );
         assert!(unrelated.0, "{}", unrelated.2);
-        assert_eq!(unrelated.1.unwrap().text_output, "0\nabsent");
-    }
-
-    #[test]
-    fn unsuccessful_producer_keeps_outer_cleanup_unconfirmed_even_when_host_cli_exits() {
-        let exited = std::sync::atomic::AtomicBool::new(true);
-        let result = execute_shell_step_observed(
-            "shell: exit 17",
-            Some(Instant::now() + Duration::from_secs(5)),
-            None,
-            None,
-            false,
-            Some(&exited),
-        );
-        assert!(!result.0);
-        assert!(!exited.load(std::sync::atomic::Ordering::Acquire));
-        let success = std::sync::atomic::AtomicBool::new(true);
-        let result = execute_shell_step_observed(
-            "shell: printf done",
-            Some(Instant::now() + Duration::from_secs(5)),
-            None,
-            None,
-            false,
-            Some(&success),
-        );
-        assert!(result.0, "{}", result.2);
-        assert!(success.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(unrelated.1.unwrap().text_output, "0\nabsent/exclusive");
     }
 
     #[cfg(unix)]
     #[test]
-    fn local_group_receipt_and_remote_unknown_remain_independent_of_business_status() {
-        let remote_unknown = std::sync::atomic::AtomicBool::new(true);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let generic = execute_shell_step_observed(
-            "shell: exit 17",
-            Some(deadline),
-            None,
-            None,
-            false,
-            Some(&remote_unknown),
-        );
-        assert!(!generic.0);
-        assert!(!remote_unknown.load(std::sync::atomic::Ordering::Acquire));
+    fn local_group_exit_and_business_status_are_both_preserved() {
         let work = Instant::now() + Duration::from_secs(5);
         let complete = work + Duration::from_secs(5);
-        let (business, local_group) = super::execute_shell_step_with_group_observation(
+        let (business, local_group) = execute_shell_step_with_inputs_and_group_observation(
             "shell: sleep 30 & exit 17",
             work,
             complete,
-            None,
+            &HashMap::new(),
             None,
         );
         assert!(!business.0);
         assert!(business.2.contains("status 17"), "{}", business.2);
         assert!(
             local_group,
-            "the original monitor must observe the background group gone"
-        );
-        assert!(
-            !remote_unknown.load(std::sync::atomic::Ordering::Acquire),
-            "a later local group receipt cannot settle an earlier remote-unknown writer"
+            "the monitor must observe the background group gone"
         );
     }
 
     #[cfg(unix)]
     #[test]
-    fn leader_exit_without_original_group_observation_stays_unknown() {
+    fn leader_exit_without_group_observation_stays_unknown() {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let (business, group) = super::execute_shell_step_core(
+        let environment = HashMap::new();
+        let (business, group) = execute_shell_step_core(
             "shell: exit 17",
             Some(deadline),
             None,
-            None,
-            false,
-            None,
-            None,
-            None,
+            ShellInputs {
+                environment: &environment,
+                reference: None,
+            },
         );
         assert!(!business.0);
         assert!(!group);
@@ -580,39 +451,6 @@ mod bounded_tests {
         );
         assert!(!signal.0);
         assert_eq!(signal.1.unwrap().text_output, "-1");
-    }
-    #[test]
-    fn nested_shell_receives_the_original_context_and_explicit_cleanup_mode() {
-        let original =
-            r#"{"schema":1,"deadline_unix_ms":1792541400000,"identity":{"run_id":"original"}}"#;
-        let sql =
-            "shell: printf '%s\\n%s' \"$NOVA_FIXTURE_RUN_CONTEXT\" \"$NOVA_FIXTURE_CLEANUP_MODE\"";
-        let (ok, result, error) = execute_shell_step_in_context(
-            sql,
-            Some(Instant::now() + Duration::from_secs(2)),
-            Some(original),
-            true,
-        );
-        assert!(ok, "{error}");
-        assert_eq!(result.unwrap().text_output, format!("0\n{original}\ntrue"));
-    }
-    #[test]
-    fn nested_shell_receives_original_storage_without_renewing_budget() {
-        let context = "original-budget";
-        let storage = "original-fixed-storage";
-        let (ok, result, error) = execute_shell_step_observed(
-            "shell: printf '%s\n%s' \"$NOVA_FIXTURE_RUN_CONTEXT\" \"$NOVA_FIXTURE_RUN_STORAGE\"",
-            Some(Instant::now() + Duration::from_secs(2)),
-            Some(context),
-            Some(storage),
-            false,
-            None,
-        );
-        assert!(ok, "{error}");
-        assert_eq!(
-            result.unwrap().text_output,
-            format!("0\n{context}\n{storage}")
-        );
     }
     #[test]
     fn expired_clock_never_spawns_and_timeout_stops_the_owned_group() {

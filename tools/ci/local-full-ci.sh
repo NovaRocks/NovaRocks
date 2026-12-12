@@ -39,14 +39,13 @@ CI_RUN_REACHED_END="false"
 CI_COLLECTION_RESULT=0
 CARGO_ONLY_CONFLICT="false"
 ALL_DISCOVERED_REQUESTED="false"
-KEEP_RUNTIME="false"
+RESET_EXCLUSIVE_FIXTURE="false"
 SKIP_CARGO_TEST="false"
 SKIP_SYSTEM_SCENARIOS="false"
 SYSTEM_SCENARIO_ROLE_TEMPLATE_DIR="$SCRIPT_DIR/fixtures/system-scenarios-base"
 SYSTEM_SCENARIO_CLUSTER_SIZE="${NOVA_CI_SYSTEM_CLUSTER_SIZE:-3}"
 SYSTEM_SCENARIO_TIMEOUT_SECS="${NOVA_CI_SYSTEM_TIMEOUT_SECS:-900}"
 REQUESTED_SUITES=()
-CI_RUNTIME_PREPARED="false"
 NOVA_CI_CARGO_PROFILE="${NOVA_CI_CARGO_PROFILE:-dev}"
 SQL_CLUSTER_MODE="${SQL_CLUSTER_MODE:-cross-process}"
 SQL_CLUSTER_LAUNCH_PROFILE=""
@@ -146,7 +145,9 @@ Options:
   --cluster-size <n>    Number of BE processes. Default: 3, or 1 for all-in-one.
   --cluster-launch-profile <fault-scenario|performance>
                         Pass an explicit launch profile to every SQL round.
-  --keep-runtime        Keep this worktree's docker/iceberg-rest runtime entry.
+  --reset-exclusive-fixture
+                        Reset this dedicated machine's exclusive project once
+                        before each invocation selecting an exclusive member.
   -h, --help            Show this help text.
 EOF
 }
@@ -286,9 +287,9 @@ parse_args() {
         SQL_CLUSTER_SIZE_EXPLICIT="true"
         shift 2
         ;;
-      --keep-runtime)
+      --reset-exclusive-fixture)
         CARGO_ONLY_CONFLICT="true"
-        KEEP_RUNTIME="true"
+        RESET_EXCLUSIVE_FIXTURE="true"
         shift
         ;;
       -h|--help)
@@ -408,15 +409,6 @@ cleanup() {
   fi
   ci_stop_external_sql_fixture || stop_code=$?
 
-  if [ "$CI_RUNTIME_PREPARED" = "true" ] && [ "$KEEP_RUNTIME" != "true" ] &&
-     { [ -z "$CI_EXTERNAL_PREPARED" ] || [ "$stop_code" -eq 0 ]; }; then
-    runtime_attempted=true
-    {
-      echo "+ docker/iceberg-rest/down.sh --runtime-only --purge"
-      docker/iceberg-rest/down.sh --runtime-only --purge
-    } >>"$CI_RUN_DIR/env.log" 2>&1 || runtime_code=$?
-  fi
-
   if { [ -z "${NOVA_VERIFY_FORMAL_HEAD:-}" ] && [ "$source_code" -ne 0 ]; } || [ "$stop_code" -ne 0 ] || [ "$runtime_code" -ne 0 ] ||
      [ "${CI_RUN_REACHED_END:-false}" != true ]; then
     [ "$status" -ne 0 ] || status=1
@@ -436,7 +428,7 @@ cleanup() {
   if [ "$CI_COLLECT_ALL" = true ] && [ -n "${CI_RUN_DIR:-}" ] && [ -d "$CI_RUN_DIR" ]; then
     # Collection is an additional local record, never a formal receipt. The
     # caller must still observe this invocation's actual exit independently.
-    python3 - "$CI_RUN_DIR/collection.json" "$CI_COLLECTION_REACHED_END" "$status" "$source_code" "$stop_code" "$runtime_code" "$runtime_attempted" "$KEEP_RUNTIME" "$summary_code" "${CI_RUN_REACHED_END:-false}" <<'COLLECTION' || collection_code=$?
+    python3 - "$CI_RUN_DIR/collection.json" "$CI_COLLECTION_REACHED_END" "$status" "$source_code" "$stop_code" "$runtime_code" "$runtime_attempted" true "$summary_code" "${CI_RUN_REACHED_END:-false}" <<'COLLECTION' || collection_code=$?
 import json, sys
 from pathlib import Path
 path=Path(sys.argv[1])
@@ -487,23 +479,21 @@ prepare_runtime() {
 
   start="$(ci_epoch)"
   {
-    echo "+ docker/iceberg-rest/up.sh" &&
-    docker/iceberg-rest/up.sh &&
-      echo "+ resolve and source fixture publication" &&
-      load_fixture_publication docker/iceberg-rest/runtime/current/env.sh &&
-      require_runtime_var NOVAROCKS_COORDINATOR_ETC_DIR &&
-      require_runtime_var NOVAROCKS_WORKER_ETC_DIR &&
-      require_runtime_var NOVAROCKS_SQL_TEST_CONFIG &&
-      require_runtime_var NOVA_ENV_RUNTIME_DIR &&
-      require_runtime_var NOVA_ENV_TRINO_PORT &&
-      require_runtime_var NOVAROCKS_ICEBERG_REST_URI &&
-      require_runtime_var NOVAROCKS_ICEBERG_REST_MV_URI &&
-      require_runtime_var NOVA_ENV_REST_ENV_FILE &&
-      require_runtime_var NOVA_ENV_MANIFEST &&
-      require_runtime_var NOVA_ENV_OBJECT_STORE_RUNTIME &&
-      require_runtime_var NOVA_ENV_CATALOG_RUNTIME &&
-      require_runtime_var AWS_S3_ENDPOINT &&
-      record_fixture_runtime
+    local fixture_dir="$REPO_ROOT/docker/iceberg-rest"
+    local local_fixture="$fixture_dir/runtime/local"
+    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest --compose-env "$local_fixture/compose.env" &&
+    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest-exclusive --compose-env "$local_fixture/compose-exclusive.env" &&
+    docker compose --env-file "$local_fixture/compose.env" -p nr-fixture-shared -f "$fixture_dir/compose.yml" up -d --wait --no-recreate &&
+    python3 "$fixture_dir/generate-config.py" --with-exclusive &&
+    . "$local_fixture/env.sh" &&
+    require_runtime_var NOVAROCKS_COORDINATOR_ETC_DIR &&
+    require_runtime_var NOVAROCKS_WORKER_ETC_DIR &&
+    require_runtime_var NOVAROCKS_SQL_TEST_CONFIG &&
+    require_runtime_var NOVA_ENV_TRINO_PORT &&
+    require_runtime_var NOVAROCKS_ICEBERG_REST_URI &&
+    require_runtime_var NOVAROCKS_ICEBERG_REST_MV_URI &&
+    require_runtime_var NOVA_ENV_REST_ENV_FILE &&
+    require_runtime_var AWS_S3_ENDPOINT
     code=$?
     if [ "$code" -eq 0 ]; then
       echo "PAIMON_TESTS=DISABLED (pending detailed connector design; fixtures are not prepared)"
@@ -533,28 +523,9 @@ prepare_runtime() {
     exit "$code"
   fi
 
-  CI_RUNTIME_PREPARED="true"
   ci_set_runtime_context "$NOVAROCKS_COORDINATOR_ETC_DIR" "$NOVAROCKS_SQL_TEST_CONFIG" "$NOVA_ENV_TRINO_PORT"
   ci_record_stage "prepare runtime" "PASS" "$duration" "$log_path"
   ci_render_summary "RUNNING"
-}
-
-load_fixture_publication() {
-  local publication_env
-  publication_env="$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$1")" || return
-  . "$publication_env"
-}
-
-record_fixture_runtime() {
-  echo "NOVA_FIXTURE_MACHINE_ID=$NOVA_FIXTURE_MACHINE_ID"
-  echo "NOVA_FIXTURE_MACHINE_DAEMON=$NOVA_FIXTURE_MACHINE_DAEMON"
-  echo "NOVA_FIXTURE_MACHINE_VERSION=$NOVA_FIXTURE_MACHINE_VERSION"
-  echo "NOVA_FIXTURE_MACHINE_GENERATION=$NOVA_FIXTURE_MACHINE_GENERATION"
-  echo "NOVA_ENV_REST_ENV_FILE=$NOVA_ENV_REST_ENV_FILE"
-  echo "NOVA_ENV_PUBLICATION_DIR=$(dirname "$NOVA_ENV_REST_ENV_FILE")"
-  echo "AWS_S3_ENDPOINT=$AWS_S3_ENDPOINT"
-  echo "NOVAROCKS_ICEBERG_REST_URI=$NOVAROCKS_ICEBERG_REST_URI"
-  echo "NOVAROCKS_ICEBERG_REST_MV_URI=$NOVAROCKS_ICEBERG_REST_MV_URI"
 }
 
 # Describe at the actual command boundary; no second stage command registry.
@@ -972,15 +943,16 @@ run_sql_suites() {
     if [ -n "$selection_group" ]; then
       suite_args+=(--selection-group "$selection_group")
     fi
+    ci_maybe_reset_exclusive_fixture "$RESET_EXCLUSIVE_FIXTURE" "$sql_runner" "$REPO_ROOT" \
+      "${log_path%.log}.declarations.json" "${suite_args[@]}" || return $?
     if [ "$suite_cluster_mode" = "all-in-one" ]; then
       external_dir="${log_path%.log}.external"
       code=0
       ci_start_external_sql_fixture "$external_dir" "$sql_runner" \
-        "$NOVAROCKS_COORDINATOR_ETC_DIR" "$NOVAROCKS_WORKER_ETC_DIR" "$NOVA_ENV_REST_ENV_FILE" \
+        "$NOVAROCKS_COORDINATOR_ETC_DIR" "$NOVAROCKS_WORKER_ETC_DIR" \
         "${suite_args[@]}" --cluster-mode "$suite_cluster_mode" --cluster-size "$suite_cluster_size" || code=$?
       case "$code" in
         0)
-          runner_command+=(-u NOVA_FIXTURE_RUN_STORAGE NOVA_FIXTURE_RUN_CONTEXT="$CI_EXTERNAL_RUN_CONTEXT")
           suite_args+=(--host 127.0.0.1 --trino-port "$CI_SERVER_PORT" --external-fixture-proof "$CI_EXTERNAL_PROOF")
           ;;
         *)
@@ -1123,6 +1095,8 @@ import json, sys
 print(json.dumps({"sql_results":sys.argv[1]}))
 MATERIALS
 )"
+    ci_maybe_reset_exclusive_fixture "$RESET_EXCLUSIVE_FIXTURE" "$sql_runner" "$REPO_ROOT" \
+      "${log_path%.log}.declarations.json" "${suite_selection_args[@]}" || return $?
     ci_run_recorded_logged "$log_path" sql-suite "$suite" "$sql_materials" \
       env NO_PROXY=127.0.0.1,localhost \
       NOVAROCKS_BIN="$novarocks_bin" \

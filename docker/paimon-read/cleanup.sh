@@ -19,7 +19,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENV_FILE="${NOVA_ENV_REST_ENV_FILE:-$SCRIPT_DIR/../iceberg-rest/runtime/current/env.sh}"
+ENV_FILE="${NOVA_ENV_REST_ENV_FILE:-$SCRIPT_DIR/../iceberg-rest/runtime/local/env.sh}"
 args=()
 while (($#)); do
   case "$1" in

@@ -130,7 +130,11 @@ impl Scenario for PublicationScenario {
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
@@ -139,7 +143,7 @@ impl Scenario for PublicationScenario {
             slot.is_none(),
             "publication fixture was prepared more than once"
         );
-        let fixture = PublicationFixture::start(root)?;
+        let fixture = PublicationFixture::start_until(root, deadline)?;
         let mut launch = publication_role_config(&fixture);
         if matches!(self.property, Property::ExpiryConcurrency) {
             // Retain this FE's original file diagnostics with its scenario.
@@ -159,7 +163,7 @@ impl Scenario for PublicationScenario {
             .property
             .catalogs()
             .iter()
-            .map(|&(catalog, budget)| publication_catalog_binding(&fixture, catalog, budget))
+            .map(|&(catalog, deadline)| publication_catalog_binding(&fixture, catalog, deadline))
             .collect::<Vec<_>>();
         install_role_local_catalogs(root, &mut launch, &catalogs)?;
         *slot = Some(fixture);

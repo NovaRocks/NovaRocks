@@ -3645,7 +3645,7 @@ pub struct CrossProcessCluster {
     role_build_information: RoleBuildInformationEvidence,
     role_sessions_joined: bool,
     unconfirmed_role_launch: bool,
-    fixture_budget: Option<fixture_run::RunBudget>,
+    scenario_deadline: Option<Instant>,
 }
 
 /// Final role build captures outlive successful runtime cleanup. This is a
@@ -3891,15 +3891,15 @@ impl CrossProcessCluster {
         )
     }
 
-    /// Same role owners and capabilities, bounded by a fixture's original clock.
-    pub fn launch_with_fixture_budget(
+    /// Launch the original role owners within the scenario's own deadline.
+    pub fn launch_with_scenario_deadline(
         options: CrossProcessClusterOptions,
         test_sessions: Option<ClusterTestSessionPlan>,
         proxy_config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault: Option<CrossProcessRootReplyFaultConfig>,
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
-        budget: fixture_run::RunBudget,
+        deadline: Instant,
     ) -> Result<Self> {
         Self::launch_with_rpc_fault_options(
             options,
@@ -3908,7 +3908,7 @@ impl CrossProcessCluster {
             prelaunch_check,
             log_owner_check,
             test_sessions,
-            Some(budget),
+            Some(deadline),
         )
     }
 
@@ -3919,14 +3919,8 @@ impl CrossProcessCluster {
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
         mut test_sessions: Option<ClusterTestSessionPlan>,
-        fixture_budget: Option<fixture_run::RunBudget>,
+        scenario_deadline: Option<Instant>,
     ) -> Result<Self> {
-        if let Some(budget) = &fixture_budget {
-            budget.check_work()?;
-        }
-        let fixture_deadline = fixture_budget
-            .as_ref()
-            .map(fixture_run::RunBudget::work_deadline);
         let CrossProcessClusterOptions {
             binary,
             role_template_dir,
@@ -4088,7 +4082,7 @@ impl CrossProcessCluster {
             ClusterTestSessionPlan::deadline,
         );
         let initial_deadline =
-            fixture_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
+            scenario_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
         let (fe_config_path, be_config_paths, sql_user, fe_server_info_log) = if let Some(roles) =
             published
         {
@@ -4206,12 +4200,9 @@ impl CrossProcessCluster {
                 startup_timeout: capped_role_startup_timeout(
                     startup_timeout,
                     test_sessions.as_ref(),
-                    fixture_deadline,
+                    scenario_deadline,
                 )?,
-                payload_lifetime: role_payload_lifetime(
-                    fixture_budget.as_ref(),
-                    test_sessions.as_ref(),
-                ),
+                payload_lifetime: None,
                 log_path: runtime_dir.path().join("fe.log"),
                 test_session: fe_declaration.as_deref(),
                 child_environment: &fe_environment,
@@ -4269,12 +4260,9 @@ impl CrossProcessCluster {
                     startup_timeout: capped_role_startup_timeout(
                         startup_timeout,
                         test_sessions.as_ref(),
-                        fixture_deadline,
+                        scenario_deadline,
                     )?,
-                    payload_lifetime: role_payload_lifetime(
-                        fixture_budget.as_ref(),
-                        test_sessions.as_ref(),
-                    ),
+                    payload_lifetime: None,
                     log_path: runtime_dir.path().join(format!("be_{i}.log")),
                     test_session: be_declarations[i].as_deref(),
                     child_environment: &be_environments[i],
@@ -4320,7 +4308,7 @@ impl CrossProcessCluster {
                 be_processes,
             )
             .context("cross-process backend topology barrier")?;
-            assert_role_scoped_metrics(&runtime, fixture_deadline)
+            assert_role_scoped_metrics(&runtime, scenario_deadline)
                 .context("cross-process role-scoped metrics barrier")?;
 
             Ok((fe_launch_identity, be_launch_identities))
@@ -4401,7 +4389,7 @@ impl CrossProcessCluster {
             role_build_information: RoleBuildInformationEvidence::default(),
             role_sessions_joined: false,
             unconfirmed_role_launch: false,
-            fixture_budget,
+            scenario_deadline,
         })
     }
 
@@ -5282,9 +5270,8 @@ impl CrossProcessCluster {
             .as_ref()
             .map_or(deadline, |plan| deadline.min(plan.deadline()));
         let deadline = self
-            .fixture_budget
-            .as_ref()
-            .map_or(deadline, |budget| deadline.min(budget.work_deadline()));
+            .scenario_deadline
+            .map_or(deadline, |scenario_deadline| deadline.min(scenario_deadline));
         let controller_cleanup = self
             .test_sessions
             .as_mut()
@@ -5337,11 +5324,6 @@ impl CrossProcessCluster {
         }
         apply_child_environment(&mut command, &self.fe_environment);
         apply_launch_profile(&mut command, self.launch_profile);
-        if let Some((work, complete)) =
-            role_payload_lifetime(self.fixture_budget.as_ref(), self.test_sessions.as_ref())
-        {
-            command.terminate_at(work, complete);
-        }
         self.fe_process
             .restart(
                 command,
@@ -6177,9 +6159,8 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .map_or(deadline, |plan| deadline.min(plan.deadline()));
         let deadline = self
-            .fixture_budget
-            .as_ref()
-            .map_or(deadline, |budget| deadline.min(budget.work_deadline()));
+            .scenario_deadline
+            .map_or(deadline, |scenario_deadline| deadline.min(scenario_deadline));
         let old_process_id = self.worker_process_id(index);
         let prior_log = self.be_processes[index]
             .log_contents()
@@ -6242,11 +6223,6 @@ impl TestClusterOwner for CrossProcessCluster {
         }
         apply_child_environment(&mut command, &self.be_environments[index]);
         apply_launch_profile(&mut command, self.launch_profile);
-        if let Some((work, complete)) =
-            role_payload_lifetime(self.fixture_budget.as_ref(), self.test_sessions.as_ref())
-        {
-            command.terminate_at(work, complete);
-        }
         let log_path = self.runtime_dir.join(format!("be_{index}.log"));
         let be_process = self
             .be_processes
@@ -6787,58 +6763,13 @@ fn verify_worker_ready_identity(
     Ok(())
 }
 
-fn role_payload_lifetime(
-    budget: Option<&fixture_run::RunBudget>,
-    plan: Option<&ClusterTestSessionPlan>,
-) -> Option<(Instant, Instant)> {
-    budget.map(|budget| {
-        let work = plan.map_or(budget.work_deadline(), |plan| {
-            budget.work_deadline().min(plan.deadline())
-        });
-        (work, budget.deadline())
-    })
-}
-
-#[cfg(test)]
-#[test]
-fn role_lifetime_keeps_original_complete_clock_and_only_narrows_work() {
-    assert_eq!(role_payload_lifetime(None, None), None);
-    let now = Instant::now();
-    let epoch = 1_800_000_000_000;
-    let identity = fixture_run::ScratchIdentity::create_at(
-        "s3://novarocks/lifetime-test",
-        epoch,
-        "0123456789abcdef0123456789abcdef",
-    )
-    .unwrap();
-    let budget = fixture_run::RunBudget::admit_at(
-        fixture_run::FixturePolicy::default(),
-        identity,
-        600,
-        None,
-        epoch,
-        now,
-    )
-    .unwrap();
-    let complete = budget.deadline();
-    assert_eq!(
-        role_payload_lifetime(Some(&budget), None),
-        Some((now + Duration::from_secs(300), complete))
-    );
-    let narrowed = budget.with_work_deadline_limit(now + Duration::from_secs(20));
-    assert_eq!(
-        role_payload_lifetime(Some(&narrowed), None),
-        Some((now + Duration::from_secs(20), complete))
-    );
-}
-
 fn capped_role_startup_timeout(
     configured: Duration,
     plan: Option<&ClusterTestSessionPlan>,
-    fixture_deadline: Option<Instant>,
+    scenario_deadline: Option<Instant>,
 ) -> Result<Duration> {
-    let configured = match fixture_deadline {
-        Some(deadline) => configured.min(remaining_until(deadline, "fixture role startup")?),
+    let configured = match scenario_deadline {
+        Some(deadline) => configured.min(remaining_until(deadline, "scenario role startup")?),
         None => configured,
     };
     match plan {

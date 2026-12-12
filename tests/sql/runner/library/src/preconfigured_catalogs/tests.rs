@@ -22,16 +22,14 @@ use super::*;
 #[test]
 fn hms_preconfiguration_writes_the_trino_catalog_type_for_both_roles() {
     let temporary = tempfile::tempdir().unwrap();
-    let env_file = temporary.path().join("env.sh");
-    fs::write(&env_file, "").unwrap();
     let config = RunnerConfig {
         values: [
-            ("fixture_env_file", env_file.to_str().unwrap()),
             ("iceberg_rest_uri", "http://rest.invalid:8181"),
             ("iceberg_rest_warehouse", "s3://fixture/rest"),
             ("iceberg_rest_mv_uri", "http://rest-mv.invalid:8181"),
             ("iceberg_rest_mv_warehouse", "s3://fixture/rest-mv"),
             ("iceberg_hms_uris", "thrift://hms.invalid:9083"),
+            ("iceberg_hms_warehouse", "s3://fixture/prepared/hms"),
             ("oss_endpoint", "http://minio.invalid:9000"),
             ("oss_ak", "fixture-key"),
             ("oss_sk", "fixture-secret"),
@@ -48,7 +46,6 @@ fn hms_preconfiguration_writes_the_trino_catalog_type_for_both_roles() {
         BTreeSet::from([CatalogPurpose::Hms]),
         &endpoints,
         &config,
-        "s3://fixture/prepared",
         &CatalogFacts::default(),
         &BTreeMap::new(),
         Some(temporary.path()),

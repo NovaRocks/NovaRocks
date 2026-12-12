@@ -17,10 +17,10 @@
 
 //! Runner-private object-store binding through the original FS factory.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use novarocks_fs::{
-    FileCancellation, FileIdentity, FileResult, FsAccessHandle, FsAccessResolver,
+    FileCancellation, FileIdentity, FileReadRange, FileResult, FsAccessHandle, FsAccessResolver,
     ObjectStoreAccessContext, ObjectStoreConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions, SecretValue,
 };
@@ -70,6 +70,18 @@ impl FixtureObjectStore {
         })
     }
 
+    pub(crate) fn for_prepared_datasets(
+        endpoint: String,
+        access_key: String,
+        secret_key: String,
+    ) -> Result<Self> {
+        let mut store = Self::new(endpoint, access_key, secret_key)?;
+        // A failed GET is the result for this binding. Retrying the mutable
+        // READY object might select a different publication during one bind.
+        store.config.retry_max_times = Some(0);
+        Ok(store)
+    }
+
     pub(crate) async fn resolve(
         &self,
         location: &str,
@@ -88,6 +100,44 @@ impl FixtureObjectStore {
                 cancellation,
             )
             .await
+    }
+
+    pub(crate) async fn read_file(
+        &self,
+        access: &FsAccessHandle,
+        location: &str,
+        cancellation: &FileCancellation,
+    ) -> Result<Vec<u8>> {
+        // The whole-file operation needs neither a prior stat nor a frozen ETag.
+        let file = access.bind_location(location, FileIdentity::new(location, 0, None))?;
+        Ok(file
+            .read(FileReadRange::WholeFile, cancellation)
+            .await?
+            .to_vec())
+    }
+
+    pub(crate) async fn manifest_parts(
+        &self,
+        access: &FsAccessHandle,
+        prefix: &str,
+        cancellation: &FileCancellation,
+    ) -> Result<Vec<String>> {
+        let mut entries = access.list_location(prefix, false, cancellation).await?;
+        let directory = format!("{}/", prefix.trim_end_matches('/'));
+        let mut parts = Vec::new();
+        while let Some(entry) = std::future::poll_fn(|cx| entries.as_mut().poll_next(cx)).await {
+            let entry = entry?;
+            if !entry.is_dir()
+                && entry
+                    .location()
+                    .strip_prefix(&directory)
+                    .is_some_and(|name| name.starts_with("part-") && !name.contains('/'))
+            {
+                parts.push(entry.location().to_owned());
+            }
+        }
+        parts.sort_unstable();
+        Ok(parts)
     }
 
     pub(crate) async fn has_files(
@@ -130,4 +180,38 @@ impl FixtureObjectStore {
         // Preserve the completed write's ACK even if stop arrives in its poll.
         Ok(())
     }
+}
+
+/// Normalize an S3 location before comparing exact fixture paths.
+pub(crate) fn canonical_fixture_s3(value: &str) -> Result<String> {
+    ensure!(
+        !value.strip_prefix("s3://").unwrap_or(value).contains("//"),
+        "invalid empty fixture S3 segment"
+    );
+    let value = value.trim_end_matches('/');
+    let rest = value
+        .strip_prefix("s3://")
+        .context("fixture object store requires an s3:// URI")?;
+    let (bucket, key) = rest.split_once('/').unwrap_or((rest, ""));
+    ensure!(
+        (3..=63).contains(&bucket.len())
+            && bucket
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b".-".contains(&c))
+            && bucket
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && bucket
+                .as_bytes()
+                .last()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && !value.bytes().any(|c| c <= 32 || b"%*?#".contains(&c))
+            && (key.is_empty()
+                || key
+                    .split('/')
+                    .all(|p| !p.is_empty() && p != "." && p != "..")),
+        "invalid fixture S3 location"
+    );
+    Ok(value.to_owned())
 }

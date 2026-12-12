@@ -38,11 +38,9 @@ const CAPACITY: usize = 36 * 36 * 36;
 #[derive(Debug, Clone)]
 pub(crate) struct RunNames {
     pub run_id: String,
-    pub scope: String,
     pub suites: BTreeMap<String, SuiteNames>,
     #[cfg(test)]
     pub catalogs: crate::catalog_symbol::CatalogSymbols,
-    hms_warehouses: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct SuiteNames {
@@ -50,10 +48,7 @@ pub(crate) struct SuiteNames {
     pub cases: BTreeMap<String, usize>,
 }
 pub(crate) fn ordinal(value: usize) -> Result<String> {
-    ensure!(
-        value < CAPACITY,
-        "FixtureBudgetRejected: SQL resource ordinal exceeds capacity"
-    );
+    ensure!(value < CAPACITY, "SQL resource ordinal exceeds capacity");
     let digit = |n: usize| char::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[n]);
     Ok(format!(
         "{}{}{}",
@@ -63,15 +58,9 @@ pub(crate) fn ordinal(value: usize) -> Result<String> {
     ))
 }
 pub(crate) fn resource(run: &str, kind: char, index: usize, slot: usize) -> Result<String> {
-    ensure!(
-        slot < 10,
-        "FixtureBudgetRejected: SQL resource slot exceeds capacity"
-    );
+    ensure!(slot < 10, "SQL resource slot exceeds capacity");
     let result = format!("{run}_{kind}{}{slot}", ordinal(index)?);
-    ensure!(
-        result.len() <= 63,
-        "FixtureBudgetRejected: SQL resource name exceeds 63 bytes"
-    );
+    ensure!(result.len() <= 63, "SQL resource name exceeds 63 bytes");
     Ok(result)
 }
 fn sql_namespace_declarations(source: &str) -> Result<BTreeSet<String>> {
@@ -149,23 +138,35 @@ fn namespace_declarations_with_sql(
     }
     Ok(declared)
 }
+pub(crate) fn validate_run_id(run_id: &str) -> Result<()> {
+    let token = run_id
+        .strip_prefix("nr_sql_")
+        .context("invalid SQL run identity")?;
+    ensure!(
+        token.len() == 32
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "invalid SQL run identity"
+    );
+    Ok(())
+}
+
 impl RunNames {
     #[cfg(test)]
     pub fn prepare(
-        run: &RunBudget,
+        run_id: &str,
         suites: &BTreeMap<String, Vec<std::path::PathBuf>>,
     ) -> Result<Self> {
-        Self::prepare_with_case_inputs(run, suites, &BTreeSet::new())
+        Self::prepare_with_case_inputs(run_id, suites, &BTreeSet::new())
     }
     pub fn prepare_with_case_inputs(
-        run: &RunBudget,
+        run_id: &str,
         suites: &BTreeMap<String, Vec<std::path::PathBuf>>,
         case_inputs: &BTreeSet<(String, String)>,
     ) -> Result<Self> {
-        ensure!(
-            suites.len() <= CAPACITY,
-            "FixtureBudgetRejected: too many SQL suites"
-        );
+        validate_run_id(run_id)?;
+        ensure!(suites.len() <= CAPACITY, "too many SQL suites");
         let literal_alias =
             Regex::new(r#"(?i)^\s*['"]([^'"]+)['"]\s+(?:AS\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\s*$"#)?;
         let mut total = 0;
@@ -232,7 +233,7 @@ impl RunNames {
                         .count();
                 ensure!(
                     extra + reserved <= 10,
-                    "FixtureBudgetRejected: SQL case {suite}/{case} exceeds namespace slots"
+                    "SQL case {suite}/{case} exceeds namespace slots"
                 );
             }
             for index in cases.values_mut() {
@@ -249,17 +250,16 @@ impl RunNames {
             );
         }
         Ok(Self {
-            run_id: run.identity().run_id.clone(),
-            scope: run.identity().scope_root.clone(),
+            run_id: run_id.to_owned(),
             suites: names,
             #[cfg(test)]
             catalogs: Default::default(),
-            hms_warehouses: case_inputs
-                .iter()
-                .map(|(suite, _)| (suite.clone(), format!("{}/hms", run.identity().scope_root)))
-                .collect(),
         })
     }
+    pub(crate) fn ready_schema(&self, dataset_ordinal: usize) -> Result<String> {
+        resource(&self.run_id, 'b', dataset_ordinal, 0)
+    }
+
     /// Second pass: hook roles never participate in case ordinal allocation.
     #[cfg(test)]
     pub fn seal_catalogs(
@@ -269,36 +269,9 @@ impl RunNames {
         suites: &BTreeMap<String, SuiteConfig>,
     ) -> Result<()> {
         let mut rendered = Vec::new();
-        let machine = config
-            .values
-            .get("fixture_env_file")
-            .map(|env| -> Result<bool> {
-                let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
-                    Path::new(env).with_file_name("manifest.json"),
-                )?)?;
-                Ok(manifest["runtime"]["machine"].is_object())
-            })
-            .transpose()?
-            .unwrap_or(false);
-        let hms = hms_producer_command()?;
         for (suite, files) in sources {
             let config_suite = &suites[suite];
             let manifest_path = config_suite.sql_dir.with_file_name("suite.toml");
-            if machine {
-                for file in files {
-                    let source = std::fs::read_to_string(file)?;
-                    let mut shell = false;
-                    if source.lines().any(|line| {
-                        shell_line(line, &mut shell)
-                            .and_then(|command| hms.captures(command))
-                            .is_some_and(|capture| &capture[1] == "prepare")
-                    }) {
-                        self.hms_warehouses
-                            .insert(suite.clone(), format!("{}/hms", self.scope));
-                    }
-                }
-            }
-
             let mut variables = config.values.clone();
             crate::config::apply_fixture_placeholder_defaults(&mut variables);
             self.extend_suite_variables(suite, &mut variables)?;
@@ -319,10 +292,6 @@ impl RunNames {
                 let variables = crate::config::case_placeholder_variables(&variables, case)?;
                 let requirements = config_suite.manifest.requirements(&manifest_path, case);
                 if requirements.conditions.case_input.is_some() {
-                    if machine {
-                        self.hms_warehouses
-                            .insert(suite.clone(), format!("{}/hms", self.scope));
-                    }
                     ensure!(
                         case == crate::hms_case_input::CASE
                             && requirements
@@ -349,10 +318,6 @@ impl RunNames {
             .context("SQL suite omitted its frozen naming map")?;
         variables.insert("run_id".into(), self.run_id.clone());
         variables.insert("suite_run_id".into(), self.run_id.clone());
-        variables.insert("__scratch_scope".into(), self.scope.clone());
-        if let Some(warehouse) = self.hms_warehouses.get(suite) {
-            variables.insert("iceberg_hms_warehouse".into(), warehouse.clone());
-        }
         variables.insert("__suite_ordinal".into(), names.ordinal.to_string());
         for (case, ordinal) in &names.cases {
             variables.insert(format!("__case_ordinal.{case}"), ordinal.to_string());
@@ -366,6 +331,76 @@ impl RunNames {
         }
         Ok(())
     }
+}
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct NamespaceCleanupObservation {
+    catalog: String,
+    action: &'static str,
+    namespace: Option<String>,
+    error: Option<String>,
+}
+
+pub(crate) fn cleanup_shared_namespaces(
+    run_id: &str,
+    ready_schemas: &BTreeSet<String>,
+    catalogs: &BTreeMap<String, String>,
+    mut execute: impl FnMut(&str) -> Result<Vec<novarocks_test_trino_client::StatementResult>>,
+) -> Vec<NamespaceCleanupObservation> {
+    use novarocks_test_trino_client::TrinoValue;
+
+    let prefix = format!("{run_id}_");
+    let mut observations = Vec::new();
+    for catalog in catalogs.values() {
+        let identifier = crate::session::quote_identifier(catalog);
+        let schemas = execute(&format!("SHOW SCHEMAS FROM {identifier}")).and_then(|result| {
+            let [result] = result.as_slice() else {
+                anyhow::bail!("SHOW SCHEMAS returned no unique statement result");
+            };
+            ensure!(
+                result.columns.len() == 1,
+                "SHOW SCHEMAS did not return exactly one column"
+            );
+            result
+                .rows
+                .iter()
+                .map(|row| match row.as_slice() {
+                    [TrinoValue::Text(schema)] => Ok(schema.to_owned()),
+                    _ => anyhow::bail!("SHOW SCHEMAS returned a non-text namespace"),
+                })
+                .collect::<Result<BTreeSet<_>>>()
+        });
+        let schemas = match schemas {
+            Ok(schemas) => schemas,
+            Err(error) => {
+                observations.push(NamespaceCleanupObservation {
+                    catalog: catalog.clone(),
+                    action: "list",
+                    namespace: None,
+                    error: Some(format!("{error:#}")),
+                });
+                continue;
+            }
+        };
+        for schema in schemas {
+            if !schema.starts_with(&prefix) || ready_schemas.contains(&schema) {
+                continue;
+            }
+            let quoted = crate::session::quote_identifier(&schema);
+            let error = execute(&format!(
+                "DROP SCHEMA IF EXISTS {identifier}.{quoted} CASCADE"
+            ))
+            .err()
+            .map(|error| format!("{error:#}"));
+            observations.push(NamespaceCleanupObservation {
+                catalog: catalog.clone(),
+                action: "drop",
+                namespace: Some(schema),
+                error,
+            });
+        }
+    }
+    observations
 }
 
 /// Admission precedes private Docker, prepared-dataset commands and SQL writes.
@@ -1228,10 +1263,7 @@ fn namespace_mapping_from(
     variables: &HashMap<String, String>,
     declare: impl FnOnce() -> Result<BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>> {
-    let Some(run) = variables
-        .get("suite_run_id")
-        .filter(|_| variables.contains_key("__scratch_scope"))
-    else {
+    let Some(run) = variables.get("suite_run_id") else {
         return Ok(BTreeMap::new());
     };
     let Some(case) = variables.get("case_id") else {
@@ -1566,14 +1598,13 @@ fn rewrite_sql_identifiers(sql: &str, mapping: &BTreeMap<String, String>) -> Str
 }
 
 #[cfg(test)]
+pub(crate) const TEST_RUN_ID: &str = "nr_sql_0123456789abcdef0123456789abcdef";
+
+#[cfg(test)]
 pub(crate) fn test_names(suite: &str, cases: &[&str]) -> RunNames {
     RunNames {
         catalogs: Default::default(),
-        hms_warehouses: Default::default(),
-        run_id: "nr_scratch_1792540800000_0123456789abcdef0123456789abcdef".into(),
-        scope:
-            "s3://novarocks/test/scratch/nr_scratch_1792540800000_0123456789abcdef0123456789abcdef"
-                .into(),
+        run_id: TEST_RUN_ID.into(),
         suites: BTreeMap::from([(
             suite.into(),
             SuiteNames {

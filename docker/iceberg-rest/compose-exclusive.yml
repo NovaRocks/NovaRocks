@@ -1,0 +1,120 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+x-credentials: &credentials
+  AWS_ACCESS_KEY_ID: ${NOVA_EXCLUSIVE_MINIO_ROOT_USER:-novarocks}
+  AWS_SECRET_ACCESS_KEY: ${NOVA_EXCLUSIVE_MINIO_ROOT_PASSWORD:-novarocks-fixture-exclusive}
+  AWS_REGION: us-east-1
+x-mc: &mc
+  image: ${MC_IMAGE:?run fixture provisioning first}
+  pull_policy: never
+  environment:
+    MINIO_ROOT_USER: ${NOVA_EXCLUSIVE_MINIO_ROOT_USER:-novarocks}
+    MINIO_ROOT_PASSWORD: ${NOVA_EXCLUSIVE_MINIO_ROOT_PASSWORD:-novarocks-fixture-exclusive}
+  networks: [iceberg_net]
+x-rest: &rest
+  pull_policy: never
+  healthcheck:
+    test: [CMD, curl, --fail, --silent, --show-error, --max-time, '2', 'http://127.0.0.1:8181/v1/config']
+    interval: 1s
+    timeout: 3s
+    retries: 10
+  depends_on:
+    mc-init:
+      condition: service_completed_successfully
+  networks: [iceberg_net]
+x-rest-env: &rest-env
+  <<: *credentials
+  CATALOG_IO__IMPL: org.apache.iceberg.aws.s3.S3FileIO
+  CATALOG_S3_ENDPOINT: http://minio:9000
+  CATALOG_S3_PATH__STYLE__ACCESS: 'true'
+  CATALOG_URI: jdbc:sqlite:/tmp/iceberg-rest-catalog.db
+  CATALOG_CLIENTS: '1'
+services:
+  minio:
+    image: ${MINIO_IMAGE:?run fixture provisioning first}
+    pull_policy: never
+    command: [server, /data, --console-address, ':9001']
+    environment:
+      MINIO_ROOT_USER: ${NOVA_EXCLUSIVE_MINIO_ROOT_USER:-novarocks}
+      MINIO_ROOT_PASSWORD: ${NOVA_EXCLUSIVE_MINIO_ROOT_PASSWORD:-novarocks-fixture-exclusive}
+    ports:
+      - '127.0.0.1:${NOVA_EXCLUSIVE_MINIO_PORT:-29000}:9000'
+      - '127.0.0.1:${NOVA_EXCLUSIVE_MINIO_CONSOLE_PORT:-29001}:9001'
+    volumes: [minio-data:/data]
+    networks:
+      iceberg_net:
+        aliases: [minio, warehouse.minio, novarocks.minio]
+  mc-init:
+    <<: *mc
+    entrypoint: [/bin/sh, -ec]
+    command:
+      - >-
+        until mc alias set store http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do sleep 1; done;
+        mc mb --ignore-existing store/warehouse && mc mb --ignore-existing store/novarocks
+  mc:
+    <<: *mc
+    profiles: [tools]
+    entrypoint: [mc]
+  rest:
+    <<: *rest
+    image: ${REST_IMAGE:?run fixture provisioning first}
+    environment:
+      <<: *rest-env
+      CATALOG_WAREHOUSE: ${NOVA_EXCLUSIVE_REST_SERVER_WAREHOUSE_URI:-s3://warehouse/fixtures/exclusive/rest}
+    ports: ['127.0.0.1:${NOVA_EXCLUSIVE_REST_PORT:-29002}:8181']
+    volumes: [rest-catalog:/tmp]
+  rest-mv:
+    <<: *rest
+    image: ${REST_MV_IMAGE:?run fixture provisioning first}
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8181/v1/config
+          && curl --fail --silent --show-error --max-time 2 http://127.0.0.1:8182/health
+      interval: 1s
+      timeout: 5s
+      retries: 10
+    environment:
+      <<: *rest-env
+      CATALOG_WAREHOUSE: ${NOVA_EXCLUSIVE_REST_MV_SERVER_WAREHOUSE_URI:-s3://warehouse/fixtures/exclusive/rest-mv}
+    ports:
+      - '127.0.0.1:${NOVA_EXCLUSIVE_REST_MV_PORT:-29003}:8181'
+      - '127.0.0.1:${NOVA_EXCLUSIVE_HOOK_CONTROL_PORT:-29005}:8182'
+    volumes: [rest-mv-catalog:/tmp]
+  spark:
+    image: ${SPARK_IMAGE:?run fixture provisioning first}
+    pull_policy: never
+    depends_on:
+      rest:
+        condition: service_healthy
+      rest-mv:
+        condition: service_healthy
+    environment:
+      <<: *credentials
+      SPARK_LOCAL_HOSTNAME: localhost
+    ports: ['127.0.0.1:${NOVA_EXCLUSIVE_SPARK_PORT:-29004}:4040']
+    entrypoint: [/bin/bash, -lc]
+    command: ["trap 'exit 0' TERM INT; sleep infinity & wait"]
+    networks: [iceberg_net]
+volumes:
+  minio-data:
+  rest-catalog:
+  rest-mv-catalog:
+networks:
+  iceberg_net:

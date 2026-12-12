@@ -106,7 +106,7 @@ class Records(unittest.TestCase):
         def summary():
             return record.cleanup_facts('sql-suite', materials)['summary']
 
-        prepared = self.write('external/prepared.json', {'run_context': {'identity': {'run_id':'run-a'}}})
+        prepared = self.write('external/prepared.json', {'version': 5, 'run_context': {'identity': {'run_id':'run-a'}}})
         self.write('external/proof.json', {'prepared':prepared,'pid':37,'port':9475})
         stopped = fixture/'server-exit.log'
         self.assertEqual(summary(),'unknown')
@@ -125,6 +125,11 @@ class Records(unittest.TestCase):
         cleanup['complete']=False
         self.write('external/cleanup.log',cleanup)
         self.assertEqual(summary(),'violation')
+
+        self.write('external/prepared.json', {'version': 6, 'run_id': 'nr_sql_exact'})
+        self.assertEqual(summary(), 'ok')
+        stopped.write_text('pid=37\nport=9475\nwait_exit=7\n')
+        self.assertEqual(summary(), 'violation')
 
     def test_external_sql_environment_records_the_inherited_context_and_unsets_storage(self):
         argv=['env','-u','NOVA_FIXTURE_RUN_STORAGE','NOVA_FIXTURE_RUN_CONTEXT=actual','runner']

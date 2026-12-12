@@ -3,18 +3,19 @@
 # information. Licensed under the Apache License, Version 2.0.
 """Ordinary Iceberg views authored and read by opposite engines."""
 from decimal import Decimal
+import http.client
 import json
 from pathlib import Path
 import re
 import shutil
 import tempfile
+import time
 from urllib.parse import quote, urlencode, urlsplit
 
-import fixture_runtime as runtime
-from machine_runtime import MachineOwner
-from scratch import (
-    MAX_REST_BYTES, RunStorageScope, ScratchSweeper, _DeadlineConnection, canonical_s3, contains, s3_parts,
-)
+import trino_fixture as runtime
+
+
+MAX_REST_BYTES = 16 * 1024 * 1024
 
 
 class ViewContractError(RuntimeError):
@@ -26,9 +27,24 @@ def require(condition, message):
         raise ViewContractError(message)
 
 
+def canonical_s3(uri):
+    parsed = urlsplit(uri)
+    prefix = parsed.path.removesuffix("/")
+    require(parsed.scheme == "s3" and re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", parsed.netloc)
+            and prefix.startswith("/") and not parsed.query and not parsed.fragment
+            and all(re.fullmatch(r"[A-Za-z0-9._-]+", segment) and segment not in {".", ".."}
+                    for segment in prefix[1:].split("/")),
+            "view fixture requires a canonical S3 prefix")
+    return "s3://" + parsed.netloc + prefix
+
+
+def contains(root, value):
+    root, value = canonical_s3(root), canonical_s3(value)
+    return value == root or value.startswith(root + "/")
+
+
 def namespaces(probe):
-    identity = probe.budget.identity
-    return identity.resource_name("vsav"), identity.resource_name("vcall")
+    return probe.namespace + "_saved", probe.namespace + "_caller"
 
 
 VIEW_DIRECTIONS = (
@@ -39,7 +55,7 @@ VIEW_DIRECTIONS = (
 
 def resource_intent(probe):
     saved, caller = namespaces(probe)
-    warehouse = canonical_s3(probe.manifest["iceberg_rest"]["server_default_warehouse"])
+    warehouse = canonical_s3(probe.values["NOVA_ENV_REST_SERVER_WAREHOUSE_URI"])
     return {
         "catalog": probe.nova_catalog,
         "namespace_locations": {name: f"{probe.scope}/{name}" for name in (saved, caller)},
@@ -129,23 +145,19 @@ def current_view(reply, catalog, saved, selected_id):
 
 
 class Rest:
-    def __init__(self, probe, record, directory, deadline):
-        publication = probe.manifest["iceberg_rest"]
-        endpoint = urlsplit(publication["uri"])
+    def __init__(self, probe, directory, remaining):
+        endpoint = urlsplit(probe.values["NOVAROCKS_ICEBERG_REST_URI"])
         require(endpoint.scheme == "http" and endpoint.hostname in {"127.0.0.1", "localhost"}
-                and endpoint.port == record["ports"]["rest"] and endpoint.path in {"", "/"}
+                and endpoint.port is not None and endpoint.path in {"", "/"}
                 and not (endpoint.username or endpoint.password or endpoint.query or endpoint.fragment),
-                "published ordinary REST endpoint differs from the original machine")
-        require(publication["warehouse"] == probe.values["NOVA_ENV_REST_WAREHOUSE_URI"],
-                "published ordinary REST warehouse differs from the Trino launch")
-        self.storage = RunStorageScope.from_record(probe.budget.identity, record)
-        self.warehouse = canonical_s3(publication["server_default_warehouse"])
-        require(self.storage.ranges["rest"]["warehouse"] == self.warehouse + "/",
-                "published ordinary REST server warehouse differs from the original machine")
-        self.port, self.directory, self.deadline = endpoint.port, directory, deadline
-        self.monotonic = probe.budget.monotonic
+                "fixture REST endpoint must be an explicit loopback URL")
+        self.namespaces = {probe.namespace, *namespaces(probe)}
+        self.warehouse = canonical_s3(probe.values["NOVA_ENV_REST_SERVER_WAREHOUSE_URI"])
+        self.host, self.port, self.directory = endpoint.hostname, endpoint.port, directory
+        self.deadline = time.monotonic() + remaining
         self.sequence = 0
-        config = self.request("GET", "config?" + urlencode({"warehouse": publication["warehouse"]}))
+        warehouse = canonical_s3(probe.values["NOVAROCKS_ICEBERG_REST_WAREHOUSE"])
+        config = self.request("GET", "config?" + urlencode({"warehouse": warehouse}))
         options = {**config.get("defaults", {}), **config.get("overrides", {})}
         prefix = quote(options.get("prefix", "").strip("/"), safe="/")
         self.namespace_path = prefix + "/namespaces/" if prefix else "namespaces/"
@@ -154,17 +166,17 @@ class Rest:
         return self.namespace_path + quote(namespace, safe="")
 
     def server_view_root(self, namespace, name):
-        require(self.storage.owns_namespace(namespace) and re.fullmatch(r"[a-z][a-z0-9_]*", name),
+        require(namespace in self.namespaces and re.fullmatch(r"[a-z][a-z0-9_]*", name),
                 "server-assigned view location requires an original namespace and exact view name")
-        prefix = f"{self.warehouse}/{namespace}/{name}"
-        require(self.storage.belongs(prefix), "server-assigned view location is outside the original storage scope")
-        return prefix
+        return f"{self.warehouse}/{namespace}/{name}"
 
     def request(self, method, path, *, missing=None):
         self.sequence += 1
         directory = self.directory / f"{self.sequence:04d}"
         directory.mkdir()
-        connection = _DeadlineConnection(self.port, self.deadline, self.monotonic)
+        timeout = self.deadline - time.monotonic()
+        require(timeout > 0, "fixture REST time limit expired")
+        connection = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
         response = None
         runtime.atomic_json(directory / "request.json", {"method": method, "path": "/v1/" + path})
         try:
@@ -174,7 +186,7 @@ class Rest:
             runtime.atomic_json(directory / "response.json", {"status": response.status})
             runtime.atomic_bytes(directory / "body.json", raw)
             require(len(raw) <= MAX_REST_BYTES, f"REST {method} {path} response exceeds fixture bound")
-            require(self.monotonic() < self.deadline, f"REST {method} {path} exceeded the original deadline")
+            require(time.monotonic() < self.deadline, f"REST {method} {path} exceeded the original deadline")
             if response.status == 404 and missing:
                 error = json.loads(raw)["error"]
                 require(error.get("code") == 404 and error.get("type") == missing,
@@ -193,14 +205,6 @@ class Rest:
             if response is not None:
                 response.close()
             connection.close()
-
-
-def machine_owner(probe, *, cleanup=False):
-    original = probe.manifest["runtime"]["machine"]
-    deadline = probe.budget.deadline - (0 if cleanup else probe.budget.cleanup_grace_seconds)
-    owner = MachineOwner(original["control_root"], daemon=original["daemon_id"],
-                         timeout=probe.budget.remaining_seconds(work=not cleanup))
-    return owner, original, deadline
 
 
 def scoped_metadata(reply, scope, path):
@@ -274,13 +278,11 @@ def run(probe):
 
     directory = probe.root / "view-rest"
     directory.mkdir()
-    owner, original, deadline = machine_owner(probe)
-    with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
-        rest = Rest(probe, record, directory, deadline)
-        for _, _, view, selected_id, _ in VIEW_DIRECTIONS:
-            path, loaded, _ = owned_view(rest, saved, view, f"{probe.scope}/{saved}")
-            require(loaded is not None, f"{path} is absent after the confirmed CREATE VIEW")
-            reads[view]["current_view"] = current_view(loaded, catalog, saved, selected_id)
+    rest = Rest(probe, directory, probe.timeout())
+    for _, _, view, selected_id, _ in VIEW_DIRECTIONS:
+        path, loaded, _ = owned_view(rest, saved, view, f"{probe.scope}/{saved}")
+        require(loaded is not None, f"{path} is absent after the confirmed CREATE VIEW")
+        reads[view]["current_view"] = current_view(loaded, catalog, saved, selected_id)
     runtime.atomic_json(probe.root / "view-roundtrip.json", {
         "status": "PASS", "catalog": catalog, "saved_schema": saved, "caller_schema": caller,
         "base_controls": controls, "views": reads,
@@ -324,20 +326,26 @@ def cleanup_catalog(probe, rest, saved, caller):
     return [path for path, _ in present], list(namespace_paths.values()), view_roots
 
 
-def cleanup_storage(scope, owner, record, deadline):
-    storage = ScratchSweeper(record, owner.backend)
-    if storage.cloud_owner is None:
-        storage._remove_prefixes({"roots": {scope}, "prefixes": set()}, deadline, {"removed": []})
-        bucket, key = s3_parts(scope)
-        remaining = storage._mc(["ls", "--recursive", f"store/{bucket}/{key}/"], deadline, absent_ok=True)
-        require(not remaining, f"owned view objects remain in {scope}")
-    else:
-        for upload in storage._cloud_rows("list-multipart", scope, deadline):
-            storage._oss("abort-multipart", upload["uri"], deadline, "--upload-id", upload["upload_id"])
-        for item in storage._cloud_rows("list", scope, deadline):
-            storage._oss("delete", item["uri"], deadline)
-        require(not (storage._cloud_rows("list", scope, deadline)
-                     or storage._cloud_rows("list-multipart", scope, deadline)), f"owned view objects remain in {scope}")
+def cleanup_storage(probe, scope, label):
+    # Issue only the exact prefix from the original test namespace or saved
+    # view, and verify on the selected fixture that its objects are absent.
+    scope = canonical_s3(scope) + "/"
+    probe.shell("""try {
+  import org.apache.iceberg.aws.s3.S3FileIO
+  import scala.collection.JavaConverters._
+  val io = new S3FileIO()
+  val prefix = "spark.sql.catalog.ice_rest."
+  val properties = spark.conf.getAll.filter { case (key, _) => key.startsWith(prefix) }.map { case (key, value) => (key.substring(prefix.length), value) }.asJava
+  io.initialize(properties)
+  val owned = """ + json.dumps(scope) + """
+  try {
+    io.deletePrefix(owned)
+    require(!io.listPrefix(owned).iterator().hasNext(), "owned objects remain")
+  } finally { io.close() }
+  println("TRC1_OWNED_PREFIX_CLEANUP_OK")
+  System.exit(0)
+} catch { case error: Throwable => error.printStackTrace(); System.exit(1) }
+""", label, cleanup=True)
 
 
 def cleanup(probe):
@@ -348,17 +356,11 @@ def cleanup(probe):
     require(recorded == resource_intent(probe), "view cleanup intent differs from the original launch")
     directory = Path(tempfile.mkdtemp(prefix="view-rest-cleanup-", dir=probe.root))
     saved, caller = namespaces(probe)
-    owner, original, deadline = machine_owner(probe, cleanup=True)
-    with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
-        storage = RunStorageScope.from_record(probe.budget.identity, record)
-        require(all(storage.owns_namespace(name) for name in (saved, caller))
-                and probe.scope == probe.budget.identity.scope_root + "/rest/" + probe.namespace
-                and storage.belongs(probe.scope), "view cleanup is outside the original storage scope")
-        rest = Rest(probe, record, directory, deadline)
-        objects, schemas, view_roots = cleanup_catalog(probe, rest, saved, caller)
-        prefixes = [probe.scope, *view_roots]
-        for prefix in prefixes:
-            cleanup_storage(prefix, owner, record, deadline)
+    rest = Rest(probe, directory, probe.timeout(cleanup=True))
+    objects, schemas, view_roots = cleanup_catalog(probe, rest, saved, caller)
+    prefixes = [probe.scope, *view_roots]
+    for index, prefix in enumerate(prefixes):
+        cleanup_storage(probe, prefix, f"view-owned-prefix-{index}")
     runtime.atomic_json(directory / "cleanup.json", {
         "complete": True, "catalog_objects_removed": objects, "schemas_removed": schemas,
         "storage_prefixes_absent": prefixes,

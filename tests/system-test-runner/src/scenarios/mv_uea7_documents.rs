@@ -91,8 +91,9 @@ impl Scenario for Documents {
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) = ManagedMvRestFixture::start_recorded(root, self.catalog())?;
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        let (fixture, mut launch) =
+            ManagedMvRestFixture::start_recorded(root, self.catalog(), deadline)?;
         if matches!(self.kind, Kind::Consistent) {
             // Use the existing FE file-log owner, isolated under this scenario's
             // collected artifacts. Public SQL errors never carry document keys.

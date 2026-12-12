@@ -325,14 +325,14 @@ impl Scenario for CoordinatorCrash {
         .with_observation(ScenarioObservation::Prelaunch("original SQL and role-scoped crash witnesses, with the selected coordinator replacement"))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalog =
             self.rest_catalogs
-                .catalog(scenario_root, budget, "i4_catalog", "i4-warehouse")?;
+                .catalog(scenario_root, deadline, "i4_catalog", "i4-warehouse")?;
         let mut launch = ScenarioLaunchConfig::default();
         install_role_local_catalogs(scenario_root, &mut launch, &[catalog])?;
         Ok(launch)

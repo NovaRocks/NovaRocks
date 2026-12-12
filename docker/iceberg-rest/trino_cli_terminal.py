@@ -16,7 +16,7 @@ import termios
 import time
 
 import client_cancellation_handoff
-import fixture_runtime as runtime
+import trino_fixture as runtime
 
 
 TERMINAL_CONTROL = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[ -/]*[0-~])|\x07")

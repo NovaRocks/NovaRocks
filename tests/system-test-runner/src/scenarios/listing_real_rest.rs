@@ -27,7 +27,6 @@ use crate::actors::sql::SqlSession;
 use crate::scenario::ScenarioFixture;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -74,9 +73,9 @@ fn producer(
     freeze: &Path,
     phase: &str,
     previous: Option<&Path>,
-    budget: &RunBudget,
+    scenario_deadline: Instant,
 ) -> Result<()> {
-    budget.check_work()?;
+    crate::scenario::check_scenario_deadline(scenario_deadline)?;
     let repository = repo()?;
     let output = root.join(phase);
     let log = File::create(root.join(format!("producer-{phase}.log")))?;
@@ -91,7 +90,7 @@ fn producer(
         .arg("--owner-work-deadline-unix-ms")
         .arg(
             SystemTime::now()
-                .checked_add(budget.work_remaining())
+                .checked_add(scenario_deadline.saturating_duration_since(Instant::now()))
                 .context("original real REST owner deadline overflow")?
                 .duration_since(UNIX_EPOCH)?
                 .as_millis()
@@ -122,8 +121,7 @@ fn producer(
     // independent exit watchdog permits only five seconds for process exit.
     let deadline = (Instant::now()
         + Duration::from_secs(if phase == "preflight" { 305 } else { 7205 }))
-    .min(budget.work_deadline() + Duration::from_secs(5))
-    .min(budget.deadline());
+    .min(scenario_deadline + Duration::from_secs(5));
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(
@@ -355,12 +353,12 @@ struct PreparedListing {
     preparation_root: PathBuf,
     catalog_sql: String,
     deadline: Option<Instant>,
-    budget: RunBudget,
+    scenario_deadline: Instant,
 }
 
 impl PreparedListing {
-    fn start(root: &Path, budget: &RunBudget) -> Result<(Self, ScenarioLaunchConfig)> {
-        let mut fixture = ManagedMvRestFixture::start_unbound_private_with_budget(root, budget)?;
+    fn start(root: &Path, scenario_deadline: Instant) -> Result<(Self, ScenarioLaunchConfig)> {
+        let mut fixture = ManagedMvRestFixture::start_stock_unbound(root, scenario_deadline)?;
         let prepared = (|| -> Result<_> {
             let preparation_root = root.join("real-rest-preparation");
             std::fs::create_dir(&preparation_root)?;
@@ -389,7 +387,7 @@ impl PreparedListing {
                 &producer_freeze,
                 "preflight",
                 None,
-                budget,
+                scenario_deadline,
             )?;
             let preflight = preparation_root.join("preflight/PREFLIGHT_PASS.json");
             producer(
@@ -397,7 +395,7 @@ impl PreparedListing {
                 &producer_freeze,
                 "bulk",
                 Some(&preflight),
-                budget,
+                scenario_deadline,
             )?;
             ensure!(
                 preparation_root.join("bulk/READY.json").is_file(),
@@ -407,7 +405,7 @@ impl PreparedListing {
             let mut launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
             let catalog_sql = "USE cl_normal.information_schema".to_owned();
             std::fs::write(preparation_root.join("actual-catalog.sql"), &catalog_sql)?;
-            let deadline = budget.work_deadline().min(Instant::now() + WINDOW);
+            let deadline = scenario_deadline.min(Instant::now() + WINDOW);
             observer.reset("catalog_startup_and_admission")?;
             launch.startup_deadline = Some(deadline);
             Ok((
@@ -429,7 +427,7 @@ impl PreparedListing {
                         preparation_root,
                         catalog_sql,
                         deadline: Some(deadline),
-                        budget: budget.clone(),
+                        scenario_deadline,
                     },
                     launch,
                 ))
@@ -714,13 +712,13 @@ impl Scenario for RealRestListing {
         true
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        scenario_deadline: Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        budget.check_work()?;
-        let (prepared, launch) = PreparedListing::start(root, budget)?;
+        crate::scenario::check_scenario_deadline(scenario_deadline)?;
+        let (prepared, launch) = PreparedListing::start(root, scenario_deadline)?;
         let mut owner = self
             .fixture
             .lock()
@@ -906,7 +904,7 @@ impl Scenario for RealRestListing {
             &fixture.producer_freeze,
             "verify-after-drop",
             Some(&fixture.preparation_root.join("bulk/READY.json")),
-            &fixture.budget,
+            fixture.scenario_deadline,
         )?;
         ensure!(
             fixture

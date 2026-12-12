@@ -10,7 +10,6 @@ use crate::scenario::{
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestFixture, IsolatedStsS3Identity,
 };
@@ -61,17 +60,17 @@ impl Scenario for RoleLocalRestIdentity {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("role-local REST fixture poisoned"))?;
         ensure!(slot.is_none(), "role-local REST fixture launched twice");
-        let (rest, _) = IsolatedIcebergRestFixture::start_private_with_budget(root, budget, false)?;
+        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
         let fixture = slot.insert(RoleRestFixture {
             same_origin: None,
             external_catalog: None,

@@ -17,7 +17,7 @@
 
 //! Static catalog snapshots authored by the test fixture owner.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -130,6 +130,81 @@ impl PublishedRoleCatalogs {
                 role_config("worker2", backends[2])?,
             ],
             oss,
+        })
+    }
+
+    /// Read explicit role directories generated for a documented OSS endpoint.
+    pub fn from_directories(
+        coordinator: &Path,
+        backends: [&Path; 3],
+        oss_role_name: &str,
+        native_endpoint: &str,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            !oss_role_name.is_empty() && !native_endpoint.is_empty(),
+            "the OSS fixture requires a role name and native endpoint"
+        );
+        let check_role = |directory: &Path, coordinator: bool| -> Result<PathBuf> {
+            let directory = directory.canonicalize()?;
+            for (relative, required) in [
+                (
+                    "config.properties",
+                    vec![format!("coordinator={coordinator}")],
+                ),
+                (
+                    "catalog/ice_rest.properties",
+                    vec![format!("s3.endpoint={native_endpoint}")],
+                ),
+                (
+                    "novarocks/catalog-extensions/ice_rest.properties",
+                    vec![
+                        "s3.storage-protocol=oss".to_owned(),
+                        "s3.credential-source=aliyun-ecs-ram-role".to_owned(),
+                        format!("s3.role-name={oss_role_name}"),
+                        "s3.metadata.scope-prefixes-file=storage-scope.json".to_owned(),
+                        "s3.data.scope-prefixes-file=storage-scope.json".to_owned(),
+                    ],
+                ),
+            ] {
+                let path = directory.join(relative);
+                anyhow::ensure!(
+                    path.canonicalize()? == path,
+                    "role configuration leaves its directory: {}",
+                    path.display()
+                );
+                let properties = std::fs::read_to_string(&path)?;
+                for property in required {
+                    anyhow::ensure!(
+                        properties.lines().any(|line| line == property),
+                        "{} does not declare the configured OSS fixture property {property}",
+                        path.display()
+                    );
+                }
+            }
+            Ok(directory)
+        };
+        let coordinator = check_role(coordinator, true)?;
+        let [worker0, worker1, worker2] = backends;
+        let backends = [
+            check_role(worker0, false)?,
+            check_role(worker1, false)?,
+            check_role(worker2, false)?,
+        ];
+        anyhow::ensure!(
+            std::iter::once(&coordinator)
+                .chain(&backends)
+                .collect::<BTreeSet<_>>()
+                .len()
+                == 4,
+            "the coordinator and workers require distinct role directories"
+        );
+        Ok(Self {
+            coordinator,
+            backends,
+            oss: Some(PublishedOssStorage {
+                role_name: oss_role_name.to_owned(),
+                native_endpoint: native_endpoint.to_owned(),
+            }),
         })
     }
 
@@ -395,6 +470,83 @@ pub fn launcher_property_value(value: &str) -> String {
 mod published_role_catalog_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn documented_role_directories_bind_the_configured_oss_endpoint_and_role_scopes() {
+        const ENDPOINT: &str = "https://oss-cn-beijing-internal.aliyuncs.com";
+        let root = tempfile::tempdir().unwrap();
+        let coordinator = root.path().join("coordinator");
+        let workers = ["worker0", "worker1", "worker2"].map(|name| root.path().join(name));
+        for (directory, is_coordinator, scope) in
+            std::iter::once((&coordinator, true, "s3://bucket/metadata"))
+                .chain(workers.iter().map(|path| (path, false, "s3://bucket/data")))
+        {
+            let catalog = directory.join("catalog");
+            let extensions = directory.join("novarocks/catalog-extensions");
+            std::fs::create_dir_all(&catalog).unwrap();
+            std::fs::create_dir_all(&extensions).unwrap();
+            std::fs::write(
+                directory.join("config.properties"),
+                format!("coordinator={is_coordinator}\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                catalog.join("ice_rest.properties"),
+                format!("s3.endpoint={ENDPOINT}\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                extensions.join("ice_rest.properties"),
+                concat!(
+                    "s3.storage-protocol=oss\n",
+                    "s3.credential-source=aliyun-ecs-ram-role\n",
+                    "s3.role-name=fixture-role\n",
+                    "s3.metadata.scope-prefixes-file=storage-scope.json\n",
+                    "s3.data.scope-prefixes-file=storage-scope.json\n",
+                ),
+            )
+            .unwrap();
+            std::fs::write(
+                extensions.join("storage-scope.json"),
+                serde_json::to_vec(&[scope]).unwrap(),
+            )
+            .unwrap();
+        }
+        let worker_paths = workers.each_ref().map(PathBuf::as_path);
+        let catalogs = PublishedRoleCatalogs::from_directories(
+            &coordinator,
+            worker_paths,
+            "fixture-role",
+            ENDPOINT,
+        )
+        .unwrap();
+        assert_eq!(
+            catalogs.node_local_scope(ClusterRole::Coordinator).unwrap(),
+            ("fixture-role", vec!["s3://bucket/metadata".to_owned()])
+        );
+        assert_eq!(
+            catalogs.node_local_scope(ClusterRole::Worker).unwrap(),
+            ("fixture-role", vec!["s3://bucket/data".to_owned()])
+        );
+        assert!(
+            PublishedRoleCatalogs::from_directories(
+                &coordinator,
+                worker_paths,
+                "incorrect-role",
+                ENDPOINT
+            )
+            .is_err()
+        );
+        assert!(
+            PublishedRoleCatalogs::from_directories(
+                &coordinator,
+                [&workers[0], &workers[0], &workers[2]],
+                "fixture-role",
+                ENDPOINT
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn publication_binds_each_role_to_its_own_directory_and_scope() {

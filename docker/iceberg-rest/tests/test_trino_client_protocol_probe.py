@@ -12,7 +12,6 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import trino_client_protocol_probe as probe
-from scratch import ScratchIdentity
 
 
 def signature(name, *arguments):
@@ -153,6 +152,7 @@ class ComparisonTests(unittest.TestCase):
 class ReferenceInputTests(unittest.TestCase):
     def probe(self, **args):
         value = probe.Probe.__new__(probe.Probe)
+        value.budget = probe.runtime.CommandDeadline(90)
         defaults = {"nova": "http://127.0.0.1:8080", "user": "root", "trino_jdbc_jar": "/declared/driver.jar", "mode": "official-cli"}
         value.args = SimpleNamespace(**(defaults | args))
         value.root = Path("/retained/probe")
@@ -243,10 +243,10 @@ class ReferenceInputTests(unittest.TestCase):
                 probe.cli_execution_observations(
                     subprocess.CompletedProcess([], 0, b"4560\n", page + b"\n" + changed))
 
-    def test_all_probe_modes_allocate_valid_distinct_scratch_names(self):
-        identity = ScratchIdentity.create("s3://test-bucket/worktree")
-        names = {identity.resource_name(purpose) for purpose in probe.SCRATCH_PURPOSES.values()}
-        self.assertEqual(len(names), len(probe.SCRATCH_PURPOSES))
+    def test_all_probe_modes_allocate_valid_distinct_names(self):
+        token = "a" * 32
+        names = {probe.namespace_for(purpose, token) for purpose in probe.PROBE_PURPOSES.values()}
+        self.assertEqual(len(names), len(probe.PROBE_PURPOSES))
         for name in names:
             self.assertRegex(name, r"^[a-z][a-z0-9_]*$")
 
@@ -472,7 +472,7 @@ class ReferenceInputTests(unittest.TestCase):
         value.jdbc = Mock()
         value.cleanup = Mock()
         arguments = ["jdbc-probe", "--trino-image", "entry-image-id", "--trino-jdbc-jar", "/declared/driver.jar",
-                     "--env-file", "fixture.env", "--nova", "http://127.0.0.1:8080", "--nova-catalog", "preset",
+                     "--env-file", "fixture.env", "--remaining", "90", "--nova", "http://127.0.0.1:8080", "--nova-catalog", "preset",
                      "--metrics", "http://127.0.0.1:9090/metrics", "--output", "/retained/probe"]
         with patch.object(probe, "Probe", return_value=value) as constructor, patch.object(probe.runtime, "install_signal_handlers"), patch.object(probe, "write_json"):
             self.assertEqual(probe.main(arguments), 0)

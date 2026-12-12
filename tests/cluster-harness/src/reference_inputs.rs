@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Resolve declared reference inputs once, through the fixture input builder.
+//! Bind declared image references and explicitly supplied local input receipts.
 // Design: ADR-0231 (docs/adr/ADR-0231-reference-inputs-declared-once-and-bound-per-run.md)
-use crate::fixture_run::{FixturePolicy, RunBudget};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -37,7 +36,8 @@ pub enum ReferenceInput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrinoImageRef {
     pub alias: String,
-    pub image_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
     pub version: String,
 }
 
@@ -71,7 +71,8 @@ pub struct PythonEnvironmentRef {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MysqlClientImageRef {
     pub alias: String,
-    pub image_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,56 +116,181 @@ impl ResolvedReference {
     }
 }
 
-/// Standalone consumers inherit the existing fixture context or policy budget.
+/// Non-image inputs are result files written by explicit fixture provisioning.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReferenceInputsConfig {
+    pub trino_jdbc_driver: Option<PathBuf>,
+    pub trino_helm_directories: Option<PathBuf>,
+    pub trino_python_client: Option<PathBuf>,
+}
+
+impl ReferenceInputsConfig {
+    fn from_environment() -> Self {
+        Self {
+            trino_jdbc_driver: std::env::var_os("NOVA_REFERENCE_TRINO_JDBC_RESULT")
+                .map(PathBuf::from),
+            trino_helm_directories: std::env::var_os("NOVA_REFERENCE_TRINO_HELM_RESULT")
+                .map(PathBuf::from),
+            trino_python_client: std::env::var_os("NOVA_REFERENCE_TRINO_PYTHON_RESULT")
+                .map(PathBuf::from),
+        }
+    }
+}
+
 pub fn resolve(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<ResolvedReference> {
+    let config = ReferenceInputsConfig::from_environment();
+    resolve_with_config(repo_root, inputs, &config, repo_root)
+}
+
+/// Read only the inputs needed by selected members. Relative result paths use
+/// the caller's configuration directory, and never trigger acquisition.
+pub fn resolve_with_config(
+    repo_root: &Path,
+    inputs: &BTreeSet<ReferenceInput>,
+    config: &ReferenceInputsConfig,
+    input_base: &Path,
+) -> Result<ResolvedReference> {
     if inputs.is_empty() {
         return Ok(ResolvedReference::default());
     }
-    let budget = RunBudget::from_environment(FixturePolicy::from_environment()?.max_run_seconds)?;
-    resolve_until(repo_root, inputs, &budget)
+    check_static_inputs(repo_root, inputs)?;
+    let read_receipt = |path: &Option<PathBuf>, key: &str| -> Result<serde_json::Value> {
+        let specified = path
+            .as_ref()
+            .with_context(|| format!("missing reference_inputs.{key}"))?;
+        let path = input_base.join(specified);
+        let bytes = fs::read(&path)
+            .with_context(|| format!("read reference_inputs.{key} at {}", path.display()))?;
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("decode reference_inputs.{key} at {}", path.display()))
+    };
+    let lock = if inputs
+        .iter()
+        .any(|input| *input != ReferenceInput::MysqlClientImage)
+    {
+        reference_lock(repo_root)?
+    } else {
+        serde_json::Value::Null
+    };
+    let mut resolved = ResolvedReference::default();
+    for input in inputs {
+        match input {
+            ReferenceInput::TrinoImage => {
+                let image = &lock["images"]["trino"];
+                let variant = &image["variants"][host_platform()?];
+                let value = |key: &str| {
+                    if variant.get(key).is_some() {
+                        required_string(variant, key)
+                    } else {
+                        required_string(image, key)
+                    }
+                };
+                resolved.trino_image = Some(TrinoImageRef {
+                    alias: value("alias")?.into(),
+                    image_id: None,
+                    version: value("version")?.into(),
+                });
+            }
+            ReferenceInput::TrinoJdbcDriver => {
+                let name = required_string(&lock["images"]["trino"], "jdbc_artifact")?;
+                let sha256 = required_string(&lock["artifacts"][name], "sha256")?;
+                let receipt = read_receipt(&config.trino_jdbc_driver, "trino_jdbc_driver")?;
+                let path = Path::new(required_string(&receipt, "artifact_dir")?).join(name);
+                ensure!(
+                    path.is_absolute() && path.is_file(),
+                    "fixture driver path is not an existing absolute file: {}",
+                    path.display()
+                );
+                ensure!(
+                    crate::effective_launch_config::sha256_bytes(&fs::read(&path)?) == sha256,
+                    "prepared Trino driver digest differs from the declaration: {}",
+                    path.display()
+                );
+                resolved.trino_jdbc_driver = Some(ArtifactRef {
+                    name: name.into(),
+                    path,
+                    sha256: sha256.into(),
+                });
+            }
+            ReferenceInput::TrinoHelmDirectories => {
+                let receipt =
+                    read_receipt(&config.trino_helm_directories, "trino_helm_directories")?;
+                let directories = trino_helm_directories(&receipt)?;
+                let name = required_string(
+                    &lock["derived_directories"][TRINO_HELM_DIRECTORIES],
+                    "chart_artifact",
+                )?;
+                ensure!(
+                    directories.chart_sha256
+                        == required_string(&lock["artifacts"][name], "sha256")?,
+                    "prepared Trino Helm chart digest differs from the declaration"
+                );
+                resolved.trino_helm_directories = Some(directories);
+            }
+            ReferenceInput::TrinoPythonClient => {
+                let receipt = read_receipt(&config.trino_python_client, "trino_python_client")?;
+                let environment = &receipt["python_environments"]["trino-client"];
+                // The venv's bin/python path, not its symlink target, selects local packages.
+                let path = PathBuf::from(required_string(environment, "path")?);
+                ensure!(
+                    path.is_absolute() && path.is_file(),
+                    "fixture Python path is not an existing absolute file: {}",
+                    path.display()
+                );
+                let platform = required_string(environment, "platform")?;
+                ensure!(
+                    platform == host_platform()?
+                        && required_string(environment, "version")?
+                            == required_string(
+                                &lock["python_environments"]["trino-client"]["packages"],
+                                "trino"
+                            )?,
+                    "prepared Trino Python platform or version differs from the declaration"
+                );
+                resolved.trino_python_client = Some(PythonEnvironmentRef {
+                    path,
+                    version: required_string(environment, "version")?.into(),
+                    platform: platform.into(),
+                    abi: required_string(environment, "abi")?.into(),
+                });
+            }
+            ReferenceInput::MysqlClientImage => {
+                resolved.mysql_client_image = Some(MysqlClientImageRef {
+                    alias: declared_mysql_image(repo_root)?,
+                    image_id: None,
+                });
+            }
+        }
+    }
+    Ok(resolved)
 }
 
-/// Runner consumers retain their original cumulative run and cleanup clocks.
-pub fn resolve_until(
-    repo_root: &Path,
-    inputs: &BTreeSet<ReferenceInput>,
-    budget: &RunBudget,
-) -> Result<ResolvedReference> {
-    resolve_with_builder(
-        repo_root,
-        inputs,
-        budget,
-        &repo_root.join("docker/fixture-inputs/provision.sh"),
-    )
-}
-
-/// Validate the selected supply recipes without inspecting a cache or invoking a builder.
-pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<()> {
-    if inputs.is_empty() {
-        return Ok(());
-    }
-    if inputs.contains(&ReferenceInput::MysqlClientImage) {
-        for path in [
-            "docker/mysql-state-store/resolve-image.sh",
-            "docker/mysql-state-store/compose.yml",
-        ] {
-            ensure!(
-                repo_root.join(path).is_file(),
-                "missing MySQL client image recipe input {path}"
-            );
-        }
-        if inputs.len() == 1 {
-            return Ok(());
-        }
-    }
-    let fixture_root = repo_root.join("docker/fixture-inputs");
-    let builder = fixture_root.join("provision.sh");
+fn declared_mysql_image(repo_root: &Path) -> Result<String> {
+    let path = repo_root.join("docker/mysql-state-store/compose.yml");
+    let compose = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let service = compose
+        .lines()
+        .skip_while(|line| *line != "  mysql:")
+        .skip(1);
+    let mut images = service
+        .take_while(|line| line.is_empty() || line.starts_with("    "))
+        .filter_map(|line| line.trim().strip_prefix("image: "));
+    let alias = images
+        .next()
+        .context("MySQL service has no declared image")?;
     ensure!(
-        builder.is_file(),
-        "missing reference input builder {}",
-        builder.display()
+        images.next().is_none()
+            && alias
+                .rsplit_once("@sha256:")
+                .is_some_and(|(name, digest)| !name.is_empty() && is_lower_hex(digest, 64)),
+        "MySQL service must declare an exact digest-pinned image"
     );
-    let declarations = fixture_root.join("versions.json");
+    Ok(alias.into())
+}
+
+fn reference_lock(repo_root: &Path) -> Result<serde_json::Value> {
+    let declarations = repo_root.join("docker/fixture-inputs/versions.json");
     let lock: serde_json::Value = serde_json::from_slice(
         &fs::read(&declarations).with_context(|| format!("read {}", declarations.display()))?,
     )
@@ -173,6 +299,21 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
         lock["schema"] == 1,
         "unsupported reference input declaration schema"
     );
+    Ok(lock)
+}
+
+/// Validate the selected supply recipes without inspecting a cache or invoking a builder.
+pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) -> Result<()> {
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    if inputs.contains(&ReferenceInput::MysqlClientImage) {
+        declared_mysql_image(repo_root)?;
+        if inputs.len() == 1 {
+            return Ok(());
+        }
+    }
+    let lock = reference_lock(repo_root)?;
     for input in inputs {
         match input {
             ReferenceInput::TrinoImage => check_image_recipe(&lock, "trino")?,
@@ -207,12 +348,16 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
     Ok(())
 }
 
-fn check_image_recipe(lock: &serde_json::Value, name: &str) -> Result<()> {
-    let platform = match std::env::consts::ARCH {
+fn host_platform() -> Result<&'static str> {
+    Ok(match std::env::consts::ARCH {
         "x86_64" => "linux/amd64",
         "aarch64" => "linux/arm64",
         architecture => anyhow::bail!("unsupported reference image architecture {architecture}"),
-    };
+    })
+}
+
+fn check_image_recipe(lock: &serde_json::Value, name: &str) -> Result<()> {
+    let platform = host_platform()?;
     let image = &lock["images"][name];
     let variant = image["variants"][platform]
         .as_object()
@@ -314,152 +459,6 @@ fn trino_helm_directories(result: &serde_json::Value) -> Result<TrinoHelmDirecto
         helm_version: required_string(directories, "helm_version")?.to_owned(),
         rendered_sha256: required_string(directories, "rendered_sha256")?.to_owned(),
     })
-}
-
-pub(crate) fn resolve_with_builder(
-    repo_root: &Path,
-    inputs: &BTreeSet<ReferenceInput>,
-    budget: &RunBudget,
-    builder: &Path,
-) -> Result<ResolvedReference> {
-    let mut resolved = ResolvedReference::default();
-    for input in inputs {
-        let declaration = if *input == ReferenceInput::TrinoJdbcDriver {
-            Some(serde_json::from_slice::<serde_json::Value>(&fs::read(
-                repo_root.join("docker/fixture-inputs/versions.json"),
-            )?)?)
-        } else {
-            None
-        };
-        let artifact_name = declaration
-            .as_ref()
-            .map(|value| required_string(&value["images"]["trino"], "jdbc_artifact"))
-            .transpose()?;
-        let consumer = match input {
-            ReferenceInput::TrinoImage => "image:trino".to_owned(),
-            ReferenceInput::TrinoJdbcDriver => {
-                format!("artifact:{}", artifact_name.expect("driver declaration"))
-            }
-            ReferenceInput::TrinoHelmDirectories => format!("directory:{TRINO_HELM_DIRECTORIES}"),
-            ReferenceInput::TrinoPythonClient => "python:trino-client".to_owned(),
-            ReferenceInput::MysqlClientImage => "mysql-client-image".to_owned(),
-        };
-        // Keep both channels and the original invocation even if spawn or JSON decoding fails.
-        let evidence_root = repo_root.join("logs/reference-inputs");
-        fs::create_dir_all(&evidence_root)?;
-        let directory = tempfile::Builder::new()
-            .prefix("resolution-")
-            .tempdir_in(&evidence_root)?
-            .keep();
-        let result_path = directory.join("result.json");
-        let stdout_path = directory.join("stdout.log");
-        let stderr_path = directory.join("stderr.log");
-        let mut command = if *input == ReferenceInput::MysqlClientImage {
-            novarocks_test_support::ManagedCommand::new(
-                repo_root.join("docker/mysql-state-store/resolve-image.sh"),
-            )
-        } else {
-            let mut command = novarocks_test_support::ManagedCommand::new(builder);
-            command.arg("--consumer").arg(&consumer);
-            command
-        };
-        command
-            .current_dir(repo_root)
-            .arg("--result")
-            .arg(&result_path)
-            .terminate_at(budget.work_deadline(), budget.deadline())
-            .observe_group_exit_until(budget.deadline());
-        fs::write(directory.join("command.txt"), format!("{command:?}\n"))?;
-        let evidence = format!(
-            "command={}; stdout={}; stderr={}",
-            directory.join("command.txt").display(),
-            stdout_path.display(),
-            stderr_path.display()
-        );
-        let outcome = novarocks_test_support::capture_command_until(
-            command,
-            File::create(&stdout_path)?,
-            File::create(&stderr_path)?,
-            budget.deadline(),
-        )
-        .with_context(|| format!("reference input {consumer} failed; {evidence}"))?;
-        ensure!(
-            outcome.output.status.success()
-                && !outcome.timed_out
-                && outcome.failures.is_empty()
-                && outcome.group_exit_observed(),
-            "reference input {consumer} failed: status={}, timeout={}, actual_group_exit={}, cleanup={:?}; {evidence}; monitor={}",
-            outcome.output.status,
-            outcome.timed_out,
-            outcome.group_exit_observed(),
-            outcome.failures,
-            outcome.diagnostic_root().display()
-        );
-        let result = (|| -> Result<()> {
-            // stdout is diagnostic text and must never be interpreted as JSON.
-            let value: serde_json::Value = serde_json::from_slice(
-                &fs::read(&result_path).context("read fixture builder result file")?,
-            )
-            .context("decode fixture builder result file")?;
-            match input {
-                ReferenceInput::TrinoImage => {
-                    let image = &value["images"]["trino"];
-                    resolved.trino_image = Some(TrinoImageRef {
-                        alias: required_string(image, "alias")?.to_owned(),
-                        image_id: required_string(image, "image_id")?.to_owned(),
-                        version: required_string(image, "version")?.to_owned(),
-                    });
-                }
-                ReferenceInput::TrinoHelmDirectories => {
-                    resolved.trino_helm_directories = Some(trino_helm_directories(&value)?);
-                }
-                ReferenceInput::TrinoJdbcDriver => {
-                    let name = artifact_name.expect("driver declaration");
-                    let path = Path::new(required_string(&value, "artifact_dir")?).join(name);
-                    ensure!(
-                        path.is_absolute() && path.is_file(),
-                        "fixture builder driver path is not an existing absolute file: {}",
-                        path.display()
-                    );
-                    resolved.trino_jdbc_driver = Some(ArtifactRef {
-                        name: name.to_owned(),
-                        path,
-                        sha256: required_string(
-                            &declaration.as_ref().expect("driver declaration")["artifacts"][name],
-                            "sha256",
-                        )?
-                        .to_owned(),
-                    });
-                }
-                ReferenceInput::TrinoPythonClient => {
-                    let environment = &value["python_environments"]["trino-client"];
-                    // Keep the venv's invocation path. Canonicalizing bin/python
-                    // would resolve its symlink to the base interpreter.
-                    let path = PathBuf::from(required_string(environment, "path")?);
-                    ensure!(
-                        path.is_absolute() && path.is_file(),
-                        "fixture builder Python path is not an existing absolute file: {}",
-                        path.display()
-                    );
-                    resolved.trino_python_client = Some(PythonEnvironmentRef {
-                        path,
-                        version: required_string(environment, "version")?.to_owned(),
-                        platform: required_string(environment, "platform")?.to_owned(),
-                        abi: required_string(environment, "abi")?.to_owned(),
-                    });
-                }
-                ReferenceInput::MysqlClientImage => {
-                    resolved.mysql_client_image = Some(MysqlClientImageRef {
-                        alias: required_string(&value, "alias")?.to_owned(),
-                        image_id: required_string(&value, "image_id")?.to_owned(),
-                    });
-                }
-            }
-            Ok(())
-        })();
-        result.with_context(|| format!("reference input {consumer} result failed; {evidence}"))?;
-    }
-    Ok(resolved)
 }
 
 #[cfg(test)]

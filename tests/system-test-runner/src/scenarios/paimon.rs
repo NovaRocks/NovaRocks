@@ -37,7 +37,6 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
@@ -853,15 +852,15 @@ impl Scenario for IcebergPaimonRead {
         true
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let fixture = load_shared_fixture("schema")?;
         let iceberg =
             self.rest_catalogs
-                .catalog(root, budget, "iceberg_cross", "iceberg-paimon-read")?;
+                .catalog(root, deadline, "iceberg_cross", "iceberg-paimon-read")?;
         paimon_launch_config(root, "paimon_cross", &fixture, Some(iceberg))
     }
 
@@ -1627,7 +1626,7 @@ fn fixture_env_file() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docker/iceberg-rest/runtime/current/env.sh")
+                .join("../../docker/iceberg-rest/runtime/local/env.sh")
         })
 }
 

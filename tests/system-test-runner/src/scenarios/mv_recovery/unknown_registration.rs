@@ -53,8 +53,12 @@ impl Scenario for MvPendingReleaseProof {
         "mv/content-unknown-pending-release"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        self.fixture.launch_config(scenario_root)
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        self.fixture.launch_config_until(scenario_root, deadline)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

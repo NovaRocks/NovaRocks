@@ -1254,7 +1254,7 @@ pub(crate) fn run_record(
         Some(crate::cluster::discover_novarocks_binary(root)?)
     };
     Ok(
-        json!({"kind":"run","schema":2,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
+        json!({"kind":"run","schema":3,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
         "verification_run":verification_run()?,
         "source":{"commit":git(&["rev-parse","HEAD"])?,"dirty":!git(&["status","--porcelain","--untracked-files=all"])?.is_empty()},
         "platform":execution_platform()?,
@@ -1358,14 +1358,12 @@ mod lifecycle_tests {
         let ctx = SuiteRunContext {
             case_input: None,
             reference: Default::default(),
-            fixture_storage: None,
+            run_id: crate::fixture_context::TEST_RUN_ID.into(),
+            ready_schema: None,
+            shell_environment: Default::default(),
             fixture_writers_settled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
             fixture_manifest: crate::suite_manifest::SuiteManifest::default(),
-            fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
-                3600,
-            )
-            .unwrap(),
             suite_name: "unit".into(),
             controls: None,
             mode: crate::Mode::Verify,
@@ -1778,42 +1776,6 @@ mod lifecycle_tests {
         assert_eq!(records[0]["oracle"]["executed"], json!([]));
         assert_eq!(records[1]["executed_cases"], json!([]));
     }
-    #[test]
-    fn exhausted_work_budget_skips_unstarted_suite_and_keeps_cleanup_reserve() {
-        use std::time::Instant;
-        let dir = tempfile::tempdir().unwrap();
-        let (mut ps, _) = prepared(dir.path());
-        let cleanup = ps.ctx.cleanup_deadline();
-        ps.ctx.fixture_budget = ps
-            .ctx
-            .fixture_budget
-            .clone()
-            .with_work_deadline_limit(Instant::now());
-        assert_eq!(ps.ctx.cleanup_deadline(), cleanup);
-        assert!(Instant::now() < cleanup);
-        let hook = |name: &str| SuiteHook {
-            path: dir.path().join(name),
-            sql: name.into(),
-            catalog: None,
-            db: None,
-        };
-        ps.init_hook = Some(hook("init"));
-        ps.cleanup_hook = Some(hook("cleanup"));
-        let out = crate::run_suite_with_hooks(
-            &ps,
-            &AtomicBool::new(false),
-            &Mutex::new(()),
-            |_, _, _, _| panic!("an unstarted suite cannot run its hooks"),
-        );
-        assert_eq!(out.outcomes[0].status, CaseStatus::Skipped);
-        let records = rows(dir.path());
-        assert_eq!(records[0]["status"], "not_run");
-        assert_eq!(records[0]["reason"], "fixture_work_deadline");
-        assert_eq!(records[0]["oracle"]["executed"], json!([]));
-        assert_eq!(records[1]["init"]["status"], "not_run");
-        assert_eq!(records[1]["executed_cases"], json!([]));
-    }
-
     #[test]
     fn init_and_cleanup_failures_are_distinct_and_cases_are_recorded() {
         let dir = tempfile::tempdir().unwrap();
@@ -2735,7 +2697,7 @@ mod lifecycle_tests {
         } else if cfg!(target_os = "linux") {
             assert_eq!(platform["system"], "Linux");
         }
-        assert_eq!(record["schema"], 2);
+        assert_eq!(record["schema"], 3);
         assert_eq!(
             record["server"],
             json!({"path":std::env::var("NOVAROCKS_BIN").unwrap(), "launched":"novarocks-bin"})

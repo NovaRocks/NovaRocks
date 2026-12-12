@@ -168,7 +168,9 @@ def main():
     if not re.fullmatch(r"[a-zA-Z0-9_-]+", token) or mode not in MODES:
         raise SystemExit("invalid INSERT acceptance run or mode")
     namespace, name = table.split(".")
-    run_id = json.loads(os.environ["NOVA_FIXTURE_RUN_CONTEXT"])["identity"]["run_id"]
+    run_id = os.environ["NOVA_SQL_RUN_ID"]
+    if not re.fullmatch(r"nr_sql_[0-9a-f]{32}", run_id):
+        raise SystemExit("invalid SQL runner identity")
     # The runner rewrites the declared namespace independently of the case token.
     if name != f"insert_{mode}" or not re.fullmatch(re.escape(run_id) + r"_d[a-z0-9]{3}[0-9]", namespace):
         raise SystemExit("INSERT acceptance action must use its run-owned table")

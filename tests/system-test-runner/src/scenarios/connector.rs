@@ -16,7 +16,6 @@ fn observe_reader(sql: String) -> Spec {
     Spec::observed(sql, &[READER])
 }
 
-use super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE;
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use super::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -24,7 +23,6 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture, LocalWarehouseRestFixture,
     LoopbackS3RestStorage,
@@ -1502,8 +1500,7 @@ impl Scenario for VendedRestReadWritePem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -1523,16 +1520,16 @@ impl Scenario for VendedRestReadWritePem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST and MinIO fixture for vended credentials")?;
         // Bootstrap the namespace and target table with the fixture's private
         // catalog authority before the vended proxy exists. NovaRocks must
@@ -1740,8 +1737,7 @@ impl Scenario for VendedRestWriteOutcomePem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
     }
@@ -1758,16 +1754,16 @@ impl Scenario for VendedRestWriteOutcomePem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST fixture for vended write outcome")?;
         rest.provision_empty_table("vended_write_outcome_db", "vended_write_outcome_data")
             .context("provision isolated vended write-outcome table")?;
@@ -2046,8 +2042,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
     }
@@ -2064,16 +2059,16 @@ impl Scenario for VendedRestPostPublishAnswerPem {
         connector_reader_environment()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST fixture for a post-publish answer")?;
         rest.provision_empty_table(POST_PUBLISH_DATABASE, POST_PUBLISH_TABLE)
             .context("provision isolated post-publish answer table")?;
@@ -2379,8 +2374,7 @@ impl Scenario for VendedRestRefreshPem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2400,18 +2394,17 @@ impl Scenario for VendedRestRefreshPem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest =
-            IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
-                .context("start isolated REST and MinIO fixture for vended credential refresh")?;
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
+            .context("start isolated REST and MinIO fixture for vended credential refresh")?;
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_data")
             .context("provision isolated vended refresh source table")?;
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_target")
@@ -2870,8 +2863,7 @@ impl Scenario for VendedCredentialFaultPem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2897,18 +2889,18 @@ impl Scenario for VendedCredentialFaultPem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         const DATABASE: &str = "cad2_vended_db";
         const TABLE: &str = "cad2_vended_data";
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST and MinIO fixture for credential fault")?;
         rest.provision_empty_table(DATABASE, TABLE)
             .context("provision isolated credential fault table")?;
@@ -3508,14 +3500,14 @@ impl Scenario for CatalogFeRestartCache {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalog = self.rest_catalogs.catalog(
             scenario_root,
-            budget,
+            deadline,
             Self::CATALOG,
             "catalog-fe-restart-warehouse",
         )?;
@@ -3749,12 +3741,12 @@ impl Scenario for StaticCredentialGeneration {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, root, budget, false)
+        static_credential_launch_config(&self.fixtures, root, deadline, false)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -3831,12 +3823,12 @@ impl Scenario for AccessDomainCacheIsolation {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, root, budget, true)
+        static_credential_launch_config(&self.fixtures, root, deadline, true)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -3900,7 +3892,7 @@ fn shutdown_static_credentials(fixtures: &Mutex<Option<StaticCredentialFixtures>
 fn static_credential_launch_config(
     fixtures: &Mutex<Option<StaticCredentialFixtures>>,
     root: &Path,
-    budget: &RunBudget,
+    deadline: std::time::Instant,
     colliding: bool,
 ) -> Result<ScenarioLaunchConfig> {
     let mut fixtures = fixtures
@@ -3936,7 +3928,7 @@ fn static_credential_launch_config(
         LocalWarehouseRestFixture::start_loopback_s3(
             root,
             "static-blue",
-            budget,
+            deadline,
             LoopbackS3RestStorage {
                 warehouse_uri: blue_definition.1,
                 endpoint: blue.endpoint(),
@@ -3947,7 +3939,7 @@ fn static_credential_launch_config(
         LocalWarehouseRestFixture::start_loopback_s3(
             root,
             "static-green",
-            budget,
+            deadline,
             LoopbackS3RestStorage {
                 warehouse_uri: green_definition.1,
                 endpoint: green.endpoint(),
@@ -4412,16 +4404,16 @@ impl Scenario for StaticPageIndexDefaults {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 
         let mut catalog =
             self.rest_catalogs
-                .catalog(root, budget, PAGE_INDEX_CATALOG, "warehouse")?;
+                .catalog(root, deadline, PAGE_INDEX_CATALOG, "warehouse")?;
         catalog.properties.insert(
             "parquet.use-column-index".into(),
             format!("${{ENV:{PAGE_INDEX_ENV}}}"),
@@ -5261,7 +5253,7 @@ pub(super) fn create_warehouse(
     context: &ScenarioContext,
     name: &str,
 ) -> Result<LocalWarehouseRestFixture> {
-    LocalWarehouseRestFixture::start(context.scenario_root(), name, context.fixture_budget())
+    LocalWarehouseRestFixture::start(context.scenario_root(), name, context.deadline())
 }
 
 fn create_catalog_table_and_data(

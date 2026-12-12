@@ -16,7 +16,6 @@ pub struct Cli {
     pub artifact_root: Option<PathBuf>,
     pub cluster_size: usize,
     pub timeout_secs: u64,
-    pub fixture_budget_secs: u64,
     pub launch_profile: LaunchProfile,
 }
 impl Cli {
@@ -38,7 +37,6 @@ impl Cli {
             artifact_root: None,
             cluster_size: 3,
             timeout_secs: 300,
-            fixture_budget_secs: 3600,
             launch_profile: LaunchProfile::FaultScenario,
         };
         let mut arguments = arguments.into_iter();
@@ -67,12 +65,6 @@ impl Cli {
                     cli.cluster_size = value("--cluster-size")?.parse().map_err(|_| {
                         anyhow::anyhow!("--cluster-size must be a positive integer")
                     })?;
-                }
-                "--fixture-budget-secs" => {
-                    cli.fixture_budget_secs =
-                        value("--fixture-budget-secs")?.parse().map_err(|_| {
-                            anyhow::anyhow!("--fixture-budget-secs must be a positive integer")
-                        })?;
                 }
                 "--timeout-secs" => {
                     cli.timeout_secs = value("--timeout-secs")?.parse().map_err(|_| {
@@ -123,7 +115,7 @@ impl Cli {
             "usage: novarocks-system-tests [--list | --list-default | --list-declarations | --check-run-inputs] ",
             "[[--only <exact-name>]... | [--feature <id>]... [--member <exact-id>]...] ",
             "[--binary <path> [--role-template-dir <path>] ",
-            "--artifact-root <path>] [--cluster-size <N>] [--timeout-secs <N>] [--fixture-budget-secs <N>] ",
+            "--artifact-root <path>] [--cluster-size <N>] [--timeout-secs <N>] ",
             "[--launch-profile <fault-scenario|performance>]"
         )
     }
@@ -220,6 +212,7 @@ mod tests {
     #[test]
     fn retired_variant_options_are_unknown() {
         for flag in [
+            "--fixture-budget-secs",
             "--compatible-binary",
             "--other-island-binary",
             "--list-compatibility",

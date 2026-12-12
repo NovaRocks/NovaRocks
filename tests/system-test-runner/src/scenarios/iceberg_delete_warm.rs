@@ -29,7 +29,6 @@ use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde::Deserialize;
@@ -107,10 +106,10 @@ impl Scenario for IcebergDeleteWarmConcurrent {
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
@@ -120,14 +119,14 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             slot.is_none(),
             "warm delete fixture launched more than once"
         );
-        let (rest, _) = IsolatedIcebergRestFixture::start_private_with_budget(root, budget, false)?;
+        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
         let fixture = slot.insert(WarmFixture { rest, input: None });
         let rest = &fixture.rest;
         fs::write(
             root.join("delete-fixture-runtime.json"),
             serde_json::to_vec_pretty(&rest.runtime_identity()?)?,
         )?;
-        let generated = produce_delete_receipt(rest, root, budget, "corpus")?;
+        let generated = produce_delete_receipt(rest, root, deadline, "corpus")?;
         let receipt: CorpusReceipt = serde_json::from_value(generated.value)?;
         let mut cases = Vec::new();
         for name in REPRESENTATIVE_CASES {

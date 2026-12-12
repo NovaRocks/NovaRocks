@@ -84,7 +84,7 @@ use crate::results::{
     step_has_implicit_skip_result, step_requires_recorded_result, step_retry_count,
     step_retry_interval, verify_text_assertions, write_mismatch_artifacts, write_result_file,
 };
-use crate::run_variant::{FixtureVariant, RestFixture, RunVariant};
+use crate::run_variant::RunVariant;
 use crate::runner::{
     error_message_matches, extract_engine_error_code, extract_sql_error_code,
     extract_sql_error_location, summarize_connection,
@@ -100,7 +100,7 @@ use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{ArgAction, Parser, ValueEnum};
 use regex::Regex;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as FmtWrite;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -605,10 +605,6 @@ pub(crate) struct Cli {
     #[arg(long)]
     query_timeout: Option<u64>,
 
-    /// Complete invocation budget, including fixture startup and cleanup reserve.
-    #[arg(long, default_value_t = 3600)]
-    fixture_budget_secs: u64,
-
     #[arg(long, action = ArgAction::SetTrue, conflicts_with = "no_verify")]
     verify: bool,
 
@@ -738,8 +734,9 @@ struct PublicationServiceFixture {
 /// Shared, read-only context for running cases within a suite.
 #[derive(Clone)]
 struct SuiteRunContext {
-    fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget,
-    fixture_storage: Option<novarocks_cluster_harness::fixture_run::RunStorageScope>,
+    run_id: String,
+    ready_schema: Option<String>,
+    shell_environment: HashMap<String, String>,
     fixture_writers_settled: Arc<AtomicBool>,
     namespace_catalogs: namespace_guard::CatalogFacts,
     fixture_manifest: SuiteManifest,
@@ -782,7 +779,10 @@ impl SuiteRunContext {
     ) -> Self {
         let mut ctx = self.clone();
         ctx.target_conn_base.catalog = options.catalog.clone();
-        ctx.target_conn_base.db = (!options.db.is_empty()).then(|| options.db.clone());
+        ctx.target_conn_base.db = self
+            .ready_schema
+            .clone()
+            .or_else(|| (!options.db.is_empty()).then(|| options.db.clone()));
         ctx.query_timeout = options.query_timeout;
         ctx.auto_case_db = options.auto_case_db;
         ctx.session_defaults = options.session.clone();
@@ -791,81 +791,49 @@ impl SuiteRunContext {
         ctx
     }
 
+    fn control_deadline(&self) -> Option<Instant> {
+        self.controls.as_ref().map(|controls| controls.deadline)
+    }
+
     fn work_deadline(&self) -> Instant {
-        self.controls
-            .as_ref()
-            .map_or(self.fixture_budget.work_deadline(), |c| {
-                c.deadline.min(self.fixture_budget.work_deadline())
-            })
+        let operation = Instant::now() + Duration::from_secs(self.query_timeout);
+        self.control_deadline()
+            .map_or(operation, |deadline| deadline.min(operation))
     }
+
     fn cleanup_deadline(&self) -> Instant {
-        self.fixture_budget.deadline()
+        Instant::now() + Duration::from_secs(self.query_timeout)
     }
+
     fn namespace_guard(
         &self,
         conn: &ConnectionConfig,
         cleanup: bool,
     ) -> namespace_guard::NamespaceGuard {
-        namespace_guard::NamespaceGuard::new(
-            self.fixture_budget.identity(),
-            self.fixture_storage.as_ref(),
+        let guard = namespace_guard::NamespaceGuard::new(
+            &self.run_id,
             self.namespace_catalogs.clone(),
             conn,
-            if cleanup {
-                self.cleanup_deadline()
-            } else {
-                self.work_deadline()
-            },
-        )
+        );
+        match self.control_deadline().filter(|_| !cleanup) {
+            Some(deadline) => guard.for_cleanup(deadline),
+            None => guard,
+        }
     }
+
     fn execute_shell(&self, sql: &str, deadline: Option<Instant>, cleanup: bool) -> SqlStepOutcome {
         let limit = if cleanup {
             self.cleanup_deadline()
         } else {
             self.work_deadline()
         };
-        match (
-            self.fixture_budget.to_json(),
-            self.fixture_storage
-                .as_ref()
-                .map(|scope| scope.to_json())
-                .transpose(),
-        ) {
-            (Ok(context), Ok(storage)) if self.case_input.is_some() => {
-                let (raw, host_control_confirmed) = shell::execute_hms_shell_step_observed(
-                    sql,
-                    deadline.map_or(limit, |d| d.min(limit)),
-                    Some(&context),
-                    storage.as_deref(),
-                    cleanup,
-                    &self.fixture_writers_settled,
-                );
-                if host_control_confirmed {
-                    SqlStepOutcome::from_shell(raw)
-                } else {
-                    SqlStepOutcome::infrastructure(raw)
-                }
-            }
-            (Ok(context), Ok(storage)) => {
-                SqlStepOutcome::from_shell(shell::execute_shell_step_observed_with_reference(
-                    sql,
-                    Some(deadline.map_or(limit, |d| d.min(limit))),
-                    Some(&context),
-                    storage.as_deref(),
-                    cleanup,
-                    Some(&self.fixture_writers_settled),
-                    self.reference
-                        .trino_image
-                        .as_ref()
-                        .map(|image| image.image_id.as_str()),
-                ))
-            }
-            (Err(error), _) | (_, Err(error)) => SqlStepOutcome::infrastructure((
-                false,
-                None,
-                format!("SQL run context serialization failed: {error:#}"),
-            )),
-        }
+        let deadline = deadline.map_or(limit, |deadline| deadline.min(limit));
+        SqlStepOutcome::from_shell(shell::execute_shell_step_observed_with_inputs(
+            sql,
+            Some(deadline),
+            &self.shell_environment,
+            Some(&self.reference),
+        ))
     }
 }
 
@@ -2040,17 +2008,14 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         let request = InflightPublicationServiceShell {
             writer_exit: Arc::clone(&ctx.fixture_writers_settled),
             namespace_guard: step_guard(),
-            run_context: ctx
-                .fixture_budget
-                .to_json()
-                .expect("admitted context serialization"),
+            shell_environment: ctx.shell_environment.clone(),
             meta: &step.meta,
             cluster_owner: &ctx.cluster_owner,
             session_config: case_target_conn.clone(),
             session_defaults: ctx.session_defaults.clone(),
             convert_legacy: ctx.convert_legacy,
             original_deadline: Some(step_deadline),
-            complete_deadline: ctx.cleanup_deadline(),
+            complete_deadline: step_deadline + Duration::from_secs(10),
             query_timeout: ctx.query_timeout,
             sql: step.sql.clone(),
             db: step.meta.db.clone(),
@@ -2083,10 +2048,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
             InflightPublicationConcurrentShell {
                 writer_exit: Arc::clone(&ctx.fixture_writers_settled),
                 namespace_guard: step_guard(),
-                run_context: ctx
-                    .fixture_budget
-                    .to_json()
-                    .expect("admitted context serialization"),
+                shell_environment: ctx.shell_environment.clone(),
                 meta: &step.meta,
                 cluster_owner: &ctx.cluster_owner,
                 session_config: case_target_conn.clone(),
@@ -2179,7 +2141,7 @@ struct InflightPublicationCoordinatorKill<'a> {
 
 struct InflightPublicationConcurrentShell<'a> {
     namespace_guard: namespace_guard::NamespaceGuard,
-    run_context: String,
+    shell_environment: HashMap<String, String>,
     writer_exit: Arc<AtomicBool>,
     meta: &'a QueryMeta,
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
@@ -2198,7 +2160,7 @@ struct InflightPublicationConcurrentShell<'a> {
 
 struct InflightPublicationServiceShell<'a> {
     namespace_guard: namespace_guard::NamespaceGuard,
-    run_context: String,
+    shell_environment: HashMap<String, String>,
     writer_exit: Arc<AtomicBool>,
     meta: &'a QueryMeta,
     cluster_owner: &'a Arc<Mutex<Box<dyn TestClusterOwner>>>,
@@ -2220,7 +2182,7 @@ fn execute_target_query_with_inflight_publication_service_shell(
 ) -> SqlStepOutcome {
     let InflightPublicationServiceShell {
         namespace_guard,
-        run_context,
+        shell_environment,
         writer_exit,
         meta,
         cluster_owner,
@@ -2284,15 +2246,17 @@ fn execute_target_query_with_inflight_publication_service_shell(
         log,
         "    @publication_service_hold post-requirements boundary reached"
     );
-    let storage = std::env::var(novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV).ok();
-    let (companion_ok, _, companion_error) = shell::execute_shell_step_observed(
-        &format!("shell: {shell}"),
-        Some(deadline),
-        Some(&run_context),
-        storage.as_deref(),
-        false,
-        Some(&writer_exit),
-    );
+    let ((companion_ok, _, companion_error), exited) =
+        shell::execute_shell_step_with_inputs_and_group_observation(
+            &format!("shell: {shell}"),
+            deadline,
+            deadline + Duration::from_secs(10),
+            &shell_environment,
+            None,
+        );
+    if !exited {
+        writer_exit.store(false, Ordering::Release);
+    }
     if !companion_ok {
         let _ = hold.release();
         let _ = query_thread.join();
@@ -2348,7 +2312,7 @@ fn execute_target_query_while_publication_service_holds_shell(
 ) -> SqlStepOutcome {
     let InflightPublicationServiceShell {
         namespace_guard,
-        run_context,
+        shell_environment,
         writer_exit,
         meta,
         cluster_owner,
@@ -2369,13 +2333,12 @@ fn execute_target_query_while_publication_service_holds_shell(
         original_deadline.map_or(action_deadline, |original| original.min(action_deadline));
     let shell = format!("shell: {shell}");
     let shell_thread = std::thread::spawn(move || {
-        let storage = std::env::var(novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV).ok();
-        shell::execute_shell_step_with_group_observation(
+        shell::execute_shell_step_with_inputs_and_group_observation(
             &shell,
             deadline,
             complete_deadline,
-            Some(&run_context),
-            storage.as_deref(),
+            &shell_environment,
+            None,
         )
     });
     if let Err(error) = hold.wait_until_held(deadline) {
@@ -2490,7 +2453,7 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
 ) -> SqlStepOutcome {
     let InflightPublicationConcurrentShell {
         namespace_guard,
-        run_context,
+        shell_environment,
         writer_exit,
         meta,
         cluster_owner,
@@ -2561,15 +2524,17 @@ fn execute_target_query_with_inflight_publication_concurrent_shell(
         "    @publication_catalog_fault before-dispatch hold reached"
     );
 
-    let storage = std::env::var(novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV).ok();
-    let (companion_ok, _, companion_error) = shell::execute_shell_step_observed(
-        &format!("shell: {shell}"),
-        Some(deadline),
-        Some(&run_context),
-        storage.as_deref(),
-        false,
-        Some(&writer_exit),
-    );
+    let ((companion_ok, _, companion_error), exited) =
+        shell::execute_shell_step_with_inputs_and_group_observation(
+            &format!("shell: {shell}"),
+            deadline,
+            deadline + Duration::from_secs(10),
+            &shell_environment,
+            None,
+        );
+    if !exited {
+        writer_exit.store(false, Ordering::Release);
+    }
     if !companion_ok {
         let _ = fault_guard.release();
         let _ = query_thread.join();
@@ -3462,7 +3427,9 @@ fn run_case(
     dispatch: case_schedule::Dispatch,
 ) -> CaseOutcome {
     let mut evidence = results_record::CaseEvidence::default();
-    let work_expired = Instant::now() >= ctx.work_deadline();
+    let work_expired = ctx
+        .control_deadline()
+        .is_some_and(|deadline| Instant::now() >= deadline);
     let mut outcome = if work_expired || dispatch.started.is_none() {
         CaseOutcome {
             case_id: case.case_id.clone(),
@@ -3875,7 +3842,7 @@ fn run_case_observed(
 
     let mut target_session = match TrinoCaseSession::new_with_session_defaults(
         &case_target_conn,
-        Some(ctx.work_deadline()),
+        ctx.control_deadline(),
         &ctx.session_defaults,
     ) {
         Ok(s) => s,
@@ -6057,7 +6024,9 @@ fn run_batch_with_hooks(
     for ps in suites {
         let ctx = &ps.ctx;
         let started = Instant::now();
-        let work_deadline_before_start = started >= ctx.work_deadline();
+        let work_deadline_before_start = ctx
+            .control_deadline()
+            .is_some_and(|deadline| started >= deadline);
         if let Some(recorder) = &ctx.results {
             for failure in &ps.load_failures {
                 recorder.load_failure(failure);
@@ -6164,7 +6133,10 @@ fn run_batch_with_hooks(
                 .map(move |case| ((ps.ctx.suite_name.as_str(), case.case_id.as_str()), case))
         })
         .collect::<BTreeMap<_, _>>();
-    let deadline = suites.iter().map(|ps| ps.ctx.work_deadline()).min();
+    let deadline = suites
+        .iter()
+        .filter_map(|ps| ps.ctx.control_deadline())
+        .min();
     let counts = (0..suites.len())
         .map(|_| (AtomicUsize::new(0), AtomicUsize::new(0)))
         .collect::<Vec<_>>();
@@ -6891,9 +6863,14 @@ fn launch_profile_name(profile: novarocks_cluster_harness::LaunchProfile) -> &'s
 struct CheckedRunInputs {
     variants: BTreeMap<String, BTreeMap<String, run_variant::RunVariant>>,
     storage_kind: config::FixtureStorageKind,
-    budget: novarocks_cluster_harness::fixture_run::RunBudget,
-    storage: Option<novarocks_cluster_harness::fixture_run::RunStorageScope>,
+    shared: Option<FixtureEndpoints>,
+    exclusive: Option<FixtureEndpoints>,
     ready_bindings: BTreeMap<(&'static str, String), dataset_fixture::ReadyDatasetBinding>,
+    hms_input: Option<hms_case_input::PreparedInput>,
+    references: BTreeMap<
+        Vec<novarocks_cluster_harness::reference_inputs::ReferenceInput>,
+        novarocks_cluster_harness::reference_inputs::ResolvedReference,
+    >,
 }
 
 fn check_selected_run_inputs(
@@ -6991,9 +6968,6 @@ fn check_selected_run_inputs(
                 &["minimum_backends"],
             );
         }
-        if let Err(error) = FixtureEndpoints::check_source_storage(storage_kind, file) {
-            reject(format!("{error:#}"), &[]);
-        }
         if let Some(steps) = selected
             .publication_steps
             .get(&(suite.to_string(), case.to_string()))
@@ -7045,9 +7019,26 @@ fn check_selected_run_inputs(
         }
         if let (Ok(mut variant), Ok(profile)) = (storage_variant, profile_variant) {
             variant.profile = profile.profile;
+            let effective_storage = if variant.fixture.exclusive() {
+                FixtureStorageKind::Minio
+            } else {
+                storage_kind
+            };
+            if let Err(error) = FixtureEndpoints::check_source_storage(effective_storage, file) {
+                reject(format!("{error:#}"), &[]);
+            }
+            if variant.fixture.exclusive() {
+                let missing =
+                    FixtureEndpoints::missing_exclusive_keys(config, variant.fixture.mv_hook);
+                if !missing.is_empty() {
+                    reject(
+                        format!("missing {}", missing.join(", ")),
+                        &["rest_isolation", "mv_hook"],
+                    );
+                }
+            }
             if external
-                && (variant.fixture.private_rest()
-                    || variant.fixture.publication_proxy
+                && (variant.fixture.publication_proxy
                     || variant.fixture.mv_hook
                     || req.conditions.case_input.is_some())
             {
@@ -7078,10 +7069,6 @@ fn check_selected_run_inputs(
         errors.join("\n")
     );
 
-    let budget = fixture_context::admit(config, root, cli.fixture_budget_secs)
-        .with_context(|| format!("validate fixture budget for {member_ids}"))?;
-    let storage = fixture_context::storage_scope(config, &budget)
-        .with_context(|| format!("read fixture storage scope for {member_ids}"))?;
     let role_inputs = if !external && !cli.dry_run && cluster_mode == ClusterMode::CrossProcess {
         (|| -> Result<()> {
             cluster::discover_novarocks_binary(root)?;
@@ -7097,18 +7084,29 @@ fn check_selected_run_inputs(
     let has_shared = variants
         .values()
         .flatten()
-        .any(|(_, variant)| !variant.fixture.private_rest());
-    let shared_endpoints = has_shared.then(|| FixtureEndpoints::from_runner_config(config));
-    let shared_catalogs = shared_endpoints.as_ref().and_then(|endpoints| {
+        .any(|(_, variant)| !variant.fixture.exclusive());
+    let has_exclusive = variants
+        .values()
+        .flatten()
+        .any(|(_, variant)| variant.fixture.exclusive());
+    let shared = has_shared.then(|| FixtureEndpoints::from_runner_config(config));
+    let exclusive = has_exclusive.then(|| FixtureEndpoints::from_exclusive_fixture(config));
+    let shared_catalogs = shared.as_ref().and_then(|endpoints| {
         endpoints
             .as_ref()
             .ok()
             .map(FixtureEndpoints::role_local_catalog_access)
     });
+    let mut prepared_paths = BTreeMap::new();
     let mut references = BTreeMap::new();
-    let mut ready = BTreeMap::new();
+    let mut hms_input = None;
+    let reference_base = config
+        .path
+        .as_deref()
+        .and_then(Path::parent)
+        .unwrap_or(root);
     let mut environment_owners = BTreeMap::new();
-    for (suite, case, _, req) in members {
+    for &(suite, case, _, req) in &members {
         let mut record = |result: Result<()>, input: &str| {
             if let Err(error) = result {
                 errors.push(format!("sql-case:{suite}/{case} ({input}): {error:#}"));
@@ -7117,8 +7115,22 @@ fn check_selected_run_inputs(
         if let Some(error) = &role_inputs {
             record(Err(anyhow::anyhow!("{error:#}")), "role input");
         }
-        if !variants[suite][case].fixture.private_rest() {
-            if let Some(Err(error)) = &shared_endpoints {
+        let variant = &variants[suite][case].fixture;
+        if variant.exclusive() {
+            if let Some(Err(error)) = &exclusive {
+                record(
+                    Err(anyhow::anyhow!("{error:#}")),
+                    "exclusive fixture configuration",
+                );
+            }
+            if variant.mv_hook {
+                record(
+                    FixtureEndpoints::exclusive_hook_control(config).map(drop),
+                    "exclusive_fixture.publication_hook_control_uri",
+                );
+            }
+        } else {
+            if let Some(Err(error)) = &shared {
                 record(
                     Err(anyhow::anyhow!("{error:#}")),
                     "shared fixture configuration",
@@ -7130,7 +7142,21 @@ fn check_selected_run_inputs(
                 record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
             }
         }
-        if req.catalogs().contains(&CatalogPurpose::Hms) {
+        if req.conditions.case_input.is_some() {
+            let prepared = hms_input.get_or_insert_with(|| {
+                config
+                    .hms_prepared_input_path()
+                    .and_then(|path| hms_case_input::PreparedInput::load(&path))
+                    .map_err(|error| format!("{error:#}"))
+            });
+            record(
+                prepared
+                    .as_ref()
+                    .map(drop)
+                    .map_err(|error| anyhow::anyhow!("{error}")),
+                "HMS prepared input",
+            );
+        } else if req.catalogs().contains(&CatalogPurpose::Hms) {
             record(
                 preconfigured_catalogs::hms_fixture_uri(config).map(drop),
                 "HMS catalog configuration",
@@ -7157,29 +7183,30 @@ fn check_selected_run_inputs(
                 "env_inputs",
             );
         }
-        for reference in req.conditions.reference_inputs.iter().flatten() {
-            let error = references.entry(*reference).or_insert_with(|| {
-                novarocks_cluster_harness::reference_inputs::check_static_inputs(
+        if let Some(inputs) = &req.conditions.reference_inputs {
+            let resolved = references.entry(inputs.clone()).or_insert_with(|| {
+                novarocks_cluster_harness::reference_inputs::resolve_with_config(
                     root,
-                    &BTreeSet::from([*reference]),
+                    &inputs.iter().copied().collect(),
+                    &config.reference_inputs,
+                    reference_base,
                 )
-                .err()
-                .map(|error| format!("{error:#}"))
+                .map_err(|error| format!("{error:#}"))
             });
-            if let Some(error) = error {
+            if let Err(error) = resolved {
                 record(Err(anyhow::anyhow!("{error}")), "reference_inputs");
             }
         }
         if let Some(dataset) = &req.conditions.prepared_dataset {
-            let binding = ready
-                .entry((dataset.dataset.as_str(), &dataset.scale))
+            let suite_name = dataset.dataset.as_str();
+            let path = prepared_paths
+                .entry((suite_name, dataset.scale.clone()))
                 .or_insert_with(|| {
-                    dataset_fixture::bind_prepared_dataset_with_budget(
-                        dataset, config, root, &budget,
-                    )
-                    .map_err(|error| format!("{error:#}"))
+                    config
+                        .prepared_dataset_path(suite_name, &dataset.scale)
+                        .map_err(|error| format!("{error:#}"))
                 });
-            if let Err(error) = binding {
+            if let Err(error) = path {
                 record(Err(anyhow::anyhow!("{error}")), "prepared_dataset");
             }
         }
@@ -7189,19 +7216,59 @@ fn check_selected_run_inputs(
         "SQL run inputs are unavailable\n{}",
         errors.join("\n")
     );
+    let shared = shared.transpose()?;
+    let exclusive = exclusive.transpose()?;
+    let mut ready_bindings = BTreeMap::new();
+    if !prepared_paths.is_empty() {
+        let store = shared
+            .as_ref()
+            .context("prepared dataset omitted its shared fixture")?
+            .minio_object_store()?;
+        let mut bindings = BTreeMap::new();
+        for (suite, case, _, req) in members {
+            let Some(dataset) = &req.conditions.prepared_dataset else {
+                continue;
+            };
+            let key = (dataset.dataset.as_str(), dataset.scale.clone());
+            let binding = bindings.entry(key.clone()).or_insert_with(|| {
+                let path = prepared_paths[&key]
+                    .as_ref()
+                    .expect("validated prepared input path");
+                dataset_fixture::bind_prepared_dataset(dataset, path, &store)
+                    .map_err(|error| format!("{error:#}"))
+            });
+            if let Err(error) = binding {
+                errors.push(format!(
+                    "sql-case:{suite}/{case} (prepared_dataset): {error}"
+                ));
+            }
+        }
+        ensure!(
+            errors.is_empty(),
+            "SQL run inputs are unavailable
+{}",
+            errors.join(
+                "
+"
+            )
+        );
+        ready_bindings.extend(
+            bindings
+                .into_iter()
+                .map(|(key, value)| (key, value.expect("validated READY binding"))),
+        );
+    }
+
     Ok(CheckedRunInputs {
         variants,
         storage_kind,
-        budget,
-        storage,
-        ready_bindings: ready
+        shared,
+        exclusive,
+        ready_bindings,
+        hms_input: hms_input.map(|input| input.expect("validated HMS prepared input")),
+        references: references
             .into_iter()
-            .map(|((dataset, scale), binding)| {
-                (
-                    (dataset, scale.clone()),
-                    binding.expect("READY binding was checked"),
-                )
-            })
+            .map(|(input, result)| (input, result.expect("validated reference input")))
             .collect(),
     })
 }
@@ -7356,9 +7423,11 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let CheckedRunInputs {
         variants: selected_variants,
         storage_kind,
-        budget: fixture_budget,
-        storage: fixture_storage,
+        shared,
+        exclusive,
         ready_bindings,
+        hms_input,
+        references,
     } = check_selected_run_inputs(&cli, &base_dir, &runner_config, &selected_sources)?;
     if cli.check_run_inputs {
         return Ok(0);
@@ -7414,30 +7483,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     } else {
         None
     };
-    let owns_fixture_run =
-        std::env::var_os(novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV).is_none();
-    let original_fixture_env = runner_config
-        .values
-        .get("fixture_env_file")
-        .map(PathBuf::from);
+    let run_id = match &external_proof {
+        Some(proof) => proof.prepared_run_id()?,
+        None => format!("nr_sql_{}", uuid::Uuid::now_v7().simple()),
+    };
     let fixture_writers_settled = Arc::new(AtomicBool::new(true));
     let batches = fixture_launch_batches(&selected_variants, &selected_sources.requirements);
-    let mut original_fixture_material = match (&original_fixture_env, &fixture_storage) {
-        (Some(env_file), Some(storage)) => {
-            let material = failure_artifacts.persist_original_fixture_run(
-                &fixture_budget.to_json()?,
-                &storage.to_json()?,
-                env_file,
-                owns_fixture_run,
-            )?;
-            eprintln!(
-                "Original fixture run recovery material: {}",
-                material.path().display()
-            );
-            Some(material)
-        }
-        _ => None,
-    };
     let case_input_units = selected_sources
         .requirements
         .iter()
@@ -7449,39 +7500,27 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         })
         .collect();
     let fixture_names = fixture_context::RunNames::prepare_with_case_inputs(
-        &fixture_budget,
+        &run_id,
         &naming_sources,
         &case_input_units,
     )?;
+    let ready_schemas: BTreeMap<_, _> = ready_bindings
+        .keys()
+        .enumerate()
+        .map(|(ordinal, key)| Ok((key.clone(), fixture_names.ready_schema(ordinal)?)))
+        .collect::<Result<_>>()?;
+    let reserved_ready_schemas = ready_schemas.values().cloned().collect();
     runner_config.fixture_names = Some(Arc::new(fixture_names));
-    if prepare_external.is_none() && external_proof.is_none() {
-        fixture_context::startup_sweep(&runner_config, &base_dir, &fixture_budget)?;
-    }
-    // Before the proxy: it forwards to whatever REST Catalog this run uses, and
-    // an isolated one has to exist first.
     let results_writer =
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
     let multiple_launches = batches.len() > 1;
-    let fixture_root = batches
-        .iter()
-        .any(|batch| batch.variant.fixture.private_rest())
-        .then(|| base_dir.join("tests/sql/.runtime/isolated-rest"));
     let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
-    let mut run_record = results_record::run_record(
-        &cli,
-        &base_dir,
-        Some(&effective_config),
-        &suite_names,
-        fixture_root.as_deref(),
-    )?;
+    let mut run_record =
+        results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names, None)?;
     if let Some(selected) = &feature_selection {
         run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
     }
-    run_record["fixture_run"] = serde_json::to_value(fixture_budget.context())?;
-    run_record["fixture_budget_request"] = serde_json::json!({
-        "seconds": cli.fixture_budget_secs,
-        "inherited": !owns_fixture_run,
-    });
+    run_record["run_id"] = serde_json::json!(run_id);
     run_record["selection"]["storage"] = serde_json::json!(storage_kind.label());
     run_record["selection"]["cases"] = serde_json::to_value(
         selected_variants
@@ -7523,8 +7562,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let mut run_totals = (0, 0, 0);
     let mut suite_exit = 0;
     let mut all_writers_exited = true;
-    let mut batch_cleanup_ok = true;
-    let mut server_launch_attempted = false;
     let original_config = &runner_config;
     let jobs = if cli.jobs == 0 {
         std::thread::available_parallelism()
@@ -7544,71 +7581,69 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             let variant = &batch.variant.fixture;
             let mut runner_config = original_config.clone();
             let suite_names = batch.cases.keys().cloned().collect::<Vec<_>>();
-            let fixture_root = fixture_root.as_ref().filter(|_| variant.private_rest());
-            fixture_budget.check_work()?;
             results_writer.select_batch((index + 1) as u64);
             results_writer.write(serde_json::json!({
                 "kind": "batch_start",
                 "planned": batch_plan[index],
                 "workers": jobs,
-                "remaining_work_millis": fixture_budget.work_deadline().saturating_duration_since(Instant::now()).as_millis(),
             }))?;
             started_batches = index + 1;
-            let resources_before = match fixture_root {
-                Some(root) => novarocks_cluster_harness::resource_registration::list(root)?,
-                None => Default::default(),
-            };
             let server_writers_exited = AtomicBool::new(false);
+            let server_launch_attempted = AtomicBool::new(false);
             let mut original_environment = BTreeMap::new();
-            let (mut isolated_rest_catalog, publication_control_uri) =
-                results_record::fixture_start(
-                    &results_writer,
-                    fixture_root.map(PathBuf::as_path),
-                    &resources_before,
-                    || start_isolated_rest_catalog(variant, &fixture_budget),
-                )
-                .inspect_err(|_| batch_cleanup_ok = false)?;
             let selection_written = AtomicBool::new(false);
             let server_recorded = AtomicBool::new(false);
             let totals = Mutex::new((0usize, 0usize, 0usize));
             let mut suite_facts = BTreeMap::new();
             let namespace_catalogs = namespace_guard::CatalogFacts::default();
-            let mut publication_catalog_fixture: Option<
-                publication_catalog::PublicationCatalogFixture,
-            > = None;
-            let mut hms_case_inputs = Vec::new();
-            let hms_consumers_may_exist = AtomicBool::new(false);
-            let fixture_primary_unwind = hms_case_input::capture_unwind(|| -> Result<i32> {
-                if let Some(fixture) = isolated_rest_catalog.as_ref() {
-                    namespace_catalogs.bind_fixture_storage(&fixture.rest_storage_binding())?;
-                }
-                let fixture_endpoints = if let Some(fixture) = isolated_rest_catalog.as_ref() {
-                    let endpoints = FixtureEndpoints::from_isolated(
-                        fixture.endpoints(),
-                        &fixture.static_s3_identity(),
-                        fixture.runtime_env_file()?,
-                    )?;
-                    if variant.rest == RestFixture::Mv {
-                        endpoints.with_primary_rest_mv()
-                    } else {
-                        endpoints
-                    }
+            let mut publication_catalog_fixture = None;
+            let fixture_primary = (|| -> Result<i32> {
+                let fixture_endpoints = (if variant.exclusive() {
+                    &exclusive
                 } else {
-                    FixtureEndpoints::from_runner_config(&runner_config)?
-                };
+                    &shared
+                })
+                .as_ref()
+                .context("selected batch omitted its checked fixture endpoints")?;
                 let mut subprocess_environment = fixture_endpoints.project(&mut runner_config);
-                if let Some(storage) = &fixture_storage {
-                    subprocess_environment.insert(
-                        novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV.into(),
-                        storage.to_json()?,
-                    );
-                    if isolated_rest_catalog.is_none() {
-                        runner_config.values.insert(
-                            "__shared_rest_run_root".into(),
-                            fixture_budget.identity().scope_root.clone(),
-                        );
+                for (target, projected) in [
+                    ("NOVA_ENV_REST_ENV_FILE", "NOVA_FIXTURE_SPARK_ENV_FILE"),
+                    (
+                        "NOVA_ENV_COMPOSE_PROJECT",
+                        "NOVA_FIXTURE_SPARK_COMPOSE_PROJECT",
+                    ),
+                    ("NOVA_ENV_COMPOSE_FILE", "NOVA_FIXTURE_SPARK_COMPOSE_FILE"),
+                    ("NOVA_ENV_COMPOSE_ENV", "NOVA_FIXTURE_SPARK_COMPOSE_ENV"),
+                    (
+                        "NOVA_ENV_COMPOSE_NETWORK",
+                        "NOVA_FIXTURE_SPARK_COMPOSE_NETWORK",
+                    ),
+                    (
+                        "NOVAROCKS_PAIMON_DOCKER_NETWORK",
+                        "NOVA_FIXTURE_SPARK_COMPOSE_NETWORK",
+                    ),
+                    ("NOVAROCKS_SPARK_DEFAULTS", "NOVA_FIXTURE_SPARK_DEFAULTS"),
+                ] {
+                    if let Some(value) = subprocess_environment.get(projected).cloned() {
+                        subprocess_environment.insert(target.into(), value);
                     }
                 }
+                subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
+                let batch_hms = hms_input.as_ref().filter(|_| {
+                    batch
+                        .catalogs
+                        .contains(&preconfigured_catalogs::CatalogPurpose::Hms)
+                });
+                if let Some(hms) = batch_hms {
+                    hms.overlay_variables(&mut runner_config.values);
+                    subprocess_environment.extend(
+                        hms.shell_environment()
+                            .map(|(key, value)| (key.to_owned(), value.to_owned())),
+                    );
+                }
+                let stock_rest = runner_config.values["iceberg_rest_stock_uri"].clone();
+                let mv_rest = runner_config.values["iceberg_rest_mv_uri"].clone();
+                namespace_catalogs.bind_fixture_rest(&[&stock_rest, &mv_rest])?;
                 // SAFETY: no runner-owned server, proxy or case worker exists yet.
                 // Publish the physical fixture projection once before starting those threads.
                 unsafe {
@@ -7635,63 +7670,32 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         std::env::set_var(key, value);
                     }
                 }
+                let ready = variant.prepared_dataset.as_ref().map(|requirement| {
+                    let key = (requirement.dataset.as_str(), requirement.scale.clone());
+                    (
+                        requirement,
+                        &ready_bindings[&key],
+                        ready_schemas[&key].as_str(),
+                    )
+                });
                 let mut dataset_bindings = BTreeMap::new();
-                if let RestFixture::Dataset(requirement) = &variant.rest {
-                    let benchmark_rest = isolated_rest_catalog
-                        .as_ref()
-                        .context("READY benchmark requires a private REST catalog")?;
-                    let storage = fixture_storage
-                        .as_ref()
-                        .context("READY benchmark requires an original shared MinIO binding")?;
-                    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
-                        benchmark_rest
-                            .runtime_env_file()?
-                            .with_file_name("manifest.json"),
-                    )?)?;
-                    storage.validate_against(
-                        fixture_budget.identity(),
-                        &manifest["runtime"]["machine"],
-                    )?;
+                if let Some((requirement, binding, schema)) = ready {
                     let name = requirement.dataset.as_str();
-                    let binding = ready_bindings
-                        .get(&(name, requirement.scale.clone()))
-                        .context("READY batch omitted its checked dataset binding")?
-                        .clone();
-                    binding.register_in_private_rest(
-                        requirement.dataset,
-                        &benchmark_rest.endpoints().rest_uri,
-                        &fixture_budget,
-                    )?;
                     failure_artifacts.record_provenance(
                         format!("dataset/{name}"),
-                        serde_json::to_value(&binding)?,
+                        serde_json::to_value(binding)?,
                     );
                     println!(
-                        "dataset_binding dataset={name} ready={} publication={} warehouse={}",
+                        "dataset_binding dataset={name} schema={schema} ready={} publication={} warehouse={}",
                         binding.ready_uri, binding.publication_identity, binding.exact_warehouse
                     );
-                    dataset_bindings.insert(name.into(), binding);
+                    dataset_bindings.insert(name.into(), binding.clone());
                 }
-                let publication_service_control = if let Some(control_uri) = publication_control_uri
-                {
-                    let fixture = isolated_rest_catalog
-                        .as_ref()
-                        .context("MV publication service hold requires a private REST catalog")?;
-                    let identity = fixture.runtime_identity()?;
-                    let service = fixture
-                        .publication_hook_service()
-                        .context("publication fixture has no hooked service")?;
-                    let image = identity
-                        .images
-                        .get(service)
-                        .context("publication hook image identity is absent")?;
-                    println!(
-                        "  V11 post-requirements REST hook image={} id={}",
-                        image.image_reference, image.image_id
-                    );
+                let publication_service_control = if variant.mv_hook {
+                    let control_uri = FixtureEndpoints::exclusive_hook_control(&runner_config)?;
                     Some(PublicationServiceFixture {
                         control: publication_service::Control::new(control_uri)?,
-                        rest_uri: fixture.endpoints().rest_mv_uri.clone(),
+                        rest_uri: mv_rest.clone(),
                     })
                 } else {
                     None
@@ -7701,9 +7705,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     &mut runner_config,
                     variant.publication_proxy,
                 )?;
-                if isolated_rest_catalog.is_some()
-                    && let Some(proxy) = publication_catalog_fixture.as_ref()
-                {
+                if let Some(proxy) = publication_catalog_fixture.as_ref() {
                     namespace_catalogs.bind_owned_proxy_alias(
                         proxy.uri(),
                         publication_downstream
@@ -7715,10 +7717,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
-                let private_mv_rest_uri = isolated_rest_catalog
-                    .as_ref()
-                    .filter(|_| variant.rest == RestFixture::Mv)
-                    .map(|fixture| fixture.endpoints().rest_mv_uri.clone());
+                let private_mv_rest_uri = variant.exclusive().then(|| mv_rest.clone());
                 if let Some(control) = &publication_catalog_control {
                     let path = results_writer.publication_request_log(index + 1);
                     control.begin_request_recording(&path)?;
@@ -7728,10 +7727,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     }))?;
                 }
                 let fixture_catalogs = Some(preconfigured_catalogs::FixtureCatalogs::prepare(
-                    batch.catalogs,
-                    &fixture_endpoints,
+                    batch.catalogs.clone(),
+                    fixture_endpoints,
                     &runner_config,
-                    &fixture_budget.identity().scope_root,
                     &namespace_catalogs,
                     &dataset_bindings,
                     prepare_external,
@@ -7743,7 +7741,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             .as_deref()
                             .context("external base FE role directory absent")?,
                         &cli.external_worker_etc_dir,
-                        &fixture_budget,
+                        &run_id,
                         external_selection
                             .clone()
                             .context("external selected inputs absent")?,
@@ -7754,7 +7752,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 }
                 if let Some(proof) = &external_proof {
                     proof.require_prepared(
-                        &fixture_budget,
+                        &run_id,
                         external_selection
                             .as_deref()
                             .context("external selected inputs absent")?,
@@ -7794,8 +7792,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         Some(batch_cases),
                     )?;
                     let mut placeholder_vars = placeholder_variables(&runner_config, &suite.name)?;
-                    if let RestFixture::Dataset(requirement) = &variant.rest {
-                        let binding = &dataset_bindings[requirement.dataset.as_str()];
+                    if let Some((_, binding, _)) = ready {
                         placeholder_vars.insert(
                             "dataset_iceberg_catalog_warehouse".into(),
                             binding.exact_warehouse.clone(),
@@ -7908,45 +7905,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
                     for (source, definition) in input_definitions {
                         let stem = definition.case_id().to_owned();
-                        let mut variables = placeholder_vars.clone();
-                        hms_case_input::apply_placeholder_defaults(&mut variables);
                         if cli.dry_run {
                             load_failures.push(CaseLoadFailure {case_id: stem,
                         source_file: source.clone(), error: "HMS runtime input is unresolved in dry-run; no producer started; use resource-free declarations for the template".into()});
                             continue;
                         }
-                        let storage = fixture_storage
-                            .as_ref()
-                            .context("HMS input requires original run storage")?;
-                        let expected = result_dir
-                            .as_ref()
-                            .context("HMS input expected directory absent")?
-                            .join(format!("{stem}.result"));
-                        let manifest = suite
-                            .sql_dir
-                            .parent()
-                            .context("HMS suite directory absent")?
-                            .join("suite.toml");
-                        hms_case_inputs.push(hms_case_input::Custody::register(
-                            &base_dir,
-                            definition,
-                            &variables,
-                            hms_case_input::Registration {
-                                suite: suite_name,
-                                manifest,
-                                expected,
-                                budget: &fixture_budget,
-                                storage,
-                                invocation: run_record.clone(),
-                            },
-                        )?);
-                        let owner = hms_case_inputs
-                            .last_mut()
-                            .context("registered HMS input absent")?;
-                        match owner.prepare_and_bind(
+                        let prepared = batch_hms.context("HMS case omitted its checked input")?;
+                        match definition.bind_prepared(
+                            prepared,
+                            &placeholder_vars,
                             &meta_re,
                             &marker_re,
-                            &variables,
                             &results_writer,
                         ) {
                             Ok(mut case) => {
@@ -8121,30 +8090,24 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     fact["query_timeout_secs"] = serde_json::json!(input.query_timeout);
                     suite_facts.insert(input.suite_name.clone(), (effective, fact));
                 }
-                let case_references = reference_binding::bind_selected(
-                    cli.dry_run,
-                    prepared_inputs.iter().flat_map(|input| {
+                let references = &references;
+                let case_references = prepared_inputs
+                    .iter()
+                    .flat_map(|input| {
                         let requirements = &selected_sources.requirements[&input.suite_name];
-                        input.cases.iter().map(move |case| {
-                            (
+                        input.cases.iter().filter_map(move |case| {
+                            let inputs = requirements[&case.case_id]
+                                .conditions
+                                .reference_inputs
+                                .as_ref()?;
+                            let reference = references.get(inputs)?;
+                            Some((
                                 (input.suite_name.clone(), case.case_id.clone()),
-                                true,
-                                requirements[&case.case_id]
-                                    .conditions
-                                    .reference_inputs
-                                    .clone()
-                                    .unwrap_or_default(),
-                            )
+                                reference.clone(),
+                            ))
                         })
-                    }),
-                    |needed| {
-                        novarocks_cluster_harness::reference_inputs::resolve_until(
-                            &base_dir,
-                            needed,
-                            &fixture_budget,
-                        )
-                    },
-                )?;
+                    })
+                    .collect::<BTreeMap<_, _>>();
                 for ((suite, stem), reference) in &case_references {
                     let suite_fact =
                         &mut suite_facts.get_mut(suite).expect("selected suite facts").1;
@@ -8174,7 +8137,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 }
                 results_writer.write(serde_json::json!({"kind":"selection",
         "fixture":{"env_file":fixture_env,"env_file_sha256":results_record::optional_hash(fixture_env.as_deref())?,
-            "isolated_runtime":isolated_rest_catalog.as_ref().map(|f| f.runtime_identity()).transpose()?, "datasets":dataset_bindings},
+            "rest_uri":stock_rest, "rest_mv_uri":mv_rest, "exclusive":variant.exclusive(),
+            "datasets":dataset_bindings, "ready_schema":ready.map(|(_, _, schema)| schema)},
         "suites":selected_suites, "preconfigured_catalogs": fixture_catalogs.as_ref().map(|catalogs| catalogs.evidence()),
         "unresolved_only":cli.only.as_deref().unwrap_or("").split(',').map(str::trim).filter(|id|!id.is_empty() && !all_available_case_ids.contains(*id)).collect::<Vec<_>>(),
         "unresolved_skip":cli.skip.as_deref().unwrap_or("").split(',').map(str::trim).filter(|id|!id.is_empty() && !all_available_case_ids.contains(*id)).collect::<Vec<_>>()}))?;
@@ -8220,7 +8184,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         cluster::startup_timeout(),
                         &auto_case_db,
                         &cli.target_session_sql,
-                        Some(fixture_budget.work_deadline()),
+                        None,
                     )? {
                         Some((plan, execution)) => {
                             failure_artifacts.record_provenance("selected-control-intents".into(),serde_json::json!({
@@ -8236,25 +8200,18 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 } else {
                     (None, None)
                 };
-                let fixture_budget = controls.as_ref().map_or_else(
-                    || fixture_budget.clone(),
-                    |controls| {
-                        fixture_budget
-                            .clone()
-                            .with_work_deadline_limit(controls.deadline)
-                    },
-                );
                 if !cli.dry_run {
-                    hms_consumers_may_exist.store(true, Ordering::Release);
+                    server_launch_attempted.store(true, Ordering::Release);
                 }
+                let startup_deadline = controls.as_ref().map(|controls| controls.deadline);
                 let cluster_owner = launch_server(
                     launch_cluster_mode,
                     launch_cluster_size,
                     &base_dir,
-                    &runner_config,
                     launch_profile,
                     test_sessions,
-                    &fixture_budget,
+                    &run_id,
+                    startup_deadline,
                     fixture_catalogs.as_ref().filter(|_| {
                         !cli.dry_run && selected_cluster_mode == ClusterMode::CrossProcess
                     }),
@@ -8262,6 +8219,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 let launched_target_port = cluster_owner.target_port();
                 let launched_target_host = cluster_owner.target_host().map(ToOwned::to_owned);
                 let cluster_owner = Arc::new(Mutex::new(cluster_owner));
+                let mut cleanup_connection = None;
+                let mut registration_attempted = false;
                 let primary_result = (|| -> Result<i32> {
                     if let Some(evidence) = cluster_owner
                         .lock()
@@ -8296,16 +8255,21 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         catalog: None,
                         db: None,
                     };
+                    let role_probe_deadline = Instant::now() + cluster::startup_timeout();
                     if let Some(proof) = &external_proof {
-                        proof.require_serving(&fixture_conn, fixture_budget.work_deadline())?;
+                        proof.require_serving(&fixture_conn, role_probe_deadline)?;
                     }
                     if let Some(catalogs) = fixture_catalogs.as_ref().filter(|_| !cli.dry_run) {
-                        catalogs.require_serving(&fixture_conn, fixture_budget.work_deadline())?;
+                        catalogs.require_serving(&fixture_conn, role_probe_deadline)?;
+                    }
+                    if !cli.dry_run {
+                        cleanup_connection = Some(fixture_conn.clone());
                     }
                     if !cli.dry_run
-                        && let RestFixture::Dataset(requirement) = &variant.rest
+                        && let Some((requirement, binding, schema)) = ready
                     {
-                        let binding = &dataset_bindings[requirement.dataset.as_str()];
+                        registration_attempted = true;
+                        binding.register_in_rest(requirement.dataset, &stock_rest, schema)?;
                         let query_timeout = prepared_inputs
                             .iter()
                             .map(|input| input.query_timeout)
@@ -8313,9 +8277,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             .unwrap_or(120);
                         binding.require_visible(
                             requirement.dataset,
+                            schema,
                             &fixture_conn,
                             query_timeout,
-                            &fixture_budget,
                         )?;
                         results_writer.write(serde_json::json!({
                             "kind": "dataset_visibility",
@@ -8363,11 +8327,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             port: target_port.clone(),
                             user: target_user.clone(),
                             catalog: Some(target_catalog_name.clone()),
-                            db: if target_db_default.is_empty() {
-                                None
-                            } else {
-                                Some(target_db_default)
-                            },
+                            db: ready.map(|(_, _, schema)| schema.to_owned()).or_else(|| {
+                                (!target_db_default.is_empty()).then_some(target_db_default)
+                            }),
                         };
 
                         let target_admin_conn = ConnectionConfig {
@@ -8452,8 +8414,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         }
 
                         let ctx = SuiteRunContext {
-                            fixture_budget: fixture_budget.clone(),
-                            fixture_storage: fixture_storage.clone(),
+                            run_id: run_id.clone(),
+                            ready_schema: ready.map(|(_, _, schema)| schema.to_owned()),
+                            shell_environment: subprocess_environment.clone().into_iter().collect(),
                             fixture_writers_settled: Arc::clone(&fixture_writers_settled),
                             namespace_catalogs: namespace_catalogs.clone(),
                             fixture_manifest: suite.manifest.clone(),
@@ -8666,16 +8629,71 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
 
                     *totals.lock().unwrap() = (grand_passed, grand_failed, grand_skipped);
                     results_writer.check()?;
-                    if grand_failed > 0
-                        || grand_skipped > 0
-                        || !all_cleanup_errors.is_empty()
-                        || Instant::now() >= fixture_budget.deadline()
-                    {
+                    if grand_failed > 0 || grand_skipped > 0 || !all_cleanup_errors.is_empty() {
                         return Ok(1);
                     }
 
                     Ok(0)
                 })();
+                let cleanup_record = if let Some(connection) = cleanup_connection.as_ref() {
+                    let execute =
+                        |sql: &str| session::execute_fixture_namespace_sql(connection, 30, sql);
+                    let mut ready_cleanup = None;
+                    if registration_attempted && let Some((requirement, binding, schema)) = ready {
+                        let (catalog, _) = requirement.dataset.catalog_and_namespace();
+                        let cleanup = binding
+                            .unregister_from_rest(requirement.dataset, &stock_rest, schema)
+                            .and_then(|()| {
+                                execute(&format!(
+                                    "DROP SCHEMA IF EXISTS {}.{} RESTRICT",
+                                    session::quote_identifier(catalog),
+                                    session::quote_identifier(schema),
+                                ))
+                                .map(drop)
+                            });
+                        if let Err(error) = &cleanup {
+                            eprintln!("READY namespace {schema} cleanup: {error:#}");
+                        }
+                        ready_cleanup = Some(serde_json::json!({
+                            "catalog": catalog, "schema": schema,
+                            "error": cleanup.err().map(|error| format!("{error:#}")),
+                        }));
+                    }
+                    let installed = batch
+                        .catalogs
+                        .iter()
+                        .map(|purpose| purpose.name())
+                        .collect::<Vec<_>>();
+                    let ordinary = if fixture_writers_settled.load(Ordering::Acquire) {
+                        namespace_catalogs
+                            .cleanup_catalogs(&installed)
+                            .map(|catalogs| {
+                                fixture_context::cleanup_shared_namespaces(
+                                    &run_id,
+                                    &reserved_ready_schemas,
+                                    &catalogs,
+                                    execute,
+                                )
+                            })
+                    } else {
+                        Err(anyhow::anyhow!(
+                            "ordinary namespace cleanup skipped because a companion process exit is unconfirmed"
+                        ))
+                    };
+                    let record = match ordinary {
+                        Ok(observations) => serde_json::json!({
+                            "kind": "namespace_cleanup", "ordinary": observations, "ready": ready_cleanup,
+                        }),
+                        Err(error) => serde_json::json!({
+                            "kind": "namespace_cleanup", "ordinary_error": format!("{error:#}"), "ready": ready_cleanup,
+                        }),
+                    };
+                    failure_artifacts.record_provenance("namespace-cleanup".into(), record.clone());
+                    results_writer.write(record)
+                } else {
+                    Ok(())
+                };
+                let primary_result = primary_result.and_then(|code| cleanup_record.map(|()| code));
                 let result = finish_run_with_server_cleanup_recorded(
                     cluster_owner,
                     primary_result,
@@ -8686,53 +8704,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 );
                 server_recorded.store(true, Ordering::Relaxed);
                 result
-            });
-            let fixture_primary = match fixture_primary_unwind {
-                Ok(result) => result,
-                Err(payload) if hms_case_inputs.is_empty() => std::panic::resume_unwind(payload),
-                Err(_) => Err(anyhow::anyhow!(
-                    "runner panicked after HMS input registration; original panic diagnostics retained"
-                )),
-            };
+            })();
             let mut fixture_failures = Vec::new();
-            for owner in &mut hms_case_inputs {
-                match owner.finish(
-                    (!hms_consumers_may_exist.load(Ordering::Acquire)
-                        || server_writers_exited.load(Ordering::Acquire))
-                        && fixture_writers_settled.load(Ordering::Acquire),
-                ) {
-                    Ok(receipt) => failure_artifacts
-                        .record_provenance("hms-case-input-cleanup".into(), receipt),
-                    Err(error) => {
-                        fixture_failures.push(format!("HMS input owner cleanup: {error:#}"))
-                    }
-                }
-            }
             if let Some(fixture) = publication_catalog_fixture.as_mut()
                 && let Err(error) = fixture.shutdown()
             {
                 fixture_failures.push(format!("join publication fixture: {error:#}"));
             }
-            // Consumers and proxy actors have actually exited before the physical fixture is reclaimed.
-            if let Some(fixture) = isolated_rest_catalog.as_mut() {
-                let workspace = fixture.workspace_root().to_path_buf();
-                match fixture.shutdown() {
-                    Ok(()) => {
-                        if let Err(error) = fs::remove_dir_all(&workspace)
-                            && error.kind() != std::io::ErrorKind::NotFound
-                        {
-                            fixture_failures.push(format!(
-                                "remove isolated fixture workspace {}: {error}",
-                                workspace.display()
-                            ));
-                        }
-                    }
-                    Err(error) => {
-                        fixture_failures.push(format!("stop isolated fixture: {error:#}"))
-                    }
-                }
-            }
-            let launch_attempted = hms_consumers_may_exist.load(Ordering::Acquire);
+            let launch_attempted = server_launch_attempted.load(Ordering::Acquire);
             if selection_written.load(Ordering::Relaxed) && !server_recorded.load(Ordering::Relaxed)
             {
                 let status = if launch_attempted {
@@ -8745,22 +8724,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     "cleanup": {"status":status,"error":null,"residual_pids":[]}
                 }))?;
             }
-            let resources = match &fixture_root {
-                Some(root) => novarocks_cluster_harness::resource_registration::collect(
-                    root,
-                    &resources_before,
-                    std::process::id(),
-                )?,
-                None => Vec::new(),
-            };
-            results_writer.write(serde_json::json!({"kind":"fixture","start":if isolated_rest_catalog.is_some(){"ok"}else{"not_needed"},"error":null,
-        "shutdown":{"status":if fixture_failures.is_empty(){"ok"}else{"failed"},"errors":fixture_failures},"resources":resources}))?;
+            results_writer.write(serde_json::json!({
+                "kind": "fixture", "start": if variant.publication_proxy {"ok"} else {"not_needed"},
+                "error": null,
+                "shutdown": {"status": if fixture_failures.is_empty() {"ok"} else {"failed"}, "errors": fixture_failures},
+                "resources": [],
+            }))?;
             results_writer.check()?;
             let (pass, fail, not_run) = *totals.lock().unwrap();
             run_totals.0 += pass;
             run_totals.1 += fail;
             run_totals.2 += not_run;
-            server_launch_attempted |= launch_attempted;
             all_writers_exited &=
                 !launch_attempted || server_writers_exited.load(Ordering::Acquire);
             let primary_code = fixture_primary.as_ref().copied().unwrap_or(1);
@@ -8774,11 +8748,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 "index": index + 1,
                 "exit_code": code,
                 "error": fixture_primary.as_ref().err().map(|error| format!("{error:#}")),
-                "work_deadline_reached": Instant::now() >= fixture_budget.work_deadline(),
             }))?;
             ended_batches = index + 1;
             if !fixture_failures.is_empty() {
-                batch_cleanup_ok = false;
                 failure_artifacts.record_provenance(
                     "fixture-cleanup".into(),
                     serde_json::json!(&fixture_failures),
@@ -8816,12 +8788,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             "index": planned["index"],
             "exit_code": 1,
             "error": fixture_primary.as_ref().err().map(|error| format!("{error:#}")),
-            "work_deadline_reached": Instant::now() >= fixture_budget.work_deadline(),
         }))?;
     }
-    let stop_reason = if Instant::now() >= fixture_budget.work_deadline() {
-        "fixture_work_deadline"
-    } else if fixture_primary.is_err() {
+    let stop_reason = if fixture_primary.is_err() {
         "preceding_batch_failure"
     } else {
         "fail_fast"
@@ -8835,74 +8804,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         }))?;
     }
     results_writer.select_batch(0);
-    let mut fixture_failures = Vec::new();
-    let mut scratch_cleanup = "not_needed";
-    if let (Some(storage), Some(env_file)) = (&fixture_storage, &original_fixture_env) {
-        if owns_fixture_run && !cli.dry_run && selected_cluster_mode != ClusterMode::AllInOne {
-            if all_writers_exited
-                && fixture_writers_settled.load(Ordering::Acquire)
-                && batch_cleanup_ok
-            {
-                match fixture_context::cleanup_run(&base_dir, env_file, &fixture_budget, storage) {
-                    Ok(report) => {
-                        scratch_cleanup = "ok";
-                        failure_artifacts
-                            .record_provenance("fixture-scratch-cleanup".into(), report);
-                        if let Some(material) = original_fixture_material.take() {
-                            let path = material.path().to_path_buf();
-                            let removed = material.release_after_cleanup();
-                            failure_artifacts.record_provenance(
-                                "original-fixture-run-material-retirement".into(),
-                                serde_json::json!({"directory": path, "removed": removed}),
-                            );
-                            if !removed {
-                                eprintln!(
-                                    "Original run cleanup succeeded; private recovery material remains at {}",
-                                    path.display()
-                                );
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        scratch_cleanup = "failed";
-                        fixture_failures.push(format!("run scratch cleanup: {error:#}"));
-                    }
-                }
-            } else if server_launch_attempted {
-                scratch_cleanup = "failed";
-                fixture_failures.push("run scratch files retained: writer exit or private/proxy cleanup was not confirmed".into());
-            }
-        } else {
-            scratch_cleanup = "deferred";
-            failure_artifacts.record_provenance("fixture-scratch-cleanup".into(), serde_json::json!({
-                "status":"deferred", "owner":if cli.dry_run {"dry-run"} else if !owns_fixture_run {"original-outer-run"} else {"external-server"}, "objects_reclaimed":false
-            }));
-        }
-    }
-
-    let exit_code = if fixture_failures.is_empty() {
-        fixture_primary.as_ref().copied().unwrap_or(1)
-    } else {
-        1
-    };
+    let exit_code = fixture_primary.as_ref().copied().unwrap_or(1);
     let (pass, fail, not_run) = run_totals;
-    results_writer.write(serde_json::json!({"kind":"end","completed":true,"exit_code":exit_code,"totals":{"pass":pass,"fail":fail,"not_run":not_run},"scratch_cleanup":{"status":scratch_cleanup,"errors":&fixture_failures},"ended_at":results_record::now()}))?;
-    if fixture_failures.is_empty() {
-        return fixture_primary;
-    }
-    failure_artifacts.record_provenance(
-        "fixture-cleanup".into(),
-        serde_json::json!(&fixture_failures),
-    );
-    let cleanup = fixture_failures.join("; ");
-    match fixture_primary {
-        Ok(code) => Err(anyhow::anyhow!(
-            "run exited with code {code}; fixture cleanup failed: {cleanup}"
-        )),
-        Err(primary) => Err(anyhow::anyhow!(
-            "{primary:#}; fixture cleanup failed: {cleanup}"
-        )),
-    }
+    results_writer.write(serde_json::json!({
+        "kind": "end", "completed": true, "exit_code": exit_code,
+        "totals": {"pass":pass, "fail":fail, "not_run":not_run},
+        "ended_at": results_record::now(),
+    }))?;
+    fixture_primary
 }
 
 /// One actual fixture and launch profile, with only the selected members that
@@ -8928,7 +8837,11 @@ impl FixtureLaunchBatch {
             "index": index + 1,
             "profile": launch_profile_name(self.variant.profile),
             "fixture": self.variant.fixture.label(),
-            "storage": storage.label(),
+            "storage": if self.variant.fixture.exclusive() {
+                config::FixtureStorageKind::Minio
+            } else {
+                storage
+            }.label(),
             "suites": self.cases.keys().collect::<Vec<_>>(),
             "members": members,
         })
@@ -8965,60 +8878,6 @@ fn fixture_launch_batches(
     batches
 }
 
-/// READY datasets retain the original MinIO storage. All other private
-/// variants own both their catalog and data services.
-fn start_isolated_rest_catalog(
-    variant: &FixtureVariant,
-    budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-) -> Result<(
-    Option<novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture>,
-    Option<String>,
-)> {
-    use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
-    if !variant.private_rest() {
-        return Ok((None, None));
-    }
-    let scenario_root = resolve_repo_root()?.join("tests/sql/.runtime/isolated-rest");
-    std::fs::create_dir_all(&scenario_root).with_context(|| {
-        format!(
-            "create isolated REST catalog root {}",
-            scenario_root.display()
-        )
-    })?;
-    println!("→ starting an isolated Iceberg REST catalog for this batch");
-    let (fixture, control_uri) = match &variant.rest {
-        RestFixture::Shared => unreachable!("shared REST was handled above"),
-        RestFixture::Dataset(_) => (
-            IsolatedIcebergRestFixture::start_with_shared_minio(&scenario_root, budget)?,
-            None,
-        ),
-        RestFixture::Mv if variant.mv_hook => {
-            let (fixture, uri) = IsolatedIcebergRestFixture::start_with_mv_publication_hook(
-                &scenario_root,
-                Some(budget),
-            )?;
-            (fixture, Some(uri))
-        }
-        RestFixture::Mv => (
-            IsolatedIcebergRestFixture::start_private_mv_with_budget(&scenario_root, budget)?,
-            None,
-        ),
-        RestFixture::Private => {
-            IsolatedIcebergRestFixture::start_private_with_budget(&scenario_root, budget, false)?
-        }
-    };
-    println!(
-        "  isolated REST catalog {} (compose project {})",
-        if variant.rest == RestFixture::Mv {
-            &fixture.endpoints().rest_mv_uri
-        } else {
-            &fixture.endpoints().rest_uri
-        },
-        fixture.endpoints().compose_project
-    );
-    Ok((Some(fixture), control_uri))
-}
-
 fn start_publication_catalog_fixture(
     runner_config: &mut RunnerConfig,
     needs_proxy: bool,
@@ -9041,6 +8900,8 @@ fn start_publication_catalog_fixture(
 
 #[cfg(test)]
 mod tests {
+    mod selection;
+
     use crate::cluster::{
         ClusterMode, build_novarocks_command, discover_novarocks_binary_with_override,
         resolve_role_template, startup_timeout_from_env, validate_cluster_args,
@@ -10647,14 +10508,12 @@ mod tests {
             },
         ));
         let ctx = super::SuiteRunContext {
-            fixture_storage: None,
+            run_id: crate::fixture_context::TEST_RUN_ID.into(),
+            ready_schema: None,
+            shell_environment: Default::default(),
             fixture_writers_settled: Arc::new(AtomicBool::new(true)),
             namespace_catalogs: crate::namespace_guard::CatalogFacts::default(),
             fixture_manifest: super::SuiteManifest::default(),
-            fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
-                3600,
-            )
-            .unwrap(),
             controls: None,
             suite_name: "test".into(),
             mode: Mode::Verify,
@@ -10732,167 +10591,6 @@ mod tests {
         assert_eq!(snapshots.len(), 1);
         let provenance = fs::read_to_string(snapshots[0].join("provenance.json")).unwrap();
         assert!(provenance.contains("injected init failure"));
-    }
-
-    #[test]
-    fn listing_returns_before_invalid_runtime_configuration() {
-        for args in [
-            vec![
-                "novarocks-sql-test",
-                "--list-suites",
-                "--config",
-                "/no/runtime/config",
-            ],
-            vec![
-                "novarocks-sql-test",
-                "--list-suites",
-                "--suite",
-                "all",
-                "--config",
-                "/no/runtime/config",
-            ],
-            vec![
-                "novarocks-sql-test",
-                "--list-declarations",
-                "--feature",
-                "limit",
-                "--config",
-                "/no/runtime/config",
-            ],
-        ] {
-            assert_eq!(super::run_cli(Cli::parse_from(args)).unwrap(), 0);
-        }
-    }
-
-    #[test]
-    fn read_only_preflight_reports_bad_config_and_leaves_requested_output_absent() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("sql-config.toml");
-        let results = temp.path().join("results.jsonl");
-        std::fs::write(&config, "[broken").unwrap();
-        let error = super::run_cli(Cli::parse_from([
-            "novarocks-sql-test",
-            "--feature",
-            "limit",
-            "--check-run-inputs",
-            "--config",
-            config.to_str().unwrap(),
-            "--results-file",
-            results.to_str().unwrap(),
-        ]))
-        .unwrap_err();
-        assert!(format!("{error:#}").contains("invalid TOML configuration"));
-        assert!(!results.exists());
-    }
-
-    #[test]
-    fn incompatible_member_topology_is_rejected_before_any_output_or_external_role_write() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("sql-config.toml");
-        let results = temp.path().join("results.jsonl");
-        let verified = temp.path().join("verified.jsonl");
-        let proof = temp.path().join("external");
-        let roles = temp.path().join("roles");
-        std::fs::write(&config, "").unwrap();
-        let selected = "sql-case:optimizer/broadcast_risk_small_build_kept_dist";
-        let base = [
-            "novarocks-sql-test",
-            "--member",
-            selected,
-            "--config",
-            config.to_str().unwrap(),
-            "--cluster-mode",
-            "all-in-one",
-            "--cluster-size",
-            "1",
-            "--results-file",
-            results.to_str().unwrap(),
-        ];
-        let mut diagnostics = Vec::new();
-        for options in [
-            &["--check-run-inputs"][..],
-            &[
-                "--notify-verified-step",
-                "optimizer/broadcast_risk_small_build_kept_dist/1",
-                "--verified-step-output",
-                verified.to_str().unwrap(),
-            ][..],
-            &[
-                "--prepare-fixture-catalogs",
-                proof.to_str().unwrap(),
-                "--external-coordinator-etc-dir",
-                roles.to_str().unwrap(),
-                "--external-worker-etc-dir",
-                roles.to_str().unwrap(),
-            ][..],
-        ] {
-            let error = super::run_cli(Cli::parse_from(
-                base.iter().copied().chain(options.iter().copied()),
-            ))
-            .unwrap_err();
-            let diagnostic = format!("{error:#}");
-            let topology_line = diagnostic
-                .lines()
-                .find(|line| line.contains("--cluster-size 3"))
-                .expect("per-member exact topology diagnostic");
-            assert!(topology_line.contains(selected));
-            assert!(
-                topology_line
-                    .contains("case_conditions.broadcast_risk_small_build_kept_dist.real_backends")
-            );
-            diagnostics.push(
-                topology_line
-                    .split("; effective invocation")
-                    .next()
-                    .unwrap()
-                    .to_owned(),
-            );
-        }
-        assert!(diagnostics.windows(2).all(|pair| pair[0] == pair[1]));
-        for output in [results, verified, proof, roles] {
-            assert!(!output.exists(), "{}", output.display());
-        }
-    }
-
-    #[test]
-    fn incompatible_storage_reports_each_selected_requirement_before_shared_inputs() {
-        let temp = tempfile::tempdir().unwrap();
-        let config = temp.path().join("sql-config.toml");
-        let results = temp.path().join("results.jsonl");
-        std::fs::write(&config, "[env]\nfixture_object_store_kind = 'aliyun-oss'\n").unwrap();
-        let args = [
-            "novarocks-sql-test",
-            "--config",
-            config.to_str().unwrap(),
-            "--cluster-mode",
-            "cross-process",
-            "--cluster-size",
-            "3",
-            "--results-file",
-            results.to_str().unwrap(),
-            "--member",
-            "sql-case:mv-storage/mv_lake_wipe_rebuild",
-            "--member",
-            "sql-case:tpc-h/q2",
-            "--member",
-            "sql-case:filter/filter_basic_comparison",
-        ];
-        let formal = super::run_cli(Cli::parse_from(args)).unwrap_err();
-        let check = super::run_cli(Cli::parse_from(
-            args.into_iter().chain(["--check-run-inputs"]),
-        ))
-        .unwrap_err();
-        let diagnostic = format!("{formal:#}");
-        assert_eq!(diagnostic, format!("{check:#}"));
-        assert!(diagnostic.lines().any(|line| {
-            line.contains("sql-case:mv-storage/mv_lake_wipe_rebuild")
-                && line.contains("private MV REST isolation requires MinIO")
-        }));
-        assert!(diagnostic.lines().any(|line| {
-            line.contains("sql-case:tpc-h/q2") && line.contains("prepared_dataset requires MinIO")
-        }));
-        assert!(!diagnostic.contains("sql-case:filter/filter_basic_comparison"));
-        assert!(!results.exists());
     }
 
     #[test]
@@ -11064,59 +10762,6 @@ mod tests {
             [suites["active"].sql_dir.join("same.sql")]
         );
         assert!(execution.load_failures["active"].is_empty());
-    }
-
-    #[test]
-    fn mixed_clean_dataset_and_fault_profiles_get_separate_batches() {
-        use novarocks_cluster_harness::LaunchProfile::{FaultScenario, Performance};
-        let cli = Cli::try_parse_from([
-            "runner",
-            "--feature",
-            "query.recovery",
-            "--member",
-            "sql-case:tpc-h/q2",
-        ])
-        .unwrap();
-        let root = super::resolve_repo_root().unwrap();
-        let configs = super::build_suite_configs(&root).unwrap();
-        let members = super::functional_members(&configs).unwrap();
-        let selection =
-            super::select_features(&cli.feature, &cli.member, &members, &configs).unwrap();
-        let suites = selection.cases.keys().cloned().collect::<Vec<_>>();
-        let sources =
-            crate::fixture_context::selected_sources(&cli, &root, &suites, &configs).unwrap();
-        let meta = regex::Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
-        let marker = regex::Regex::new(r"(?i)^--\s*query\s+(\d+)(?:\s+.*)?$").unwrap();
-        let selected = crate::fixture_context::filter_selected_sources(
-            &cli,
-            &sources,
-            &configs,
-            Some(&selection.cases),
-            &meta,
-            &marker,
-        )
-        .unwrap();
-        assert_eq!(selected.files["query-lifecycle"].len(), 3);
-        assert_eq!(
-            selected.files["tpc-h"],
-            [configs["tpc-h"].sql_dir.join("q2.sql")]
-        );
-        assert!(
-            selected.requirements["query-lifecycle"]
-                .values()
-                .any(|requirements| requirements.fault_profile)
-        );
-        let batches = fixture_batches_for_tests(&selected.requirements);
-        assert_eq!(batches.len(), 2);
-        assert!(batches[0].cases.contains_key("query-lifecycle"));
-        assert_eq!(batches[0].variant.profile, FaultScenario);
-        assert!(batches[1].cases.contains_key("tpc-h"));
-        assert_eq!(batches[1].variant.profile, Performance);
-        let plan = batches[1].record(1, crate::config::FixtureStorageKind::Minio);
-        assert_eq!(plan["members"], serde_json::json!(["sql-case:tpc-h/q2"]));
-        assert_eq!(plan["fixture"], "dataset/tpc-h/1");
-        assert_eq!(plan["storage"], "minio");
-        assert_eq!(plan["profile"], "performance");
     }
 
     #[test]
@@ -11697,15 +11342,11 @@ mod tests {
     #[test]
     fn publication_proxy_overlays_all_sql_aliases_without_rebinding_provider_processes() {
         let directory = tempfile::tempdir().unwrap();
-        let env_file = directory.path().join("env.sh");
-        std::fs::write(&env_file, "export NOVA_ENV_READY=true\n").unwrap();
         let config_file = directory.path().join("sql-test.toml");
         std::fs::write(
             &config_file,
-            format!(
-                r#"
+            r#"
 [env]
-fixture_env_file = {env_file:?}
 iceberg_rest_uri = "http://127.0.0.1:38181"
 iceberg_rest_warehouse = "s3://warehouse/private/rest"
 iceberg_rest_mv_uri = "http://127.0.0.1:38182"
@@ -11713,8 +11354,7 @@ iceberg_rest_mv_warehouse = "s3://warehouse/private/rest-mv"
 oss_endpoint = "http://127.0.0.1:38000"
 oss_ak = "private-key"
 oss_sk = "private-secret"
-"#
-            ),
+"#,
         )
         .unwrap();
         let mut config = crate::config::load_runner_config(Some(&config_file)).unwrap();
@@ -11747,20 +11387,9 @@ oss_sk = "private-secret"
             "http://127.0.0.1:38181"
         );
         assert_eq!(
-            PathBuf::from(&child_environment["NOVA_ENV_REST_ENV_FILE"]),
-            env_file.canonicalize().unwrap()
+            child_environment["NOVAROCKS_ICEBERG_REST_STOCK_URI"],
+            "http://127.0.0.1:38181"
         );
-    }
-
-    fn test_fixture_budget() -> novarocks_cluster_harness::fixture_run::RunBudget {
-        use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
-        RunBudget::admit(
-            FixturePolicy::default(),
-            ScratchIdentity::create("s3://novarocks/sql-test").unwrap(),
-            600,
-            None,
-        )
-        .unwrap()
     }
 
     fn fixture_batches_for_tests(
@@ -11807,7 +11436,7 @@ oss_sk = "private-secret"
     }
 
     #[test]
-    fn selected_rest_catalogs_and_plain_members_get_separate_batches() {
+    fn selected_rest_catalogs_and_plain_members_share_compatible_batch() {
         use crate::case_conditions::CaseRequirements;
         use crate::preconfigured_catalogs::CatalogPurpose;
         use crate::suite_manifest::DatasetName;
@@ -11833,27 +11462,18 @@ oss_sk = "private-secret"
                 .iter()
                 .map(|b| b.variant.fixture.label())
                 .collect::<Vec<_>>(),
-            [
-                "shared-rest",
-                "private-rest",
-                "dataset/ssb/1",
-                "dataset/tpc-h/1"
-            ]
+            ["shared-rest", "dataset/ssb/1", "dataset/tpc-h/1"]
         );
         assert_eq!(
             batches[0].cases["mixed"],
-            std::collections::BTreeSet::from(["plain".to_owned()])
+            std::collections::BTreeSet::from(["plain".to_owned(), "rest".to_owned()])
         );
         assert_eq!(
-            batches[1].cases["mixed"],
-            std::collections::BTreeSet::from(["rest".to_owned()])
-        );
-        assert_eq!(
-            batches[1].cases["other"],
+            batches[0].cases["other"],
             std::collections::BTreeSet::from(["stock".to_owned()])
         );
         assert_eq!(
-            batches[1].catalogs,
+            batches[0].catalogs,
             std::collections::BTreeSet::from([CatalogPurpose::Rest, CatalogPurpose::RestStock])
         );
     }
@@ -11889,7 +11509,7 @@ oss_sk = "private-secret"
                 .map(|batch| batch.variant.fixture.label())
                 .collect::<Vec<_>>(),
             [
-                "private-rest",
+                "shared-rest",
                 "mv-rest",
                 "mv-rest+publication",
                 "mv-rest+publication+mv-hook"
@@ -11902,32 +11522,6 @@ oss_sk = "private-secret"
         assert_eq!(
             batches[2].cases["second"],
             std::collections::BTreeSet::from(["proxy".to_owned()])
-        );
-    }
-
-    #[test]
-    fn suites_that_want_the_shared_environment_start_no_container() {
-        let mut config = crate::types::RunnerConfig::default();
-        config.values.insert(
-            "iceberg_rest_uri".to_string(),
-            "http://127.0.0.1:8181".to_string(),
-        );
-        let (fixture, control_uri) = super::start_isolated_rest_catalog(
-            &super::FixtureVariant {
-                rest: super::RestFixture::Shared,
-                publication_proxy: false,
-                mv_hook: false,
-            },
-            &test_fixture_budget(),
-        )
-        .expect("an ordinary selection is not an error");
-
-        assert!(fixture.is_none());
-        assert!(control_uri.is_none());
-        assert_eq!(
-            config.values.get("iceberg_rest_uri").map(String::as_str),
-            Some("http://127.0.0.1:8181"),
-            "the shared endpoint must survive untouched"
         );
     }
 

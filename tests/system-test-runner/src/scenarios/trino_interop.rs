@@ -11,7 +11,6 @@ use crate::scenario::{
     ScenarioHeavyReason, ScenarioHost, ScenarioLaunchConfig, ScenarioObservation,
 };
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, PublishedRoleCatalogs, RoleCatalogFixture,
 };
@@ -28,7 +27,7 @@ use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 mod cancellation;
@@ -92,13 +91,12 @@ impl Mode {
 }
 
 struct Prepared {
-    budget: RunBudget,
+    deadline: Instant,
     catalog: Option<PreparedCatalog>,
     probe: Option<ProbeOwner>,
 }
 struct PreparedCatalog {
     publication: PathBuf,
-    storage: String,
 }
 struct ProbeOwner {
     reference: ResolvedReference,
@@ -141,14 +139,42 @@ struct PublishedInteropCatalog {
 }
 
 fn published_interop_catalog(publication: &Path) -> Result<PublishedInteropCatalog> {
+    let sql_config = fs::read_to_string(publication.with_file_name("sql-test.toml"))?
+        .parse::<toml::Table>()
+        .map_err(|_| anyhow::anyhow!("invalid published interop SQL fixture configuration"))?;
+    let inputs = sql_config
+        .get("env")
+        .and_then(toml::Value::as_table)
+        .context("published interop SQL fixture configuration has no environment inputs")?;
+    let input = |key: &str| {
+        inputs
+            .get(key)
+            .and_then(toml::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .with_context(|| format!("documented interop SQL fixture omitted {key}"))
+    };
     let mut child_environment = CrossProcessChildEnvironment::default();
-    let published = PublishedRoleCatalogs::from_environment(publication)?;
     let mut s3_properties = BTreeMap::new();
     let mut extension = BTreeMap::new();
     let mut scopes = BTreeMap::new();
-    if published.is_node_local() {
+    if input("fixture_object_store_kind")? == "aliyun-oss" {
+        let [coordinator, worker0, worker1, worker2] = PUBLISHED_ROLE_DIRECTORIES
+            .iter()
+            .map(|input| input.read().map(PathBuf::from))
+            .collect::<Result<Vec<_>>>()?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("interop requires four documented role directories"))?;
+        let role_name = input("oss_role_name")?;
+        let native_endpoint = input("oss_native_endpoint")?;
+        let published = PublishedRoleCatalogs::from_directories(
+            &coordinator,
+            [&worker0, &worker1, &worker2],
+            role_name,
+            native_endpoint,
+        )?;
+        extension.insert("s3.storage-protocol".into(), "oss".into());
         extension.insert("s3.credential-source".into(), "aliyun-ecs-ram-role".into());
-        extension.insert("s3.role-name".into(), "${ENV:NOVA_OSS_ROLE_NAME}".into());
+        extension.insert("s3.role-name".into(), role_name.into());
         for (role, purpose, environment) in [
             (
                 ClusterRole::Coordinator,
@@ -181,20 +207,13 @@ fn published_interop_catalog(publication: &Path) -> Result<PublishedInteropCatal
             s3_properties.insert(property.into(), format!("${{ENV:{variable}}}"));
         }
     }
-    let sql_config = fs::read_to_string(publication.with_file_name("sql-test.toml"))?
-        .parse::<toml::Table>()
-        .map_err(|_| anyhow::anyhow!("invalid published interop SQL fixture configuration"))?;
-    let inputs = sql_config
-        .get("env")
-        .and_then(toml::Value::as_table)
-        .context("published interop SQL fixture configuration has no environment inputs")?;
     let mut properties = BTreeMap::from([
         ("connector.name".into(), "iceberg".into()),
         ("iceberg.catalog.type".into(), "rest".into()),
         ("fs.s3.enabled".into(), "true".into()),
     ]);
     properties.extend(s3_properties);
-    for (property, input) in [
+    for (property, key) in [
         ("iceberg.rest-catalog.uri", "iceberg_rest_uri"),
         ("iceberg.rest-catalog.warehouse", "iceberg_rest_warehouse"),
         ("s3.endpoint", "oss_endpoint"),
@@ -202,10 +221,16 @@ fn published_interop_catalog(publication: &Path) -> Result<PublishedInteropCatal
         ("s3.path-style-access", "oss_path_style"),
     ] {
         let value = inputs
-            .get(input)
+            .get(key)
             .and_then(toml::Value::as_str)
             .filter(|value| !value.is_empty())
-            .with_context(|| format!("published interop SQL fixture omitted {input}"))?;
+            .with_context(|| format!("published interop SQL fixture omitted {key}"))?;
+        let value =
+            if property == "s3.endpoint" && input("fixture_object_store_kind")? == "aliyun-oss" {
+                input("oss_native_endpoint")?
+            } else {
+                value
+            };
         properties.insert(property.into(), value.into());
     }
     Ok(PublishedInteropCatalog {
@@ -257,10 +282,10 @@ impl Scenario for TrinoInterop {
     fn is_explicit_stage(&self) -> bool {
         true
     }
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
         ensure!(cfg!(unix), "Trino probe process ownership requires Unix");
         if self.mode.uses_rest() {
-            let (publication, _) = crate::scenario::supplied_rest_publication(budget)?;
+            let publication = crate::scenario::shared_fixture_environment()?;
             published_interop_catalog(&publication)?;
         }
         Ok(())
@@ -309,6 +334,7 @@ impl Scenario for TrinoInterop {
                 [
                     "docker/iceberg-rest/trino_client_protocol_probe.py",
                     "docker/iceberg-rest/trino_run.py",
+                    "docker/iceberg-rest/trino_fixture.py",
                 ]
                 .map(|path| OwnedInput {
                     path: path.into(),
@@ -348,6 +374,10 @@ impl Scenario for TrinoInterop {
                     .with_fixture(ScenarioFixture::Docker)
                     .with_references(&[ReferenceInput::MysqlClientImage])
                     .with_environment(DOCKER_ENVIRONMENT);
+                declaration.owned_inputs.push(OwnedInput {
+                    path: "docker/iceberg-rest/trino_fixture.py".into(),
+                    kind: InputKind::Container,
+                });
                 "tests/system-test-runner/src/scenarios/trino_interop/mysql_client_refusal.py"
             }
         };
@@ -357,22 +387,12 @@ impl Scenario for TrinoInterop {
         });
         declaration
     }
-    fn launch_config_with_fixture_run(
-        &self,
-        root: &Path,
-        budget: &RunBudget,
-    ) -> Result<ScenarioLaunchConfig> {
-        budget.check_work()?;
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        crate::scenario::check_scenario_deadline(deadline)?;
         let (catalog, mut launch) = if self.mode.uses_rest() {
-            let (publication, storage) = crate::scenario::supplied_rest_publication(budget)?;
+            let publication = crate::scenario::shared_fixture_environment()?;
             let launch = fixture_launch_config(&publication, root)?;
-            (
-                Some(PreparedCatalog {
-                    publication,
-                    storage: storage.to_json()?,
-                }),
-                launch,
-            )
+            (Some(PreparedCatalog { publication }), launch)
         } else {
             (None, ScenarioLaunchConfig::default())
         };
@@ -394,7 +414,7 @@ impl Scenario for TrinoInterop {
             .lock()
             .map_err(|_| anyhow::anyhow!("Trino interop preparation lock poisoned"))? =
             Some(Prepared {
-                budget: budget.clone(),
+                deadline,
                 catalog,
                 probe: None,
             });
@@ -414,10 +434,8 @@ impl Scenario for TrinoInterop {
             .prepared
             .lock()
             .map_err(|_| anyhow::anyhow!("Trino interop owner lock poisoned"))?;
-        let prepared = slot
-            .as_mut()
-            .context("Trino interop was not prepared with original fixture budget")?;
-        prepared.budget.check_work()?;
+        let prepared = slot.as_mut().context("Trino interop was not prepared")?;
+        crate::scenario::check_scenario_deadline(prepared.deadline)?;
         let registration = register(
             context.scenario_root(),
             "trino-interop",
@@ -441,12 +459,10 @@ impl Scenario for TrinoInterop {
         let clean = read_cleanup(&root).is_ok();
         let primary =
             if code == Some(75) && !outcome.timed_out && outcome.failures.is_empty() && clean {
-                Err(novarocks_cluster_harness::fixture_run::rejected(
-                    anyhow::anyhow!(
-                        "{} missing a declared fixture prerequisite; retained raw result at {}",
-                        self.mode.name(),
-                        root.display()
-                    ),
+                Err(anyhow::anyhow!(
+                    "{} missing a declared fixture prerequisite; retained raw result at {}",
+                    self.mode.name(),
+                    root.display()
                 ))
             } else {
                 (|| -> Result<()> {
@@ -551,15 +567,15 @@ impl Scenario for TrinoInterop {
         } else if owner.root.join("resource-intents.json").is_file()
             || matches!(self.mode, Mode::Mysql)
         {
-            // The original deadline is reused, including its cleanup grace. A retry
-            // preserves the earlier cleanup/result files as prior-* materials.
+            // The original probe owner settles its recorded resources. A retry
+            // keeps the earlier cleanup and result files as prior materials.
             let captured = invoke(
                 self.mode,
                 "cleanup",
                 prepared,
                 &owner,
                 owner.root.parent().context("probe retained parent")?,
-                prepared.budget.deadline(),
+                Instant::now() + Duration::from_secs(30),
                 None,
             );
             captured.and_then(|captured| {
@@ -607,7 +623,7 @@ fn run_client(
     context: &mut ScenarioContext,
 ) -> Result<novarocks_test_support::CapturedCommandOutcome> {
     let artifacts = context.scenario_root().to_owned();
-    let deadline = context.deadline().min(prepared.budget.work_deadline());
+    let deadline = context.deadline().min(prepared.deadline);
     let run = |handoff: Option<&Path>| {
         invoke(
             mode,
@@ -633,8 +649,8 @@ fn run_client(
         #[cfg(target_os = "linux")]
         Mode::Mysql => mysql::run(context, deadline, || run(None)),
         #[cfg(not(target_os = "linux"))]
-        Mode::Mysql => Err(novarocks_cluster_harness::fixture_run::rejected(
-            anyhow::anyhow!("MySQL listener observation requires native Linux"),
+        Mode::Mysql => Err(anyhow::anyhow!(
+            "MySQL listener observation requires native Linux"
         )),
         _ => run(None),
     }
@@ -647,8 +663,8 @@ fn run_client(
     _: &ProbeOwner,
     _: &mut ScenarioContext,
 ) -> Result<novarocks_test_support::CapturedCommandOutcome> {
-    Err(novarocks_cluster_harness::fixture_run::rejected(
-        anyhow::anyhow!("official client scenarios require native process observation"),
+    Err(anyhow::anyhow!(
+        "official client scenarios require native process observation"
     ))
 }
 
@@ -728,7 +744,10 @@ fn invoke(
                 vec![
                     mode.to_owned(),
                     "--image".into(),
-                    image.image_id.clone(),
+                    image
+                        .image_id
+                        .clone()
+                        .unwrap_or_else(|| image.alias.clone()),
                     "--image-alias".into(),
                     image.alias.clone(),
                 ],
@@ -754,7 +773,7 @@ fn invoke(
                     .trino_image
                     .as_ref()
                     .context("run entry omitted the declared Trino image")?;
-                arguments.extend(["--trino-image".into(), image.image_id.clone()]);
+                arguments.extend(["--trino-image".into(), image.alias.clone()]);
                 if matches!(scenario, Mode::Jdbc) {
                     let driver = owner
                         .reference
@@ -776,20 +795,13 @@ fn invoke(
         "--output".into(),
         owner.root.display().to_string(),
     ]);
-    if !scenario.uses_rest() {
-        let clock = if mode == "cleanup" {
-            prepared.budget.deadline()
-        } else {
-            deadline
-        };
-        arguments.extend([
-            "--remaining".into(),
-            clock
-                .saturating_duration_since(Instant::now())
-                .as_secs_f64()
-                .to_string(),
-        ]);
-    }
+    arguments.extend([
+        "--remaining".into(),
+        deadline
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            .to_string(),
+    ]);
     if let Some(handoff) = handoff {
         arguments.extend(["--handoff".into(), handoff.display().to_string()]);
     }
@@ -801,31 +813,20 @@ fn invoke(
     recorded_arguments.extend(arguments.clone());
     fs::write(
         directory.join("command.json"),
-        serde_json::to_vec_pretty(
-            &json!({"program":interpreter, "arguments":recorded_arguments, "original_run":prepared.budget.context()}),
-        )?,
+        serde_json::to_vec_pretty(&json!({"program":interpreter, "arguments":recorded_arguments}))?,
     )?;
     let mut command = ManagedCommand::new(interpreter);
     command
         .args(recorded_arguments)
-        .env("NOVAROCKS_WORKSPACE_ROOT", &repository)
-        .env("NOVA_FIXTURE_RUN_CONTEXT", prepared.budget.to_json()?);
-    if let Some(catalog) = &prepared.catalog {
-        command
-            .env("NOVA_ENV_REST_ENV_FILE", &catalog.publication)
-            .env("NOVA_FIXTURE_RUN_STORAGE", &catalog.storage);
-    }
-    if mode == "cleanup" {
-        command.env("NOVA_FIXTURE_CLEANUP_MODE", "true");
-    }
+        .env("NOVAROCKS_WORKSPACE_ROOT", &repository);
     let complete_deadline = bind_probe_lifecycle(
         &mut command,
         mode,
-        deadline.min(prepared.budget.work_deadline()),
+        deadline,
         if mode == "cleanup" {
-            deadline.min(prepared.budget.deadline())
+            deadline
         } else {
-            prepared.budget.deadline()
+            deadline + Duration::from_secs(20)
         },
     );
     let output = novarocks_test_support::capture_command_until(
@@ -862,8 +863,8 @@ fn invoke(
     _: Instant,
     _: Option<&Path>,
 ) -> Result<novarocks_test_support::CapturedCommandOutcome> {
-    Err(novarocks_cluster_harness::fixture_run::rejected(
-        anyhow::anyhow!("official client scenarios require Linux host-network execution"),
+    Err(anyhow::anyhow!(
+        "official client scenarios require Linux host-network execution"
     ))
 }
 

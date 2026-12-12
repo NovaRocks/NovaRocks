@@ -15,26 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! An explicitly isolated Iceberg REST plus MinIO fixture for system scenarios.
-//!
-//! The ordinary `docker/iceberg-rest` environment intentionally shares Docker
-//! services across worktrees, which also means one REST Catalog database and
-//! one namespace listing for the whole machine.  Some tests need the opposite:
-//! a unique compose project, volume, warehouse, runtime entry, and teardown.
-//! Credential-lease scenarios need it because they mint and expire identities
-//! on the fixture's own MinIO; a suite that restarts a coordinator and lets it
-//! rediscover its materialized views needs it because otherwise it discovers
-//! every other worktree's views too.  This module is therefore test-only and
-//! deliberately drives the existing fixture scripts with
-//! `NOVA_ENV_SHARED_DOCKER=false`; it never starts or falls back to the shared
-//! project. The vended scenarios retain these private catalogs and may attach
-//! only the machine MinIO, with one original run scope and complete deadline.
+//! Scenario-owned Iceberg REST services, MinIO, and their exact teardown.
 
 use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -48,47 +35,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::fixture_run::{RunBudget, RunStorageScope};
 use crate::resource_registration::{Registration, register};
-use std::sync::Mutex;
 
 const FIXTURE_PREFIX: &str = "isolated-rest";
-/// Every Docker project this fixture creates.  Creation always uses this
-/// prefix, and both the per-fixture teardown and the startup sweep refuse to
-/// address anything that is not a fixture project by [`is_fixture_project`].
-const FIXTURE_PROJECT_PREFIX: &str = "nr-isolated-rest-";
-/// Every generated runtime entry this fixture creates.
-const FIXTURE_ENTRY_PREFIX: &str = "isolated-rest-";
-/// The prefixes this fixture used before it served more than one scenario.
-///
-/// Nothing is created under them any more; they exist so the startup sweep
-/// still reclaims a project or entry an older build left behind, which would
-/// otherwise have no owner left to remove it.
-const LEGACY_FIXTURE_PROJECT_PREFIX: &str = "nr-cca1-vended-rest-";
-const LEGACY_FIXTURE_ENTRY_PREFIX: &str = "cca1-vended-rest-";
-
-/// Whether a Docker project name is one this fixture owns, current or legacy.
-fn is_fixture_project(name: &str) -> bool {
-    name.starts_with(FIXTURE_PROJECT_PREFIX) || name.starts_with(LEGACY_FIXTURE_PROJECT_PREFIX)
-}
-
-/// Whether a generated runtime entry name is one this fixture owns.
-fn is_fixture_entry(name: &str) -> bool {
-    name.starts_with(FIXTURE_ENTRY_PREFIX) || name.starts_with(LEGACY_FIXTURE_ENTRY_PREFIX)
-}
 const MAX_DIAGNOSTIC_BYTES: usize = 8 * 1024;
 const MINIO_STS_DURATION_SECONDS: u32 = 900;
 static NEXT_FIXTURE_ID: AtomicU64 = AtomicU64::new(1);
 
-/// How long one `up.sh` or `down.sh` run may take before the fixture stops
-/// waiting on it and reclaims its Docker project directly.
-///
-/// This covers local BOM verification, isolated service creation and readiness.
-/// Fixture inputs are provisioned separately; `up.sh` never builds or pulls.
-/// Creating the publication-hook profile also uses this bound for its explicit
-/// test image build before any fixture service starts. The bound exists
-/// to convert a wedged script into a reported failure the fixture can clean up
-/// after, not to police how long a cold machine takes.
+/// Independent operation cap for private service startup and hook image creation.
 const FIXTURE_SCRIPT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// How long one direct `docker` or `docker compose` invocation may take.
 ///
@@ -96,14 +50,11 @@ const FIXTURE_SCRIPT_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 /// that are already running, or a reclaim of a project that already exists.
 const FIXTURE_DOCKER_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long one HTTP request against the fixture's own MinIO or REST Catalog
-/// may take. Both are local containers that `up.sh` already proved ready.
+/// may take after the original local Compose services become healthy.
 const FIXTURE_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 /// How often a bounded external command is checked for completion.
 const FIXTURE_COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(20);
-/// How long a local probe that answers from this host alone may take.
-///
-/// Neither `ps` nor `date` can legitimately block, so this exists only so
-/// that every external wait in this fixture has a bound.
+#[cfg(test)]
 const FIXTURE_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a command that already exited may keep its output pipes open.
 ///
@@ -121,30 +72,6 @@ pub struct IsolatedIcebergRestEndpoints {
     pub rest_mv_warehouse: String,
     pub minio_endpoint: String,
     pub compose_project: String,
-}
-
-/// The physical object-store owner of an already constructed REST fixture.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RestObjectStoreOwner {
-    PrivateObjectStore,
-    MachineScratch,
-}
-
-/// Credential-free owner facts captured from an actual fixture handle.
-/// Fields are private so consumers cannot mint private ownership from a URI.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RestStorageBinding {
-    owner: RestObjectStoreOwner,
-    rest_uri: String,
-    rest_mv_uri: String,
-}
-impl RestStorageBinding {
-    pub fn owner(&self) -> RestObjectStoreOwner {
-        self.owner
-    }
-    pub fn rest_uris(&self) -> [&str; 2] {
-        [&self.rest_uri, &self.rest_mv_uri]
-    }
 }
 
 /// Direct read from the fixture's object store.
@@ -246,605 +173,544 @@ pub struct IsolatedVendedS3Identities {
 }
 
 /// A per-scenario REST Catalog and object-store environment.
-///
-/// The fixture owns exactly one generated workspace root below the supplied
-/// scenario runtime root.  `shutdown` is idempotent and `Drop` makes a best
-/// effort to destroy only that fixture's compose project and runtime entry.
 pub struct IsolatedIcebergRestFixture {
     repo_root: PathBuf,
-    scenario_root: PathBuf,
     workspace_root: PathBuf,
-    config_file: PathBuf,
-    compose_project: String,
-    /// The generated runtime entry this fixture owns, recorded as soon as
-    /// `up.sh` creates it.  Teardown addresses it directly instead of
-    /// re-deriving it from a workspace path that may already be gone.
-    runtime_entry: Option<RuntimeEntry>,
+    compose_env: PathBuf,
+    compose_override: Option<PathBuf>,
     endpoints: IsolatedIcebergRestEndpoints,
     minio_root_identity: IsolatedS3Identity,
     vended_s3_identities: Option<IsolatedVendedS3Identities>,
-    publication_control_uri: Option<String>,
-    profile: FixtureProfile,
+    hook_service: Option<&'static str>,
+    runtime_identity: Option<IsolatedIcebergRestRuntimeIdentity>,
     registration: Registration,
     active: bool,
-    fixture_budget: Option<RunBudget>,
-    private_budget: Option<RunBudget>,
-    shared_iam: Mutex<Vec<(String, String, Registration)>>,
-    shared_machine: Option<serde_json::Value>,
-    run_storage: Option<RunStorageScope>,
-}
-
-/// The identity of one generated `docker/iceberg-rest/runtime/<id>` entry.
-#[derive(Clone, Debug)]
-struct RuntimeEntry {
-    id: String,
-    directory: PathBuf,
-    configuration_directory: PathBuf,
-}
-
-#[derive(Debug)]
-enum FixtureProfile {
-    Stock,
-    RestMv,
-    PublicationHook { image: String, control_port: u16 },
-    PublicationMvHook { control_port: u16 },
-}
-
-#[derive(Clone, Copy)]
-enum SharedRequestKind {
-    Script { cleanup: bool },
-    CheckUsersAbsent,
-    CleanupUsers,
-}
-
-impl SharedRequestKind {
-    fn cleanup(self) -> bool {
-        matches!(self, Self::Script { cleanup: true } | Self::CleanupUsers)
-    }
-
-    fn action(self) -> Option<&'static str> {
-        match self {
-            Self::Script { .. } => None,
-            Self::CheckUsersAbsent => Some("--check-users-absent"),
-            Self::CleanupUsers => Some("--cleanup-users"),
-        }
-    }
-}
-
-impl FixtureProfile {
-    fn name(&self) -> &'static str {
-        match self {
-            Self::Stock => "stock",
-            Self::RestMv => "rest-mv",
-            Self::PublicationHook { .. } => "publication-hook",
-            Self::PublicationMvHook { .. } => "publication-mv-hook",
-        }
-    }
-
-    fn hook(&self) -> Option<(&'static str, u16)> {
-        match self {
-            Self::Stock | Self::RestMv => None,
-            Self::PublicationHook { control_port, .. } => Some(("rest", *control_port)),
-            Self::PublicationMvHook { control_port } => Some(("rest-mv", *control_port)),
-        }
-    }
-
-    fn apply(&self, command: &mut Command) {
-        command.args(["--profile", self.name()]);
-        if let Some((_, control_port)) = self.hook() {
-            command.env(
-                "NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT",
-                control_port.to_string(),
-            );
-        }
-        if let Self::PublicationHook { image, .. } = self {
-            command.args(["--hook-image", image]);
-        }
-    }
+    work_limit: Option<Instant>,
 }
 
 impl IsolatedIcebergRestFixture {
-    /// Starts a fresh REST Catalog and MinIO compose project below
-    /// `scenario_root`.  The caller must retain the fixture for the entire
-    /// lifetime of any cluster that uses the returned endpoints.
+    pub fn check_private_inputs() -> Result<()> {
+        private_image_inputs(&repository_root()?).map(drop)
+    }
+
     pub fn start(scenario_root: impl AsRef<Path>) -> Result<Self> {
-        Self::start_profile(
-            repository_root()?,
-            scenario_root.as_ref(),
-            FixtureProfile::Stock,
-        )
+        Self::start_profile(scenario_root.as_ref(), None, None)
     }
 
-    /// Read the same machine publication consumed when attaching scoped S3.
-    pub fn check_shared_minio_inputs(budget: &RunBudget) -> Result<()> {
-        budget.check_work()?;
-        let machine = load_shared_machine(&shared_env_file(&repository_root()?)?)?;
-        shared_storage_scope(budget, &machine).map(drop)
+    pub fn start_until(scenario_root: impl AsRef<Path>, deadline: Instant) -> Result<Self> {
+        Self::start_profile(scenario_root.as_ref(), Some(deadline), None)
     }
 
-    /// Keep a private REST namespace owner while using the machine's scoped S3.
-    pub fn start_with_shared_minio(
-        scenario_root: impl AsRef<Path>,
-        budget: &RunBudget,
-    ) -> Result<Self> {
-        budget.check_work()?;
-        Self::start_profile_with_budget(
-            repository_root()?,
-            scenario_root.as_ref(),
-            FixtureProfile::Stock,
-            Some(budget.clone()),
-            None,
-        )
-    }
-
-    pub fn start_private_with_budget(
-        scenario_root: impl AsRef<Path>,
-        budget: &RunBudget,
-        publication_hook: bool,
-    ) -> Result<(Self, Option<String>)> {
-        budget.check_work()?;
-        let profile = if publication_hook {
-            let reservation = TcpListener::bind("127.0.0.1:0")?;
-            let control_port = reservation.local_addr()?.port();
-            drop(reservation);
-            FixtureProfile::PublicationHook {
-                image: String::new(),
-                control_port,
-            }
-        } else {
-            FixtureProfile::Stock
-        };
-        let mut fixture = Self::start_profile_with_budget(
-            repository_root()?,
-            scenario_root.as_ref(),
-            profile,
-            None,
-            Some(budget.clone()),
-        )?;
-        let control = if publication_hook {
-            Some(fixture.observe_publication_hook()?)
-        } else {
-            None
-        };
-        fixture.publication_control_uri = control.clone();
-        Ok((fixture, control))
-    }
-
-    pub fn start_private_mv_with_budget(
-        scenario_root: impl AsRef<Path>,
-        budget: &RunBudget,
-    ) -> Result<Self> {
-        Self::start_profile_with_budget(
-            repository_root()?,
-            scenario_root.as_ref(),
-            FixtureProfile::RestMv,
-            None,
-            Some(budget.clone()),
-        )
-    }
-
-    /// The original requirements/CAS hook on the storage-table capable service.
-    /// The stock REST contrast remains available in the same private fixture.
     pub fn start_with_mv_publication_hook(
         scenario_root: impl AsRef<Path>,
-        budget: Option<&RunBudget>,
+        deadline: Option<Instant>,
     ) -> Result<(Self, String)> {
-        let reservation = TcpListener::bind("127.0.0.1:0")
-            .context("reserve isolated MV publication control port")?;
-        let control_port = reservation.local_addr()?.port();
-        drop(reservation);
-        let mut fixture = Self::start_profile_with_budget(
-            repository_root()?,
-            scenario_root.as_ref(),
-            FixtureProfile::PublicationMvHook { control_port },
-            None,
-            budget.cloned(),
-        )?;
-        let control_uri = fixture.observe_publication_hook()?;
-        fixture.publication_control_uri = Some(control_uri.clone());
-        Ok((fixture, control_uri))
+        Self::start_hook(scenario_root.as_ref(), deadline, "rest-mv")
     }
 
-    /// Creates the REST service with its publication hook already installed.
-    /// The returned control URI belongs to this fixture's initial REST container.
     pub fn start_with_publication_hook(scenario_root: impl AsRef<Path>) -> Result<(Self, String)> {
-        let repo_root = repository_root()?;
-        let reservation = TcpListener::bind("127.0.0.1:0")
-            .context("reserve isolated publication control port")?;
-        let control_port = reservation.local_addr()?.port();
-        // Docker must bind the port itself. A competing bind is a startup
-        // failure, never permission to switch an existing fixture's port.
-        drop(reservation);
-        let mut fixture = Self::start_profile(
-            repo_root,
-            scenario_root.as_ref(),
-            FixtureProfile::PublicationHook {
-                // Built after the resource registration is durable, before
-                // any service receives this profile.
-                image: String::new(),
-                control_port,
-            },
-        )?;
-        let control_uri = fixture.observe_publication_hook()?;
-        fixture.publication_control_uri = Some(control_uri.clone());
-        Ok((fixture, control_uri))
+        Self::start_hook(scenario_root.as_ref(), None, "rest")
+    }
+
+    pub fn start_with_publication_hook_until(
+        scenario_root: impl AsRef<Path>,
+        deadline: Instant,
+    ) -> Result<(Self, String)> {
+        Self::start_hook(scenario_root.as_ref(), Some(deadline), "rest")
+    }
+
+    fn start_hook(
+        scenario_root: &Path,
+        deadline: Option<Instant>,
+        service: &'static str,
+    ) -> Result<(Self, String)> {
+        let mut fixture = Self::start_profile(scenario_root, deadline, Some(service))?;
+        match fixture.observe_publication_hook(service) {
+            Ok(uri) => Ok((fixture, uri)),
+            Err(error) => Err(fixture.cleanup_after_failure(error)),
+        }
     }
 
     fn start_profile(
-        repo_root: PathBuf,
         scenario_root: &Path,
-        profile: FixtureProfile,
+        deadline: Option<Instant>,
+        hook_service: Option<&'static str>,
     ) -> Result<Self> {
-        Self::start_profile_with_budget(repo_root, scenario_root, profile, None, None)
-    }
-
-    fn start_profile_with_budget(
-        repo_root: PathBuf,
-        scenario_root: &Path,
-        profile: FixtureProfile,
-        fixture_budget: Option<RunBudget>,
-        private_budget: Option<RunBudget>,
-    ) -> Result<Self> {
-        if let Some(budget) = fixture_budget.as_ref().or(private_budget.as_ref()) {
-            budget.check_work()?;
-        }
-        let shared_env = fixture_budget
-            .as_ref()
-            .map(|_| shared_env_file(&repo_root))
-            .transpose()
-            .map_err(crate::fixture_run::rejected)?;
-        let shared_machine = shared_env
-            .as_ref()
-            .map(|env| load_shared_machine(env))
-            .transpose()
-            .map_err(crate::fixture_run::rejected)?;
-        // A previous run that crashed, timed out, or was interrupted leaves its
-        // Docker project and generated runtime entry behind with nothing left to
-        // reclaim them.  Sweep those before adding another one, so one bad run
-        // cannot accumulate into an unusable machine.
-        if fixture_budget.is_none() && private_budget.is_none() {
-            sweep_stale_fixtures(&repo_root);
-        }
-        let run_storage = match (&fixture_budget, &shared_machine) {
-            (Some(budget), Some(snapshot)) => Some(shared_storage_scope(budget, snapshot)?),
-            _ => None,
-        };
-        if let (Some(budget), Some(_snapshot)) = (&fixture_budget, &shared_machine) {
-            crate::fixture_run::startup_sweep(&repo_root, shared_env.as_ref().unwrap(), budget)?;
+        remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, deadline)?;
+        let repo_root = repository_root()?;
+        let mut images = private_image_inputs(&repo_root)?;
+        if let Some(service) = hook_service {
+            if service == "rest-mv" {
+                let input = fixture_input_directory(&repo_root).join("compose-exclusive.env");
+                images.insert(
+                    "REST_MV_IMAGE",
+                    read_compose_image(&input, "REST_MV_IMAGE")?,
+                );
+            } else {
+                images.insert(
+                    "REST_IMAGE",
+                    build_publication_hook_image_until(&repo_root, deadline)?,
+                );
+            }
         }
         let scenario_root = ensure_absolute_directory(scenario_root)?;
-        let fixture_id = unique_fixture_id();
-        let workspace_root = scenario_root.join(&fixture_id);
-        let config_file = workspace_root.join("isolated-compose.env");
+        let fixture_id = unique_fixture_id(&scenario_root);
         let compose_project = format!("nr-{fixture_id}");
+        let workspace_root = scenario_root.join(&fixture_id);
+        let compose_env = workspace_root.join("compose.env");
         let (access_key_id, secret_access_key) = fixture_credentials(&fixture_id);
-
-        fs::create_dir_all(&workspace_root).with_context(|| {
-            format!("create isolated fixture root {}", workspace_root.display())
-        })?;
-        write_config(
-            &config_file,
-            &compose_project,
-            &access_key_id,
-            &secret_access_key,
-        )?;
         let registration = register(
             &scenario_root,
             "isolated-iceberg-rest",
             &fixture_id,
             &compose_project,
         )?;
-
         let mut fixture = Self {
             repo_root,
-            scenario_root,
             workspace_root,
-            config_file,
-            compose_project,
-            runtime_entry: None,
+            compose_env,
+            compose_override: None,
             endpoints: IsolatedIcebergRestEndpoints {
                 rest_uri: String::new(),
-                rest_warehouse: String::new(),
                 rest_mv_uri: String::new(),
-                rest_mv_warehouse: String::new(),
                 minio_endpoint: String::new(),
-                compose_project: String::new(),
+                rest_warehouse: format!("s3://warehouse/{fixture_id}/rest"),
+                rest_mv_warehouse: format!("s3://warehouse/{fixture_id}/rest-mv"),
+                compose_project,
             },
             minio_root_identity: IsolatedS3Identity {
                 access_key_id,
                 secret_access_key,
             },
             vended_s3_identities: None,
-            publication_control_uri: None,
-            profile,
+            hook_service,
+            runtime_identity: None,
             registration,
             active: true,
-            fixture_budget,
-            private_budget,
-            shared_iam: Mutex::new(Vec::new()),
-            shared_machine,
-            run_storage,
+            work_limit: deadline,
         };
-
-        let started = (|| {
-            if let FixtureProfile::PublicationHook { image, .. } = &mut fixture.profile {
-                *image = build_publication_hook_image_until(
-                    &fixture.repo_root,
-                    fixture
-                        .private_budget
-                        .as_ref()
-                        .map(RunBudget::work_deadline),
-                )?;
-            }
-            fixture.run_script("up.sh", &[])
-        })();
-        // Record the generated entry before inspecting the outcome: a partially
-        // created environment still has to be reclaimed, and only the manifest
-        // knows which entry `up.sh` chose.
-        fixture.record_runtime_entry();
-        if let Err(error) = started {
-            let cleanup = fixture.shutdown();
-            return match cleanup {
-                Ok(()) => Err(error),
-                Err(cleanup_error) => Err(error.context(format!(
-                    "isolated fixture cleanup also failed: {cleanup_error:#}"
-                ))),
-            };
-        }
-
-        let endpoints = fixture.read_endpoints().with_context(|| {
-            format!(
-                "read isolated Iceberg REST manifest for compose project {}",
-                fixture.compose_project
-            )
-        });
-        match endpoints {
-            Ok((endpoints, minio_root_identity)) => {
-                fixture.endpoints = endpoints;
-                fixture.minio_root_identity = minio_root_identity;
-            }
-            Err(error) => {
-                let cleanup = fixture.shutdown();
-                return match cleanup {
-                    Ok(()) => Err(error),
-                    Err(cleanup_error) => Err(error.context(format!(
-                        "isolated fixture cleanup also failed: {cleanup_error:#}"
-                    ))),
-                };
-            }
+        if let Err(error) = fixture.open(images) {
+            return Err(fixture.cleanup_after_failure(error));
         }
         Ok(fixture)
+    }
+
+    fn assert_owned_paths(&self) -> Result<()> {
+        let name = self
+            .workspace_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("private REST fixture has no workspace identity")?;
+        ensure!(
+            self.compose_env == self.workspace_root.join("compose.env")
+                && self.endpoints.compose_project == format!("nr-{name}"),
+            "private REST fixture project differs from its workspace identity"
+        );
+        Ok(())
+    }
+
+    fn open(&mut self, mut images: BTreeMap<&str, String>) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&self.workspace_root)
+            .context("create private REST fixture workspace")?;
+        // Reserve all ports simultaneously, then let Docker acquire those exact
+        // addresses. A contested bind is a startup failure for this project.
+        let listeners = (0..6)
+            .map(|_| TcpListener::bind("127.0.0.1:0"))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let ports = listeners
+            .iter()
+            .map(|listener| listener.local_addr().map(|address| address.port()))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        for (key, value) in [
+            ("NOVA_ENV_MINIO_PORT", ports[0].to_string()),
+            ("NOVA_ENV_MINIO_CONSOLE_PORT", ports[1].to_string()),
+            ("NOVA_ENV_REST_PORT", ports[2].to_string()),
+            ("NOVA_ENV_REST_MV_PORT", ports[3].to_string()),
+            ("NOVA_ENV_SPARK_PORT", ports[4].to_string()),
+            (
+                "MINIO_ROOT_USER",
+                self.minio_root_identity.access_key_id.clone(),
+            ),
+            (
+                "MINIO_ROOT_PASSWORD",
+                self.minio_root_identity.secret_access_key.clone(),
+            ),
+            (
+                "NOVA_ENV_REST_SERVER_WAREHOUSE_URI",
+                self.endpoints.rest_warehouse.clone(),
+            ),
+            (
+                "NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI",
+                self.endpoints.rest_mv_warehouse.clone(),
+            ),
+        ] {
+            images.insert(key, value);
+        }
+        write_private_file(
+            &self.compose_env,
+            images
+                .iter()
+                .map(|(key, value)| format!("{key}='{}'\n", value))
+                .collect::<String>(),
+        )?;
+        if let Some(service) = self.hook_service {
+            let path = self.workspace_root.join("hook.json");
+            let spec = serde_json::json!({"services": {
+                (service): {"ports": [format!("127.0.0.1:{}:8182", ports[5])]},
+            }});
+            write_private_file(&path, serde_json::to_vec_pretty(&spec)?)?;
+            self.compose_override = Some(path);
+        }
+        let mut command = self.compose_command();
+        command.args(["up", "-d", "--wait", "--no-build", "--pull", "never"]);
+        let deadline =
+            Instant::now() + remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, self.work_limit)?;
+        drop(listeners);
+        let output = run_managed_command_until(command, deadline)?;
+        fs::write(
+            self.workspace_root.join("compose-start.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "exit": output.status.code(),
+                "success": output.status.success(),
+            }))?,
+        )?;
+        ensure!(
+            output.status.success(),
+            "private REST fixture startup exited with {}: {}",
+            output.status,
+            safe_diagnostics(&output, &[&self.minio_root_identity.secret_access_key]),
+        );
+        for (service, binding, expected) in [
+            ("minio", "9000/tcp", ports[0]),
+            ("rest", "8181/tcp", ports[2]),
+            ("rest-mv", "8181/tcp", ports[3]),
+            ("spark", "4040/tcp", ports[4]),
+        ] {
+            ensure!(
+                self.live_port(service, binding)? == expected,
+                "private REST fixture service {service} differs from its requested host binding",
+            );
+        }
+        self.endpoints.minio_endpoint = format!("http://127.0.0.1:{}", ports[0]);
+        self.endpoints.rest_uri = format!("http://127.0.0.1:{}", ports[2]);
+        self.endpoints.rest_mv_uri = format!("http://127.0.0.1:{}", ports[3]);
+        self.write_spark_env(&ports)?;
+        self.runtime_identity = Some(self.observe_runtime_identity()?);
+        Ok(())
+    }
+
+    fn compose_file(&self) -> PathBuf {
+        self.repo_root.join("docker/iceberg-rest/compose.yml")
+    }
+
+    fn compose_command(&self) -> Command {
+        let mut command = controlled_command("docker");
+        command
+            .current_dir(&self.repo_root)
+            .args(["compose", "--env-file"])
+            .arg(&self.compose_env)
+            .args(["-p", &self.endpoints.compose_project, "-f"])
+            .arg(self.compose_file());
+        if let Some(path) = &self.compose_override {
+            command.arg("-f").arg(path);
+        }
+        command
+    }
+
+    fn live_port(&self, service: &str, binding: &str) -> Result<u16> {
+        let container = live_service_container_until(
+            &self.repo_root,
+            &self.endpoints.compose_project,
+            service,
+            self.work_limit,
+        )?;
+        let output = run_docker_until(
+            &self.repo_root,
+            &["port", &container, binding],
+            self.work_limit,
+        )?;
+        ensure!(
+            output.status.success(),
+            "private REST fixture {service} port {binding} is not published"
+        );
+        let address: std::net::SocketAddr = String::from_utf8(output.stdout)?.trim().parse()?;
+        ensure!(
+            address.ip().is_loopback(),
+            "private REST fixture binding is not loopback"
+        );
+        Ok(address.port())
+    }
+
+    fn cleanup_after_failure(&mut self, error: anyhow::Error) -> anyhow::Error {
+        match self.shutdown() {
+            Ok(()) => error,
+            Err(cleanup) => {
+                error.context(format!("isolated fixture cleanup also failed: {cleanup:#}"))
+            }
+        }
     }
 
     pub fn endpoints(&self) -> &IsolatedIcebergRestEndpoints {
         &self.endpoints
     }
-    /// Capture storage ownership without exporting credentials or mutable state.
-    pub fn rest_storage_binding(&self) -> RestStorageBinding {
-        RestStorageBinding {
-            owner: if self.shared_machine.is_some() {
-                RestObjectStoreOwner::MachineScratch
-            } else {
-                RestObjectStoreOwner::PrivateObjectStore
-            },
-            rest_uri: self.endpoints.rest_uri.clone(),
-            rest_mv_uri: self.endpoints.rest_mv_uri.clone(),
-        }
-    }
 
     fn work_limit(&self) -> Option<Instant> {
-        self.fixture_budget
-            .as_ref()
-            .or(self.private_budget.as_ref())
-            .map(RunBudget::work_deadline)
+        self.work_limit
     }
 
     pub fn publication_hook_service(&self) -> Option<&'static str> {
-        self.profile.hook().map(|(service, _)| service)
+        self.hook_service
     }
 
-    fn observe_publication_hook(&self) -> Result<String> {
-        let Some((service, control_port)) = self.profile.hook() else {
-            bail!("isolated fixture does not have a publication hook profile");
-        };
-        let manifest = read_manifest(&self.find_manifest()?)?;
-        self.assert_isolated_manifest(&manifest)?;
-        let container = live_service_container_until(
-            &self.repo_root,
-            &self.compose_project,
-            service,
-            self.work_limit(),
-        )?;
-        let port_output = run_docker_until(
-            &self.repo_root,
-            &["port", &container, "8182/tcp"],
-            self.work_limit(),
-        )?;
-        ensure!(
-            port_output.status.success(),
-            "publication hook control port is not published"
-        );
-        let binding = String::from_utf8(port_output.stdout)
-            .context("publication hook control port is not UTF-8")?;
-        let port = binding
-            .lines()
-            .next()
-            .and_then(|line| line.rsplit_once(':'))
-            .and_then(|(_, port)| port.parse::<u16>().ok())
-            .context("publication hook control port has no valid host binding")?;
-        ensure!(
-            port == control_port,
-            "publication hook control port differs from its creation request"
-        );
+    fn observe_publication_hook(&self, service: &str) -> Result<String> {
+        let port = self.live_port(service, "8182/tcp")?;
         let control_uri = format!("http://127.0.0.1:{port}");
-        ensure!(
-            manifest.runtime.control_uri.as_deref() == Some(control_uri.as_str()),
-            "publication hook manifest control URI differs from its live binding"
-        );
         let client = fixture_http_client()?;
-        let deadline = self
-            .work_limit()
-            .map_or(Instant::now() + Duration::from_secs(60), |end| {
-                end.min(Instant::now() + Duration::from_secs(60))
-            });
+        let deadline =
+            Instant::now() + remaining_command_timeout(FIXTURE_HTTP_TIMEOUT, self.work_limit)?;
         loop {
+            let timeout = remaining_command_timeout(Duration::from_secs(1), Some(deadline))?;
             if client
                 .get(format!("{control_uri}/health"))
-                .timeout(self.http_timeout()?)
+                .timeout(timeout)
                 .send()
                 .is_ok_and(|response| response.status().is_success())
-                && client
-                    .get(format!(
-                        "{}/v1/config",
-                        if service == "rest-mv" {
-                            &self.endpoints.rest_mv_uri
-                        } else {
-                            &self.endpoints.rest_uri
-                        }
-                    ))
-                    .timeout(self.http_timeout()?)
-                    .send()
-                    .is_ok_and(|response| response.status().is_success())
             {
-                break;
+                return Ok(control_uri);
             }
-            ensure!(
-                Instant::now() < deadline,
-                "publication hook REST service did not become ready"
+            thread::sleep(
+                Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
             );
-            thread::sleep(Duration::from_millis(100));
         }
-        Ok(control_uri)
     }
 
-    /// The fixture's exact generated environment for Spark helpers. Using
-    /// this entry keeps cross-engine writes on this private REST and MinIO
-    /// project instead of the worktree's shared `runtime/current` entry.
+    /// The fixture's own environment for Spark clients and observers.
     pub fn runtime_env_file(&self) -> Result<PathBuf> {
-        self.assert_owned_paths()?;
-        ensure!(self.active, "isolated provider runtime is no longer active");
-        let entry = self
-            .runtime_entry
-            .as_ref()
-            .context("isolated provider runtime has no generated entry")?;
-        let path = entry.configuration_directory.join("env.sh");
-        ensure!(path.is_file(), "isolated provider environment is missing");
+        let path = self.workspace_root.join("env.sh");
+        ensure!(
+            self.active && path.is_file(),
+            "isolated provider environment is missing"
+        );
         Ok(path)
     }
 
+    /// Repository containing the fixture's checked-in producer scripts.
     pub fn workspace_root(&self) -> &Path {
-        &self.workspace_root
+        &self.repo_root
     }
 
-    /// Reads original saved provider facts without probing the environment or
-    /// returning network or credential material.
     pub fn runtime_identity(&self) -> Result<IsolatedIcebergRestRuntimeIdentity> {
-        self.assert_owned_paths()?;
-        ensure!(self.active, "isolated provider runtime is no longer active");
-        let manifest_path = self.find_manifest()?;
-        let manifest = read_manifest(&manifest_path)?;
-        self.assert_isolated_manifest(&manifest)?;
-        let value: serde_json::Value = serde_json::from_slice(&fs::read(&manifest_path)?)?;
-        let record = &value["runtime"]["catalog"];
-        let mut images = BTreeMap::new();
-        let saved = record["images"]
-            .as_object()
-            .context("fixture omitted saved image outputs")?;
-        for (service, image) in saved {
-            images.insert(
-                service.clone(),
-                IsolatedIcebergRestImageIdentity {
-                    image_id: image["image_id"]
-                        .as_str()
-                        .context("fixture image output has no ID")?
-                        .to_owned(),
-                    image_reference: image["tag"]
-                        .as_str()
-                        .context("fixture image output has no reference")?
-                        .to_owned(),
-                },
-            );
-        }
-        if let Some(machine) = &self.shared_machine {
-            let image = &machine["images"]["minio"];
-            images.insert(
-                "minio".to_owned(),
-                IsolatedIcebergRestImageIdentity {
-                    image_id: image["image_id"]
-                        .as_str()
-                        .context("shared MinIO omitted saved image ID")?
-                        .to_owned(),
-                    image_reference: image["tag"]
-                        .as_str()
-                        .context("shared MinIO omitted saved reference")?
-                        .to_owned(),
-                },
-            );
-        }
-        // Missing version observations stay unknown; tags are not software self-reports.
-        let rest_version = record["actual_versions"]["rest"]
-            .as_str()
-            .map(str::to_owned);
-        let minio_version =
-            self.shared_machine.as_ref().unwrap_or(record)["actual_versions"]["minio"]
-                .as_str()
-                .map(str::to_owned);
+        self.runtime_identity
+            .clone()
+            .context("isolated fixture runtime was not observed")
+    }
 
-        let fixture_root = self.repo_root.join("docker/iceberg-rest");
-        let templates = fixture_template_paths(&self.repo_root);
-        let compose_sha256 = hash_named_files(&self.repo_root, &templates)?;
-        let manifest = read_manifest(&self.find_manifest()?)?;
-        self.assert_isolated_manifest(&manifest)?;
-        let mut scripts = Vec::new();
-        for entry in fs::read_dir(&fixture_root)
-            .with_context(|| format!("read fixture scripts from {}", fixture_root.display()))?
-        {
-            let path = entry.context("read fixture script entry")?.path();
-            if path
-                .extension()
-                .is_some_and(|extension| extension == "sh" || extension == "py")
-            {
-                scripts.push(path);
-            }
+    fn observe_runtime_identity(&self) -> Result<IsolatedIcebergRestRuntimeIdentity> {
+        let mut images = BTreeMap::new();
+        for service in ["minio", "rest", "rest-mv", "spark"] {
+            let container = live_service_container_until(
+                &self.repo_root,
+                &self.endpoints.compose_project,
+                service,
+                self.work_limit,
+            )?;
+            let result = run_docker_until(
+                &self.repo_root,
+                &[
+                    "inspect",
+                    "--format",
+                    "{{.Image}} {{.Config.Image}}",
+                    &container,
+                ],
+                self.work_limit,
+            )?;
+            ensure!(
+                result.status.success(),
+                "observe private {service} image identity"
+            );
+            let output = String::from_utf8(result.stdout)?;
+            let (id, reference) = output
+                .trim()
+                .split_once(' ')
+                .context("missing private fixture image identity")?;
+            ensure!(
+                id.starts_with("sha256:") && !reference.is_empty(),
+                "invalid private {service} image identity"
+            );
+            images.insert(
+                service.to_owned(),
+                IsolatedIcebergRestImageIdentity {
+                    image_id: id.into(),
+                    image_reference: reference.into(),
+                },
+            );
         }
-        scripts.sort();
-        ensure!(
-            !scripts.is_empty(),
-            "isolated fixture has no checked-in scripts"
-        );
-        let scripts_sha256 = hash_named_files(&self.repo_root, &scripts)?;
-        let model_sha256 = fixture_template_model_hash(&self.repo_root)?;
+        let compose_sha256 = hash_named_files(&self.repo_root, &[self.compose_file()])?;
+        let rust_source = self
+            .repo_root
+            .join("tests/cluster-harness/src/isolated_iceberg_rest.rs");
+        let fixture_dir = self.repo_root.join("docker/iceberg-rest");
+        let scripts_sha256 = hash_named_files(
+            &self.repo_root,
+            &[rust_source.clone(), fixture_dir.join("spark-client.sh")],
+        )?;
+        let model_sha256 = hash_named_files(
+            &self.repo_root,
+            &[
+                rust_source,
+                self.compose_file(),
+                fixture_dir.join("spark/Dockerfile"),
+            ],
+        )?;
         Ok(IsolatedIcebergRestRuntimeIdentity {
             schema_version: 1,
             images,
             compose_sha256,
             scripts_sha256,
             model_sha256,
-            rest_version,
-            minio_version,
+            rest_version: None,
+            minio_version: None,
         })
     }
 
-    /// Returns the static object-store identity owned by this isolated
-    /// fixture. Test scenarios use it to install the same explicit credential
-    /// generation in every process before creating a REST catalog.
+    fn write_spark_env(&self, ports: &[u16]) -> Result<()> {
+        let defaults = self.workspace_root.join("spark-defaults.conf");
+        let mut config = String::new();
+        use std::fmt::Write as _;
+        config.push_str(concat!(
+            "spark.master local[*]\n",
+            "spark.app.name NovaRocksIcebergSpark\n",
+            "spark.ui.bindAddress 0.0.0.0\n",
+            "spark.driver.bindAddress 0.0.0.0\n",
+            "spark.sql.extensions org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions\n",
+            "spark.sql.defaultCatalog ice_rest\n",
+            "spark.hadoop.fs.s3a.endpoint http://minio:9000\n",
+            "spark.hadoop.fs.s3a.path.style.access true\n",
+            "spark.hadoop.fs.s3a.connection.ssl.enabled false\n",
+            "spark.hadoop.fs.s3a.aws.credentials.provider org.apache.hadoop.fs.s3a.SimpleAWSCredentialsProvider\n",
+        ));
+        let access = &self.minio_root_identity.access_key_id;
+        let secret = &self.minio_root_identity.secret_access_key;
+        writeln!(
+            config,
+            "spark.hadoop.fs.s3a.access.key {access}\nspark.hadoop.fs.s3a.secret.key {secret}"
+        )?;
+        for (catalog, uri, warehouse) in [
+            (
+                "ice_rest",
+                "http://rest:8181",
+                &self.endpoints.rest_warehouse,
+            ),
+            (
+                "ice_rest_mv",
+                "http://rest-mv:8181",
+                &self.endpoints.rest_mv_warehouse,
+            ),
+        ] {
+            let prefix = format!("spark.sql.catalog.{catalog}");
+            writeln!(config, "{prefix} org.apache.iceberg.spark.SparkCatalog")?;
+            for (key, value) in [
+                ("type", "rest"),
+                ("uri", uri),
+                ("warehouse", warehouse),
+                ("io-impl", "org.apache.iceberg.aws.s3.S3FileIO"),
+                ("s3.endpoint", "http://minio:9000"),
+                ("s3.path-style-access", "true"),
+                ("s3.region", "us-east-1"),
+                ("s3.access-key-id", access),
+                ("s3.secret-access-key", secret),
+            ] {
+                writeln!(config, "{prefix}.{key} {value}")?;
+            }
+        }
+        write_private_file(&defaults, config)?;
+        let env_path = self.workspace_root.join("env.sh");
+        let values = [
+            ("NOVA_ENV_REST_ENV_FILE", env_path.display().to_string()),
+            (
+                "NOVA_ENV_COMPOSE_PROJECT",
+                self.endpoints.compose_project.clone(),
+            ),
+            (
+                "NOVA_ENV_COMPOSE_FILE",
+                self.compose_file().display().to_string(),
+            ),
+            (
+                "NOVA_ENV_COMPOSE_ENV",
+                self.compose_env.display().to_string(),
+            ),
+            (
+                "NOVA_ENV_RUNTIME_DIR",
+                self.workspace_root.display().to_string(),
+            ),
+            (
+                "NOVA_ENV_COMPOSE_NETWORK",
+                format!("{}_iceberg_net", self.endpoints.compose_project),
+            ),
+            (
+                "NOVA_ENV_REST_SERVER_WAREHOUSE_URI",
+                self.endpoints.rest_warehouse.clone(),
+            ),
+            (
+                "NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI",
+                self.endpoints.rest_mv_warehouse.clone(),
+            ),
+            ("NOVA_ENV_MINIO_PORT", ports[0].to_string()),
+            ("NOVA_ENV_MINIO_CONSOLE_PORT", ports[1].to_string()),
+            ("NOVA_ENV_REST_PORT", ports[2].to_string()),
+            ("NOVA_ENV_REST_MV_PORT", ports[3].to_string()),
+            ("NOVA_ENV_SPARK_PORT", ports[4].to_string()),
+            ("MINIO_ROOT_USER", access.clone()),
+            ("MINIO_ROOT_PASSWORD", secret.clone()),
+            ("NOVA_ENV_OBJECT_STORE_KIND", "minio".into()),
+            ("AWS_S3_ENDPOINT", self.endpoints.minio_endpoint.clone()),
+            ("AWS_S3_ACCESS_KEY_ID", access.clone()),
+            ("AWS_S3_SECRET_ACCESS_KEY", secret.clone()),
+            (
+                "NOVAROCKS_ICEBERG_REST_URI",
+                self.endpoints.rest_uri.clone(),
+            ),
+            (
+                "NOVAROCKS_ICEBERG_REST_MV_URI",
+                self.endpoints.rest_mv_uri.clone(),
+            ),
+            (
+                "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
+                self.endpoints.rest_warehouse.clone(),
+            ),
+            (
+                "NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE",
+                self.endpoints.rest_mv_warehouse.clone(),
+            ),
+            ("NOVAROCKS_SPARK_DEFAULTS", defaults.display().to_string()),
+            ("NOVAROCKS_SPARK_REST_URI", "http://rest:8181".into()),
+            ("NOVAROCKS_SPARK_REST_MV_URI", "http://rest-mv:8181".into()),
+            ("NOVAROCKS_SPARK_S3_ENDPOINT", "http://minio:9000".into()),
+            (
+                "NOVAROCKS_SPARK_UI",
+                format!("http://127.0.0.1:{}", ports[4]),
+            ),
+            (
+                "NOVAROCKS_PAIMON_DOCKER_NETWORK",
+                format!("{}_iceberg_net", self.endpoints.compose_project),
+            ),
+        ];
+        let contents = values
+            .iter()
+            .map(|(key, value)| format!("export {key}={}\n", shell_literal(value)))
+            .collect::<String>();
+        write_private_file(&env_path, contents)
+    }
+
     pub fn static_s3_identity(&self) -> IsolatedS3Identity {
         self.minio_root_identity.clone()
     }
 
-    /// Independent object-existence oracle, restricted to this fixture's buckets.
-    /// It uses the fixture identity directly, outside provider caches and cleanup logic.
     fn http_timeout(&self) -> Result<Duration> {
-        if let Some(budget) = self
-            .fixture_budget
-            .as_ref()
-            .or(self.private_budget.as_ref())
-        {
-            budget.check_work()?;
-            Ok(FIXTURE_HTTP_TIMEOUT.min(budget.work_remaining()))
-        } else {
-            Ok(FIXTURE_HTTP_TIMEOUT)
-        }
+        remaining_command_timeout(FIXTURE_HTTP_TIMEOUT, self.work_limit)
     }
 
     pub fn object_exists(&self, location: &str) -> Result<bool> {
@@ -881,14 +747,6 @@ impl IsolatedIcebergRestFixture {
         method: reqwest::Method,
         location: &str,
     ) -> Result<Option<reqwest::blocking::Response>> {
-        if let Some(budget) = &self.fixture_budget {
-            let location = crate::fixture_run::canonical_s3(location)?;
-            let root = &budget.identity().scope_root;
-            ensure!(
-                location.starts_with(&format!("{root}/")),
-                "object oracle refuses a key outside the original run scope"
-            );
-        }
         let path = location
             .strip_prefix("s3://")
             .context("fixture object oracle requires s3 URI")?;
@@ -1054,413 +912,70 @@ impl IsolatedIcebergRestFixture {
     }
 
     fn shutdown_active(&mut self) -> Result<()> {
-        self.assert_owned_paths()?;
-        // Claim the teardown before running it.  A second attempt against a
-        // project that is already gone has nothing to do, and the reclaim below
-        // is what actually guarantees removal.
         self.active = false;
-        let ordered = self.run_script("down.sh", &["--docker", "--purge"]);
-        if self.fixture_budget.is_some() {
-            // A failed private teardown may still have a root-authorized writer.
-            // Preserve IAM/prefix registrations until its actual exit is known.
-            // The container's independent original-deadline guard remains active.
-            ordered.context(
-                "private writer exit was not confirmed; shared cleanup was not attempted",
-            )?;
-            return self.cleanup_shared_s3();
-        }
-        let reclaimed = reclaim_fixture_until(
-            &self.repo_root,
-            &self.compose_project,
-            self.runtime_entry
-                .as_ref()
-                .map(|entry| entry.directory.as_path()),
-            self.private_budget.as_ref().map(RunBudget::deadline),
-        );
-        let local_cleanup = match (ordered, reclaimed) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(script), Ok(())) => {
-                // Nothing leaked, so this is a diagnostic rather than a
-                // scenario failure.
-                eprintln!(
-                    "isolated Iceberg REST fixture teardown script failed for {}, \
-                     but its Docker project and runtime entry were reclaimed \
-                     directly: {script:#}",
-                    self.compose_project
-                );
-                Ok(())
-            }
-            (Ok(()), Err(reclaim)) => Err(reclaim),
-            (Err(script), Err(reclaim)) => Err(reclaim.context(format!(
-                "isolated fixture teardown script also failed: {script:#}"
-            ))),
-        };
-        // The private catalog may own an in-flight metadata write. Settle its
-        // actual containers before removing the shared prefix they could write.
-        let shared_cleanup = self.cleanup_shared_s3();
-        match (shared_cleanup, local_cleanup) {
-            (Ok(()), value) | (value, Ok(())) => value,
-            (Err(shared), Err(local)) => {
-                Err(shared.context(format!("private teardown also failed: {local:#}")))
-            }
-        }
-    }
-
-    /// Remembers which generated runtime entry `up.sh` produced for this
-    /// fixture.  Best effort: an unreadable manifest only costs teardown its
-    /// shortcut, because the label-driven reclaim does not depend on it.
-    fn record_runtime_entry(&mut self) {
-        let Ok(manifest_path) = self.find_manifest() else {
-            return;
-        };
-        let Ok(manifest) = read_manifest(&manifest_path) else {
-            return;
-        };
-        // The manifest carries the stable entry identity. A publication
-        // directory name is never a worktree id or a cleanup target.
-        if let Ok(entry) = runtime_entry_from_manifest(&self.repo_root, &manifest) {
-            self.runtime_entry = Some(entry);
-        }
-    }
-
-    fn read_endpoints(&self) -> Result<(IsolatedIcebergRestEndpoints, IsolatedS3Identity)> {
-        self.assert_owned_paths()?;
-        let manifest_path = self.find_manifest()?;
-        let contents = fs::read_to_string(&manifest_path).with_context(|| {
-            format!(
-                "read generated fixture manifest {}",
-                manifest_path.display()
-            )
-        })?;
-        let manifest: Manifest = serde_json::from_str(&contents).with_context(|| {
-            format!(
-                "decode generated fixture manifest {}",
-                manifest_path.display()
-            )
-        })?;
-        self.assert_isolated_manifest(&manifest)?;
-        ensure!(
-            !manifest.iceberg_rest.uri.trim().is_empty()
-                && !manifest.iceberg_rest.warehouse.trim().is_empty()
-                && !manifest.iceberg_rest_mv.uri.trim().is_empty()
-                && !manifest.iceberg_rest_mv.warehouse.trim().is_empty()
-                && !manifest.minio.endpoint.trim().is_empty()
-                && !manifest.minio.access_key_id.trim().is_empty()
-                && !manifest.minio.secret_access_key.trim().is_empty(),
-            "isolated fixture manifest is missing REST or MinIO endpoint facts"
-        );
-        if let Some(budget) = &self.fixture_budget {
-            let storage = self
-                .run_storage
-                .as_ref()
-                .context("shared private fixture omitted storage projection")?;
-            let snapshot = self
-                .shared_machine
-                .as_ref()
-                .context("shared private fixture omitted machine snapshot")?;
-            let published = manifest
-                .runtime
-                .machine
-                .as_ref()
-                .context("private publication omitted shared storage machine")?;
-            storage.validate_against(budget.identity(), published)?;
-            let projection = serde_json::to_value(storage)?;
-            ensure!(
-                manifest.storage_owner.as_ref() == Some(&projection["storage_owner"])
-                    && manifest.minio.volume.as_deref()
-                        == projection["storage_owner"]["minio_volume"].as_str(),
-                "private publication object-store owner differs from original machine"
-            );
-            let port = snapshot["ports"]["minio"]
-                .as_u64()
-                .context("original machine omitted MinIO port")?;
-            ensure!(
-                manifest.minio.endpoint == format!("http://127.0.0.1:{port}"),
-                "private publication MinIO endpoint differs from original machine"
-            );
-            for warehouse in [
-                &manifest.iceberg_rest.warehouse,
-                &manifest.iceberg_rest_mv.warehouse,
-            ] {
-                let warehouse = crate::fixture_run::canonical_s3(warehouse)?;
-                ensure!(
-                    warehouse.starts_with(&format!("{}/", budget.identity().scope_root)),
-                    "private publication warehouse leaves its original run root"
-                );
-            }
-        }
-        let endpoints = IsolatedIcebergRestEndpoints {
-            rest_uri: manifest.iceberg_rest.uri,
-            rest_warehouse: manifest.iceberg_rest.warehouse,
-            rest_mv_uri: manifest.iceberg_rest_mv.uri,
-            rest_mv_warehouse: manifest.iceberg_rest_mv.warehouse,
-            minio_endpoint: manifest.minio.endpoint,
-            compose_project: manifest.compose_project,
-        };
-        let root_identity = IsolatedS3Identity {
-            access_key_id: manifest.minio.access_key_id,
-            secret_access_key: manifest.minio.secret_access_key,
-        };
-        Ok((endpoints, root_identity))
-    }
-
-    fn find_manifest(&self) -> Result<PathBuf> {
-        let runtime_base = self.repo_root.join("docker/iceberg-rest/runtime");
-        let expected_workspace_root = self.workspace_root.to_string_lossy();
-        let mut matches = Vec::new();
-        for entry in fs::read_dir(&runtime_base)
-            .with_context(|| format!("read fixture runtime base {}", runtime_base.display()))?
-        {
-            let entry = entry.context("read fixture runtime entry")?;
-            if !entry
-                .file_type()
-                .context("read fixture runtime entry type")?
-                .is_dir()
-            {
-                continue;
-            }
-            let Ok(manifest_path) = entry.path().join("manifest.json").canonicalize() else {
-                continue;
+        let deadline = Instant::now() + FIXTURE_DOCKER_TIMEOUT;
+        let project = &self.endpoints.compose_project;
+        // Confirm exact project removal even when Compose reports success.
+        let ordered = self.compose_env.is_file().then(|| {
+            let mut command = self.compose_command();
+            command.args(["down", "--volumes", "--remove-orphans"]);
+            let ordered_end = deadline.min(Instant::now() + Duration::from_secs(60));
+            run_managed_command_until(command, ordered_end)
+        });
+        let exact = remove_project_docker_state_until(&self.repo_root, project, Some(deadline));
+        if self.workspace_root.is_dir() {
+            let receipt = match &ordered {
+                Some(Ok(output)) => serde_json::json!({
+                    "exit": output.status.code(),
+                    "success": output.status.success(),
+                    "diagnostic": (!output.status.success()).then(|| safe_diagnostics(
+                        output, &[&self.minio_root_identity.secret_access_key],
+                    )),
+                }),
+                Some(Err(error)) => serde_json::json!({"error": format!("{error:#}")}),
+                None => serde_json::Value::Null,
             };
-            let Ok(contents) = fs::read_to_string(&manifest_path) else {
-                continue;
-            };
-            let Ok(manifest) = serde_json::from_str::<Manifest>(&contents) else {
-                continue;
-            };
-            if manifest.workspace_root == expected_workspace_root
-                && manifest.compose_project == self.compose_project
-                && !manifest.shared_docker
-                && entry.file_name().to_str() == Some(manifest.env_id.as_str())
-            {
-                matches.push(manifest_path);
-            }
-        }
-        match matches.len() {
-            1 => Ok(matches.remove(0)),
-            0 => bail!(
-                "no isolated fixture manifest exists for compose project {}",
-                self.compose_project
-            ),
-            _ => bail!(
-                "multiple isolated fixture manifests exist for compose project {}",
-                self.compose_project
-            ),
-        }
-    }
-
-    fn run_shared_mc(&self, script: &str, cleanup: bool) -> Result<Output> {
-        self.run_shared_request(script, SharedRequestKind::Script { cleanup })
-    }
-
-    fn run_shared_request(&self, payload: &str, kind: SharedRequestKind) -> Result<Output> {
-        let budget = self
-            .fixture_budget
-            .as_ref()
-            .context("shared mc requires original run budget")?;
-        let machine = self
-            .shared_machine
-            .as_ref()
-            .context("shared S3 has no original machine snapshot")?;
-        let field = |key: &str| {
-            machine[key]
-                .as_str()
-                .with_context(|| format!("shared S3 manifest omitted {key}"))
-        };
-        let mut request = tempfile::NamedTempFile::new_in(&self.scenario_root)
-            .context("create private mc request")?;
-        std::io::Write::write_all(&mut request, payload.as_bytes())?;
-        request.as_file().sync_all()?;
-        let mut command = novarocks_test_support::ManagedCommand::new("python3");
-        command
-            .env_clear()
-            .envs(controlled_environment_values(std::env::vars_os()))
-            .current_dir(&self.repo_root)
-            .arg(self.repo_root.join("docker/iceberg-rest/machine_mc.py"))
-            .arg("--root")
-            .arg(field("control_root")?)
-            .arg("--daemon")
-            .arg(field("daemon_id")?)
-            .arg("--expected-generation")
-            .arg(field("generation")?)
-            .arg("--script-file")
-            .arg(request.path())
-            .env(
-                "NOVA_FIXTURE_MACHINE_DAEMON",
-                machine["daemon_id"].as_str().context("machine daemon")?,
-            )
-            .env(crate::fixture_run::RUN_CONTEXT_ENV, budget.to_json()?)
-            .env(
-                crate::fixture_run::RUN_STORAGE_ENV,
-                self.run_storage
-                    .as_ref()
-                    .context("shared command omitted original storage projection")?
-                    .to_json()?,
-            )
-            .env(
-                "NOVA_FIXTURE_MACHINE_GENERATION",
-                machine["generation"]
-                    .as_str()
-                    .context("machine generation")?,
+            let written = fs::write(
+                self.workspace_root.join("compose-down.json"),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "compose_down": receipt,
+                    "project_resources_removed": exact.is_ok(),
+                    "project_cleanup_error": exact.as_ref().err().map(|error| format!("{error:#}")),
+                }))?,
             );
-        if kind.cleanup() {
-            command.arg("--cleanup");
-        }
-        if let Some(action) = kind.action() {
-            command.arg(action);
-        }
-        let deadline = if kind.cleanup() {
-            budget.deadline()
-        } else {
-            budget.work_deadline()
-        };
-        let outcome = novarocks_test_support::capture_command_until(
-            command,
-            tempfile::tempfile()?,
-            tempfile::tempfile()?,
-            deadline,
-        )?;
-        ensure!(
-            !outcome.timed_out && outcome.failures.is_empty() && outcome.output.status.success(),
-            "shared mc failed with {}; diagnostics retained at {}",
-            outcome.output.status,
-            outcome.diagnostic_root().display()
-        );
-        outcome.release_diagnostics()?;
-        Ok(outcome.output)
-    }
-
-    fn cleanup_shared_s3(&mut self) -> Result<()> {
-        let Some(budget) = &self.fixture_budget else {
-            return Ok(());
-        };
-        let pairs = self
-            .shared_iam
-            .lock()
-            .map_err(|_| anyhow::anyhow!("shared IAM registration lock poisoned"))?
-            .iter()
-            .map(|(user, policy, _)| serde_json::json!({"user":user,"policy":policy}))
-            .collect::<Vec<_>>();
-        // This fixture borrows the caller's run even when that caller minted it.
-        // Only the outer owner can observe every descendant exit and perform
-        // the complete catalog barrier and original-root cleanup.
-        if pairs.is_empty() {
-            return Ok(());
-        }
-        let storage = self
-            .run_storage
-            .as_ref()
-            .context("shared cleanup omitted original storage projection")?;
-        let request =
-            serde_json::json!({"identity":budget.identity(),"storage":storage,"users":pairs})
-                .to_string();
-        let result = self
-            .run_shared_request(&request, SharedRequestKind::CleanupUsers)
-            .map(|_| ());
-        let mut settlements = Vec::new();
-        for (_, _, registration) in self
-            .shared_iam
-            .lock()
-            .map_err(|_| anyhow::anyhow!("shared IAM registration lock poisoned"))?
-            .iter_mut()
-        {
-            if let Err(error) = registration.settle(&result) {
-                settlements.push(format!("{error:#}"));
+            if let Err(error) = written {
+                eprintln!("record private REST fixture teardown {project}: {error}");
             }
         }
-        match (result, settlements.is_empty()) {
-            (value, true) => value,
-            (Ok(()), false) => anyhow::bail!(
-                "shared cleanup settlement failed: {}",
-                settlements.join("; ")
-            ),
-            (Err(error), false) => Err(error.context(format!(
-                "shared cleanup settlement also failed: {}",
-                settlements.join("; ")
-            ))),
+        exact?;
+        for file in ["compose.env", "hook.json", "env.sh", "spark-defaults.conf"] {
+            match fs::remove_file(self.workspace_root.join(file)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error).context("remove private REST fixture configuration");
+                }
+            }
         }
+        Ok(())
     }
 
     fn new_sts_identity(&self, prefix: &str) -> Result<IsolatedStsS3Identity> {
         let user = self.new_builtin_user_identity(prefix)?;
-        if let Some(budget) = &self.fixture_budget {
-            budget.check_work()?;
-        }
         mint_minio_sts_identity_until(&self.endpoints.minio_endpoint, &user, self.http_timeout()?)
             .context("mint isolated MinIO STS credential")
     }
 
     fn new_builtin_user_identity(&self, prefix: &str) -> Result<IsolatedS3Identity> {
-        if let Some(budget) = &self.fixture_budget {
-            budget.check_work()?;
-            let purpose = if prefix == "ccai" { "init" } else { "rot" };
-            let identity = IsolatedS3Identity {
-                access_key_id: budget.identity().iam_name(purpose)?,
-                secret_access_key: secret_key(prefix, &self.compose_project),
-            };
-            let policy_name = budget.identity().resource_name(purpose)?;
-            // These canonical names may already belong to the outer caller.
-            // Claim only absent MinIO identities; never rotate or revoke a
-            // parent's existing user/policy merely because the run is shared.
-            let storage = self
-                .run_storage
-                .as_ref()
-                .context("shared IAM provisioning omitted original storage projection")?;
-            let request = serde_json::json!({
-                "identity":budget.identity(),
-                "storage":storage,
-                "users":[{"user":identity.access_key_id,"policy":policy_name}]
-            })
-            .to_string();
-            self.run_shared_request(&request, SharedRequestKind::CheckUsersAbsent)?;
-            let registration = register(
-                &self.scenario_root,
-                "shared-minio-user",
-                &identity.access_key_id,
-                &policy_name,
-            )?;
-            self.shared_iam
-                .lock()
-                .map_err(|_| anyhow::anyhow!("shared IAM registration lock poisoned"))?
-                .push((
-                    identity.access_key_id.clone(),
-                    policy_name.clone(),
-                    registration,
-                ));
-            let document = scoped_s3_policy(&budget.identity().scope_root)?;
-            let script = format!(
-                "set -eu; mc alias set store http://minio:9000 \"$MINIO_ROOT_USER\" \"$MINIO_ROOT_PASSWORD\" >/dev/null; printf '%s' {} >/tmp/policy.json; mc admin policy create store {} /tmp/policy.json >/dev/null; mc admin user add store {} {} >/dev/null; mc admin policy attach store {} --user {} >/dev/null",
-                shell_literal(&document),
-                shell_literal(&policy_name),
-                shell_literal(&identity.access_key_id),
-                shell_literal(&identity.secret_access_key),
-                shell_literal(&policy_name),
-                shell_literal(&identity.access_key_id)
-            );
-            self.run_shared_mc(&script, false)?;
-            return Ok(identity);
-        }
         let identity = IsolatedS3Identity {
-            access_key_id: access_key(prefix, &self.compose_project),
+            access_key_id: access_key(prefix, &self.endpoints.compose_project),
             // MinIO built-in-user secrets are bounded to 8..=40 bytes.
             // Derive a compact test-only value rather than embedding the
             // unbounded unique compose-project name.
-            secret_access_key: secret_key(prefix, &self.compose_project),
+            secret_access_key: secret_key(prefix, &self.endpoints.compose_project),
         };
-        let manifest_path = self.find_manifest()?;
-        let manifest = read_manifest(&manifest_path)?;
-        self.assert_isolated_manifest(&manifest)
-            .context("isolated fixture manifest changed before access-key provisioning")?;
-        let mut command = controlled_command("docker");
+        let mut command = self.compose_command();
         command
-            .current_dir(&self.repo_root)
-            .arg("compose")
-            .arg("--env-file")
-            .arg(&manifest.compose_env)
-            .arg("-p")
-            .arg(&self.compose_project)
-            .arg("-f")
-            .arg(&manifest.compose_file)
             .args(["run", "--rm", "--no-deps", "-T"])
             .args(["-e", "MINIO_ROOT_USER", "-e", "MINIO_ROOT_PASSWORD"])
             .args(["-e", "VENDED_ACCESS_KEY", "-e", "VENDED_SECRET_KEY"])
@@ -1499,203 +1014,8 @@ impl IsolatedIcebergRestFixture {
         }
         Ok(identity)
     }
-
-    fn assert_isolated_manifest(&self, manifest: &Manifest) -> Result<()> {
-        ensure!(
-            manifest.compose_project == self.compose_project
-                && !manifest.shared_docker
-                && manifest.workspace_root == self.workspace_root.to_string_lossy(),
-            "isolated fixture manifest does not belong to this fixture"
-        );
-        let entry = runtime_entry_from_manifest(&self.repo_root, manifest)?;
-        for file in [&manifest.compose_file, &manifest.compose_env] {
-            let path = Path::new(file)
-                .canonicalize()
-                .with_context(|| format!("resolve generated fixture file {file}"))?;
-            ensure!(
-                path.is_file() && path.starts_with(&entry.directory),
-                "isolated fixture manifest references a compose file outside its generated entry"
-            );
-        }
-        ensure!(
-            manifest.runtime.profile == self.profile.name(),
-            "isolated fixture manifest profile differs from its creation request"
-        );
-        let expected_control = self
-            .profile
-            .hook()
-            .map(|(_, port)| format!("http://127.0.0.1:{port}"));
-        ensure!(
-            manifest.runtime.control_uri == expected_control,
-            "publication hook manifest control URI differs from its creation request"
-        );
-        Ok(())
-    }
-
-    fn run_shared_script(&self, script: &str, args: &[&str]) -> Result<()> {
-        let budget = self
-            .fixture_budget
-            .as_ref()
-            .context("shared fixture requires original budget")?;
-        let snapshot = self
-            .shared_machine
-            .as_ref()
-            .context("shared fixture omitted its original machine")?;
-        let mut command = novarocks_test_support::ManagedCommand::new(
-            self.repo_root.join("docker/iceberg-rest").join(script),
-        );
-        command
-            .env_clear()
-            .envs(controlled_environment_values(std::env::vars_os()))
-            .current_dir(&self.repo_root)
-            .args(args)
-            .env("NOVAROCKS_WORKSPACE_ROOT", &self.workspace_root)
-            .env("NOVA_ENV_CONFIG_FILE", &self.config_file)
-            .env("NOVA_ENV_SHARED_DOCKER", "false")
-            .env("NOVA_ENV_COMPOSE_PROJECT", &self.compose_project)
-            .env("NOVA_ENV_UPDATE_CURRENT", "false")
-            .env("NOVA_ENV_ALLOW_VOLUME_DELETE", "true")
-            .env("NOVA_ENV_EXPECTED_COMPOSE_PROJECT", &self.compose_project)
-            .env(
-                "NOVA_ENV_EXPECTED_MINIO_VOLUME",
-                format!("{}_minio-data", self.compose_project),
-            )
-            .env("NOVA_ENV_PRIVATE_SHARED_MINIO", "true")
-            .env(
-                "NOVA_FIXTURE_MACHINE_ROOT",
-                snapshot["control_root"]
-                    .as_str()
-                    .context("machine control root")?,
-            )
-            .env(
-                "NOVA_FIXTURE_MACHINE_DAEMON",
-                snapshot["daemon_id"].as_str().context("machine daemon")?,
-            )
-            .env(crate::fixture_run::RUN_CONTEXT_ENV, budget.to_json()?)
-            .env(
-                crate::fixture_run::RUN_STORAGE_ENV,
-                self.run_storage
-                    .as_ref()
-                    .context("shared command omitted original storage projection")?
-                    .to_json()?,
-            )
-            .env(
-                "NOVA_FIXTURE_MACHINE_GENERATION",
-                snapshot["generation"]
-                    .as_str()
-                    .context("machine generation")?,
-            );
-        if script == "up.sh" {
-            command.args(["--profile", "stock"]);
-        }
-        if let Some(entry) = &self.runtime_entry {
-            command.env("NOVA_ENV_ID", &entry.id);
-        }
-        let deadline = if script == "up.sh" {
-            budget.work_deadline()
-        } else {
-            budget.deadline()
-        };
-        let outcome = novarocks_test_support::capture_command_until(
-            command,
-            tempfile::tempfile()?,
-            tempfile::tempfile()?,
-            deadline,
-        )?;
-        ensure!(
-            !outcome.timed_out && outcome.failures.is_empty() && outcome.output.status.success(),
-            "shared S3 private REST script {script} failed with {}; diagnostics retained at {}",
-            outcome.output.status,
-            outcome.diagnostic_root().display()
-        );
-        outcome.release_diagnostics()?;
-        Ok(())
-    }
-
-    fn run_script(&self, script: &str, args: &[&str]) -> Result<()> {
-        if self.fixture_budget.is_some() {
-            return self.run_shared_script(script, args);
-        }
-        let script_path = self.repo_root.join("docker/iceberg-rest").join(script);
-        let mut command = fixture_command(
-            &script_path,
-            &self.repo_root,
-            &self.workspace_root,
-            &self.config_file,
-            &self.compose_project,
-            args,
-        );
-        if script == "up.sh" {
-            self.profile.apply(&mut command);
-        }
-        // Once the entry is known, address it by name.  The scripts otherwise
-        // derive it by hashing the workspace root, which stops resolving as soon
-        // as that temporary directory is removed.
-        if let Some(entry) = &self.runtime_entry {
-            command.env("NOVA_ENV_ID", &entry.id);
-        }
-        let output = if let Some(budget) = &self.private_budget {
-            command.env(crate::fixture_run::RUN_CONTEXT_ENV, budget.to_json()?);
-            run_managed_command_until(
-                command,
-                if script == "up.sh" {
-                    budget.work_deadline()
-                } else {
-                    budget.deadline()
-                },
-            )?
-        } else {
-            run_bounded_command(
-                command,
-                self.private_budget
-                    .as_ref()
-                    .map_or(FIXTURE_SCRIPT_TIMEOUT, |budget| {
-                        if script == "up.sh" {
-                            budget.work_remaining()
-                        } else {
-                            budget.remaining()
-                        }
-                    })
-                    .min(FIXTURE_SCRIPT_TIMEOUT),
-                &format!(
-                    "isolated Iceberg REST fixture script {}",
-                    script_path.display()
-                ),
-                &[&self.minio_root_identity.secret_access_key],
-            )?
-        };
-        if output.status.success() {
-            return Ok(());
-        }
-        bail!(
-            "isolated Iceberg REST fixture script {} exited with {}; diagnostics: {}",
-            script_path.display(),
-            output.status,
-            safe_diagnostics(&output, &[&self.minio_root_identity.secret_access_key])
-        );
-    }
-
-    fn assert_owned_paths(&self) -> Result<()> {
-        ensure!(
-            self.workspace_root.starts_with(&self.scenario_root),
-            "refusing to operate isolated fixture outside its scenario root"
-        );
-        ensure!(
-            self.config_file.starts_with(&self.workspace_root),
-            "refusing to operate isolated fixture config outside its workspace root"
-        );
-        ensure!(
-            // Strict on purpose: this fixture created its own project, so it
-            // can only carry the current prefix.
-            self.compose_project.starts_with(FIXTURE_PROJECT_PREFIX),
-            "refusing to operate unexpected compose project"
-        );
-        Ok(())
-    }
 }
 
-/// One audited S3 fixture's REST server and credentials. The endpoint must be
-/// a local loopback fixture; the server is never given another domain's key.
 pub struct LoopbackS3RestStorage<'a> {
     pub warehouse_uri: &'a str,
     pub endpoint: &'a str,
@@ -1716,50 +1036,34 @@ pub struct LocalWarehouseRestFixture {
     uri: String,
     s3_bridge: Option<LocalRestS3Bridge>,
     work_deadline: Instant,
-    cleanup_deadline: Instant,
     registration: Registration,
     closed: bool,
 }
 
 impl LocalWarehouseRestFixture {
-    pub fn start(root: &Path, name: &str, budget: &RunBudget) -> Result<Self> {
-        Self::start_profile(root, name, "image:iceberg-rest", "images", budget, None)
+    pub fn start(root: &Path, name: &str, deadline: Instant) -> Result<Self> {
+        Self::start_profile(root, name, "images", deadline, None)
     }
 
     /// Use the prepared storage-table-capable image with the same local FileIO.
-    pub fn start_mv(root: &Path, budget: &RunBudget) -> Result<Self> {
-        Self::start_profile(
-            root,
-            "w6",
-            "derived:rest-mv",
-            "derived_images",
-            budget,
-            None,
-        )
+    pub fn start_mv(root: &Path, deadline: Instant) -> Result<Self> {
+        Self::start_profile(root, "w6", "derived_images", deadline, None)
     }
 
     pub fn start_loopback_s3(
         root: &Path,
         name: &str,
-        budget: &RunBudget,
+        deadline: Instant,
         storage: LoopbackS3RestStorage<'_>,
     ) -> Result<Self> {
-        Self::start_profile(
-            root,
-            name,
-            "image:iceberg-rest",
-            "images",
-            budget,
-            Some(storage),
-        )
+        Self::start_profile(root, name, "images", deadline, Some(storage))
     }
 
     fn start_profile(
         root: &Path,
         name: &str,
-        image_consumer: &str,
         image_group: &str,
-        budget: &RunBudget,
+        deadline: Instant,
         s3: Option<LoopbackS3RestStorage<'_>>,
     ) -> Result<Self> {
         ensure!(
@@ -1769,30 +1073,27 @@ impl LocalWarehouseRestFixture {
                     || matches!(byte, b'-' | b'_')),
             "invalid private local REST fixture name"
         );
-        budget.check_work()?;
+        remaining_command_timeout(FIXTURE_DOCKER_TIMEOUT, Some(deadline))?;
         let root = root.canonicalize()?;
         let repository = repository_root()?;
-        let deadline = budget.work_deadline();
-        let input_receipt = root.join(format!("{name}-local-rest-inputs.json"));
-        let mut command = controlled_command(repository.join("docker/fixture-inputs/provision.sh"));
-        command
-            .current_dir(&repository)
-            .args(["--consumer", image_consumer, "--result"])
-            .arg(&input_receipt);
-        let output = run_managed_command_until(command, deadline)?;
+        let images = private_image_inputs(&repository)?;
+        let image_key = if image_group == "images" {
+            "REST_IMAGE"
+        } else {
+            "REST_MV_IMAGE"
+        };
+        let image_reference = &images[image_key];
+        let inspected = run_docker_until(
+            &repository,
+            &["image", "inspect", "--format", "{{.Id}}", image_reference],
+            Some(deadline),
+        )?;
         ensure!(
-            output.status.success(),
-            "prepare local REST fixture image: {}",
-            String::from_utf8_lossy(&output.stderr)
+            inspected.status.success(),
+            "inspect prepared local REST image {image_reference}"
         );
-        let prepared: serde_json::Value = serde_json::from_reader(fs::File::open(&input_receipt)?)
-            .context("decode prepared local REST fixture image receipt")?;
-        let (_, image_name) = image_consumer
-            .split_once(':')
-            .context("invalid REST image consumer")?;
-        let image = prepared[image_group][image_name]["image_id"]
-            .as_str()
-            .context("prepared REST fixture has no image ID")?;
+        let observed = String::from_utf8(inspected.stdout)?;
+        let image = observed.trim();
         ensure!(
             image.strip_prefix("sha256:").is_some_and(
                 |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -1808,20 +1109,26 @@ impl LocalWarehouseRestFixture {
         let warehouse_uri = reqwest::Url::from_directory_path(&warehouse)
             .map_err(|_| anyhow::anyhow!("local warehouse has no file URI"))?
             .to_string();
-        let identity = budget.identity();
-        identity.validate()?;
         // These Docker resources use exact owner labels. Hash the original
         // scope and fixture path to fit both names within a DNS label.
         let suffix = hex_encode(
             &Sha256::new()
-                .chain_update(identity.scope_root.as_bytes())
+                .chain_update(unique_fixture_id(&root).as_bytes())
                 .chain_update(b"\0")
                 .chain_update(warehouse.as_os_str().as_encoded_bytes())
                 .finalize(),
         );
         let warehouse_uri = match &s3 {
             Some(storage) => {
-                crate::fixture_run::canonical_s3(storage.warehouse_uri)?;
+                let location = reqwest::Url::parse(storage.warehouse_uri)?;
+                ensure!(
+                    location.scheme() == "s3"
+                        && location.host_str().is_some()
+                        && !location.path().trim_matches('/').is_empty()
+                        && location.query().is_none()
+                        && location.fragment().is_none(),
+                    "loopback REST warehouse requires an S3 bucket and key prefix",
+                );
                 storage.warehouse_uri.to_owned()
             }
             None => warehouse_uri,
@@ -1841,7 +1148,6 @@ impl LocalWarehouseRestFixture {
             uri: String::new(),
             s3_bridge: None,
             work_deadline: deadline,
-            cleanup_deadline: budget.deadline(),
             registration,
             closed: false,
         };
@@ -2059,7 +1365,7 @@ impl LocalWarehouseRestFixture {
         }
         self.closed = true;
         let filter = format!("label={}", self.label);
-        let deadline = Some(self.cleanup_deadline);
+        let deadline = Some(Instant::now() + FIXTURE_DOCKER_TIMEOUT);
         let cleanup = (|| -> Result<()> {
             let containers = docker_ids_until(
                 &self.repository,
@@ -2222,50 +1528,6 @@ impl Drop for IsolatedIcebergRestFixture {
 /// so this addresses containers, volumes, and networks through the
 /// `com.docker.compose.project` label that Compose itself writes.  That makes
 /// the reclaim safe to repeat and immune to a partially created environment.
-#[cfg(test)]
-fn reclaim_fixture(
-    repo_root: &Path,
-    compose_project: &str,
-    runtime_dir: Option<&Path>,
-) -> Result<()> {
-    reclaim_fixture_until(repo_root, compose_project, runtime_dir, None)
-}
-fn reclaim_fixture_until(
-    repo_root: &Path,
-    compose_project: &str,
-    runtime_dir: Option<&Path>,
-    deadline: Option<Instant>,
-) -> Result<()> {
-    ensure!(
-        is_fixture_project(compose_project),
-        "refusing to reclaim unexpected Docker project {compose_project}"
-    );
-    let mut failures = Vec::new();
-
-    if let Err(error) = remove_project_docker_state_until(repo_root, compose_project, deadline) {
-        failures.push(format!("{error:#}"));
-    }
-    if let Some(runtime_dir) = runtime_dir
-        && let Err(error) = remove_runtime_entry(repo_root, runtime_dir)
-    {
-        failures.push(format!("{error:#}"));
-    }
-
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        bail!(
-            "reclaim isolated Iceberg REST fixture {compose_project}: {}",
-            failures.join("; ")
-        )
-    }
-}
-
-/// Force-removes every container, volume, and network Compose labelled with
-/// this project. Success requires verified empty final resource listings.
-fn remove_project_docker_state(repo_root: &Path, compose_project: &str) -> Result<()> {
-    remove_project_docker_state_until(repo_root, compose_project, None)
-}
 fn remove_project_docker_state_until(
     repo_root: &Path,
     compose_project: &str,
@@ -2339,210 +1601,6 @@ fn confirm_fixture_project_cleanup(
     }
 }
 
-/// Removes one generated `runtime/<id>` entry, refusing anything that is not a
-/// fixture entry inside this repository's runtime base.
-fn remove_runtime_entry(repo_root: &Path, runtime_dir: &Path) -> Result<()> {
-    let runtime_base = repo_root.join("docker/iceberg-rest/runtime");
-    ensure!(
-        runtime_dir.parent() == Some(runtime_base.as_path()),
-        "refusing to remove runtime entry outside {}: {}",
-        runtime_base.display(),
-        runtime_dir.display()
-    );
-    let name = runtime_dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default();
-    ensure!(
-        is_fixture_entry(name),
-        "refusing to remove unexpected runtime entry {}",
-        runtime_dir.display()
-    );
-    match fs::remove_dir_all(runtime_dir) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => {
-            Err(error).with_context(|| format!("remove runtime entry {}", runtime_dir.display()))
-        }
-    }
-}
-
-/// Reclaims fixture Docker projects and runtime entries left behind by runs
-/// that never reached teardown.
-///
-/// Ownership is decided by the process id embedded in the fixture id: an entry
-/// whose creating process is gone can no longer be cleaned up by anyone else,
-/// while a live process id is left strictly alone.  That keeps the sweep safe
-/// for concurrent runners and for process-id reuse, at the cost of deferring a
-/// reclaim to a later run.
-fn sweep_stale_fixtures(repo_root: &Path) {
-    static SWEPT: std::sync::Once = std::sync::Once::new();
-    SWEPT.call_once(|| {
-        for project in stale_docker_projects(repo_root) {
-            eprintln!("reclaiming stale isolated Iceberg REST Docker project {project}");
-            if let Err(error) = remove_project_docker_state(repo_root, &project) {
-                eprintln!("could not reclaim stale Docker project {project}: {error:#}");
-            }
-        }
-        for entry in stale_runtime_entries(repo_root) {
-            eprintln!(
-                "reclaiming stale isolated Iceberg REST runtime entry {}",
-                entry.display()
-            );
-            if let Err(error) = remove_runtime_entry(repo_root, &entry) {
-                eprintln!(
-                    "could not reclaim stale runtime entry {}: {error:#}",
-                    entry.display()
-                );
-            }
-        }
-        remove_dangling_fixture_current_link(repo_root);
-    });
-}
-
-/// Every fixture Docker project whose creating process is gone, gathered from
-/// container, volume, and network labels so a partially removed project is
-/// still found.
-fn stale_docker_projects(repo_root: &Path) -> Vec<String> {
-    let mut projects = BTreeSet::new();
-    let listings: [&[&str]; 3] = [
-        &[
-            "ps",
-            "-a",
-            "--format",
-            "{{.Label \"com.docker.compose.project\"}}",
-        ],
-        &[
-            "volume",
-            "ls",
-            "--filter",
-            "label=com.docker.compose.project",
-            "--format",
-            "{{.Label \"com.docker.compose.project\"}}",
-        ],
-        &[
-            "network",
-            "ls",
-            "--filter",
-            "label=com.docker.compose.project",
-            "--format",
-            "{{.Label \"com.docker.compose.project\"}}",
-        ],
-    ];
-    for args in listings {
-        let Ok(values) = docker_ids(repo_root, args) else {
-            continue;
-        };
-        for value in values {
-            if is_fixture_project(&value) && !fixture_owner_is_alive(&value) {
-                projects.insert(value);
-            }
-        }
-    }
-    projects.into_iter().collect()
-}
-
-/// Every generated fixture runtime entry whose creating process is gone.
-fn stale_runtime_entries(repo_root: &Path) -> Vec<PathBuf> {
-    let runtime_base = repo_root.join("docker/iceberg-rest/runtime");
-    let Ok(entries) = fs::read_dir(&runtime_base) else {
-        return Vec::new();
-    };
-    let mut stale = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        // `current` is a symlink; only real generated directories qualify.
-        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !is_fixture_entry(name) {
-            continue;
-        }
-        // Prefer the manifest's untruncated project name: the directory name is
-        // a shortened slug plus a path hash, so it carries less identity.
-        let owner = read_manifest(&path.join("manifest.json"))
-            .ok()
-            .filter(|manifest| {
-                !manifest.shared_docker && is_fixture_project(&manifest.compose_project)
-            })
-            .map(|manifest| manifest.compose_project)
-            .unwrap_or_else(|| name.to_owned());
-        if !fixture_owner_is_alive(&owner) {
-            stale.push(path);
-        }
-    }
-    stale
-}
-
-/// Removes `runtime/current` only when it is a symlink to a fixture entry that
-/// no longer exists.
-///
-/// A live worktree link is never touched.  A dangling link into a removed
-/// fixture entry is this fixture's own litter from before it stopped claiming
-/// the link, and leaving it in place makes every later `source
-/// runtime/current/env.sh` fail with an error that points nowhere near the
-/// cause.
-fn remove_dangling_fixture_current_link(repo_root: &Path) {
-    let link = repo_root.join("docker/iceberg-rest/runtime/current");
-    let Ok(metadata) = fs::symlink_metadata(&link) else {
-        return;
-    };
-    if !metadata.file_type().is_symlink() {
-        return;
-    }
-    let Ok(target) = fs::read_link(&link) else {
-        return;
-    };
-    let Some(name) = target.file_name().and_then(|name| name.to_str()) else {
-        return;
-    };
-    if !is_fixture_entry(name) {
-        return;
-    }
-    if link.exists() {
-        // Still resolves, so a fixture entry is genuinely present; the sweep
-        // above owns removing it and will run before this.
-        return;
-    }
-    eprintln!(
-        "removing dangling runtime/current symlink left pointing at removed fixture entry {name}"
-    );
-    let _ = fs::remove_file(&link);
-}
-
-/// Whether the process that created a fixture project or entry is still
-/// running.  An unparsable name is treated as alive so the sweep never removes
-/// something it does not understand.
-fn fixture_owner_is_alive(name: &str) -> bool {
-    let Some(pid) = fixture_owner_pid(name) else {
-        return true;
-    };
-    // `ps -p` reports existence regardless of the owning user, unlike `kill -0`,
-    // which cannot distinguish "gone" from "not permitted".
-    let mut command = Command::new("ps");
-    command.args(["-p", &pid.to_string()]);
-    run_bounded_command(command, FIXTURE_PROBE_TIMEOUT, "ps -p", &[])
-        .map(|output| output.status.success())
-        // An unanswerable probe leaves the owner alone, exactly as an
-        // unparsable name does.
-        .unwrap_or(true)
-}
-
-/// Extracts the creating process id from `nr-isolated-rest-<pid>-...` or
-/// `isolated-rest-<pid>-...`, and from either legacy spelling.
-fn fixture_owner_pid(name: &str) -> Option<u32> {
-    let rest = name
-        .strip_prefix(FIXTURE_PROJECT_PREFIX)
-        .or_else(|| name.strip_prefix(FIXTURE_ENTRY_PREFIX))
-        .or_else(|| name.strip_prefix(LEGACY_FIXTURE_PROJECT_PREFIX))
-        .or_else(|| name.strip_prefix(LEGACY_FIXTURE_ENTRY_PREFIX))?;
-    let digits = rest.split('-').next()?;
-    digits.parse().ok()
-}
-
 fn live_service_container_until(
     repo_root: &Path,
     compose_project: &str,
@@ -2569,19 +1627,6 @@ fn live_service_container_until(
         containers.len()
     );
     Ok(containers[0].clone())
-}
-
-fn fixture_template_paths(repo_root: &Path) -> Vec<PathBuf> {
-    ["object-store.yml", "catalog.yml"]
-        .into_iter()
-        .map(|name| repo_root.join("docker/iceberg-rest/templates").join(name))
-        .collect()
-}
-
-fn fixture_template_model_hash(repo_root: &Path) -> Result<String> {
-    let mut paths = fixture_template_paths(repo_root);
-    paths.push(repo_root.join("docker/iceberg-rest/spark/Dockerfile"));
-    hash_named_files(repo_root, &paths)
 }
 
 fn build_publication_hook_image_until(
@@ -2697,46 +1742,6 @@ fn hash_named_files(repo_root: &Path, paths: &[PathBuf]) -> Result<String> {
 }
 
 /// Runs one `docker` command and returns its non-empty output lines.
-fn docker_ids(repo_root: &Path, args: &[&str]) -> Result<Vec<String>> {
-    let output = run_docker(repo_root, args)?;
-    ensure!(
-        output.status.success(),
-        "docker {} exited with {}",
-        args.join(" "),
-        output.status
-    );
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect())
-}
-
-fn run_docker(repo_root: &Path, args: &[&str]) -> Result<Output> {
-    let mut command = controlled_command("docker");
-    command.current_dir(repo_root).args(args);
-    // Reclaim runs through here, so an unbounded wait would strand exactly the
-    // Docker project this fixture exists to remove.
-    run_bounded_command(
-        command,
-        FIXTURE_DOCKER_TIMEOUT,
-        &format!("docker {}", args.join(" ")),
-        &[],
-    )
-}
-
-/// Runs one external command to completion, or kills it once `timeout` elapses.
-///
-/// `Command::output` and `Child::wait_with_output` have no timeout, so a wedged
-/// Docker command would otherwise hang the run with nothing left to reclaim
-/// this fixture's project.
-///
-/// Killing the direct child does not reach a script's own grandchildren.
-/// Capture in temporary files so the direct child's exit does not require a
-/// pipe EOF from another process before the fixture can inspect its output.
-/// Whatever the script left running is addressed by the caller's failure path,
-/// which reclaims the compose project by label.
 fn remaining_command_timeout(cap: Duration, deadline: Option<Instant>) -> Result<Duration> {
     let timeout = deadline.map_or(cap, |end| {
         cap.min(end.saturating_duration_since(Instant::now()))
@@ -2959,58 +1964,6 @@ fn create_rest_empty_table_until(
     Ok(())
 }
 
-fn load_shared_machine(env: &Path) -> Result<serde_json::Value> {
-    let manifest: serde_json::Value = serde_json::from_str(&fs::read_to_string(
-        env.parent()
-            .context("shared publication directory")?
-            .join("manifest.json"),
-    )?)?;
-    ensure!(
-        manifest["ready"] == true && manifest["shared_docker"] == true,
-        "BLOCKED: shared S3 requires a ready machine publication"
-    );
-    let snapshot = manifest["runtime"]["machine"].clone();
-    ensure!(
-        snapshot.is_object() && snapshot["phase"] == "ready",
-        "BLOCKED: fixture publication has no machine snapshot"
-    );
-    Ok(snapshot)
-}
-
-fn shared_storage_scope(
-    budget: &RunBudget,
-    snapshot: &serde_json::Value,
-) -> Result<RunStorageScope> {
-    budget.validate_machine(snapshot)?;
-    RunStorageScope::from_environment(budget.identity(), snapshot)
-}
-
-fn shared_env_file(repo: &Path) -> Result<PathBuf> {
-    let env = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| repo.join("docker/iceberg-rest/runtime/current/env.sh"));
-    env.canonicalize()
-        .context("BLOCKED: attach the machine fixture before shared S3 scenarios")
-}
-
-fn scoped_s3_policy(scope_root: &str) -> Result<String> {
-    let root = crate::fixture_run::canonical_s3(scope_root)?;
-    let (bucket, prefix) = root
-        .strip_prefix("s3://")
-        .unwrap()
-        .split_once('/')
-        .context("S3 policy requires an exact object prefix")?;
-    ensure!(
-        prefix.contains("/scratch/"),
-        "S3 policy requires a scratch run scope"
-    );
-    Ok(serde_json::json!({"Version":"2012-10-17","Statement":[
-        {"Effect":"Allow","Action":["s3:GetBucketLocation"],"Resource":[format!("arn:aws:s3:::{bucket}")]},
-        {"Effect":"Allow","Action":["s3:ListBucket"],"Resource":[format!("arn:aws:s3:::{bucket}")],"Condition":{"StringLike":{"s3:prefix":[format!("{prefix}/"),format!("{prefix}/*")]}}},
-        {"Effect":"Allow","Action":["s3:GetObject","s3:PutObject","s3:DeleteObject","s3:AbortMultipartUpload","s3:ListMultipartUploadParts"],"Resource":[format!("arn:aws:s3:::{bucket}/{prefix}/*")]}
-    ]}).to_string())
-}
-
 fn rest_create_namespace_body(namespace: &str) -> String {
     serde_json::json!({ "namespace": [namespace], "properties": {} }).to_string()
 }
@@ -3177,98 +2130,6 @@ fn sts_xml_value(xml: &str, element: &str) -> Result<String> {
     Ok(value.to_owned())
 }
 
-#[derive(Deserialize)]
-struct Manifest {
-    env_id: String,
-    runtime: ManifestRuntime,
-    #[serde(default)]
-    storage_owner: Option<serde_json::Value>,
-    workspace_root: String,
-    shared_docker: bool,
-    compose_project: String,
-    compose_file: String,
-    compose_env: String,
-    runtime_dir: String,
-    minio: ManifestMinio,
-    iceberg_rest: ManifestIcebergRest,
-    iceberg_rest_mv: ManifestIcebergRest,
-}
-
-#[derive(Deserialize)]
-struct ManifestRuntime {
-    #[serde(default)]
-    machine: Option<serde_json::Value>,
-    profile: String,
-    control_uri: Option<String>,
-    publication_dir: String,
-    entry_root: String,
-}
-
-fn runtime_entry_from_manifest(repo_root: &Path, manifest: &Manifest) -> Result<RuntimeEntry> {
-    ensure!(
-        manifest.env_id.starts_with(FIXTURE_ENTRY_PREFIX)
-            && Path::new(&manifest.env_id).components().count() == 1,
-        "isolated fixture manifest has an unexpected entry identity"
-    );
-    let expected = repo_root
-        .join("docker/iceberg-rest/runtime")
-        .join(&manifest.env_id);
-    ensure!(
-        Path::new(&manifest.runtime.entry_root) == expected
-            && Path::new(&manifest.runtime_dir) == expected,
-        "isolated fixture manifest entry root differs from its worktree identity"
-    );
-    let directory = expected
-        .canonicalize()
-        .context("resolve isolated runtime entry")?;
-    ensure!(
-        directory == expected,
-        "isolated fixture entry root must not redirect outside its owner"
-    );
-    let configuration_directory = Path::new(&manifest.runtime.publication_dir)
-        .canonicalize()
-        .context("resolve isolated fixture publication")?;
-    ensure!(
-        configuration_directory.is_dir() && configuration_directory.starts_with(&directory),
-        "isolated fixture publication is outside its stable entry"
-    );
-    Ok(RuntimeEntry {
-        id: manifest.env_id.clone(),
-        directory,
-        configuration_directory,
-    })
-}
-
-fn read_manifest(manifest_path: &Path) -> Result<Manifest> {
-    let contents = fs::read_to_string(manifest_path).with_context(|| {
-        format!(
-            "read generated fixture manifest {}",
-            manifest_path.display()
-        )
-    })?;
-    serde_json::from_str(&contents).with_context(|| {
-        format!(
-            "decode generated fixture manifest {}",
-            manifest_path.display()
-        )
-    })
-}
-
-#[derive(Deserialize)]
-struct ManifestMinio {
-    #[serde(default)]
-    volume: Option<String>,
-    endpoint: String,
-    access_key_id: String,
-    secret_access_key: String,
-}
-
-#[derive(Deserialize)]
-struct ManifestIcebergRest {
-    uri: String,
-    warehouse: String,
-}
-
 fn repository_root() -> Result<PathBuf> {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     manifest_dir
@@ -3286,13 +2147,26 @@ fn ensure_absolute_directory(path: &Path) -> Result<PathBuf> {
         .with_context(|| format!("canonicalize scenario runtime root {}", path.display()))
 }
 
-fn unique_fixture_id() -> String {
+fn unique_fixture_id(scenario_root: &Path) -> String {
     let sequence = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{FIXTURE_PREFIX}-{}-{nanos}-{sequence}", std::process::id())
+    let name = scenario_root
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    let name: String = name
+        .bytes()
+        .filter(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        .take(24)
+        .map(|byte| char::from(byte.to_ascii_lowercase()))
+        .collect();
+    format!(
+        "{FIXTURE_PREFIX}-{name}-{}-{nanos}-{sequence}",
+        std::process::id()
+    )
 }
 
 fn fixture_credentials(fixture_id: &str) -> (String, String) {
@@ -3336,30 +2210,75 @@ fn validate_catalog_identifier(kind: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn write_config(
-    config_file: &Path,
-    compose_project: &str,
-    access_key_id: &str,
-    secret_access_key: &str,
-) -> Result<()> {
-    let contents = format!(
-        "# Generated by the isolated Iceberg REST fixture.\nNOVA_ENV_SHARED_DOCKER=false\nNOVA_ENV_COMPOSE_PROJECT={}\nMINIO_ROOT_USER={}\nMINIO_ROOT_PASSWORD={}\n",
-        shell_literal(compose_project),
-        shell_literal(access_key_id),
-        shell_literal(secret_access_key),
+fn write_private_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(contents.as_ref())?;
+    Ok(())
+}
+
+fn fixture_input_directory(repository: &Path) -> PathBuf {
+    repository.join("docker/iceberg-rest/runtime/local")
+}
+
+fn read_compose_image(path: &Path, key: &str) -> Result<String> {
+    let input = fs::read_to_string(path).with_context(|| {
+        format!(
+            "read explicit private fixture image input {}",
+            path.display()
+        )
+    })?;
+    let mut values = input.lines().filter_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == key).then_some(value.trim())
+    });
+    let value = values
+        .next()
+        .with_context(|| format!("missing private fixture image {key} in {}", path.display()))?;
+    let image = value
+        .strip_prefix('\'')
+        .and_then(|value| value.strip_suffix('\''))
+        .unwrap_or(value);
+    ensure!(
+        values.next().is_none()
+            && !image.is_empty()
+            && image
+                .bytes()
+                .all(|byte| { byte.is_ascii_alphanumeric() || b"./_:@-".contains(&byte) }),
+        "invalid or duplicate private fixture image input {key} in {}",
+        path.display()
     );
-    fs::write(config_file, contents)
-        .with_context(|| format!("write isolated fixture config {}", config_file.display()))
+    Ok(image.to_owned())
+}
+
+fn private_image_inputs(repository: &Path) -> Result<BTreeMap<&'static str, String>> {
+    let path = fixture_input_directory(repository).join("compose.env");
+    [
+        "MINIO_IMAGE",
+        "MC_IMAGE",
+        "REST_IMAGE",
+        "REST_MV_IMAGE",
+        "SPARK_IMAGE",
+    ]
+    .into_iter()
+    .map(|name| Ok((name, read_compose_image(&path, name)?)))
+    .collect()
 }
 
 fn shell_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\\"'\\\"'"))
+    let quoted = value.replace('\'', r#"'"'"'"#);
+    format!("'{quoted}'")
 }
 
 pub(crate) fn controlled_environment_values(
     source: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Vec<(OsString, OsString)> {
-    // Keep this transport/tooling allowlist aligned with fixture_runtime.py.
+    // Keep this transport and tooling allowlist aligned with trino_fixture.py.
     // Generated endpoints, credentials and Compose overrides are never inputs.
     const PRESERVED: &[&str] = &[
         "PATH",
@@ -3399,39 +2318,6 @@ fn controlled_command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-fn fixture_command(
-    script_path: &Path,
-    repo_root: &Path,
-    workspace_root: &Path,
-    config_file: &Path,
-    compose_project: &str,
-    args: &[&str],
-) -> Command {
-    let mut command = controlled_command(script_path);
-    command
-        .current_dir(repo_root)
-        .args(args)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace_root)
-        .env("NOVA_ENV_CONFIG_FILE", config_file)
-        .env("NOVA_ENV_SHARED_DOCKER", "false")
-        .env("NOVA_ENV_COMPOSE_PROJECT", compose_project)
-        // `runtime/current` is the worktree's documented environment entrypoint
-        // and belongs to whoever created that worktree.  This fixture is
-        // throwaway, so it must neither repoint the link on the way up nor
-        // remove it on the way down.
-        .env("NOVA_ENV_UPDATE_CURRENT", "false")
-        // The fixture creates this exact non-shared project and no other.
-        // `down.sh --docker --purge` requires both pieces of this proof before
-        // it will remove the project's MinIO volume.
-        .env("NOVA_ENV_ALLOW_VOLUME_DELETE", "true")
-        .env("NOVA_ENV_EXPECTED_COMPOSE_PROJECT", compose_project)
-        .env(
-            "NOVA_ENV_EXPECTED_MINIO_VOLUME",
-            format!("{compose_project}_minio-data"),
-        );
-    command
-}
-
 fn safe_diagnostics(output: &Output, secrets: &[&str]) -> String {
     let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
     if !output.stdout.is_empty() {
@@ -3466,6 +2352,7 @@ fn truncate_for_diagnostics(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::os::unix::process::ExitStatusExt;
 
     #[test]
@@ -3517,664 +2404,6 @@ mod tests {
     }
 
     #[test]
-    fn publication_profile_is_an_initial_creation_request() {
-        let mut command = fixture_command(
-            Path::new("/repo/docker/iceberg-rest/up.sh"),
-            Path::new("/repo"),
-            Path::new("/tmp/isolated-rest-test"),
-            Path::new("/tmp/isolated-rest-test/config.env"),
-            "nr-isolated-rest-test",
-            &[],
-        );
-        FixtureProfile::PublicationHook {
-            image: "novarocks/hook:exact-test-inputs".into(),
-            control_port: 38182,
-        }
-        .apply(&mut command);
-        assert_eq!(
-            command.get_args().collect::<Vec<_>>(),
-            vec![
-                OsStr::new("--profile"),
-                OsStr::new("publication-hook"),
-                OsStr::new("--hook-image"),
-                OsStr::new("novarocks/hook:exact-test-inputs"),
-            ]
-        );
-        assert_eq!(
-            command
-                .get_envs()
-                .find(|(key, _)| *key == "NOVA_ENV_PUBLICATION_HOOK_CONTROL_PORT")
-                .and_then(|(_, value)| value),
-            Some(OsStr::new("38182"))
-        );
-        assert!(
-            !command
-                .get_envs()
-                .any(|(key, _)| key == "NOVA_ENV_REST_PORT")
-        );
-    }
-
-    fn manifest_fixture() -> (
-        tempfile::TempDir,
-        IsolatedIcebergRestFixture,
-        serde_json::Value,
-    ) {
-        let temp = tempfile::tempdir().expect("create manifest test root");
-        let repo_root = temp.path().canonicalize().unwrap();
-        let env_id = "isolated-rest-1-test";
-        let entry = repo_root.join("docker/iceberg-rest/runtime").join(env_id);
-        fs::create_dir_all(&entry).unwrap();
-        for file in ["compose.yml", "compose.env", "env.sh"] {
-            fs::write(entry.join(file), "fixture test\n").unwrap();
-        }
-        let mut model = fixture_template_paths(&repo_root);
-        model.push(repo_root.join("docker/iceberg-rest/spark/Dockerfile"));
-        for file in model {
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(file, "fixture model\n").unwrap();
-        }
-        let scenario_root = repo_root.join("scenario");
-        let workspace_root = scenario_root.join(env_id);
-        fs::create_dir_all(&workspace_root).unwrap();
-        let project = format!("nr-{env_id}");
-        let manifest = serde_json::json!({
-            "env_id": env_id,
-            "workspace_root": workspace_root,
-            "shared_docker": false,
-            "compose_project": project,
-            "compose_file": entry.join("compose.yml"),
-            "compose_env": entry.join("compose.env"),
-            "runtime_dir": entry,
-            "runtime": {
-                "profile": "stock", "control_uri": null,
-                "template_model_sha256": fixture_template_model_hash(&repo_root).unwrap(),
-                "publication_dir": entry, "entry_root": entry,
-            },
-            "minio": {"endpoint":"http://127.0.0.1:38000", "access_key_id":"test-key", "secret_access_key":"test-secret"},
-            "iceberg_rest": {"uri":"http://127.0.0.1:38001", "warehouse":"s3://warehouse/test/rest"},
-            "iceberg_rest_mv": {"uri":"http://127.0.0.1:38002", "warehouse":"s3://warehouse/test/rest-mv"},
-        });
-        let fixture = IsolatedIcebergRestFixture {
-            registration: register(&scenario_root, "isolated-iceberg-rest", env_id, &project)
-                .expect("register manifest test fixture"),
-            repo_root,
-            scenario_root,
-            config_file: workspace_root.join("isolated-compose.env"),
-            workspace_root,
-            compose_project: project,
-            runtime_entry: None,
-            endpoints: IsolatedIcebergRestEndpoints {
-                rest_uri: String::new(),
-                rest_warehouse: String::new(),
-                rest_mv_uri: String::new(),
-                rest_mv_warehouse: String::new(),
-                minio_endpoint: String::new(),
-                compose_project: String::new(),
-            },
-            minio_root_identity: IsolatedS3Identity {
-                access_key_id: "test-key".into(),
-                secret_access_key: "test-secret".into(),
-            },
-            vended_s3_identities: None,
-            publication_control_uri: None,
-            profile: FixtureProfile::Stock,
-            // These tests own files only. Drop must never contact Docker.
-            active: false,
-            fixture_budget: None,
-            private_budget: None,
-            shared_iam: Mutex::new(Vec::new()),
-            shared_machine: None,
-            run_storage: None,
-        };
-        (temp, fixture, manifest)
-    }
-
-    #[test]
-    fn rest_storage_binding_snapshots_the_actual_owner_without_credentials() {
-        let (_root, mut fixture, _) = manifest_fixture();
-        fixture.endpoints.rest_uri = "http://127.0.0.1:38001".into();
-        fixture.endpoints.rest_mv_uri = "http://127.0.0.1:38002".into();
-        let private = fixture.rest_storage_binding();
-        assert_eq!(private.owner(), RestObjectStoreOwner::PrivateObjectStore);
-        assert_eq!(
-            private.rest_uris(),
-            ["http://127.0.0.1:38001", "http://127.0.0.1:38002"]
-        );
-        let debug = format!("{private:?}");
-        assert!(!debug.contains(&fixture.minio_root_identity.access_key_id));
-        assert!(!debug.contains(&fixture.minio_root_identity.secret_access_key));
-        fixture.shared_machine = Some(serde_json::json!({}));
-        fixture.endpoints.rest_uri = "http://127.0.0.1:48001".into();
-        let shared = fixture.rest_storage_binding();
-        assert_eq!(shared.owner(), RestObjectStoreOwner::MachineScratch);
-        assert_eq!(shared.rest_uris()[0], "http://127.0.0.1:48001");
-        assert_eq!(private.owner(), RestObjectStoreOwner::PrivateObjectStore);
-        assert_eq!(private.rest_uris()[0], "http://127.0.0.1:38001");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn private_fixture_rejects_expired_original_work_clock_before_creating_resources() {
-        use crate::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
-        let original = RunBudget::admit(
-            FixturePolicy::default(),
-            ScratchIdentity::create("s3://novarocks/private-budget").unwrap(),
-            600,
-            None,
-        )
-        .unwrap();
-        let budget = original.clone().with_work_deadline_limit(Instant::now());
-        let root = tempfile::tempdir().unwrap();
-        assert!(
-            IsolatedIcebergRestFixture::start_private_with_budget(root.path(), &budget, false)
-                .is_err()
-        );
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-        assert_eq!(budget.to_json().unwrap(), original.to_json().unwrap());
-    }
-    #[test]
-    fn shared_owned_iam_cleanup_waits_for_confirmed_private_exit() {
-        use crate::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
-        use std::os::unix::fs::PermissionsExt;
-        for private_succeeds in [false, true] {
-            let (_temp, mut fixture, _) = manifest_fixture();
-            let budget = RunBudget::admit(
-                FixturePolicy::default(),
-                ScratchIdentity::create("s3://novarocks/order-test").unwrap(),
-                600,
-                None,
-            )
-            .unwrap();
-            let before = crate::resource_registration::list(&fixture.scenario_root).unwrap();
-            let user = budget.identity().iam_name("rot").unwrap();
-            let policy = budget.identity().resource_name("rot").unwrap();
-            let registration =
-                register(&fixture.scenario_root, "shared-minio-user", &user, &policy).unwrap();
-            fixture
-                .shared_iam
-                .lock()
-                .unwrap()
-                .push((user, policy, registration));
-            fixture.fixture_budget = Some(budget);
-            let vectors: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../docker/iceberg-rest/tests/run_storage_scope_vectors.json"
-            ))
-            .unwrap();
-            let mut snapshot = vectors["record"].clone();
-            snapshot["control_root"] = serde_json::json!("/unused");
-            fixture.run_storage = Some(
-                RunStorageScope::from_record(
-                    fixture.fixture_budget.as_ref().unwrap().identity(),
-                    &snapshot,
-                )
-                .unwrap(),
-            );
-            fixture.shared_machine = Some(snapshot);
-            let script_root = fixture.repo_root.join("docker/iceberg-rest");
-            let down = script_root.join("down.sh");
-            fs::write(
-                &down,
-                if private_succeeds {
-                    "#!/bin/sh\nexit 0\n"
-                } else {
-                    "#!/bin/sh\nexit 17\n"
-                },
-            )
-            .unwrap();
-            fs::set_permissions(&down, fs::Permissions::from_mode(0o700)).unwrap();
-            let marker = fixture.scenario_root.join("shared-cleanup-called");
-            fs::write(
-                script_root.join("machine_mc.py"),
-                format!(
-                    "import json,os,sys\nfrom pathlib import Path\nassert '--cleanup-users' in sys.argv and '--cleanup' in sys.argv\nassert '--cleanup-run' not in sys.argv\nrequest=json.loads(Path(sys.argv[sys.argv.index('--script-file')+1]).read_text())\nassert request['storage']==json.loads(os.environ['NOVA_FIXTURE_RUN_STORAGE'])\nassert request['identity']==json.loads(os.environ['NOVA_FIXTURE_RUN_CONTEXT'])['identity']\nPath({:?}).write_text(json.dumps(request))\n",
-                    marker.to_str().unwrap()
-                ),
-            )
-            .unwrap();
-            fixture.active = true;
-            let result = fixture.shutdown();
-            assert_eq!(result.is_ok(), private_succeeds);
-            assert_eq!(marker.exists(), private_succeeds);
-            if private_succeeds {
-                let request: serde_json::Value =
-                    serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
-                assert_eq!(
-                    request["storage"],
-                    serde_json::to_value(fixture.run_storage.as_ref().unwrap()).unwrap()
-                );
-                let budget = fixture.fixture_budget.as_ref().unwrap();
-                assert_eq!(
-                    request["users"],
-                    serde_json::json!([{
-                        "user": budget.identity().iam_name("rot").unwrap(),
-                        "policy": budget.identity().resource_name("rot").unwrap()
-                    }])
-                );
-            }
-            let observed = crate::resource_registration::collect(
-                &fixture.scenario_root,
-                &before,
-                std::process::id(),
-            )
-            .unwrap();
-            assert_eq!(observed.len(), 1);
-            assert_eq!(
-                observed[0].state,
-                if private_succeeds {
-                    crate::resource_registration::ObservedResourceState::Released
-                } else {
-                    crate::resource_registration::ObservedResourceState::Unsettled
-                }
-            );
-        }
-    }
-
-    fn shared_model_budget(inherited: bool) -> RunBudget {
-        use crate::fixture_run::{FixturePolicy, ScratchIdentity};
-        let original = RunBudget::admit(
-            FixturePolicy::default(),
-            ScratchIdentity::create("s3://novarocks/shared-owner-test").unwrap(),
-            600,
-            None,
-        )
-        .unwrap();
-        if inherited {
-            RunBudget::admit(
-                FixturePolicy::default(),
-                original.identity().clone(),
-                600,
-                Some(original.context().clone()),
-            )
-            .unwrap()
-        } else {
-            original
-        }
-    }
-
-    fn install_shared_model(
-        fixture: &mut IsolatedIcebergRestFixture,
-        budget: RunBudget,
-        private_succeeds: bool,
-        mc_script: &str,
-    ) {
-        use std::os::unix::fs::PermissionsExt;
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docker/iceberg-rest/tests/run_storage_scope_vectors.json"
-        ))
-        .unwrap();
-        let mut snapshot = vectors["record"].clone();
-        snapshot["control_root"] = serde_json::json!("/unused");
-        fixture.run_storage =
-            Some(RunStorageScope::from_record(budget.identity(), &snapshot).unwrap());
-        fixture.shared_machine = Some(snapshot);
-        fixture.fixture_budget = Some(budget);
-        let scripts = fixture.repo_root.join("docker/iceberg-rest");
-        let down = scripts.join("down.sh");
-        fs::write(
-            &down,
-            if private_succeeds {
-                "#!/bin/sh\nexit 0\n"
-            } else {
-                "#!/bin/sh\nexit 17\n"
-            },
-        )
-        .unwrap();
-        fs::set_permissions(&down, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(scripts.join("machine_mc.py"), mc_script).unwrap();
-    }
-
-    #[test]
-    fn two_fixtures_borrow_the_same_fresh_run_without_root_cleanup() {
-        let budget = shared_model_budget(false);
-        let (_first_temp, mut first, _) = manifest_fixture();
-        let (_second_temp, mut second, _) = manifest_fixture();
-        for fixture in [&mut first, &mut second] {
-            install_shared_model(
-                fixture,
-                budget.clone(),
-                true,
-                "raise AssertionError('borrowed run without owned IAM must not dispatch cleanup')\n",
-            );
-            fixture.active = true;
-        }
-        first.shutdown().unwrap();
-        assert!(second.active);
-        second.shutdown().unwrap();
-        for fixture in [&first, &second] {
-            assert!(
-                crate::resource_registration::list(&fixture.scenario_root)
-                    .unwrap()
-                    .iter()
-                    .all(|record| {
-                        let record: serde_json::Value =
-                            serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
-                        record["owner"] != "shared-minio-prefix"
-                    })
-            );
-        }
-    }
-
-    #[test]
-    fn borrowed_run_cleanup_releases_only_owned_iam_after_private_exit() {
-        for inherited in [false, true] {
-            for private_succeeds in [false, true] {
-                for owns_user in [false, true] {
-                    let (_temp, mut fixture, _) = manifest_fixture();
-                    let budget = shared_model_budget(inherited);
-                    let parent_user = budget.identity().iam_name("init").unwrap();
-                    let own_user = budget.identity().iam_name("rot").unwrap();
-                    let own_policy = budget.identity().resource_name("rot").unwrap();
-                    let marker = fixture.scenario_root.join("owned-iam-cleanup-called");
-                    let script = format!(
-                        "import json,os,sys\nfrom pathlib import Path\nassert '--cleanup-users' in sys.argv and '--cleanup' in sys.argv\nassert '--cleanup-run' not in sys.argv\nrequest=json.loads(Path(sys.argv[sys.argv.index('--script-file')+1]).read_text())\nassert request['users']==[{{'user':{:?},'policy':{:?}}}]\nassert all(pair['user']!={:?} for pair in request['users'])\nassert request['storage']==json.loads(os.environ['NOVA_FIXTURE_RUN_STORAGE'])\nPath({:?}).write_text(json.dumps(request))\n",
-                        own_user,
-                        own_policy,
-                        parent_user,
-                        marker.to_str().unwrap()
-                    );
-                    install_shared_model(&mut fixture, budget, private_succeeds, &script);
-                    let before =
-                        crate::resource_registration::list(&fixture.scenario_root).unwrap();
-                    if owns_user {
-                        let registration = register(
-                            &fixture.scenario_root,
-                            "shared-minio-user",
-                            &own_user,
-                            &own_policy,
-                        )
-                        .unwrap();
-                        fixture.shared_iam.lock().unwrap().push((
-                            own_user,
-                            own_policy,
-                            registration,
-                        ));
-                    }
-                    fixture.active = true;
-                    let result = fixture.shutdown();
-                    assert_eq!(result.is_ok(), private_succeeds);
-                    assert_eq!(marker.exists(), private_succeeds && owns_user);
-                    let observed = crate::resource_registration::collect(
-                        &fixture.scenario_root,
-                        &before,
-                        std::process::id(),
-                    )
-                    .unwrap();
-                    assert_eq!(observed.len(), usize::from(owns_user));
-                    if owns_user {
-                        assert_eq!(
-                            observed[0].state,
-                            if private_succeeds {
-                                crate::resource_registration::ObservedResourceState::Released
-                            } else {
-                                crate::resource_registration::ObservedResourceState::Unsettled
-                            }
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn existing_parent_iam_refusal_precedes_fixture_registration_and_provisioning() {
-        let (_temp, mut fixture, _) = manifest_fixture();
-        let marker = fixture.scenario_root.join("parent-iam-preflight");
-        let script = format!(
-            "import json,sys\nfrom pathlib import Path\nassert '--check-users-absent' in sys.argv\nassert '--cleanup-run' not in sys.argv and '--cleanup' not in sys.argv\nrequest=json.loads(Path(sys.argv[sys.argv.index('--script-file')+1]).read_text())\nPath({:?}).write_text(json.dumps(request))\nsys.exit(29)\n",
-            marker.to_str().unwrap()
-        );
-        install_shared_model(&mut fixture, shared_model_budget(true), true, &script);
-        let before = crate::resource_registration::list(&fixture.scenario_root).unwrap();
-        assert!(fixture.new_builtin_user_identity("ccai").is_err());
-        assert!(marker.is_file());
-        assert!(fixture.shared_iam.lock().unwrap().is_empty());
-        assert_eq!(
-            crate::resource_registration::list(&fixture.scenario_root).unwrap(),
-            before
-        );
-    }
-
-    #[test]
-    fn manifest_requires_both_rest_catalog_endpoint_pairs() {
-        let (_temp, fixture, value) = manifest_fixture();
-        let manifest_path = Path::new(value["runtime_dir"].as_str().unwrap()).join("manifest.json");
-        fs::write(&manifest_path, serde_json::to_vec(&value).unwrap()).unwrap();
-        let (endpoints, identity) = fixture.read_endpoints().expect("complete endpoint facts");
-        assert_eq!(endpoints.rest_uri, "http://127.0.0.1:38001");
-        assert_eq!(endpoints.rest_warehouse, "s3://warehouse/test/rest");
-        assert_eq!(endpoints.rest_mv_uri, "http://127.0.0.1:38002");
-        assert_eq!(endpoints.rest_mv_warehouse, "s3://warehouse/test/rest-mv");
-        assert_eq!(identity.access_key_id, "test-key");
-        for catalog in ["iceberg_rest", "iceberg_rest_mv"] {
-            let mut missing = value.clone();
-            missing.as_object_mut().unwrap().remove(catalog);
-            assert!(serde_json::from_value::<Manifest>(missing).is_err());
-            for field in ["uri", "warehouse"] {
-                let mut blank = value.clone();
-                blank[catalog][field] = serde_json::json!(" ");
-                fs::write(&manifest_path, serde_json::to_vec(&blank).unwrap()).unwrap();
-                let error = fixture.read_endpoints().unwrap_err();
-                assert!(error.to_string().contains("endpoint facts"), "{error}");
-            }
-        }
-    }
-
-    #[test]
-    fn shared_private_manifest_requires_original_storage_owner_endpoint_and_child_roots() {
-        let (_temp, mut fixture, mut value) = manifest_fixture();
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../docker/iceberg-rest/tests/run_storage_scope_vectors.json"
-        ))
-        .unwrap();
-        let mut snapshot = vectors["record"].clone();
-        snapshot["ports"]["minio"] = serde_json::json!(38000);
-        let budget = RunBudget::admit(
-            crate::fixture_run::FixturePolicy::default(),
-            crate::fixture_run::ScratchIdentity::create("s3://novarocks/private-fixture").unwrap(),
-            600,
-            None,
-        )
-        .unwrap();
-        fixture.run_storage =
-            Some(RunStorageScope::from_record(budget.identity(), &snapshot).unwrap());
-        value["runtime"]["machine"] = snapshot.clone();
-        value["storage_owner"] =
-            serde_json::json!({"daemon_id":"daemon-test","minio_volume":"minio-test"});
-        value["minio"]["volume"] = serde_json::json!("minio-test");
-        value["minio"]["endpoint"] = serde_json::json!("http://127.0.0.1:38000");
-        for (catalog, suffix) in [("iceberg_rest", "rest"), ("iceberg_rest_mv", "rest-mv")] {
-            value[catalog]["warehouse"] =
-                serde_json::json!(format!("{}/{suffix}", budget.identity().scope_root));
-        }
-        fixture.fixture_budget = Some(budget);
-        fixture.shared_machine = Some(snapshot);
-        let manifest_path = Path::new(value["runtime_dir"].as_str().unwrap()).join("manifest.json");
-        fs::write(&manifest_path, serde_json::to_vec(&value).unwrap()).unwrap();
-        fixture
-            .read_endpoints()
-            .expect("exact shared owner and private children");
-        for change in [
-            "owner",
-            "volume",
-            "endpoint",
-            "machine",
-            "warehouse",
-            "lookalike",
-        ] {
-            let mut changed = value.clone();
-            match change {
-                "owner" => changed["storage_owner"]["daemon_id"] = serde_json::json!("other"),
-                "volume" => changed["minio"]["volume"] = serde_json::json!("other"),
-                "endpoint" => {
-                    changed["minio"]["endpoint"] = serde_json::json!("http://127.0.0.1:38009")
-                }
-                "machine" => {
-                    changed["runtime"]["machine"]["generation"] = serde_json::json!("other")
-                }
-                "warehouse" => {
-                    changed["iceberg_rest"]["warehouse"] =
-                        serde_json::json!("s3://warehouse/service")
-                }
-                _ => {
-                    changed["iceberg_rest_mv"]["warehouse"] = serde_json::json!(format!(
-                        "{}lookalike/rest",
-                        fixture
-                            .fixture_budget
-                            .as_ref()
-                            .unwrap()
-                            .identity()
-                            .scope_root
-                    ))
-                }
-            }
-            fs::write(&manifest_path, serde_json::to_vec(&changed).unwrap()).unwrap();
-            assert!(fixture.read_endpoints().is_err(), "{change}");
-        }
-    }
-
-    #[test]
-    fn manifest_requires_owned_generated_compose_without_current_recipe_matching() {
-        let (_temp, fixture, mut value) = manifest_fixture();
-        let manifest: Manifest = serde_json::from_value(value.clone()).unwrap();
-        fixture
-            .assert_isolated_manifest(&manifest)
-            .expect("generated compose is owned");
-        let old_compose = fixture.repo_root.join("docker/iceberg-rest/compose.yml");
-        fs::write(&old_compose, "old model\n").unwrap();
-        value["compose_file"] = serde_json::to_value(old_compose).unwrap();
-        let manifest: Manifest = serde_json::from_value(value.clone()).unwrap();
-        assert!(fixture.assert_isolated_manifest(&manifest).is_err());
-        value["compose_file"] = serde_json::to_value(
-            Path::new(value["runtime_dir"].as_str().unwrap()).join("compose.yml"),
-        )
-        .unwrap();
-        value["runtime"]["template_model_sha256"] = serde_json::json!("older-recipe");
-        let manifest: Manifest = serde_json::from_value(value).unwrap();
-        fixture
-            .assert_isolated_manifest(&manifest)
-            .expect("saved owner does not require current recipe equality");
-    }
-
-    #[test]
-    fn publication_directory_does_not_replace_the_stable_entry_identity() {
-        let (_temp, mut fixture, mut value) = manifest_fixture();
-        let entry = PathBuf::from(value["runtime_dir"].as_str().unwrap());
-        let publication = entry.join("publications/pub-random-id");
-        fs::create_dir_all(&publication).unwrap();
-        value["runtime"]["publication_dir"] = serde_json::to_value(&publication).unwrap();
-        fs::write(
-            publication.join("manifest.json"),
-            serde_json::to_vec(&value).unwrap(),
-        )
-        .unwrap();
-        std::os::unix::fs::symlink(
-            "publications/pub-random-id/manifest.json",
-            entry.join("manifest.json"),
-        )
-        .unwrap();
-        assert_eq!(
-            fixture.find_manifest().unwrap(),
-            publication.join("manifest.json")
-        );
-        fixture.record_runtime_entry();
-        let recorded = fixture.runtime_entry.as_ref().expect("record stable entry");
-        assert_eq!(recorded.id, "isolated-rest-1-test");
-        assert_eq!(recorded.directory, entry);
-        assert_eq!(recorded.configuration_directory, publication);
-        assert!(
-            fixture
-                .assert_isolated_manifest(
-                    &read_manifest(&fixture.find_manifest().unwrap()).unwrap()
-                )
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn manifest_profile_and_control_uri_must_match_creation() {
-        let (_temp, mut fixture, mut value) = manifest_fixture();
-        fixture.profile = FixtureProfile::PublicationHook {
-            image: "hook:test".into(),
-            control_port: 38182,
-        };
-        let stock: Manifest = serde_json::from_value(value.clone()).unwrap();
-        assert!(fixture.assert_isolated_manifest(&stock).is_err());
-        value["runtime"]["profile"] = serde_json::json!("publication-hook");
-        value["runtime"]["control_uri"] = serde_json::json!("http://127.0.0.1:38182");
-        let hook: Manifest = serde_json::from_value(value.clone()).unwrap();
-        fixture.assert_isolated_manifest(&hook).unwrap();
-        value["runtime"]["control_uri"] = serde_json::json!("http://127.0.0.1:38183");
-        let wrong: Manifest = serde_json::from_value(value).unwrap();
-        assert!(fixture.assert_isolated_manifest(&wrong).is_err());
-    }
-
-    #[test]
-    fn isolated_command_forces_unique_non_shared_environment() {
-        let root = PathBuf::from("/tmp/cca1-scenario/cca1-vended-rest-1-2-3");
-        let config = root.join("isolated-compose.env");
-        let command = fixture_command(
-            Path::new("/repo/docker/iceberg-rest/up.sh"),
-            Path::new("/repo"),
-            &root,
-            &config,
-            "nr-cca1-vended-rest-1-2-3",
-            &[],
-        );
-        let environments = command
-            .get_envs()
-            .map(|(key, value)| {
-                (
-                    key.to_string_lossy().into_owned(),
-                    value.map(|value| value.to_string_lossy().into_owned()),
-                )
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        assert_eq!(
-            environments.get("NOVA_ENV_SHARED_DOCKER"),
-            Some(&Some("false".to_string()))
-        );
-        assert_eq!(
-            environments.get("NOVA_ENV_COMPOSE_PROJECT"),
-            Some(&Some("nr-cca1-vended-rest-1-2-3".to_string()))
-        );
-        assert_eq!(
-            environments.get("NOVAROCKS_WORKSPACE_ROOT"),
-            Some(&Some(root.to_string_lossy().into_owned()))
-        );
-        assert_eq!(
-            environments.get("NOVA_ENV_CONFIG_FILE"),
-            Some(&Some(config.to_string_lossy().into_owned()))
-        );
-        assert_eq!(
-            environments.get("NOVA_ENV_ALLOW_VOLUME_DELETE"),
-            Some(&Some("true".to_string()))
-        );
-        assert_eq!(
-            environments.get("NOVA_ENV_EXPECTED_COMPOSE_PROJECT"),
-            Some(&Some("nr-cca1-vended-rest-1-2-3".to_string()))
-        );
-        assert_eq!(
-            environments.get("NOVA_ENV_EXPECTED_MINIO_VOLUME"),
-            Some(&Some("nr-cca1-vended-rest-1-2-3_minio-data".to_string()))
-        );
-    }
-
-    #[test]
-    fn generated_config_has_no_shared_docker_fallback() {
-        let config = std::env::temp_dir().join(format!("{FIXTURE_PREFIX}-config-test"));
-        let _ = fs::remove_dir_all(&config);
-        fs::create_dir_all(&config).expect("create fixture config test directory");
-        let config_file = config.join("isolated-compose.env");
-        write_config(&config_file, "nr-cca1-vended-rest-test", "key", "secret")
-            .expect("write config");
-        let contents = fs::read_to_string(&config_file).expect("read config");
-        assert!(contents.contains("NOVA_ENV_SHARED_DOCKER=false"));
-        assert!(contents.contains("NOVA_ENV_COMPOSE_PROJECT='nr-cca1-vended-rest-test'"));
-        assert!(!contents.contains("shared.env"));
-        fs::remove_dir_all(config).expect("remove fixture config test directory");
-    }
-
-    #[test]
     fn generated_access_keys_fit_minio_s3_limits_and_debug_is_redacted() {
         let initial = IsolatedS3Identity {
             access_key_id: access_key("ccai", "fixture"),
@@ -4182,6 +2411,17 @@ mod tests {
         };
         assert_eq!(initial.access_key_id.len(), 20);
         assert!(!format!("{initial:?}").contains("do-not-print-this"));
+    }
+
+    #[test]
+    fn expired_scenario_refuses_before_creating_private_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let scenario = root.path().join("not-created");
+        let error = IsolatedIcebergRestFixture::start_until(&scenario, Instant::now())
+            .err()
+            .expect("expired private fixture must fail");
+        assert!(error.to_string().contains("deadline expired"));
+        assert!(!scenario.exists());
     }
 
     #[test]
@@ -4309,100 +2549,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_fixture_is_created_under_the_current_prefix_and_the_old_one_is_still_reclaimable() {
-        let id = unique_fixture_id();
-        assert!(id.starts_with(FIXTURE_ENTRY_PREFIX), "{id}");
-        assert!(is_fixture_entry(&id), "{id}");
-        assert!(is_fixture_project(&format!("nr-{id}")), "{id}");
-
-        // Nothing is created under the legacy spelling any more, but a project
-        // or entry an older build left behind still has to be reclaimable --
-        // otherwise it has no owner left to remove it.
-        assert!(is_fixture_project("nr-cca1-vended-rest-11940-1-1"));
-        assert!(is_fixture_entry("cca1-vended-rest-11940-1-1"));
-        for project in [
-            "nr-iceberg-rest",
-            "nr-iceberg-hive",
-            "nr-fx-a1b2c3-cat-0123456789ab",
-        ] {
-            assert!(!is_fixture_project(project));
-        }
-        assert!(!is_fixture_entry("novarocks-5e0a3e29"));
-    }
-
-    #[test]
-    fn fixture_owner_pid_is_read_from_both_project_and_entry_names() {
-        // The compose project keeps the full fixture id.
-        assert_eq!(
-            fixture_owner_pid("nr-cca1-vended-rest-11940-1788320173510947000-1"),
-            Some(11940)
-        );
-        // The generated runtime entry truncates the id to a slug plus a path
-        // hash, so the process id must still be read from the shortened form.
-        assert_eq!(
-            fixture_owner_pid("cca1-vended-rest-11940-1-264f2c9f"),
-            Some(11940)
-        );
-    }
-
-    #[test]
-    fn fixture_owner_pid_refuses_names_this_fixture_does_not_own() {
-        // An unparsable owner makes the sweep treat the project as live, so a
-        // foreign project must never yield a process id.
-        assert_eq!(fixture_owner_pid("nr-iceberg-rest"), None);
-        assert_eq!(fixture_owner_pid("nr-tst10-ce44a1d2c2"), None);
-        assert_eq!(fixture_owner_pid("cca1-vended-rest-notapid-1"), None);
-    }
-
-    #[test]
-    fn an_unparsable_owner_is_treated_as_alive_so_the_sweep_leaves_it_alone() {
-        assert!(fixture_owner_is_alive("nr-iceberg-rest"));
-        // Process id 1 always exists, standing in for a concurrent runner.
-        assert!(fixture_owner_is_alive("nr-cca1-vended-rest-1-1-1"));
-    }
-
-    #[test]
-    fn reclaim_refuses_shared_versioned_and_hive_projects_before_docker_access() {
-        let repo_root = repository_root().expect("repository root");
-        for project in [
-            "nr-iceberg-rest",
-            "nr-iceberg-hive",
-            "nr-fx-a1b2c3-cat-0123456789ab",
-        ] {
-            let error = reclaim_fixture(&repo_root, project, None)
-                .expect_err("a foreign project must never be reclaimable");
-            assert!(format!("{error:#}").contains("refusing to reclaim"));
-        }
-    }
-
-    #[test]
-    fn removing_a_runtime_entry_refuses_paths_this_fixture_does_not_own() {
-        let repo_root = repository_root().expect("repository root");
-        let runtime_base = repo_root.join("docker/iceberg-rest/runtime");
-        let error = remove_runtime_entry(&repo_root, &runtime_base.join("some-worktree-entry"))
-            .expect_err("a worktree entry must never be reclaimable");
-        assert!(
-            format!("{error:#}").contains("refusing to remove unexpected runtime entry"),
-            "unexpected error: {error:#}"
-        );
-        let error = remove_runtime_entry(&repo_root, Path::new("/tmp/cca1-vended-rest-1-2-3"))
-            .expect_err("an entry outside the runtime base must never be reclaimable");
-        assert!(
-            format!("{error:#}").contains("refusing to remove runtime entry outside"),
-            "unexpected error: {error:#}"
-        );
-    }
-
-    #[test]
-    fn removing_a_missing_runtime_entry_succeeds_so_teardown_can_repeat() {
-        let repo_root = repository_root().expect("repository root");
-        let missing = repo_root
-            .join("docker/iceberg-rest/runtime")
-            .join("cca1-vended-rest-0-0-0");
-        remove_runtime_entry(&repo_root, &missing).expect("removing a missing entry is a no-op");
-    }
-
-    #[test]
     fn provider_runtime_identity_serialization_is_safe_and_exact() {
         let identity = IsolatedIcebergRestRuntimeIdentity {
             schema_version: 1,
@@ -4445,53 +2591,34 @@ mod tests {
     }
 
     #[test]
-    fn provider_model_hash_covers_both_templates_and_spark_definition() {
-        let root = tempfile::tempdir().expect("create model test root");
-        let mut paths = fixture_template_paths(root.path());
-        paths.push(root.path().join("docker/iceberg-rest/spark/Dockerfile"));
-        for path in &paths {
-            fs::create_dir_all(path.parent().unwrap()).expect("create model directory");
-            fs::write(path, "original").expect("write model input");
-        }
-        let forward = fixture_template_model_hash(root.path()).expect("hash model");
-        let mut reversed = paths.clone();
-        reversed.reverse();
-        assert_eq!(forward, hash_named_files(root.path(), &reversed).unwrap());
-        for path in &paths {
-            fs::write(path, "changed").expect("change model input");
-            assert_ne!(forward, fixture_template_model_hash(root.path()).unwrap());
-            fs::write(path, "original").expect("restore model input");
-        }
-        assert_eq!(forward.len(), 64);
-    }
-
-    #[test]
-    fn shared_policy_authorizes_only_exact_run_descendants() {
-        let root = "s3://novarocks/worktree/scratch/nr_scratch_1792540800000_0123456789abcdef0123456789abcdef";
-        let policy: serde_json::Value =
-            serde_json::from_str(&scoped_s3_policy(root).unwrap()).unwrap();
-        let statements = policy["Statement"].as_array().unwrap();
-        assert_eq!(statements.len(), 3);
-        assert_eq!(
-            statements[1]["Condition"]["StringLike"]["s3:prefix"],
-            serde_json::json!([
-                "worktree/scratch/nr_scratch_1792540800000_0123456789abcdef0123456789abcdef/",
-                "worktree/scratch/nr_scratch_1792540800000_0123456789abcdef0123456789abcdef/*"
-            ])
-        );
-        assert_eq!(
-            statements[2]["Resource"],
-            serde_json::json!([
-                "arn:aws:s3:::novarocks/worktree/scratch/nr_scratch_1792540800000_0123456789abcdef0123456789abcdef/*"
-            ])
-        );
-        assert!(scoped_s3_policy("s3://novarocks/benchmarks").is_err());
-    }
-
-    #[test]
     fn publication_object_oracle_restricts_bucket_and_observes_exact_head_status() {
         use std::io::{Read, Write};
-        let (_temp, mut fixture, _) = manifest_fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let mut fixture = IsolatedIcebergRestFixture {
+            repo_root: root.clone(),
+            workspace_root: root.clone(),
+            compose_env: root.join("compose.env"),
+            compose_override: None,
+            endpoints: IsolatedIcebergRestEndpoints {
+                rest_uri: String::new(),
+                rest_mv_uri: String::new(),
+                minio_endpoint: String::new(),
+                rest_warehouse: String::new(),
+                rest_mv_warehouse: String::new(),
+                compose_project: "nr-isolated-rest-test".into(),
+            },
+            minio_root_identity: IsolatedS3Identity {
+                access_key_id: "test-key".into(),
+                secret_access_key: "test-secret".into(),
+            },
+            vended_s3_identities: None,
+            hook_service: None,
+            runtime_identity: None,
+            registration: register(&root, "test", "test", "test").unwrap(),
+            active: false,
+            work_limit: None,
+        };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         fixture.endpoints.minio_endpoint = format!("http://{}", listener.local_addr().unwrap());
         fixture.endpoints.rest_warehouse = "s3://owned/warehouse".into();

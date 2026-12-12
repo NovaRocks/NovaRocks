@@ -2,7 +2,7 @@
 # Licensed to the Apache Software Foundation (ASF) under one or more
 # contributor license agreements. See the NOTICE file for additional
 # information. Licensed under the Apache License, Version 2.0.
-"""Bind stock Trino containers to their exact image, inputs and fixture run."""
+"""Run Trino containers against the selected fixture and exact inputs."""
 import argparse
 import hashlib
 import json
@@ -13,11 +13,16 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
-import fixture_run
-import fixture_runtime as runtime
-import entry_publication as publication
-from private_deadline import command_guard
+import trino_fixture as runtime
+
+ROLE_VARIABLES = {
+    "coordinator": "NOVAROCKS_COORDINATOR_ETC_DIR",
+    "worker0": "NOVAROCKS_WORKER_ETC_DIR",
+    "worker1": "NOVAROCKS_WORKER1_ETC_DIR",
+    "worker2": "NOVAROCKS_WORKER2_ETC_DIR",
+}
 
 
 def image_command(info):
@@ -32,85 +37,75 @@ def image_command(info):
 
 
 def start(env_file, image, name, config_directory, backend=None, *, cidfile=None):
-    values, manifest, budget = fixture_run.admit(env_file)
+    if not image or config_directory is None:
+        raise runtime.RuntimeFailure("InvalidConfiguration", "Trino start requires an image and config directory")
+    values = runtime.env_values(env_file)
     backend = backend or runtime.Docker(timeout=90)
-    if budget:
-        backend.timeout = min(backend.timeout, budget.remaining_seconds(work=True))
-        backend.operation_deadline = budget.deadline - budget.cleanup_grace_seconds
-    info = backend.inspect("image", image)
-    if not info or not info.get("Id"):
-        raise runtime.RuntimeFailure("FixturePrerequisiteMissing", "pinned Trino image is absent")
-    record = manifest["runtime"]["machine"] if manifest.get("shared_docker") else manifest["runtime"]["catalog"]
-    argv = image_command(info)
-    if budget:
-        budget.check()
-        argv = command_guard(argv, budget.as_dict())
-        backend.timeout = min(backend.timeout, budget.remaining_seconds(work=True))
-        backend.operation_deadline = budget.deadline - budget.cleanup_grace_seconds
     runtime.safe_component(name)
     config_directory = Path(config_directory).resolve(strict=True)
-    if budget:
-        fixture_run.startup_sweep(env_file, budget=budget)
+    network = runtime.required(values, "NOVA_ENV_COMPOSE_NETWORK")
+    rest_uri = runtime.required(values, "NOVAROCKS_SPARK_REST_URI")
+    warehouse = ("NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE"
+                 if rest_uri == values.get("NOVAROCKS_SPARK_REST_MV_URI")
+                 else "NOVAROCKS_ICEBERG_REST_WAREHOUSE")
+    credentials = {
+        "NOVA_TRINO_REST_URI": rest_uri,
+        "NOVA_TRINO_REST_WAREHOUSE": runtime.required(values, warehouse),
+        "NOVA_TRINO_S3_ACCESS_KEY": runtime.required(values, "AWS_S3_ACCESS_KEY_ID"),
+        "NOVA_TRINO_S3_SECRET_KEY": runtime.required(values, "AWS_S3_SECRET_ACCESS_KEY"),
+    }
+    if any(any(character in value for character in "\r\n\0") for value in credentials.values()):
+        raise runtime.RuntimeFailure("InvalidConfiguration", "invalid private Trino environment")
+    info = backend.inspect("image", image, absent_ok=True)
+    argv = image_command(info) if info else []
+    image_id = info["Id"] if info else image
     with tempfile.TemporaryDirectory(prefix="novarocks-trino-env-") as directory:
         env = Path(directory) / "container.env"
-        rest_uri = values["NOVAROCKS_SPARK_REST_URI"]
-        warehouse_key = "NOVA_ENV_REST_WAREHOUSE_URI"
-        if rest_uri == values.get("NOVAROCKS_SPARK_REST_MV_URI"):
-            warehouse_key = "NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE"
-        credentials = {"NOVA_TRINO_REST_URI": rest_uri,
-                       "NOVA_TRINO_REST_WAREHOUSE": values[warehouse_key],
-                       "NOVA_TRINO_S3_ACCESS_KEY": values["AWS_S3_ACCESS_KEY_ID"],
-                       "NOVA_TRINO_S3_SECRET_KEY": values["AWS_S3_SECRET_ACCESS_KEY"]}
-        if any("\n" in value or "\r" in value for value in credentials.values()):
-            raise runtime.RuntimeFailure("InvalidConfiguration", "invalid private Trino environment")
-        runtime.atomic_bytes(env, "".join(key + "=" + value + "\n" for key,value in credentials.items()).encode())
-        identity_arguments = ["--cidfile", str(cidfile)] if cidfile is not None else []
-        identity = backend.command(["run", "--detach", "--rm", "--pull", "never", "--name", name,
-            *identity_arguments, "--label", "org.novarocks.test=trino-fixture", "--network", record["network"],
-            "--env-file", str(env), "--mount", "type=bind,src=" + str(config_directory) + ",dst=/etc/trino,readonly",
-            "--entrypoint", argv[0], info["Id"], *argv[1:]])
-    try:
-        actual = backend.inspect("container", identity)
-        if not actual or actual.get("Id") != identity or actual.get("Image") != info["Id"]:
-            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino container differs from the captured image")
-    except BaseException:
-        if budget:
-            backend.operation_deadline = budget.deadline
-            backend.timeout = max(0.001, budget.remaining_seconds())
-        # The returned full ID is our only cleanup target; never resolve a
-        # mutable service or a reused container name after start.
-        backend.command(["container", "rm", "--force", identity])
-        if backend.inspect("container", identity, absent_ok=True):
-            raise runtime.RuntimeFailure("ResourcesStillPresent", "failed Trino start did not actually exit")
-        raise
+        cid = cidfile or Path(directory) / "container.id"
+        runtime.atomic_bytes(env, "".join(key + "=" + value + "\n" for key, value in credentials.items()).encode())
+        identity = None
+        try:
+            identity = backend.command(["run", "--detach", "--rm", "--pull", "never", "--name", name,
+                "--cidfile", str(cid), "--label", "org.novarocks.test=trino-fixture", "--network", network,
+                "--env-file", str(env), "--mount", "type=bind,src=" + str(config_directory) + ",dst=/etc/trino,readonly",
+                *(["--entrypoint", argv[0]] if argv else []), image_id, *argv[1:]])
+            if not re.fullmatch(r"[0-9a-f]{64}", identity):
+                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino run must return a full container ID")
+            actual = backend.inspect("container", identity)
+            if not info or not actual or actual.get("Id") != identity or actual.get("Image") != image_id:
+                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino container differs from the captured image")
+        except BaseException:
+            if Path(cid).is_file():
+                identity = Path(cid).read_text().strip() or identity
+            if identity:
+                stop_instance(backend, identity, expected_name=name)
+            raise
     return identity
 
 
-def role_mounts(env_file, manifest):
-    directory = env_file.parent
-    hashes = runtime.read_json(directory / "files.json")
-    settings = manifest["novarocks"]
+def role_mounts(values, deadline):
     mounts = {}
     node_hashes = {}
-    for instance in publication.ROLE_INSTANCES:
-        relative = publication.role_etc_path(instance)
-        etc = (directory / relative).resolve(strict=True)
-        if etc != directory / relative or Path(settings["role_etc_dirs"][instance]) != etc:
-            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "role directory is not in the selected publication")
-        prefix = relative + "/"
-        expected = {name.removeprefix(prefix): digest for name, digest in hashes.items()
-                    if name.startswith(prefix)}
-        actual = {str(path.relative_to(etc)): publication._hash(path)
-                  for path in etc.rglob("*") if path.is_file() and not path.is_symlink()}
-        if not expected or actual != expected or any(path.is_symlink() for path in etc.rglob("*")):
-            raise runtime.RuntimeFailure("IncompletePublication", "role directory content changed")
-        data = Path(settings["role_data_dirs"][instance])
+    for instance, key in ROLE_VARIABLES.items():
+        etc = Path(runtime.required(values, key))
+        if etc.resolve(strict=True) != etc or not etc.is_dir():
+            raise runtime.RuntimeFailure("InvalidConfiguration", "role directory must be canonical")
+        files = {}
+        for path in migrated_paths(etc, deadline):
+            if not stat.S_ISREG(path.lstat().st_mode):
+                raise runtime.RuntimeFailure("InvalidConfiguration", "role directory contains a non-regular input")
+            files[path.relative_to(etc).as_posix()] = input_hash(path, deadline)
+        node = {}
+        for line in (etc / "node.properties").read_text().splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                name, value = line.split("=", 1)
+                node[name.strip()] = value.strip()
+        data = Path(runtime.required(node, "node.data-dir"))
         if not data.is_absolute():
-            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "role data directory is not absolute")
+            raise runtime.RuntimeFailure("InvalidConfiguration", "role data directory must be absolute")
         mounts[instance] = {"etc_dir": str(etc), "data_dir": str(data),
-                            "installation_id": settings["role_endpoints"][instance]["installation_id"],
-                            "sha256": runtime.digest(actual)}
-        node_hashes[instance] = actual.get("node.properties")
+                            "installation_id": runtime.required(node, "node.id"), "sha256": runtime.digest(files)}
+        node_hashes[instance] = files["node.properties"]
     return mounts, node_hashes
 
 
@@ -152,6 +147,15 @@ def migrated_paths(etc, budget):
                     yield path
 
 
+def input_hash(path, deadline):
+    digest = hashlib.sha256()
+    with migrated_file(path) as stream:
+        for chunk in iter(lambda: stream.read(64 * 1024), b""):
+            deadline.check()
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def migrated_inventory(etc, expected, budget):
     actual = {}
     try:
@@ -161,12 +165,7 @@ def migrated_inventory(etc, expected, budget):
             relative = path.relative_to(etc).as_posix()
             if relative not in expected:
                 raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino file inventory differs from its manifest")
-            digest = hashlib.sha256()
-            with migrated_file(path) as stream:
-                for chunk in iter(lambda: stream.read(64 * 1024), b""):
-                    budget.check()
-                    digest.update(chunk)
-            actual[relative] = digest.hexdigest()
+            actual[relative] = input_hash(path, budget)
     except OSError as error:
         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino input became unreadable") from error
     if actual != expected:
@@ -184,8 +183,6 @@ def unique_manifest_keys(pairs):
 
 
 def migrated_role_mounts(manifest_path, receipt_path, mounts, node_hashes, budget):
-    if budget is None:
-        raise runtime.RuntimeFailure("RunBudgetRejected", "migrated Trino inputs require a bounded fixture run")
     budget.check()
     receipt_root = receipt_path.parent.resolve(strict=True)
     path = migrated_path(str(manifest_path), receipt_root)
@@ -204,7 +201,7 @@ def migrated_role_mounts(manifest_path, receipt_path, mounts, node_hashes, budge
         raise runtime.RuntimeFailure("InvalidConfiguration", "migrated Trino manifest requires schema 2 and four exact roles")
     directories = {Path(mount["etc_dir"]) for mount in mounts.values()}
     if any(directory in path.parents for directory in directories):
-        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino manifest overlaps the publication")
+        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino manifest overlaps a selected role directory")
     inventories = {}
     for instance, mount in mounts.items():
         row = manifest["roles"][instance]
@@ -223,7 +220,7 @@ def migrated_role_mounts(manifest_path, receipt_path, mounts, node_hashes, budge
                     or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest)):
                 raise runtime.RuntimeFailure("InvalidConfiguration", "invalid migrated Trino relative file hash")
         if "node.properties" not in expected or expected["node.properties"] != node_hashes[instance]:
-            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino node.properties differs from publication")
+            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "migrated Trino node.properties differs from its selected role")
         mount.update(etc_dir=str(etc), sha256=migrated_inventory(etc, expected, budget))
         directories.add(etc)
         inventories[instance] = expected
@@ -256,7 +253,7 @@ def stock_environment(values, names, coordinator_port, instance):
 
 
 def stop_instance(backend, identity, *, expected_image=None, expected_name=None):
-    if not re.fullmatch(r"[0-9a-f]{64}", identity):
+    if not identity or not re.fullmatch(r"[0-9a-f]{64}", identity):
         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino cleanup requires its full container ID")
     info = backend.inspect("container", identity, absent_ok=True)
     if info:
@@ -270,45 +267,39 @@ def stop_instance(backend, identity, *, expected_image=None, expected_name=None)
         raise runtime.RuntimeFailure("ResourcesStillPresent", "Trino fixture did not exit")
 
 
-def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated_role_manifest=None):
+def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated_role_manifest=None, remaining=90):
     if not image or not name or receipt_path is None:
         raise runtime.RuntimeFailure("InvalidConfiguration", "cluster start requires an image, name and new receipt")
     runtime.safe_component(name)
     env_file = Path(env_file).resolve(strict=True)
-    values, manifest, budget = fixture_run.admit(env_file)
-    mounts, node_hashes = role_mounts(env_file, manifest)
+    values = runtime.env_values(env_file)
+    network = runtime.required(values, "NOVA_ENV_COMPOSE_NETWORK")
+    deadline = runtime.CommandDeadline(remaining)
+    mounts, node_hashes = role_mounts(values, deadline)
     migrated = None
     if migrated_role_manifest is not None:
         migrated, inventories = migrated_role_mounts(
-            migrated_role_manifest, receipt_path, mounts, node_hashes, budget)
+            migrated_role_manifest, receipt_path, mounts, node_hashes, deadline)
     backend = backend or runtime.Docker(timeout=90)
-    if budget:
-        backend.timeout = min(backend.timeout, budget.remaining_seconds(work=True))
-        backend.operation_deadline = budget.deadline - budget.cleanup_grace_seconds
-    info = backend.inspect("image", image)
+    backend.operation_deadline = deadline.deadline
+    info = backend.inspect("image", image, absent_ok=True)
     if not info or not info.get("Id"):
-        raise runtime.RuntimeFailure("FixturePrerequisiteMissing", "pinned Trino image is absent")
-    record = manifest["runtime"]["machine"] if manifest.get("shared_docker") else manifest["runtime"]["catalog"]
+        raise runtime.RuntimeFailure("FixturePrerequisiteMissing", f"pinned Trino image is absent: {image}")
     argv = image_command(info)
-    if budget:
-        argv = command_guard(argv, budget.as_dict())
-    names = {instance: f"{name}-{instance}" for instance in publication.ROLE_INSTANCES}
+    names = {instance: f"{name}-{instance}" for instance in ROLE_VARIABLES}
     for alias in names.values():
         if len(alias) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", alias):
             raise runtime.RuntimeFailure("InvalidConfiguration", "Trino fixture names must be DNS labels")
     coordinator_port = int(values["NOVA_ENV_FE_HTTP_PORT"])
     private = {instance: stock_environment(values, names, coordinator_port, instance) for instance in names}
-    receipt = {"schema": 1, "env_file": str(env_file), "network": record["network"],
+    receipt = {"schema": 1, "env_file": str(env_file), "network": network,
                "image_id": info["Id"], "coordinator_port": coordinator_port,
-               "run_context": budget.as_dict() if budget else None,
                "instances": mounts, "started": False}
     if migrated is not None:
         receipt["migrated_role_manifest"] = migrated
     with receipt_path.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream)
         stream.write("\n")
-    if budget:
-        fixture_run.startup_sweep(env_file, budget=budget)
 
     try:
         for instance, alias in names.items():
@@ -320,12 +311,10 @@ def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated
                 cid = Path(directory) / "container.id"
                 runtime.atomic_bytes(env, "".join(key + "=" + value + "\n"
                     for key, value in private[instance].items()).encode())
-                if budget:
-                    backend.timeout = min(90, budget.remaining_seconds(work=True))
                 try:
                     identity = backend.command(["run", "--detach", "--rm", "--pull", "never",
                         "--cidfile", str(cid), "--name", alias, "--hostname", alias,
-                        "--label", "org.novarocks.test=trino-fixture", "--network", record["network"],
+                        "--label", "org.novarocks.test=trino-fixture", "--network", network,
                         "--add-host", "novarocks-host:host-gateway",
                         "--env-file", str(env),
                         "--mount", "type=bind,src=" + mount["etc_dir"] + ",dst=/etc/trino,readonly",
@@ -359,26 +348,24 @@ def start_cluster(env_file, image, name, receipt_path, backend=None, *, migrated
                     raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "invalid loopback Trino coordinator port")
                 receipt["coordinator_host_port"] = host_port
             if migrated is not None:
-                migrated_inventory(Path(mount["etc_dir"]), inventories[instance], budget)
+                migrated_inventory(Path(mount["etc_dir"]), inventories[instance], deadline)
             mount.update(etc_read_only=True, data_private=True)
         receipt["started"] = True
         runtime.atomic_json(receipt_path, receipt)
         return receipt
     except BaseException as original:
         receipt["failure"] = str(original)
-        settle_cluster(backend, budget, receipt)
+        backend.operation_deadline = time.monotonic() + 30
+        settle_cluster(backend, receipt)
         runtime.atomic_json(receipt_path, receipt)
         raise
 
 
-def settle_cluster(backend, budget, receipt):
+def settle_cluster(backend, receipt):
     for mount in reversed(list(receipt["instances"].values())):
         identity = mount.get("container_id")
         if identity and not mount.get("exited"):
             try:
-                if budget:
-                    backend.operation_deadline = budget.deadline
-                    backend.timeout = min(90, budget.remaining_seconds())
                 stop_instance(backend, identity, expected_image=receipt["image_id"],
                               expected_name=mount["network_host"])
                 mount["exited"] = True
@@ -393,10 +380,12 @@ def main(argv=None):
     parser.add_argument("operation", choices=("start", "start-cluster", "exec", "stop", "stop-cluster", "cli", "protocol", "jdbc"))
     parser.add_argument("--env-file", required=True, type=Path)
     parser.add_argument("--image")
+    parser.add_argument("--remaining", type=float, default=90)
     parser.add_argument("--name")
     parser.add_argument("--config-dir", type=Path)
     parser.add_argument("--container")
     parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--cidfile", type=Path)
     parser.add_argument("--migrated-role-manifest")
     parser.add_argument("--evidence-dir", type=Path)
     parser.add_argument("--source", type=Path)
@@ -411,20 +400,22 @@ def main(argv=None):
         if not args.image or args.evidence_dir is None:
             raise runtime.RuntimeFailure("InvalidConfiguration", "client operation requires exact image and new evidence directory")
         if args.operation == "cli":
-            result = trino_client_owner.cli(args.env_file, args.image, args.evidence_dir, rest)
+            result = trino_client_owner.cli(args.env_file, args.image, args.evidence_dir, rest, remaining=args.remaining)
         else:
             if args.source is None or not args.jdbc_jar:
                 raise runtime.RuntimeFailure("InvalidConfiguration", "JDBC operation requires declared host driver and saved source")
-            result = trino_client_owner.jdbc(args.env_file, args.image, args.evidence_dir, args.source, args.jdbc_jar, rest)
+            result = trino_client_owner.jdbc(args.env_file, args.image, args.evidence_dir, args.source, args.jdbc_jar, rest, remaining=args.remaining)
         sys.stdout.buffer.write(result.stdout)
         sys.stderr.buffer.write(result.stderr)
         return result.returncode
     if args.operation == "start":
-        print(start(args.env_file, args.image, args.name, args.config_dir))
+        runtime.CommandDeadline(args.remaining)
+        backend = runtime.Docker(timeout=args.remaining)
+        print(start(args.env_file, args.image, args.name, args.config_dir, backend, cidfile=args.cidfile))
         return 0
     if args.operation == "start-cluster":
         receipt = start_cluster(args.env_file, args.image, args.name, args.receipt,
-                                migrated_role_manifest=args.migrated_role_manifest)
+                                migrated_role_manifest=args.migrated_role_manifest, remaining=args.remaining)
         print(json.dumps(receipt, sort_keys=True))
         return 0
     receipt = None
@@ -433,37 +424,27 @@ def main(argv=None):
             raise runtime.RuntimeFailure("InvalidConfiguration", "cluster cleanup requires its launch receipt")
         receipt = runtime.read_json(args.receipt)
         if receipt.get("schema") != 1 or receipt.get("env_file") != str(args.env_file.resolve(strict=True)):
-            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "cluster receipt does not match its publication")
-    if args.operation == "stop-cluster" or (args.operation == "stop"
-            and os.environ.get("NOVA_FIXTURE_RUN_CONTEXT") not in (None, "null")):
-        os.environ["NOVA_FIXTURE_CLEANUP_MODE"] = "true"
-    _, _, budget = fixture_run.admit(args.env_file, inherited=receipt.get("run_context") if receipt else None)
-    timeout = budget.remaining_seconds(work=os.environ.get("NOVA_FIXTURE_CLEANUP_MODE") != "true") if budget else 90
-    backend = runtime.Docker(timeout=max(0.001, min(90, timeout)))
-    if budget:
-        backend.operation_deadline = budget.deadline - (0 if os.environ.get("NOVA_FIXTURE_CLEANUP_MODE") == "true" else budget.cleanup_grace_seconds)
+            raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "cluster receipt does not match the selected fixture environment")
+    deadline = runtime.CommandDeadline(args.remaining)
+    backend = runtime.Docker(timeout=args.remaining)
+    backend.operation_deadline = deadline.deadline
     if receipt is not None:
-        settled = settle_cluster(backend, budget, receipt)
+        settled = settle_cluster(backend, receipt)
         runtime.atomic_json(args.receipt, receipt)
         if not settled:
             raise runtime.RuntimeFailure("ResourcesStillPresent", "Trino cluster did not exit")
         return 0
-    info = backend.inspect("container", args.container, absent_ok=args.operation == "stop")
     if args.operation == "stop":
-        if info:
-            if info.get("Id") != args.container:
-                raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino cleanup requires its exact container ID")
-            backend.command(["container", "rm", "--force", args.container])
-            if backend.inspect("container", args.container, absent_ok=True):
-                raise runtime.RuntimeFailure("ResourcesStillPresent", "Trino fixture did not exit")
+        stop_instance(backend, args.container)
         return 0
+    if not args.container or not re.fullmatch(r"[0-9a-f]{64}", args.container):
+        raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino exec requires its exact container ID")
+    info = backend.inspect("container", args.container)
     if not info or info.get("Id") != args.container:
         raise runtime.RuntimeFailure("RuntimeIdentityMismatch", "Trino exec requires its exact container ID")
-    if budget:
-        timeout = budget.remaining_seconds(work=os.environ.get("NOVA_FIXTURE_CLEANUP_MODE") != "true")
     if args.operation == "protocol":
         rest = ["curl", "--silent", "--show-error", "--include", "--header", "Expect:", *rest]
-    result = fixture_run.communicate(["docker", "exec", args.container, *rest], timeout=timeout,
+    result = runtime.communicate(["docker", "exec", args.container, *rest], timeout=deadline.remaining_seconds(),
                                     environment=runtime.controlled_environment())
     return result.returncode
 
@@ -473,7 +454,7 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except runtime.RuntimeFailure as error:
         print(error, file=sys.stderr)
-        raise SystemExit(75 if error.code in {"RunBudgetRejected", "FixturePrerequisiteMissing", "MachineUnavailable"} else 1)
+        raise SystemExit(75 if error.code == "FixturePrerequisiteMissing" else 1)
     except subprocess.TimeoutExpired:
-        print("RunBudgetExpired: original Trino fixture deadline expired", file=sys.stderr)
+        print("TrinoOperationTimeout: command exceeded its time limit", file=sys.stderr)
         raise SystemExit(124)

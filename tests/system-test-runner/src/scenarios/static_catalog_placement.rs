@@ -8,7 +8,6 @@ use crate::scenario::{
 };
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::RoleTarget;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
@@ -50,26 +49,26 @@ impl Scenario for StaticCatalogPlacement {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let a = self
             .rest_catalogs
-            .catalog(root, budget, "cfg_a", "warehouse-a")?;
+            .catalog(root, deadline, "cfg_a", "warehouse-a")?;
         let b = self
             .rest_catalogs
-            .catalog(root, budget, "cfg_b", "warehouse-b")?;
+            .catalog(root, deadline, "cfg_b", "warehouse-b")?;
         let shared = self
             .rest_catalogs
-            .catalog(root, budget, "cfg_shared", "warehouse-b")?;
+            .catalog(root, deadline, "cfg_shared", "warehouse-b")?;
         let wrong_a = self
             .rest_catalogs
-            .catalog(root, budget, "cfg_a", "wrong-warehouse-a")?;
+            .catalog(root, deadline, "cfg_a", "wrong-warehouse-a")?;
         let missing = self
             .rest_catalogs
-            .catalog(root, budget, "cfg_absent", "warehouse-a")?;
+            .catalog(root, deadline, "cfg_absent", "warehouse-a")?;
         let fe = PreparedRoleCatalogDirectory::prepare(
             &root.join("catalogs-fe"),
             &[a.clone(), b.clone(), shared.clone(), missing],
@@ -281,7 +280,7 @@ impl StaticRestCatalogs {
     pub(super) fn catalog(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
         name: &str,
         warehouse: &str,
     ) -> Result<RoleCatalogFixture> {
@@ -292,7 +291,7 @@ impl StaticRestCatalogs {
         let rest = match fixtures.entry(warehouse.to_owned()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(LocalWarehouseRestFixture::start(root, warehouse, budget)?)
+                entry.insert(LocalWarehouseRestFixture::start(root, warehouse, deadline)?)
             }
         };
         Ok(RoleCatalogFixture {

@@ -31,10 +31,9 @@ import tempfile
 from threading import Event
 import time
 import urllib.parse
-from uuid import UUID
+from uuid import UUID, uuid4
 
-import fixture_run
-import fixture_runtime as runtime
+import trino_fixture as runtime
 import trino_run
 import trino_view_roundtrip
 
@@ -59,10 +58,28 @@ BASE_COLUMNS = ["bool_value", "int_value", "long_value", "real_value", "double_v
 TIME_COLUMNS = ["time_value", "time_array", "time_map"]
 VARIANT_COLUMNS = ["variant_value", "variant_array", "variant_map", "variant_row"]
 JAVA_VARIANT_TABLES = {mode: "java_variant_" + mode for mode in ("unshredded", "shredded")}
-SCRATCH_PURPOSES = {
+PROBE_PURPOSES = {
     "encoding-conformance": "g1", "official-cli": "cli", "jdbc-probe": "jdbc",
     "iceberg-view-roundtrip": "view",
 }
+
+
+def namespace_for(purpose, token):
+    if not re.fullmatch(r"[0-9a-f]{32}", token):
+        raise ProbeFailure("invalid probe identity")
+    return f"nr_trc_{purpose}_{token}"
+
+
+def scope_for(values, namespace):
+    warehouse = trino_view_roundtrip.canonical_s3(runtime.required(values, "NOVAROCKS_ICEBERG_REST_WAREHOUSE"))
+    return f"{warehouse}/{namespace}"
+
+
+def fixture_identity(env_file, values):
+    return {"env_file": str(env_file), **{key: runtime.required(values, key) for key in (
+        "NOVA_ENV_COMPOSE_NETWORK", "NOVAROCKS_ICEBERG_REST_URI",
+        "NOVAROCKS_ICEBERG_REST_WAREHOUSE", "NOVA_ENV_REST_SERVER_WAREHOUSE_URI",
+    )}}
 
 
 class ProbeBlocked(Exception):
@@ -407,13 +424,13 @@ class Probe:
         self.root.mkdir(parents=True, exist_ok=False)
         self.repository = Path(__file__).resolve().parents[2]
         self.env_file = Path(args.env_file).resolve(strict=True)
-        self.values, self.manifest, self.budget = fixture_run.admit(self.env_file)
-        if self.budget is None:
-            raise ProbeBlocked("a shared fixture with an original RunBudget is required")
+        self.values = runtime.env_values(self.env_file)
+        self.budget = runtime.CommandDeadline(args.remaining, cleanup_seconds=min(15, args.remaining / 5))
         self.nova_catalog = args.nova_catalog
-        self.purpose = SCRATCH_PURPOSES[args.mode]
-        self.namespace = self.budget.identity.resource_name(self.purpose)
-        self.scope = self.budget.identity.scope_root + "/rest/" + self.namespace
+        self.purpose = PROBE_PURPOSES[args.mode]
+        self.token = uuid4().hex
+        self.namespace = namespace_for(self.purpose, self.token)
+        self.scope = scope_for(self.values, self.namespace)
         self.containers = []
         self.namespace_intent = False
         self.image = args.trino_image
@@ -425,7 +442,8 @@ class Probe:
         write_json(self.root / "resource-intents.json", {
             "schema": 1, "namespace": self.namespace, "purpose": self.purpose, "scope": self.scope,
             "namespace_intent": self.namespace_intent, "nova_catalog": self.nova_catalog,
-            "containers": self.containers, "image_id": self.image, "run": self.budget.as_dict(),
+            "containers": self.containers, "image_id": self.image, "token": self.token,
+            "fixture": fixture_identity(self.env_file, self.values),
         })
 
     def timeout(self, cleanup=False):
@@ -437,13 +455,10 @@ class Probe:
         directory.mkdir()
         write_json(directory / "command.json", {"argv": [str(v) for v in argv]})
         environment = runtime.controlled_environment()
-        environment.update({"NOVA_ENV_REST_ENV_FILE": str(self.env_file), "NOVAROCKS_WORKSPACE_ROOT": str(self.repository),
-                            "NOVA_FIXTURE_RUN_CONTEXT": json.dumps(self.budget.as_dict()),
-                            "NOVA_FIXTURE_RUN_STORAGE": os.environ["NOVA_FIXTURE_RUN_STORAGE"]})
-        if cleanup:
-            environment["NOVA_FIXTURE_CLEANUP_MODE"] = "true"
-        result = fixture_run.communicate([str(v) for v in argv], timeout=self.timeout(cleanup),
-                                         data=data, capture=True, environment=environment)
+        environment.update({"NOVA_ENV_REST_ENV_FILE": str(self.env_file),
+                            "NOVAROCKS_WORKSPACE_ROOT": str(self.repository)})
+        result = runtime.communicate([str(v) for v in argv], timeout=self.timeout(cleanup),
+                                     data=data, capture=True, environment=environment)
         runtime.atomic_bytes(directory / "stdout", result.stdout or b"")
         runtime.atomic_bytes(directory / "stderr", result.stderr or b"")
         write_json(directory / "exit.json", {"returncode": result.returncode, "child_waited": True})
@@ -481,17 +496,15 @@ class Probe:
                     "host_network_verified_against": self.args.nova})
 
     def run_image(self, command, label, check=True):
-        from private_deadline import command_guard
         directory = self.root / (label + "-container")
         directory.mkdir()
         cidfile = directory / "container-id"
         record = {"name": label, "id": None, "cidfile": str(cidfile), "state": "intent", "role": label}
         self.containers.append(record)
         self.ledger()
-        guarded = command_guard(command, self.budget.as_dict())
         try:
             return self.command(["docker", "run", "--rm", "--pull", "never", "--network", "host", "--cidfile", cidfile,
-                "--entrypoint", guarded[0], self.image, *guarded[1:]], label, check=check)
+                "--entrypoint", command[0], self.image, *command[1:]], label, check=check)
         finally:
             if cidfile.is_file():
                 identity = cidfile.read_text().strip()
@@ -521,7 +534,8 @@ class Probe:
         config = config_directory
         if config is None:
             config = self.repository / "tests/datasketches-tck/interop/trino/rest-catalog"
-        identity = trino_run.start(self.env_file, self.image, name, config, cidfile=cidfile)
+        backend = runtime.Docker(timeout=min(90, self.timeout()))
+        identity = trino_run.start(self.env_file, self.image, name, config, backend=backend, cidfile=cidfile)
         self.containers[-1].update(id=identity, state="created")
         self.ledger()
         self.oracle = identity
@@ -537,7 +551,7 @@ class Probe:
     def request(self, endpoint, method, uri, headers, body=None, *, limit=35, cleanup=False):
         if endpoint == "trino":
             argv = [sys.executable, Path(__file__).with_name("trino_run.py"), "protocol", "--env-file", self.env_file,
-                    "--container", self.oracle, "--", "--request", method]
+                    "--container", self.oracle, "--remaining", str(self.timeout(cleanup)), "--", "--request", method]
             for name, value in headers.items():
                 argv += ["--header", name + ": " + value]
             if body is not None:
@@ -808,8 +822,8 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             if owner.get("state") == "released_after_recovery" and owner.get("external_container_exit_observed"):
                 continue
             try:
-                if owner.get("run_context") != self.budget.as_dict() or owner.get("image_id") != self.image:
-                    raise ProbeFailure("client cleanup lost the original run/image identity")
+                if owner.get("env_file") != str(self.env_file) or owner.get("image_id") != self.image:
+                    raise ProbeFailure("client cleanup lost the original fixture/image identity")
                 identity = owner.get("container_id")
                 if identity is None:
                     cidfile = Path(owner["cidfile"])
@@ -852,22 +866,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
                     ("encoding_values", "time_values", "variant_values", "cli_pages", "cli_stats", "cli_ddl",
                      "jdbc_prepared", "order_items", "orderXitems", *JAVA_VARIANT_TABLES.values())) +
                     f"\nDROP NAMESPACE IF EXISTS ice_rest.{self.namespace};\n", "cleanup-independent-catalog", cleanup=True)
-                # Only after catalog removal: reclaim this exact original namespace's
-                # uncommitted objects as well as its formerly reachable files.
-                scope = self.scope.replace('"', '\\"') + "/"
-                self.shell('''try {
-  import org.apache.iceberg.aws.s3.S3FileIO
-  import scala.collection.JavaConverters._
-  val io = new S3FileIO()
-  val prefix = "spark.sql.catalog.ice_rest."
-  val properties = spark.conf.getAll.filter { case (key, _) => key.startsWith(prefix) }.map { case (key, value) => (key.substring(prefix.length), value) }.asJava
-  io.initialize(properties)
-  val owned = "''' + scope + '''"
-  try { io.deletePrefix(owned); require(!io.listPrefix(owned).iterator().hasNext(), "owned independent producer objects remain") } finally { io.close() }
-  println("TRC1_OWNED_PREFIX_CLEANUP_OK")
-  System.exit(0)
-} catch { case error: Throwable => error.printStackTrace(); System.exit(1) }
-''', "cleanup-owned-prefix", cleanup=True)
+                trino_view_roundtrip.cleanup_storage(self, self.scope, "cleanup-owned-prefix")
             except BaseException as error:
                 errors.append(str(error))
         for record in reversed(self.containers):
@@ -915,22 +914,20 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         if not intent.is_file():
             return
         directory = Path(tempfile.mkdtemp(prefix="jdbc-view-cleanup-", dir=self.root))
-        owner, original, deadline = trino_view_roundtrip.machine_owner(self, cleanup=True)
-        with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
-            rest = trino_view_roundtrip.Rest(self, record, directory, deadline)
-            server_prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
-            if json.loads(intent.read_bytes()) != self.jdbc_view_intent(server_prefix):
-                raise ProbeFailure("JDBC view cleanup differs from the original location intent")
-            namespace = rest.path(self.namespace)
-            if rest.request("GET", namespace, missing="NoSuchNamespaceException") is not None:
-                path, loaded, _ = trino_view_roundtrip.owned_view(
-                    rest, self.namespace, "jdbc_order_view", self.scope)
-                if loaded is not None:
-                    missing = "NoSuchViewException"
-                    rest.request("DELETE", path, missing=missing)
-                    if rest.request("GET", path, missing=missing) is not None:
-                        raise ProbeFailure("original JDBC view remains after catalog cleanup")
-            trino_view_roundtrip.cleanup_storage(server_prefix, owner, record, deadline)
+        rest = trino_view_roundtrip.Rest(self, directory, self.timeout(cleanup=True))
+        server_prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
+        if json.loads(intent.read_bytes()) != self.jdbc_view_intent(server_prefix):
+            raise ProbeFailure("JDBC view cleanup differs from the original location intent")
+        namespace = rest.path(self.namespace)
+        if rest.request("GET", namespace, missing="NoSuchNamespaceException") is not None:
+            path, loaded, _ = trino_view_roundtrip.owned_view(
+                rest, self.namespace, "jdbc_order_view", self.scope)
+            if loaded is not None:
+                missing = "NoSuchViewException"
+                rest.request("DELETE", path, missing=missing)
+                if rest.request("GET", path, missing=missing) is not None:
+                    raise ProbeFailure("original JDBC view remains after catalog cleanup")
+        trino_view_roundtrip.cleanup_storage(self, server_prefix, "cleanup-jdbc-view-prefix")
         write_json(directory / "cleanup.json", {"complete": True, "storage_prefix_absent": server_prefix})
 
     def jdbc_view_intent(self, server_prefix):
@@ -940,11 +937,9 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
     def register_jdbc_view(self):
         directory = self.root / "jdbc-view-prepare"
         directory.mkdir()
-        owner, original, deadline = trino_view_roundtrip.machine_owner(self)
-        with owner.operation_snapshot(deadline=deadline, expected_generation=original["generation"]) as record:
-            rest = trino_view_roundtrip.Rest(self, record, directory, deadline)
-            prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
-            write_json(self.root / "jdbc-view-intent.json", self.jdbc_view_intent(prefix))
+        rest = trino_view_roundtrip.Rest(self, directory, self.timeout())
+        prefix = rest.server_view_root(self.namespace, "jdbc_order_view")
+        write_json(self.root / "jdbc-view-intent.json", self.jdbc_view_intent(prefix))
 
     def cli(self):
         def csv_rows(result):
@@ -1036,7 +1031,8 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
 
     def invoke_cli(self, arguments, label, check=True, mount=None):
         argv = [sys.executable, Path(__file__).with_name("trino_run.py"), "cli", "--env-file", self.env_file,
-                "--image", self.image, "--evidence-dir", self.root / (label + "-container"), "--"]
+                "--image", self.image, "--remaining", str(self.timeout()),
+                "--evidence-dir", self.root / (label + "-container"), "--"]
         if mount:
             argv += ["--probe-sql-file", str(mount)]
         argv += ["--server", self.args.nova, "--user", self.args.user, *arguments]
@@ -1050,12 +1046,12 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                      "--catalog", self.nova_catalog, "--schema", self.namespace]
         # Use the same running scalar workload as the query-observation scenario.
         interactive_cli(self.env_file, self.image, self.root / "cli-interactive-container",
-                        arguments, self.args.handoff, source, "SELECT sleep(60)")
+                        arguments, self.args.handoff, source, "SELECT sleep(60)", remaining=self.timeout())
 
     def invoke_jdbc(self, arguments, label):
         source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
         return self.command([sys.executable, Path(__file__).with_name("trino_run.py"), "jdbc",
-            "--env-file", self.env_file, "--image", self.image,
+            "--env-file", self.env_file, "--image", self.image, "--remaining", str(self.timeout()),
             "--evidence-dir", self.root / (label + "-container"),
             "--source", source, "--jdbc-jar", self.args.trino_jdbc_jar,
             "--", self.args.nova, self.args.user, *arguments], label)
@@ -1204,24 +1200,25 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
 
 
 def resume_cleanup(args):
-    """Reopen only the original recorded resource identities and deadline."""
+    """Reopen only resources from the original invocation."""
     probe = Probe.__new__(Probe)
     probe.args = args
     probe.root = Path(args.output).resolve(strict=True)
     probe.repository = Path(__file__).resolve().parents[2]
     probe.env_file = Path(args.env_file).resolve(strict=True)
     ledger = json.loads((probe.root / "resource-intents.json").read_text())
-    os.environ["NOVA_FIXTURE_CLEANUP_MODE"] = "true"
-    probe.values, probe.manifest, probe.budget = fixture_run.admit(probe.env_file, inherited=ledger["run"])
-    if probe.budget.as_dict() != ledger["run"]:
-        raise ProbeFailure("cleanup original deadline or identity changed")
+    probe.values = runtime.env_values(probe.env_file)
+    probe.budget = runtime.CommandDeadline(args.remaining)
+    if ledger.get("schema") != 1 or ledger.get("fixture") != fixture_identity(probe.env_file, probe.values):
+        raise ProbeFailure("cleanup fixture inputs differ from the original invocation")
     probe.namespace, probe.scope, probe.purpose = ledger["namespace"], ledger["scope"], ledger["purpose"]
-    if probe.purpose not in SCRATCH_PURPOSES.values() or probe.namespace != probe.budget.identity.resource_name(probe.purpose) or probe.scope != probe.budget.identity.scope_root + "/rest/" + probe.namespace:
-        raise ProbeFailure("cleanup resource location differs from the original run")
+    probe.token = ledger["token"]
+    if (probe.purpose not in PROBE_PURPOSES.values() or probe.namespace != namespace_for(probe.purpose, probe.token)
+            or probe.scope != scope_for(probe.values, probe.namespace)):
+        raise ProbeFailure("cleanup resource location differs from the original invocation")
     probe.containers = ledger["containers"]
     probe.namespace_intent = ledger["namespace_intent"]
-    # Ledgers from before static fixture setup used the fixed NovaRocks alias.
-    probe.nova_catalog = ledger.get("nova_catalog", "ice_rest")
+    probe.nova_catalog = ledger["nova_catalog"]
     if args.nova_catalog is not None and args.nova_catalog != probe.nova_catalog:
         raise ProbeFailure("cleanup catalog differs from the original launch")
     probe.image, probe.oracle = ledger.get("image_id"), None
@@ -1236,10 +1233,11 @@ def resume_cleanup(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=(*SCRATCH_PURPOSES, "cleanup"))
+    parser.add_argument("mode", choices=(*PROBE_PURPOSES, "cleanup"))
     parser.add_argument("--trino-image", help="exact image ID resolved by the run entry")
     parser.add_argument("--trino-jdbc-jar", type=Path, help="declared host JDBC driver path")
     parser.add_argument("--env-file", required=True)
+    parser.add_argument("--remaining", type=float, required=True)
     parser.add_argument("--nova", required=True)
     parser.add_argument("--metrics", help="original coordinator management endpoint for JDBC admission observation")
     parser.add_argument("--nova-catalog", help="preconfigured alias from the original NovaRocks launch")

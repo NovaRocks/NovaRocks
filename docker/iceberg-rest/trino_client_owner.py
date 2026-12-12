@@ -10,9 +10,7 @@ import signal
 import subprocess
 import time
 
-import fixture_run
-import fixture_runtime as runtime
-from private_deadline import command_guard
+import trino_fixture as runtime
 
 
 def _wait_for_container_id(cidfile, child, budget):
@@ -32,22 +30,20 @@ def _wait_for_container_id(cidfile, child, budget):
         time.sleep(0.025)
 
 
-def run(env_file, image, directory, command, *, mounts=(), interact=None):
-    """Own one exact child through actual exit; an original guard bounds lost parents."""
-    _, _, budget = fixture_run.admit(env_file)
-    if budget is None:
-        raise runtime.RuntimeFailure("FixturePrerequisiteMissing", "client requires original shared fixture budget")
+def run(env_file, image, directory, command, *, mounts=(), interact=None, remaining=90):
+    """Own one exact child through actual exit."""
+    env_file = Path(env_file).resolve(strict=True)
+    budget = runtime.CommandDeadline(remaining, cleanup_seconds=min(5, remaining / 5))
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=False)
     cidfile = directory / "container-id"
     intent = {"schema": 1, "image_id": image, "network": "host", "cidfile": str(cidfile), "container_id": None,
-              "state": "registered", "run_context": budget.as_dict()}
+              "state": "registered", "env_file": str(env_file)}
     runtime.atomic_json(directory / "owner.json", intent)
-    guarded = command_guard(command, budget.as_dict())
     argv = ["docker", "run", "--rm", "--pull", "never", "--network", "host", "--user", str(os.getuid()) + ":" + str(os.getgid()), "--cidfile", str(cidfile)]
     for source, target in mounts:
         argv += ["--mount", "type=bind,src=" + str(Path(source).resolve(strict=True)) + ",dst=" + target + ",readonly"]
-    argv += ["--entrypoint", guarded[0], image, *guarded[1:]]
+    argv += ["--entrypoint", command[0], image, *command[1:]]
     runtime.atomic_json(directory / "command.json", {"argv": argv})
     child = None
     errors = []
@@ -109,7 +105,8 @@ def run(env_file, image, directory, command, *, mounts=(), interact=None):
                     os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                child.wait(timeout=budget.remaining_seconds())
+                # Retain actual child exit even after the operation times out.
+                child.wait()
         intent.update(state="cleanup_failed" if errors else "released", errors=errors,
                       child_waited=child is not None and child.poll() is not None, exit=code,
                       native_exit=child.returncode if child is not None else None)
@@ -119,26 +116,26 @@ def run(env_file, image, directory, command, *, mounts=(), interact=None):
     return subprocess.CompletedProcess(argv, code, (directory / "stdout").read_bytes(), (directory / "stderr").read_bytes())
 
 
-def cli(env_file, image, directory, arguments):
+def cli(env_file, image, directory, arguments, *, remaining=90):
     arguments = list(arguments)
     mounts = []
     if "--probe-sql-file" in arguments:
         index = arguments.index("--probe-sql-file")
         mounts.append((arguments[index + 1], "/probe/session.sql"))
         del arguments[index:index + 2]
-    return run(env_file, image, directory, ["/usr/bin/trino", *arguments], mounts=mounts)
+    return run(env_file, image, directory, ["/usr/bin/trino", *arguments], mounts=mounts, remaining=remaining)
 
 
-def interactive_cli(env_file, image, directory, arguments, handoff, source, query):
+def interactive_cli(env_file, image, directory, arguments, handoff, source, query, *, remaining=90):
     from trino_cli_terminal import exercise
 
     def interact(identity, evidence, budget):
         exercise(identity, evidence / "terminal", budget, arguments, handoff, source, query)
 
-    run(env_file, image, directory, ["sleep", "infinity"], interact=interact)
+    run(env_file, image, directory, ["sleep", "infinity"], interact=interact, remaining=remaining)
 
 
-def jdbc(env_file, image, directory, source, driver, arguments):
+def jdbc(env_file, image, directory, source, driver, arguments, *, remaining=90):
     # Java source-file mode uses the declared host driver through a read-only mount.
     command = ["java", "--class-path", "/probe/trino-jdbc.jar", "/probe/JdbcProbe.java", *arguments]
-    return run(env_file, image, directory, command, mounts=[(source, "/probe/JdbcProbe.java"), (driver, "/probe/trino-jdbc.jar")])
+    return run(env_file, image, directory, command, mounts=[(source, "/probe/JdbcProbe.java"), (driver, "/probe/trino-jdbc.jar")], remaining=remaining)

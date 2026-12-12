@@ -61,8 +61,7 @@ class FakeCommands:
         self.download_failure = False
         self.daemon_platform = "linux/x86_64"
         self.daemon_mirrors = ["https://mirror.test/"]
-        self.required_version = "v1"
-        self.machine = {"phase": "ready", "observed_healthy": True, "generation": "g1", "version": "v1"}
+        self.shared_services = "minio\nrest\nrest-mv\nspark\n"
         self.diagnostic_error = None
         self.payloads = {"rustup": b"rustup-executable"}
         buffer = io.BytesIO()
@@ -134,7 +133,9 @@ class FakeCommands:
         elif command == "ldconfig":
             output = "libclang-21.so (libc6,x86-64) => /lib/libclang-21.so\n"
         elif command == "python3":
-            if "ctypes.CDLL" not in args[2]:
+            if args[1].endswith("generate-config.py"):
+                output = "{}"
+            elif "ctypes.CDLL" not in args[2]:
                 raise AssertionError(f"unexpected Python probe: {args}")
         elif command == "id":
             output = "users docker\n"
@@ -185,18 +186,12 @@ class FakeCommands:
                 code = 1
         elif command == "/usr/bin/python3" and Path(args[2]).name == "noble_swap.py":
             output = json.dumps({"active": args[-1] != "install-image", "swappiness": 60})
-        elif command.endswith("fixture-runtime.sh"):
-            if args[1] == "check":
+        elif command == "/bin/bash" and args[3] == "fixture-compose":
+            if "ps" in args:
                 if self.diagnostic_error:
                     raise linux.EnvironmentFailure(self.diagnostic_error)
-                output = json.dumps({"machine": self.machine, "observed_healthy": self.machine["observed_healthy"], "errors": [],
-                                     "recommended_versions": {"test": self.required_version},
-                                     "actual_versions": {"test": self.machine["version"]}})
-            else:
-                if "--config" in args:
-                    self.machine_request = json.loads(Path(args[args.index("--config") + 1]).read_text())
-                output = json.dumps(self.machine)
-        elif command.endswith(("up.sh", "provision.sh")):
+                output = self.shared_services
+        elif command.endswith("provision.sh"):
             output = "{}"
         else:
             raise AssertionError(f"unexpected command: {args}")
@@ -371,7 +366,7 @@ class EnvironmentTests(unittest.TestCase):
             "https://upstream.invalid/maven2/": "https://mirror.invalid/public/",
             "https://files.invalid/packages/": "https://mirror.invalid/packages/"}
         self.installer.fixture(prepare=True)
-        starts = [args for args, _ in self.commands.calls if args[0].endswith("/fixture-runtime.sh") and args[1] == "start"]
+        starts = [args for args, _ in self.commands.calls if args[0].endswith("/provision.sh") and "--compose-env" in args]
         self.assertEqual(1, len(starts))
         for original, transport in self.profile["fixture_artifact_url_prefixes"].items():
             index = starts[0].index(f"{original}={transport}")
@@ -424,15 +419,14 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(build_env["HOME"], str(self.home))
         self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", build_env)
         self.assertFalse(any(args[0].endswith(("fixture-runtime.sh", "up.sh")) for args, _ in self.commands.calls))
-        for path in (builder.env_path, builder.object_store_path, builder.fixture_machine_config_path):
+        for path in (builder.env_path, builder.object_store_path):
             self.assertFalse(path.exists(), path)
 
         self.commands.calls.clear()
         worker, _ = self.cloud_installer()
         worker.prepare()
-        [start] = [args for args, _ in self.commands.calls if args[0].endswith("fixture-runtime.sh")]
-        self.assertEqual(build_args[3:build_args.index("--result")], start[2:start.index("--config")])
-        self.assertEqual(self.commands.machine_request, {"object_store": worker.object_store})
+        [start] = [args for args, _ in self.commands.calls if args[0].endswith("provision.sh")]
+        self.assertEqual(build_args[1:build_args.index("--result")], start[1:start.index("--compose-env")])
         self.assertTrue(worker.object_store_path.is_file())
         self.assertFalse(self.commands_matching("apt-get"))
         self.assertFalse(self.commands_matching("curl"))
@@ -461,25 +455,25 @@ class EnvironmentTests(unittest.TestCase):
                                    object_store_config=self.root / "unread.json")
         self.assertEqual(self.commands.calls, [])
 
-    def test_cloud_prepare_selects_oss_closure_and_forwards_machine_config(self):
+    def test_cloud_prepare_selects_oss_consumer_and_exact_compose_environment(self):
         installer, _ = self.cloud_installer()
         installer.prepare()
         expected = {"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "fixture-bucket",
                     "role_name": "fixture-role", "root_prefix": "development/"}
         self.assertEqual(json.loads(installer.object_store_path.read_text()), expected)
-        self.assertEqual(json.loads(installer.fixture_machine_config_path.read_text()), {"object_store": expected})
-        for args, environment in self.commands.calls:
-            if args[0].endswith("fixture-runtime.sh"):
-                self.assertEqual(self.commands.machine_request, {"object_store": installer.object_store})
-                self.assertFalse(Path(args[args.index("--config") + 1]).exists())
-            if args[0].endswith(("provision.sh", "verify.sh", "fixture-runtime.sh", "up.sh", "status.sh")):
-                self.assertEqual(environment["NOVA_ENV_OBJECT_STORE_CONFIG"], str(installer.object_store_path))
+        [provision] = [args for args, _ in self.commands.calls if args[0].endswith("provision.sh")]
+        self.assertIn("iceberg-rest-oss", provision)
+        [generator] = [args for args, _ in self.commands.calls if len(args) > 1 and args[1].endswith("generate-config.py")]
+        self.assertEqual(generator[-2:], ["--object-store-config", str(installer.object_store_path)])
+        [compose] = [args for args, _ in self.commands.calls if args[0] == "/bin/bash"]
+        self.assertTrue(any(value.endswith("compose-oss.yml") for value in compose))
+        self.assertEqual(compose[-4:], ["up", "-d", "--wait", "--no-recreate"])
         self.assertIn("NOVA_ENV_OBJECT_STORE_CONFIG", installer.environment_text())
 
     def test_cloud_repeat_is_idempotent_and_check_does_not_write_or_install(self):
         installer, _ = self.cloud_installer()
         installer.prepare()
-        paths = (installer.object_store_path, installer.fixture_machine_config_path, installer.env_path)
+        paths = (installer.object_store_path, installer.env_path)
         before = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths}
         installer.prepare()
         self.assertEqual(before, {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in paths})
@@ -526,8 +520,8 @@ class EnvironmentTests(unittest.TestCase):
         self.installer.fixture(prepare=True)
         for args, environment in self.commands.calls:
             self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", environment)
-            if args[0].endswith("fixture-runtime.sh"):
-                self.assertNotIn("--config", args)
+            if args[0].endswith("provision.sh"):
+                self.assertEqual(args[args.index("--consumer") + 1], "iceberg-rest")
 
     def test_explicit_minio_profile_prepares_and_checks_ubuntu_24(self):
         (self.system / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\n')
@@ -539,7 +533,7 @@ class EnvironmentTests(unittest.TestCase):
         result = installer.check()
         self.assertEqual(result["host"]["os"]["VERSION_ID"], "24.04")
         self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", installer.environment)
-        self.assertTrue(result["fixture"]["observed_healthy"])
+        self.assertEqual(result["fixture"]["project"], "nr-fixture-shared")
 
     def test_oss_profiles_select_the_host_abi_and_reject_another_host(self):
         for release, abi in (("24.04", "3.12"), ("26.04", "3.14")):
@@ -572,11 +566,11 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(result["action"], "activate")
         self.assertEqual(result["worktree"], str(candidate))
         calls = [args for args, _ in self.commands.calls]
-        self.assertEqual([Path(a[0]).name for a in calls], ["findmnt", "findmnt", "python3", "fixture-runtime.sh", "up.sh"])
+        self.assertEqual([Path(a[0]).name for a in calls], ["findmnt", "findmnt", "python3", "provision.sh", "python3", "bash"])
         self.assertEqual(calls[2][-1], "check")
-        self.assertEqual(calls[3][0], str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"))
-        self.assertEqual(calls[4][0], str(candidate / "docker/iceberg-rest/up.sh"))
-        self.assertEqual(self.commands.machine_request, {"object_store": installer.object_store})
+        self.assertEqual(calls[3][0], str(candidate / "docker/fixture-inputs/provision.sh"))
+        self.assertEqual(calls[4][1], str(candidate / "docker/iceberg-rest/generate-config.py"))
+        self.assertEqual(calls[5][-4:], ["up", "-d", "--wait", "--no-recreate"])
         self.assertEqual(json.loads(installer.object_store_path.read_text()), installer.object_store)
         self.assertTrue(installer.env_path.is_file())
 
@@ -655,22 +649,18 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.installer.environment["RUSTUP_TOOLCHAIN"], "1.98.1")
         self.assertEqual(self.installer.check()["action"], "check")
 
-    def test_prepare_reuses_fixture_without_automatic_diagnostics(self):
-        self.commands.machine["observed_healthy"] = False
-        self.commands.required_version = "new-recommendation"
+    def test_prepare_preserves_existing_shared_containers(self):
         result = self.prepare()
         self.assertNotIn("checks", result)
-        fixture_calls = [args for args, _ in self.commands.calls if "iceberg-rest/" in args[0]]
-        self.assertEqual([Path(args[0]).name for args in fixture_calls], ["fixture-runtime.sh", "up.sh"])
-        self.assertEqual(fixture_calls[0][1], "start")
-        self.assertFalse(any(args[:2] == ["docker", "info"] for args, _ in self.commands.calls))
-        self.assertFalse(any(args[0].endswith(("provision.sh", "verify.sh")) for args, _ in self.commands.calls))
+        [compose] = [args for args, _ in self.commands.calls if args[0] == "/bin/bash"]
+        self.assertEqual(compose[-4:], ["up", "-d", "--wait", "--no-recreate"])
+        self.assertNotIn("down", compose)
 
     def test_fixture_transfers_use_the_configured_download_deadline(self):
         self.profile["download_timeout_seconds"] = 317
         self.installer.timeout = 317
         self.installer.fixture(prepare=True)
-        calls = [args for args, _ in self.commands.calls if args[0].endswith("fixture-runtime.sh") and args[1] == "start"]
+        calls = [args for args, _ in self.commands.calls if args[0].endswith("provision.sh") and "--compose-env" in args]
         self.assertEqual(len(calls), 1)
         position = calls[0].index("--docker-pull-timeout-seconds")
         self.assertEqual(calls[0][position + 1], "317")
@@ -815,7 +805,7 @@ class EnvironmentTests(unittest.TestCase):
         with self.assertRaisesRegex(linux.EnvironmentFailure, "owner diagnostic failed"):
             self.installer.fixture(prepare=False)
         self.assertEqual(len(self.commands.calls), 1)
-        self.assertEqual(self.commands.calls[0][0][1], "check")
+        self.assertEqual(self.commands.calls[0][0][-4:], ["ps", "--status", "running", "--services"])
 
     def test_nextest_same_version_with_wrong_bytes_is_replaced_from_verified_archive(self):
         destination = self.home / ".cargo/bin/cargo-nextest"
@@ -874,14 +864,14 @@ class EnvironmentTests(unittest.TestCase):
         with self.assertRaisesRegex(linux.EnvironmentFailure, "unsupported login shell"):
             installer.ensure_account_environment()
 
-    def test_manual_check_reports_recommendation_drift_without_rejecting_existing_machine(self):
+    def test_manual_check_reports_missing_service_without_repair(self):
         self.prepare()
-        self.commands.required_version = "new-source-version"
-        self.commands.machine["observed_healthy"] = False
-        result = self.installer.check()["fixture"]
-        self.assertFalse(result["observed_healthy"])
-        self.assertEqual(result["recommended_versions"], {"test": "new-source-version"})
-        self.assertEqual(result["actual_versions"], {"test": "v1"})
+        self.commands.calls.clear()
+        self.commands.shared_services = "minio\nrest\nspark\n"
+        with self.assertRaisesRegex(linux.EnvironmentFailure, "services are missing"):
+            self.installer.check()
+        [compose] = [args for args, _ in self.commands.calls if args[0] == "/bin/bash"]
+        self.assertEqual(compose[-4:], ["ps", "--status", "running", "--services"])
 
     def test_cancelled_version_observation_cannot_trigger_installation(self):
         original = self.commands.run
