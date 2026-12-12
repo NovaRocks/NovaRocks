@@ -112,7 +112,7 @@ docker volume rm "$old_discardable_volume"
 
 保留回执后，可将 `${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/fixture-machine` 和
 旧工作树 `docker/iceberg-rest/runtime/current` 移到独立归档目录。新入口只使用
-`runtime/local`。归属规则见 [ADR-0321](../../docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)。
+`runtime/local`。归属规则见 [ADR-0323](../../docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
 
 ## External-Engine MV Read Interop
 

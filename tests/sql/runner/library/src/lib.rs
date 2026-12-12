@@ -6866,7 +6866,7 @@ struct CheckedRunInputs {
     >,
 }
 
-// Design: ADR-0321 (docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)
+// Design: ADR-0323 (docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)
 fn check_selected_run_inputs(
     cli: &Cli,
     root: &Path,

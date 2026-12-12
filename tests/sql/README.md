@@ -42,7 +42,7 @@ sql_runner="$(ci_bound_binary novarocks-sql-test)"
   --results-file logs/sql-attempt/filter.results.jsonl
 ```
 
-runner 根据选中成员从 `[env]` 和 `[exclusive_fixture]` 检查端点，并在生成结果、启动角色或访问所选 catalog 之前报告缺失。独占项目由调用者在自己的窗口准备，跨进程角色由 runner 管理。普通 schema 按本次运行前缀尽力清理，READY schema 只解除登记。原生记录保留实际退出、清理及 namespace 诊断。见 [ADR-0321](../../docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)。
+runner 根据选中成员从 `[env]` 和 `[exclusive_fixture]` 检查端点，并在生成结果、启动角色或访问所选 catalog 之前报告缺失。独占项目由调用者在自己的窗口准备，跨进程角色由 runner 管理。普通 schema 按本次运行前缀尽力清理，READY schema 只解除登记。原生记录保留实际退出、清理及 namespace 诊断。见 [ADR-0323](../../docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
 
 `[prepared_datasets."<suite>"]` 按比例配置 [READY resolver 文件](fixtures/benchmarks/README.md)。
 `[reference_inputs]` 使用显式供给回执，HMS 在 `[env].hms_prepared_input` 指定 [手工准备文件](fixtures/iceberg-hms/README.md)。

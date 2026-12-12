@@ -943,7 +943,7 @@ SQL suites. The Codex workspace manifest at
 使用 `docker/iceberg-rest/runtime/local/env.sh` 中的准确端点与角色目录。
 维护者在升级窗口操作共享项目。独占用例消费 `nr-fixture-exclusive` 的独立端点、卷和网络。
 专用 CI 可明确授权独占重置，一般开发在人工独占窗口使用该项目。
-规则见 [ADR-0321](docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)。
+规则见 [ADR-0323](docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
 
 Start standalone against the generated config:
 

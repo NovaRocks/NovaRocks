@@ -1,5 +1,5 @@
 ---
-id: ADR-0321
+id: ADR-0323
 title: "Consume documented SQL fixture inputs"
 domain: [test-fixtures]
 status: active
