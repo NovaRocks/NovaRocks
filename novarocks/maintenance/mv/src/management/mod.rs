@@ -32,10 +32,10 @@ mod readmission;
 mod startup_isolation;
 
 pub use admission::{
-    AutomaticMaintenanceEffect, ManagementAdmissionError, ManagementCreateAdmission,
-    ManagementCreateNameObservationObligation, ManagementDependencySet, ManagementEntrance,
-    ManagementEntranceObligation, ManagementEntranceTicket, ManagementRequest,
-    MvCurrentManagementAdmission, MvManagementPhase, SlotChangeConvergence,
+    ManagementAdmissionError, ManagementCreateAdmission, ManagementCreateNameObservationObligation,
+    ManagementDependencySet, ManagementEntrance, ManagementEntranceObligation,
+    ManagementEntranceTicket, ManagementRequest, MvCurrentManagementAdmission, MvManagementPhase,
+    SlotChangeConvergence,
 };
 pub use audit::{
     MAX_MANAGEMENT_AUDIT_FIELD_BYTES, ManagementAuditAction, ManagementAuditOutcome,

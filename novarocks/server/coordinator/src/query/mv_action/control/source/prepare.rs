@@ -41,11 +41,11 @@ impl ControlSource {
         }
         let product = body.input.product.clone();
         let cancelled = body.cancel.clone();
-        let mut waiting = Box::pin(product.acquire_foreground_async(
-            self.target.clone(),
-            self.request.owner(),
-            self.cancelled_or_refused(cancelled),
-        ));
+        let mut waiting =
+            Box::pin(product.acquire_foreground_async(
+                self.target.clone(),
+                self.cancelled_or_refused(cancelled),
+            ));
         body.activity = Some(waiting.as_mut().await);
         drop(waiting);
         self.check_business_refusal()?;

@@ -423,9 +423,7 @@ mod controlled_wipe_tests {
     use crate::mv::test_controls::tests::{TestSession, wipe_grant};
     use novarocks_failpoint::session::SessionRole;
     use novarocks_mv::{
-        activity::{MvActivityGateError, MvActivityOwner},
-        product::MvTarget,
-        service::MvKeyedProductService,
+        activity::MvActivityAdmissionError, product::MvTarget, service::MvKeyedProductService,
     };
 
     async fn product_and_port() -> (
@@ -463,7 +461,8 @@ mod controlled_wipe_tests {
         let (product, port, repository) = product_and_port().await;
         let target = novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
         let activity = product
-            .acquire_foreground(target.clone(), MvActivityOwner::ManualRefresh, || false)
+            .acquire_foreground_async(target.clone(), std::future::pending())
+            .await
             .unwrap();
         let before = repository.list_keyed_projections().await.unwrap();
         let error = port
@@ -482,8 +481,10 @@ mod controlled_wipe_tests {
                 .is_empty()
         );
         assert!(matches!(
-            product.request_activity(target, MvActivityOwner::ManualRefresh),
-            Err(MvActivityGateError::Stopping)
+            product
+                .acquire_foreground_async(target, std::future::pending())
+                .await,
+            Err(MvActivityAdmissionError::Stopping)
         ));
     }
 }

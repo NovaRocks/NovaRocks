@@ -1622,22 +1622,19 @@ mod tests {
         );
         let cause = failure.original_failure().unwrap().clone();
         receiving.refuse(failure);
-        let mut next = entrance
-            .request(
-                admission_blocker_request(&planning, &projection),
-                novarocks_mv::activity::MvActivityOwner::Create,
-            )
-            .unwrap();
-        assert!(next.try_acquire().unwrap().is_none());
+        let mut next = Box::pin(entrance.acquire_async(
+            admission_blocker_request(&planning, &projection),
+            std::future::pending(),
+        ));
+        assert!(futures::poll!(&mut next).is_pending());
         let mut target = None;
         let observed = receiving.take_admitted_in(&mut target).unwrap_err();
         assert_eq!(observed.original_failure(), Some(&cause));
         assert!(receiving.claim().is_err());
-        assert!(next.try_acquire().unwrap().is_none());
+        assert!(futures::poll!(&mut next).is_pending());
         drop(receiving);
         let actual_next = next
-            .try_acquire()
-            .unwrap()
+            .await
             .expect("lease exits only with its receiving owner");
         drop(actual_next);
     }

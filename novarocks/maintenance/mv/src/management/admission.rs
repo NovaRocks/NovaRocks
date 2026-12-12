@@ -28,7 +28,7 @@ use novarocks_connector_types::{
 
 use crate::activity::{
     CanonicalMvTarget, MvActivityAdmissionError, MvActivityGate, MvActivityGateError,
-    MvActivityObservation, MvActivityOwner, MvActivityPermit, MvActivityTicket,
+    MvActivityObservation, MvActivityPermit, MvActivityTicket,
 };
 
 /// Single-use proof that the management owner admitted the exact same Current
@@ -162,23 +162,6 @@ impl ManagementRequest {
         }
     }
 
-    /// One automatic-maintenance action is one management effect. Its exact
-    /// current observation/dependencies and caller-frozen identity must be
-    /// reacquired for every action; it cannot be reused as an attempt-wide
-    /// composite lease.
-    pub fn for_automatic_maintenance(effect: AutomaticMaintenanceEffect) -> Self {
-        Self {
-            catalog: effect.target.catalog().clone(),
-            table: effect.target.table().clone(),
-            expected_object_id: Some(effect.target.object_id().clone()),
-            operation: ConnectorDocumentManagementOperation::SingleTargetUpdate,
-            expected_dependencies: Some(effect.dependencies),
-            effect_scope: effect.scope,
-            frozen_effect_identity: Some(effect.operation_id),
-            create_intent: None,
-        }
-    }
-
     pub const fn catalog(&self) -> &CatalogHandle {
         &self.catalog
     }
@@ -189,40 +172,6 @@ impl ManagementRequest {
 
     pub const fn operation(&self) -> ConnectorDocumentManagementOperation {
         self.operation
-    }
-}
-
-/// Typed exact input for one automatic durable action. The coordinator adapter
-/// supplies a newly observed target and dependencies for each action.
-#[derive(Clone, Debug)]
-pub struct AutomaticMaintenanceEffect {
-    target: ManagedMvTarget,
-    dependencies: ManagementDependencySet,
-    operation_id: EffectIdentity,
-    scope: EffectScope,
-}
-
-impl AutomaticMaintenanceEffect {
-    pub const fn new(
-        target: ManagedMvTarget,
-        dependencies: ManagementDependencySet,
-        operation_id: EffectIdentity,
-        scope: EffectScope,
-    ) -> Self {
-        Self {
-            target,
-            dependencies,
-            operation_id,
-            scope,
-        }
-    }
-
-    pub const fn target(&self) -> &ManagedMvTarget {
-        &self.target
-    }
-
-    pub const fn operation_id(&self) -> EffectIdentity {
-        self.operation_id
     }
 }
 
@@ -1053,14 +1002,10 @@ impl ManagementEntrance {
 
     /// Queue one normal mutation on the only management entrance.
     ///
-    /// The caller supplies its real activity owner so foreground, scheduler,
-    /// and maintenance work share one FIFO without being mislabeled as a
-    /// manual refresh. Domain dependencies are checked only after the ticket
-    /// reaches the head and owns the target activity lease.
+    /// Validate dependencies only after acquiring the target.
     pub fn request(
         &self,
         request: ManagementRequest,
-        owner: MvActivityOwner,
     ) -> Result<ManagementEntranceTicket, ManagementAdmissionError> {
         if is_name_operation(request.operation) {
             check_name_startup_grace(&self.inner)?;
@@ -1073,27 +1018,13 @@ impl ManagementEntrance {
         let activity = self
             .inner
             .activity
-            .request(activity_target, owner)
+            .request(activity_target)
             .map_err(ManagementAdmissionError::from)?;
         Ok(ManagementEntranceTicket {
             entrance: Arc::downgrade(&self.inner),
             request: Some(request),
             activity,
         })
-    }
-
-    /// Blocking convenience for foreground callers. Worker adapters should
-    /// retain the ticket and use `try_acquire` so their event loop never
-    /// blocks behind another owner.
-    pub fn acquire(
-        &self,
-        request: ManagementRequest,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        let owner = activity_owner(request.operation);
-        self.request(request, owner)?
-            .acquire_waiting(cancelled)?
-            .ok_or(ManagementAdmissionError::Cancelled)
     }
 
     /// Async admission on the same management/activity FIFO. The caller lends
@@ -1103,8 +1034,7 @@ impl ManagementEntrance {
         request: ManagementRequest,
         cancelled: impl Future<Output = ()>,
     ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        let owner = activity_owner(request.operation);
-        self.request(request, owner)?
+        self.request(request)?
             .acquire_waiting_async(cancelled)
             .await?
             .ok_or(ManagementAdmissionError::Cancelled)
@@ -1120,7 +1050,7 @@ impl ManagementEntrance {
         if request.create_intent.is_none() {
             return Err(ManagementAdmissionError::InvalidRequest);
         }
-        let mut ticket = self.request(request, MvActivityOwner::Create)?;
+        let mut ticket = self.request(request)?;
         let activity = ticket
             .activity
             .acquire_waiting_async(cancelled)
@@ -1157,39 +1087,6 @@ impl ManagementEntrance {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// Acquire one automatic action through the same FIFO as every other MV
-    /// management effect. The action carrier is intentionally consumed here so
-    /// callers must construct a fresh exact observation and operation identity
-    /// before attempting the next durable action.
-    pub fn acquire_automatic_maintenance(
-        &self,
-        effect: AutomaticMaintenanceEffect,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        self.request(
-            ManagementRequest::for_automatic_maintenance(effect),
-            MvActivityOwner::AutomaticMaintenance,
-        )?
-        .acquire_waiting(cancelled)?
-        .ok_or(ManagementAdmissionError::Cancelled)
-    }
-
-    /// The actual migrated automatic runner uses the same immutable effect
-    /// and activity owner as the temporary legacy entry above.
-    pub async fn acquire_automatic_maintenance_async(
-        &self,
-        effect: AutomaticMaintenanceEffect,
-        cancelled: impl Future<Output = ()>,
-    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        self.request(
-            ManagementRequest::for_automatic_maintenance(effect),
-            MvActivityOwner::AutomaticMaintenance,
-        )?
-        .acquire_waiting_async(cancelled)
-        .await?
-        .ok_or(ManagementAdmissionError::Cancelled)
     }
 
     pub(crate) fn has_active_activity(&self) -> bool {
@@ -1429,22 +1326,6 @@ impl ManagementEntranceTicket {
         self.finish_acquire(activity).map(Some)
     }
 
-    /// Wait for the target FIFO while honoring the caller-owned cancellation
-    /// probe. Worker callers normally use `try_acquire` instead.
-    pub fn acquire_waiting(
-        &mut self,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Option<ManagementEntranceObligation>, ManagementAdmissionError> {
-        let Some(activity) = self
-            .activity
-            .acquire_waiting(cancelled)
-            .map_err(ManagementAdmissionError::from)?
-        else {
-            return Ok(None);
-        };
-        self.finish_acquire(activity).map(Some)
-    }
-
     /// Borrow the same queued ticket without moving its request. Cancelling
     /// only this borrow leaves ownership with the original ticket.
     pub async fn acquire_waiting_async(
@@ -1557,17 +1438,6 @@ enum DispatchedEffect {
 }
 
 impl ManagementEntranceObligation {
-    /// Worker-owned admissions receive a shutdown cancellation view from the
-    /// shared activity gate. Foreground admissions deliberately return none;
-    /// their statement WorkScope remains the cancellation owner.
-    pub fn worker_cancellation(
-        &self,
-    ) -> Option<novarocks_query::cancellation::QueryCancellationView> {
-        self.activity
-            .as_ref()
-            .and_then(MvActivityPermit::cancellation)
-    }
-
     /// Must be called immediately before crossing the provider side-effect
     /// boundary. Dropping after this point conservatively records Unknown.
     pub fn mark_dispatched(
@@ -2373,16 +2243,6 @@ fn validate_request_against_state(
         }
     }
     Ok(())
-}
-
-fn activity_owner(operation: ConnectorDocumentManagementOperation) -> MvActivityOwner {
-    match operation {
-        ConnectorDocumentManagementOperation::Create => MvActivityOwner::Create,
-        ConnectorDocumentManagementOperation::SingleTargetUpdate
-        | ConnectorDocumentManagementOperation::CarryMvViewVersion => MvActivityOwner::Alter,
-        ConnectorDocumentManagementOperation::Publication => MvActivityOwner::ManualRefresh,
-        ConnectorDocumentManagementOperation::Drop => MvActivityOwner::Drop,
-    }
 }
 
 fn record_unknown_effect(

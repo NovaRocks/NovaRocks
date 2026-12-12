@@ -3093,12 +3093,12 @@ mod original_stage_tests {
             )
             .unwrap();
             let next = || {
-                entrance.acquire(
+                entrance.acquire_async(
                     ManagementRequest::for_create_intent(
                         replacement.clone(),
                         EffectScope::CATALOG_COMMIT,
                     ),
-                    || false,
+                    std::future::pending(),
                 )
             };
             if mode < 2 {
@@ -3146,7 +3146,7 @@ mod original_stage_tests {
                 );
             }
             assert!(entrance.check_name_isolation(&table).is_ok());
-            assert!(next().is_ok());
+            assert!(next().await.is_ok());
             drop(gate);
             drop(window);
             drop(capacity);
