@@ -563,6 +563,46 @@ fn decode_type(
     Ok(ty)
 }
 
+use novarocks_result_types::{FrozenRootOutput, RootOutputContract};
+pub fn encode_root_contract(value: &RootOutputContract) -> wire::RootOutputContract {
+    wire::RootOutputContract {
+        profile_id: value.profile().get(),
+        output_kind: Some(encode_kind(value.kind())),
+        client_schema: match value.output() {
+            FrozenRootOutput::ClientRows(schema) => Some(encode_client_schema(schema)),
+            _ => None,
+        },
+    }
+}
+pub fn decode_root_contract(
+    value: &wire::RootOutputContract,
+    input_columns: usize,
+    path: FieldPath,
+) -> Result<RootOutputContract, ProtocolError> {
+    let profile = decode_profile(value.profile_id, path.clone().field("profile_id"))?;
+    let kind = decode_kind(
+        value
+            .output_kind
+            .as_ref()
+            .ok_or_else(|| invalid(path.clone(), "root output purpose is required"))?,
+        path.clone().field("output_kind"),
+    )?;
+    let output = match (kind, value.client_schema.as_ref()) {
+        (RootOutputKind::ClientRows, Some(schema)) => FrozenRootOutput::ClientRows(
+            decode_client_schema(schema, input_columns, path.clone().field("client_schema"))?,
+        ),
+        (RootOutputKind::InternalFacts(domain), None) => FrozenRootOutput::InternalFacts(domain),
+        (RootOutputKind::CountOnly, None) => FrozenRootOutput::CountOnly,
+        _ => {
+            return Err(invalid(
+                path,
+                "root schema does not match its frozen purpose",
+            ));
+        }
+    };
+    Ok(RootOutputContract::new(profile, output))
+}
+
 #[cfg(test)]
 mod schema_tests {
     use super::*;
@@ -982,44 +1022,4 @@ mod schema_tests {
         });
         assert!(decode_client_schema(&cycle, 1, FieldPath::root("schema")).is_err());
     }
-}
-
-use novarocks_result_types::{FrozenRootOutput, RootOutputContract};
-pub fn encode_root_contract(value: &RootOutputContract) -> wire::RootOutputContract {
-    wire::RootOutputContract {
-        profile_id: value.profile().get(),
-        output_kind: Some(encode_kind(value.kind())),
-        client_schema: match value.output() {
-            FrozenRootOutput::ClientRows(schema) => Some(encode_client_schema(schema)),
-            _ => None,
-        },
-    }
-}
-pub fn decode_root_contract(
-    value: &wire::RootOutputContract,
-    input_columns: usize,
-    path: FieldPath,
-) -> Result<RootOutputContract, ProtocolError> {
-    let profile = decode_profile(value.profile_id, path.clone().field("profile_id"))?;
-    let kind = decode_kind(
-        value
-            .output_kind
-            .as_ref()
-            .ok_or_else(|| invalid(path.clone(), "root output purpose is required"))?,
-        path.clone().field("output_kind"),
-    )?;
-    let output = match (kind, value.client_schema.as_ref()) {
-        (RootOutputKind::ClientRows, Some(schema)) => FrozenRootOutput::ClientRows(
-            decode_client_schema(schema, input_columns, path.clone().field("client_schema"))?,
-        ),
-        (RootOutputKind::InternalFacts(domain), None) => FrozenRootOutput::InternalFacts(domain),
-        (RootOutputKind::CountOnly, None) => FrozenRootOutput::CountOnly,
-        _ => {
-            return Err(invalid(
-                path,
-                "root schema does not match its frozen purpose",
-            ));
-        }
-    };
-    Ok(RootOutputContract::new(profile, output))
 }
