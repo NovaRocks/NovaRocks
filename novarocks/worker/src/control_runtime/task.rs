@@ -1663,10 +1663,13 @@ impl TaskHostRecord {
         }
         let completion_transfer = self.reserve_task_author(WorkKind::Cleanup, false)?;
         let runtime = self.resources.causal.runtime().clone();
-        let permit = match runtime.reserve_input(
-            self.actor,
+        // The same statistics Work must remain available to authorize publication
+        // even when the producer exits before the Core's effects are dispatched.
+        let permit = match runtime.reserve_admitted_input_for(
+            self.resources.causal.registration(),
             self.task_source,
             novarocks_control_runtime_core::mailbox::InputClass::Ordinary,
+            &completion_transfer.work,
         ) {
             Ok(permit) => permit,
             Err(error) => {

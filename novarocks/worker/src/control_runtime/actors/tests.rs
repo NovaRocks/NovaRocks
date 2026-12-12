@@ -2418,12 +2418,36 @@ fn exercise_fragment_roles_with_preparation(
                 TaskLifecycleInputKind::OperatorStatistics
             ))
         ));
+        producer.sample_execution(None);
+        assert!(host.statistics().unwrap().advance().unwrap().submitted);
+        let input = f
+            .runtime
+            .standing_input_inventory(actor(), None, 32)
+            .unwrap()
+            .iter()
+            .find_map(|position| position.in_flight)
+            .expect("the original statistics occurrence");
+        assert!(f.runtime.poll_one(Tick(2)).unwrap());
+
         drop(producer);
         assert_eq!(
             host.statistics().unwrap().phase(),
             novarocks_control_runtime::exit_custody::ExitCustodyPhase::Admitted
         );
         assert!(finalizer.seal_for_terminal(None).is_none());
+        f.ledger.reap_scope_ready(f.scope.id(), 32).unwrap();
+
+        let actions = f.runtime.ready_effects(actor(), input, 2).unwrap();
+        let [action] = actions.as_slice() else {
+            panic!("the original sample schedules one metrics publication");
+        };
+        let ticket = f.runtime.take_effect(actor(), input, *action).unwrap();
+        assert!(matches!(
+            ticket.effect,
+            WorkerAction::Participation(ParticipationEffect::PublishMetrics { task: actual, .. })
+                if actual == task
+        ));
+        f.runtime.effect_completed(ticket).unwrap();
         assert!(host.statistics().unwrap().advance().unwrap().retired);
         f.ledger.reap_scope_ready(f.scope.id(), 32).unwrap();
     } else if let Some(kind) = lifecycle_role {
