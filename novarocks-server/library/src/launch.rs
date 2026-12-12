@@ -305,7 +305,7 @@ pub struct RoleConfig {
     pub(crate) logging: LoggingSettings,
     pub(crate) report: EffectiveReport,
     #[cfg(novarocks_dev_controls)]
-    pub test_session: Option<novarocks_failpoint::liveness::PreparedRoleSession>,
+    pub test_session: Option<novarocks_dev_controls::liveness::PreparedRoleSession>,
     endpoints: Vec<BindEndpoint>,
     process: ProcessCompatibilityProjection,
 }
@@ -419,7 +419,7 @@ pub(crate) fn prepare_launch(
 
 #[cfg(novarocks_dev_controls)]
 fn assign_test_sessions(resolved: &mut ResolvedServerLaunch, paths: Vec<PathBuf>) -> Result<()> {
-    use novarocks_failpoint::session::{SessionDeclaration, SessionRole};
+    use novarocks_dev_controls::session::{SessionDeclaration, SessionRole};
     let mut declarations = Vec::new();
     for path in paths {
         let declaration = SessionDeclaration::read_bounded(&path)?;
@@ -443,7 +443,7 @@ fn assign_test_sessions(resolved: &mut ResolvedServerLaunch, paths: Vec<PathBuf>
     // Validate the complete role set before consuming any declaration.
     for (path, role) in declarations {
         let prepared =
-            novarocks_failpoint::liveness::PreparedRoleSession::read_and_claim(&path, role)?;
+            novarocks_dev_controls::liveness::PreparedRoleSession::read_and_claim(&path, role)?;
         match (resolved as &mut ResolvedServerLaunch, role) {
             (ResolvedServerLaunch::Fe(config), SessionRole::Coordinator)
             | (ResolvedServerLaunch::AllInOne { fe: config, .. }, SessionRole::Coordinator)

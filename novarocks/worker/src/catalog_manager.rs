@@ -186,7 +186,7 @@ impl ConnectorExecutionRoleBindingFactorySet {
         if let Some(observer) = observation {
             observer.observe(&format!(
                 "{} catalog={:?}",
-                novarocks_failpoint::observation_marker::CATALOG_RUNTIME_MATERIALIZED,
+                novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED,
                 properties.handle()
             ));
         }

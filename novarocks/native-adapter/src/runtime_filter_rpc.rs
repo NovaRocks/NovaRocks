@@ -781,8 +781,8 @@ fn drop_accepted_contribution_response(
         return Ok(false);
     };
     let execution_id = runtime_filter_fault_execution_id(query_id, deployment_epoch)?;
-    let (scope,rendezvous)=if let Some(scope)=controls.claim_receiver(novarocks_failpoint::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,execution_id).map_err(tonic::Status::failed_precondition)?{(scope,true)}else{
-        let Some(scope)=controls.claim_receiver(novarocks_failpoint::QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,execution_id).map_err(tonic::Status::failed_precondition)? else{return Ok(false);};
+    let (scope,rendezvous)=if let Some(scope)=controls.claim_receiver(novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,execution_id).map_err(tonic::Status::failed_precondition)?{(scope,true)}else{
+        let Some(scope)=controls.claim_receiver(novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,execution_id).map_err(tonic::Status::failed_precondition)? else{return Ok(false);};
         (scope,false)
     };
     scope

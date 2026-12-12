@@ -78,10 +78,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// Normal context fencing and release are small control operations.
 const CONTROL_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskControlOperations";
 
-const CREATE_APPLIED: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
-const CREATE_IDEMPOTENT: &str = novarocks_failpoint::observation_marker::TASK_CREATE_IDEMPOTENT;
-const CREATE_ACK_DROPPED: &str = novarocks_failpoint::observation_marker::TASK_CREATE_ACK_DROPPED;
-const LEASE_RENEWED: &str = novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWED;
+const CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
+const CREATE_IDEMPOTENT: &str = novarocks_observation_markers::TASK_CREATE_IDEMPOTENT;
+const CREATE_ACK_DROPPED: &str = novarocks_observation_markers::TASK_CREATE_ACK_DROPPED;
+const LEASE_RENEWED: &str = novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED;
 
 const STATIC_FRAGMENTS_FROZEN: &str = "novarocks_task_static_fragments_frozen_total";
 const STATIC_FRAGMENTS_RETAINED: &str = "novarocks_task_static_fragments_retained";
@@ -1336,7 +1336,7 @@ impl Scenario for FrozenReplayAndMembership {
             |context| {
                 session.marker_count(
                     context,
-                    novarocks_failpoint::observation_marker::TASK_TERMINAL_RETAINED,
+                    novarocks_observation_markers::TASK_TERMINAL_RETAINED,
                 )
             },
         )?;
@@ -2313,8 +2313,7 @@ fn creation_statement(sql: &str, attempts: &[u64], fault: Option<&'static str>) 
                 attempts.iter().map(move |&attempt| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         Some(attempt),
                     )
                 })
@@ -4007,8 +4006,7 @@ mod finite_sql_authorization_tests {
             (0..3)
                 .flat_map(|index| [1, 2].map(move |attempt| (
                     index,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     Some(attempt)
                 )))
                 .collect::<Vec<_>>()

@@ -45,7 +45,8 @@ novarocks-functions.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-scalar-types.workspace = true
-novarocks-failpoint.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-expression-types.workspace = true

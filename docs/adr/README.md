@@ -82,6 +82,7 @@ code-anchors:
 
 ### test-capabilities
 
+- [ADR-0324](ADR-0324-separate-observation-markers-from-development-controls.md) — 事件声明为何独立于开发控制，如何分别核对角色授权和事件交付（active）
 - [ADR-0314](ADR-0314-dispatch-system-scenarios-from-native-declarations.md) — System 场景怎样声明条件、统一派发，以及怎样在启动前检查整次选集和绑定独立参照
 - [ADR-0306](ADR-0306-resolve-sql-execution-conditions-per-case.md) — SQL 用例怎样声明有效条件、先验证完整选集并按实际 fixture 与控制代次调度（active，环境选择由 ADR-0323 部分替代，语句终页取证由 ADR-0311 补充）
 - [ADR-0304](ADR-0304-verify-declared-features-in-development.md) — 开发为何按功能和原生自有输入验证，以及同次调用证据与联合全量怎样分工（active，部分替代 ADR-0186）

@@ -27,7 +27,7 @@ use novarocks_cluster_harness::publication_catalog::{
 use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
     RF_SPLIT_INITIAL_WAIT_RESOLVED, WRITER_DIAGNOSTIC,
 };
@@ -50,7 +50,7 @@ const TASK_EXECUTION_FAILURE: &str = "task-execution-failure";
 
 /// Stable evidence that the injection above actually fired.
 const TASK_EXECUTION_FAILURE_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED;
+    novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -2230,7 +2230,7 @@ fn verify_shared_pending_landing(
                 &actor_a,
                 &format!(
                     "{} phase=data-prepared token=shared-pending-cancel",
-                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
+                    novarocks_observation_markers::MV_RECOVERY_PHASE,
                 ),
                 "wait for actor A before it can dispatch the original data",
             )?;
@@ -2884,7 +2884,8 @@ impl Scenario for MvContentEffect {
         if self.kind != RetainedMvCommit::Retirement {
             return Ok(None);
         }
-        let fault = novarocks_failpoint::QueryLifecycleFaultKind::MvContentApplyDropInsert.as_str();
+        let fault =
+            novarocks_dev_controls::QueryLifecycleFaultKind::MvContentApplyDropInsert.as_str();
         let mut plan = self.initial_fault.freeze(
             vec![super::sql_execution_controls::StatementSpec {
                 sql: Self::REFRESH.into(),
@@ -3720,9 +3721,9 @@ impl Scenario for MvContentPendingRecovery {
         );
         let log = context.handle().fe_server_info_log()?;
         ensure!(
-            log.lines().any(|line| line.contains(
-                novarocks_failpoint::observation_marker::MV_CONTENT_TARGET_ENUMERATION_CLOSED
-            ) && line.contains(Self::CLOSE_TOKEN)),
+            log.lines().any(|line| line
+                .contains(novarocks_observation_markers::MV_CONTENT_TARGET_ENUMERATION_CLOSED)
+                && line.contains(Self::CLOSE_TOKEN)),
             "the exact content-target control did not consume its grant"
         );
         let unchanged = storage.load(context, &rest_uri)?;
@@ -4027,7 +4028,7 @@ impl MvContentPendingRecovery {
             &producer,
             &format!(
                 "{} phase={} token={}",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
+                novarocks_observation_markers::MV_RECOVERY_PHASE,
                 window.phase,
                 window.token,
             ),
@@ -5084,7 +5085,7 @@ fn source_window_interleavings(
                 &held,
                 &format!(
                     "{} phase={phase} token=source-window-{mv}",
-                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                    novarocks_observation_markers::MV_RECOVERY_PHASE
                 ),
                 "wait for exact original source window boundary",
             )?;
@@ -5199,7 +5200,7 @@ fn source_window_interleavings(
                 &held,
                 &format!(
                     "{} phase=source-prepared token=source-window-{mv}",
-                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                    novarocks_observation_markers::MV_RECOVERY_PHASE
                 ),
                 "wait for negative exact prepared-source boundary",
             )?;
@@ -5742,7 +5743,7 @@ impl Scenario for MvCurrentDependencyRecheck {
             &held_refresh,
             &format!(
                 "{} phase=data-prepared token=before-current-dependency-recheck",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                novarocks_observation_markers::MV_RECOVERY_PHASE
             ),
             "wait for BE computation before Current recheck",
         )?;
@@ -5918,7 +5919,7 @@ impl Scenario for MvStagedPublishedRecovery {
             &staged_refresh,
             &format!(
                 "{} phase=write-committed token=staged-before-publication",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                novarocks_observation_markers::MV_RECOVERY_PHASE
             ),
             "wait for committed-before-record barrier",
         )?;
@@ -5975,7 +5976,7 @@ impl Scenario for MvStagedPublishedRecovery {
             &published_refresh,
             &format!(
                 "{} phase=publication-committed token=published-before-cleanup",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                novarocks_observation_markers::MV_RECOVERY_PHASE
             ),
             "wait for publication recovery barrier",
         )?;

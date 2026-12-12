@@ -17,9 +17,9 @@
 
 //! Consumer-owned finite role launch intents. No domain policy is inferred from a scenario name.
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_failpoint::liveness::RunnerSession;
-use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
-use novarocks_failpoint::target_binding::RoleProcessReceipt;
+use novarocks_dev_controls::liveness::RunnerSession;
+use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
+use novarocks_dev_controls::target_binding::RoleProcessReceipt;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
@@ -432,7 +432,7 @@ impl ClusterTestSessionPlan {
                     intent.declaration.validate_envelope()?;
                     ensure!(
                         serde_json::to_vec(&intent.declaration)?.len()
-                            <= novarocks_failpoint::session::MAX_DECLARATION_BYTES,
+                            <= novarocks_dev_controls::session::MAX_DECLARATION_BYTES,
                         "selected role declaration exceeds its bounded input size"
                     );
                 }
@@ -706,7 +706,7 @@ impl ClusterTestSessionPlan {
         let action = "exchange-deliver-before-rpc-hold";
         self.validate_rpc_fault_target(index, action, token)?;
         let selection = self.original_rpc_selection(index, action, token)?;
-        let path = novarocks_failpoint::target_binding::exchange_probe_selector_path(
+        let path = novarocks_dev_controls::target_binding::exchange_probe_selector_path(
             &selection.root,
             index,
             token,
@@ -737,7 +737,7 @@ impl ClusterTestSessionPlan {
         );
         let value = read_private_action_json(&path)?
             .context("deferred action has no real execution binding")?;
-        let binding: novarocks_failpoint::target_binding::StatementExecutionBinding =
+        let binding: novarocks_dev_controls::target_binding::StatementExecutionBinding =
             serde_json::from_value(value.clone())?;
         binding.validate()?;
         ensure!(
@@ -773,7 +773,7 @@ impl ClusterTestSessionPlan {
                 && hit["binding"] == binding,
             "Action hit conflicts with its selected grant or execution"
         );
-        let binding: novarocks_failpoint::target_binding::StatementExecutionBinding =
+        let binding: novarocks_dev_controls::target_binding::StatementExecutionBinding =
             serde_json::from_value(binding).context("decode Action execution binding")?;
         binding.validate()?;
         ensure!(
@@ -794,7 +794,7 @@ impl ClusterTestSessionPlan {
         index: usize,
         action: &str,
         token: &str,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         if !self.rpc_fault_hit(index, action, token)? {
             return Ok(None);
         }
@@ -806,13 +806,13 @@ impl ClusterTestSessionPlan {
             read_private_action_json(&path)?.context("selected Task has no statement binding")?;
         let value = read_private_action_json(&path.with_extension("task.json"))?
             .context("selected action has no exact Task binding")?;
-        let task: novarocks_failpoint::target_binding::StatementTaskBinding =
+        let task: novarocks_dev_controls::target_binding::StatementTaskBinding =
             serde_json::from_value(value)?;
         ensure!(
             serde_json::to_value(&task.statement)? == binding,
             "Task selection differs from original statement binding"
         );
-        let checked = novarocks_failpoint::target_binding::StatementTaskBinding::new(
+        let checked = novarocks_dev_controls::target_binding::StatementTaskBinding::new(
             task.statement.clone(),
             novarocks_execution_types::StageId::new(task.stage_id)?,
             novarocks_execution_types::TaskId::new(task.task_id)?,
@@ -831,7 +831,7 @@ impl ClusterTestSessionPlan {
         action: &str,
         token: &str,
         attempt: Option<u64>,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
         Ok(self
             .selected_execution_observation(index, action, token, attempt)?
             .map(|(binding, _)| binding))
@@ -843,8 +843,8 @@ impl ClusterTestSessionPlan {
         token: &str,
         attempt: u64,
     ) -> Result<[Option<String>; 2]> {
-        use novarocks_failpoint::observation_marker::ObservationAction;
-        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
+        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
+        use novarocks_observation_markers::ObservationAction;
 
         let Some((_, path)) = self.selected_execution_observation(
             index,
@@ -879,7 +879,7 @@ impl ClusterTestSessionPlan {
         attempt: Option<u64>,
     ) -> Result<
         Option<(
-            novarocks_failpoint::target_binding::StatementExecutionBinding,
+            novarocks_dev_controls::target_binding::StatementExecutionBinding,
             PathBuf,
         )>,
     > {
@@ -945,7 +945,7 @@ impl ClusterTestSessionPlan {
         let Some(value) = read_private_action_json(&path)? else {
             return Ok(None);
         };
-        let binding: novarocks_failpoint::target_binding::StatementExecutionBinding =
+        let binding: novarocks_dev_controls::target_binding::StatementExecutionBinding =
             serde_json::from_value(value)?;
         binding.validate()?;
         ensure!(
@@ -988,7 +988,7 @@ impl ClusterTestSessionPlan {
         ));
         let binding = read_private_action_json(&path)?
             .map(|value| -> Result<_> {
-                let binding: novarocks_failpoint::target_binding::StatementExecutionBinding =
+                let binding: novarocks_dev_controls::target_binding::StatementExecutionBinding =
                     serde_json::from_value(value.clone())?;
                 binding.validate()?;
                 ensure!(
@@ -1514,18 +1514,19 @@ mod tests {
                 "be-{index}.rpc-fault-create-task-ack-drop.statement-a.execution.json"
             ));
             if index < 2 {
-                let binding = novarocks_failpoint::target_binding::StatementExecutionBinding::new(
-                    selected.session_id.clone(),
-                    "statement-a".into(),
-                    index,
-                    selected.process_id.parse().unwrap(),
-                    novarocks_execution_types::QueryExecutionId::new(
-                        novarocks_execution_types::QueryId::new(7, 9),
-                        novarocks_execution_types::AttemptId::new(1).unwrap(),
+                let binding =
+                    novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
+                        selected.session_id.clone(),
+                        "statement-a".into(),
+                        index,
+                        selected.process_id.parse().unwrap(),
+                        novarocks_execution_types::QueryExecutionId::new(
+                            novarocks_execution_types::QueryId::new(7, 9),
+                            novarocks_execution_types::AttemptId::new(1).unwrap(),
+                        )
+                        .unwrap(),
                     )
-                    .unwrap(),
-                )
-                .unwrap();
+                    .unwrap();
                 binding.write_private(&path).unwrap();
             }
             plan.end_selected_rpc_fault(index, "create-task-ack-drop", "statement-a")

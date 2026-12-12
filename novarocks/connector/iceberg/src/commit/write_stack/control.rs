@@ -141,7 +141,7 @@ fn iceberg_write_phase_marker(
 ) -> String {
     format!(
         "{} session_id={session_id} attempt={attempt} phase={phase} elapsed_ms={elapsed_ms}",
-        novarocks_failpoint::observation_marker::ICEBERG_WRITE_PHASE
+        novarocks_observation_markers::ICEBERG_WRITE_PHASE
     )
 }
 

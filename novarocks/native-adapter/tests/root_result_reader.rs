@@ -1135,12 +1135,12 @@ fn root_refusal_fact(code: u16) -> FailureFact {
 #[cfg(all(novarocks_dev_controls, unix))]
 mod root_observation_tests {
     use super::*;
-    use novarocks_execution::runtime::exchange::TestEventObserver;
-    use novarocks_failpoint::{
+    use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         scope::ProcessBinding,
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
+    use novarocks_execution::runtime::exchange::TestEventObserver;
     use novarocks_native_adapter::test_observation_controls::{DOMAIN, WorkerObservationControls};
     use serde_json::json;
 
@@ -2934,7 +2934,7 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
 #[cfg(all(novarocks_dev_controls, unix))]
 mod end_observation {
     use super::*;
-    use novarocks_failpoint::{
+    use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         scope::ProcessBinding,
         session::{DomainGrant, SessionDeclaration, SessionRole},

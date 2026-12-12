@@ -49,7 +49,8 @@ novarocks-memory.workspace = true
 novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
-novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 novarocks-rpc-trust.workspace = true
 novarocks-rpc-codec.workspace = true
 novarocks-proto.workspace = true

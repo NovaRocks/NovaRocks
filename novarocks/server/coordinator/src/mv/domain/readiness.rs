@@ -189,7 +189,7 @@ impl MvReadinessPort {
         &self,
         product: &novarocks_mv::service::MvKeyedProductService,
         operation_id: Uuid,
-        claim: &mut novarocks_failpoint::scope::ActionClaim,
+        claim: &mut novarocks_dev_controls::scope::ActionClaim,
     ) -> Result<(), String> {
         if !claim.cancellation().is_active() {
             return Err("MV wipe authorization expired before stopping".into());
@@ -421,7 +421,7 @@ pub(crate) fn application_error(
 mod controlled_wipe_tests {
     use super::*;
     use crate::mv::test_controls::tests::{TestSession, wipe_grant};
-    use novarocks_failpoint::session::SessionRole;
+    use novarocks_dev_controls::session::SessionRole;
     use novarocks_mv::{
         activity::{MvActivityGateError, MvActivityOwner},
         product::MvTarget,

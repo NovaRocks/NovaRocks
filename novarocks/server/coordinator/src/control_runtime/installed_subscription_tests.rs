@@ -1055,9 +1055,8 @@ fn run_activation_drop_subprocess(fault: crate::fixtures::recipe::ActivationDrop
         |runtime| runtime.block_on(run_activation_drop_child(fault)),
     );
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains(
-            novarocks_failpoint::observation_marker::TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT
-        )
+        String::from_utf8_lossy(&output.stdout)
+            .contains(novarocks_observation_markers::TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT)
     );
 }
 
@@ -1243,7 +1242,7 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
     // payload normal Drop, healthy QA shutdown or AP remote-positive evidence.
     println!(
         "{} activation={activation:?} fault={fault:?}",
-        novarocks_failpoint::observation_marker::TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT,
+        novarocks_observation_markers::TST_G9B3_WORKER_UNKNOWN_AFTER_AP_EXIT,
     );
     std::process::exit(0);
 }

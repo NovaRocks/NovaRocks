@@ -31,7 +31,7 @@ impl HoldListener {
             backend_count > 0,
             "Create rendezvous needs its actual backend count"
         );
-        let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(token)
+        let path = novarocks_dev_controls::create_before_worker_rendezvous_socket_path(token)
             .map_err(anyhow::Error::msg)?;
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;

@@ -18,9 +18,9 @@
 //! Role-owned composition of explicitly authorized test capabilities.
 
 use novarocks_cluster_types::CoordinatorProcessId;
-use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner};
-use novarocks_failpoint::scope::{ProcessBinding, SessionScope};
-use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWorkNomination};
+use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner};
+use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
+use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
 use novarocks_native_adapter::management_http::{
     MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
 };

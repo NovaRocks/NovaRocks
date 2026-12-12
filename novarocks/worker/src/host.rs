@@ -1009,7 +1009,7 @@ pub trait TaskExecutionHost: Send + Sync {
     fn reserve_test_update_consumption(
         &self,
         _request: &novarocks_execution_types::UpdateTask,
-        _control: novarocks_failpoint::scope::ControlCancellation,
+        _control: novarocks_dev_controls::scope::ControlCancellation,
     ) -> Result<Box<dyn TestTaskUpdateConsumptionReservation>, HostRejection> {
         Err(HostRejection::from_domain(
             TaskFailureCategory::Internal,

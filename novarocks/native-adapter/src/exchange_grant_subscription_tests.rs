@@ -1368,7 +1368,7 @@ impl novarocks_execution::runtime::exchange::TestEventObserver for RealUnitDecod
         true
     }
     fn observe(&self, event: &str) {
-        use novarocks_failpoint::observation_marker::{
+        use novarocks_observation_markers::{
             EXCHANGE_CUSTODY_COMMITTED, EXCHANGE_DECODE_BEGIN, EXCHANGE_DECODE_EXITED,
         };
         let named = |kind: &str| {

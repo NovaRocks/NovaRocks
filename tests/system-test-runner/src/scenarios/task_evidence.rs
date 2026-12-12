@@ -55,13 +55,12 @@ use crate::scenario::ScenarioContext;
 /// the point at which a backend admits an attempt's identity and agrees to hold
 /// resources for it.
 pub const PARTICIPATION_ESTABLISH_APPLIED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED;
+    novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
 
 /// A backend moved its participation out of `Active` on the coordinator's release, which
 /// is the operation that carries its sealed observation back. This is the
 /// successor of the retired per-participant terminal proof.
-pub const RELEASE_APPLIED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_RELEASE_APPLIED;
+pub const RELEASE_APPLIED: &str = novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED;
 
 /// Backend markers are written by an asynchronous log pump, so a marker the
 /// coordinator has already accounted for can be a few milliseconds behind the

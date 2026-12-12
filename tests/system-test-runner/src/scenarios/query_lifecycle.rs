@@ -54,8 +54,7 @@ fn observed_statement(sql: &str) -> StatementSpec {
             .map(|index| {
                 (
                     index,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     None,
                 )
             })
@@ -1202,7 +1201,13 @@ impl Scenario for NoEffectReadAfterBackendExit {
             faults: vec![],
             observations: (0..REQUIRED_BACKENDS)
                 .flat_map(|index| {
-                    [1, 2].map(move |attempt| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(attempt)))
+                    [1, 2].map(move |attempt| {
+                        (
+                            index,
+                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                            Some(attempt),
+                        )
+                    })
                 })
                 .collect(),
         };
@@ -1219,10 +1224,9 @@ impl Scenario for NoEffectReadAfterBackendExit {
         let baseline = resource_snapshot(context)?;
         let create_counts = (0..context.handle().be_count())
             .map(|index| {
-                context.handle().be_log_count(
-                    index,
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
-                )
+                context
+                    .handle()
+                    .be_log_count(index, novarocks_observation_markers::TASK_CREATE_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
 
@@ -1407,10 +1411,7 @@ pub(super) fn await_fresh_task_create(
         for (index, baseline) in baseline_counts.iter().copied().enumerate() {
             let current = context
                 .handle()
-                .be_log_count(
-                    index,
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
-                )
+                .be_log_count(index, novarocks_observation_markers::TASK_CREATE_APPLIED)
                 .with_context(|| format!("read TaskCreate evidence from BE[{index}]"))?;
             if current > baseline {
                 return Ok(index);
@@ -1556,7 +1557,7 @@ fn assert_process_attribution_diagnostics(
         .context("attribution diagnostics require at least one snapshot")?;
     let namespace = format!("0x{:016x}", snapshot.process_namespace);
     let namespace_field = format!("query_process_namespace={namespace}");
-    let startup_message = novarocks_failpoint::observation_marker::QUERY_PROCESS_NAMESPACE;
+    let startup_message = novarocks_observation_markers::QUERY_PROCESS_NAMESPACE;
     let startup_count = context.handle().fe_log_count(startup_message)?;
     ensure!(
         startup_count == 1,

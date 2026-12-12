@@ -23,7 +23,7 @@ pub use information::BuildInformation;
 
 fn owners() -> Vec<(&'static str, &'static [&'static str])> {
     vec![
-        novarocks_failpoint::compiled_test_capabilities(),
+        novarocks_dev_controls::compiled_test_capabilities(),
         novarocks_execution::compiled_test_capabilities(),
         novarocks_fs::compiled_test_capabilities(),
         novarocks_iceberg::compiled_test_capabilities(),

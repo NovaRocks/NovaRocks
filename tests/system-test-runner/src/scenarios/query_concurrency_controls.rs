@@ -17,12 +17,12 @@
 
 //! Exact q1 Task evidence and joined fixture actors; no new authority source.
 use anyhow::{Context, Result, ensure};
-use novarocks_failpoint::target_binding::StatementExecutionBinding;
+use novarocks_dev_controls::target_binding::StatementExecutionBinding;
 use std::thread;
 
 pub(super) fn created_for(line: &str, binding: &StatementExecutionBinding) -> Result<bool> {
     let fields = line.split_whitespace().collect::<Vec<_>>();
-    if !fields.contains(&novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED) {
+    if !fields.contains(&novarocks_observation_markers::TASK_CREATE_APPLIED) {
         return Ok(false);
     }
     let field = |name: &str| -> Result<&str> {
@@ -86,7 +86,7 @@ mod tests {
         let binding = binding();
         let line = format!(
             "{} execution_id=10:20:1 stage=2 task=3 backend={}",
-            novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
+            novarocks_observation_markers::TASK_CREATE_APPLIED,
             binding.worker_process_id
         );
         assert!(created_for(&line, &binding).unwrap());

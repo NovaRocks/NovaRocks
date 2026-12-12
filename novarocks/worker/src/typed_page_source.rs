@@ -59,7 +59,7 @@ impl TypedConnectorReaderMarker {
     /// This is an observation of delivered work, not a consumption proof.
     pub(crate) fn emit_close(&self, metrics: PageSourceFileMetrics) {
         self.observation.observe(&format!(
-            "{} provider={} instance={} catalog_version={} scheduled_split_sequence_id={} rows_decoded={} batches_delivered={} page_index_attempts={} page_index_rows_pruned={}", novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE,
+            "{} provider={} instance={} catalog_version={} scheduled_split_sequence_id={} rows_decoded={} batches_delivered={} page_index_attempts={} page_index_rows_pruned={}", novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE,
             self.provider_id,
             self.instance_id,
             self.catalog_version,
@@ -78,7 +78,7 @@ impl TypedConnectorReaderMarker {
     ) {
         self.observation.observe(&format!(
             "{} provider={} plan_node={plan_node} scheduled_split_sequence_id={} rows={}",
-            novarocks_failpoint::observation_marker::CONNECTOR_SCAN_FIRST_CHUNK,
+            novarocks_observation_markers::CONNECTOR_SCAN_FIRST_CHUNK,
             self.provider_id,
             self.scheduled_split_sequence_id,
             chunk.len(),

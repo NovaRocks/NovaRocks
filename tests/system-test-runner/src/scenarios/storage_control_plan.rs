@@ -25,7 +25,7 @@ use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_cluster_harness::{QueryLifecycleStatementObservation, TestClusterOwner};
-use novarocks_failpoint::session::DomainGrant;
+use novarocks_dev_controls::session::DomainGrant;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -111,10 +111,10 @@ pub(super) fn plan(
             "Storage query targets must be finite and unique"
         );
         const READER_ACTIONS: &[&str] =
-            &[novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str()];
+            &[novarocks_observation_markers::ObservationAction::ReaderMarker.as_str()];
         const LEASE_ACTIONS: &[&str] = &[
-            novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str(),
-            novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+            novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
         ];
         for action in if query.task_protocol_markers {
             LEASE_ACTIONS
@@ -1232,15 +1232,11 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            count(
-                novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str()
-            ),
+            count(novarocks_observation_markers::ObservationAction::ReaderMarker.as_str()),
             3
         );
         assert_eq!(
-            count(
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str()
-            ),
+            count(novarocks_observation_markers::ObservationAction::TaskProtocol.as_str()),
             3
         );
         assert_eq!(count("bind-reader-marker"), 3);

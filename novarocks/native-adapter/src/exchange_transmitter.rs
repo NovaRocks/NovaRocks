@@ -17,7 +17,7 @@ use prost::Message;
 use tokio_util::sync::CancellationToken;
 
 #[cfg(novarocks_dev_controls)]
-use novarocks_failpoint::QueryLifecycleFaultKind;
+use novarocks_dev_controls::QueryLifecycleFaultKind;
 
 use crate::{RpcClient, WorkerDataRuntime};
 
@@ -81,7 +81,7 @@ fn observe_grant_probe(
     let execution = source.query_execution_id();
     observer.observe(&format!(
         "{} event={event} execution_id={}:{}:{} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} sender_ordinal={}{suffix}",
-        novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE,
+        novarocks_observation_markers::EXCHANGE_GRANT_ONLY_PROBE,
         execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
         source.worker_process_id(), source.stage_id().get(), source.task_id().get(),
         destination.worker_process_id(), destination.stage_id().get(), destination.task_id().get(),
@@ -120,7 +120,7 @@ impl GrpcExchangeFrameTransmitter {
     fn probe_selector(
         scope: &crate::test_controls::RpcFaultClaim,
     ) -> Result<Option<[u32; 3]>, String> {
-        use novarocks_failpoint::target_binding::{
+        use novarocks_dev_controls::target_binding::{
             exchange_probe_selector_path, read_exchange_probe_selector,
         };
         let path = exchange_probe_selector_path(scope.root(), scope.backend_index, &scope.token);
@@ -165,8 +165,7 @@ impl GrpcExchangeFrameTransmitter {
             .and_then(|test| test.observations.as_deref())
             .map_or(Ok(None), |controls| {
                 controls.observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
                     stream.source().task().query_execution_id(),
                 )
             })
@@ -439,7 +438,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             return;
         };
         observer.observe(&format!(
-            "{} event=normal_close_validated destination_task={} attempt={} destination_task_key={} node_id={} sender_task_key={} sender_ordinal={} sender_count={} custody_through={} credit_end_offset={} close={:?}", novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT,
+            "{} event=normal_close_validated destination_task={} attempt={} destination_task_key={} node_id={} sender_task_key={} sender_ordinal={} sender_count={} custody_through={} credit_end_offset={} close={:?}", novarocks_observation_markers::EXCHANGE_SNAPSHOT,
             stream.destination(), stream.destination().query_execution_id().attempt_id().get(),
             stream.destination_task_key(), stream.destination_node().get(),
             stream.source().task_key(), stream.source().sender_ordinal(),

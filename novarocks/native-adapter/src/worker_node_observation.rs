@@ -313,7 +313,7 @@ impl NodeObservationStream {
             let execution = identity.query_execution_id();
             eprintln!(
                 "{} execution_id={}:{}:{} stage={} task={} backend={} version={} token={}",
-                novarocks_failpoint::observation_marker::TASK_CONVERGENCE_WITHHELD,
+                novarocks_observation_markers::TASK_CONVERGENCE_WITHHELD,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),

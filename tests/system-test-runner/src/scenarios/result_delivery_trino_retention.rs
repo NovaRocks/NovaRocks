@@ -115,7 +115,7 @@ impl Scenario for RetainedRoot {
         backends: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        use novarocks_failpoint::observation_marker::ObservationAction;
+        use novarocks_observation_markers::ObservationAction;
 
         let mut observations = Vec::new();
         for index in 0..backends {
@@ -391,7 +391,7 @@ impl Scenario for RetainedRoot {
         });
         let accepted_end_ack = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
             (|| -> Result<()> {
-                use novarocks_failpoint::observation_marker::ROOT_ACK_ACCEPTED;
+                use novarocks_observation_markers::ROOT_ACK_ACCEPTED;
                 let identity = released
                     .as_ref()
                     .context("original Root identity is absent")?;

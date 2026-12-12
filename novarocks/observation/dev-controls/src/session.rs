@@ -203,6 +203,7 @@ impl SessionDeclaration {
     }
 }
 
+#[cfg(all(unix, feature = "typed"))]
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub(crate) enum LivenessFrame {
@@ -220,6 +221,7 @@ pub(crate) enum LivenessFrame {
     End,
 }
 
+#[cfg(all(unix, feature = "typed"))]
 pub(crate) fn write_frame(writer: &mut impl Write, frame: &LivenessFrame) -> io::Result<()> {
     let bytes =
         serde_json::to_vec(frame).map_err(|_| invalid("encode test-session liveness frame"))?;
@@ -232,6 +234,7 @@ pub(crate) fn write_frame(writer: &mut impl Write, frame: &LivenessFrame) -> io:
 }
 
 /// The caller supplies an absolute deadline; each partial read preserves it.
+#[cfg(all(unix, feature = "typed"))]
 pub(crate) fn read_frame_with(
     read_exact: &mut impl FnMut(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<LivenessFrame> {
@@ -246,6 +249,7 @@ pub(crate) fn read_frame_with(
     serde_json::from_slice(&body).map_err(|_| invalid("invalid test-session liveness frame"))
 }
 
+#[cfg(all(unix, feature = "typed"))]
 pub(crate) fn secret_matches(expected: &str, received: &str) -> bool {
     if expected.len() != received.len() {
         return false;
@@ -255,68 +259,4 @@ pub(crate) fn secret_matches(expected: &str, received: &str) -> bool {
         .zip(received.bytes())
         .fold(0, |diff, (a, b)| diff | (a ^ b))
         == 0
-}
-
-#[cfg(all(test, unix))]
-mod capacity_tests {
-    use super::*;
-
-    fn declaration(grants: usize) -> SessionDeclaration {
-        SessionDeclaration {
-            schema_version: DECLARATION_VERSION,
-            session_id: "capacity-session".into(),
-            launch_id: "capacity-launch".into(),
-            role: SessionRole::Coordinator,
-            lifetime_millis: 1000,
-            liveness_socket: PathBuf::from("/tmp/capacity.sock"),
-            handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
-            domain_grants: (0..grants)
-                .map(|index| DomainGrant {
-                    domain: "test-domain".into(),
-                    grant_id: format!("exact-{index}"),
-                    parameters: serde_json::json!({"request":"exact"}),
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn declaration_accepts_more_than_128_grants_within_the_byte_bound() {
-        let accepted = declaration(163);
-        accepted.validate_envelope().unwrap();
-        let encoded = serde_json::to_vec(&accepted).unwrap();
-        assert!(encoded.len() <= MAX_DECLARATION_BYTES);
-        let decoded: SessionDeclaration = serde_json::from_slice(&encoded).unwrap();
-        decoded.validate_envelope().unwrap();
-        assert_eq!(decoded.domain_grants.len(), 163);
-
-        let error = declaration(0).validate_envelope().unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(
-            error.to_string(),
-            "test-session requires a nonempty grant set"
-        );
-    }
-
-    #[test]
-    fn declaration_capacity_does_not_relax_the_total_byte_bound() {
-        let mut oversized = declaration(1);
-        oversized.domain_grants[0].parameters["request"] = "".into();
-        let overhead = serde_json::to_vec(&oversized).unwrap().len();
-        oversized.domain_grants[0].parameters["request"] =
-            "x".repeat(MAX_DECLARATION_BYTES + 1 - overhead).into();
-        oversized.validate_envelope().unwrap();
-        assert_eq!(
-            serde_json::to_vec(&oversized).unwrap().len(),
-            MAX_DECLARATION_BYTES + 1
-        );
-        // Serialization must reject before opening this path. No role or test
-        // transport is created by this envelope boundary check.
-        let error = oversized.write_private(Path::new("/")).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        assert_eq!(
-            error.to_string(),
-            "test-session declaration exceeds its byte bound"
-        );
-    }
 }

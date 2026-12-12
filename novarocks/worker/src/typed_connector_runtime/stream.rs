@@ -379,7 +379,7 @@ impl TypedConnectorScanStream {
             TypedConnectorReaderMarker::for_split(split, self.shared.test_observation.clone());
         #[cfg(novarocks_dev_controls)]
         if let Some(marker) = reader_marker.as_ref() {
-            marker.emit(novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_OPEN);
+            marker.emit(novarocks_observation_markers::CONNECTOR_UNIT_READER_OPEN);
         }
         // Acceptance evidence: a distributed run proves a page stream was
         // opened on this backend for this exact scheduled split, which a
@@ -387,7 +387,7 @@ impl TypedConnectorScanStream {
         #[cfg(novarocks_dev_controls)]
         emit_page_source_marker(
             self.shared.test_observation.as_deref(),
-            novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_OPEN,
+            novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN,
             self.shared.plan_node_id,
             Some(split.sequence_id()),
         );
@@ -755,7 +755,7 @@ fn emit_split_close_markers(
     #[cfg(novarocks_dev_controls)]
     emit_page_source_marker(
         observation,
-        novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_CLOSE,
+        novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE,
         plan_node_id,
         None,
     );

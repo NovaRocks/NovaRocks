@@ -54,9 +54,9 @@ impl PreparedExitGate {
             return Ok(None);
         };
         let cancellation = claim.cancellation();
-        let path = novarocks_failpoint::registry_hold_socket_path(&claim.token)?;
+        let path = novarocks_dev_controls::registry_hold_socket_path(&claim.token)?;
         let stream =
-            novarocks_failpoint::liveness::connect_until(&path, cancellation.deadline(), || {
+            novarocks_dev_controls::liveness::connect_until(&path, cancellation.deadline(), || {
                 !cancellation.is_active()
             })
             .map_err(|error| format!("connect original prepared exit owner: {error}"))?;
@@ -122,7 +122,7 @@ impl PreparedExitGate {
             let execution = self.identity.query_execution_id();
             eprintln!(
                 "{} backend={} execution_id={}:{}:{} stage={} task={} token={} reason={reason}",
-                novarocks_failpoint::observation_marker::PREPARED_FAILURE_EXIT_RELEASED,
+                novarocks_observation_markers::PREPARED_FAILURE_EXIT_RELEASED,
                 self.identity.worker_process_id(),
                 execution.query_id().high(),
                 execution.query_id().low(),

@@ -22,7 +22,8 @@
 //! Domain owners still decide when a real event may be emitted. Markers without
 //! an observation action retain their existing fixture or control gates.
 
-/// A observation requested by the SQL runner and bound by the role owner.
+// Design: ADR-0324 (docs/adr/ADR-0324-separate-observation-markers-from-development-controls.md)
+/// An observation requested by the SQL runner and bound by the role owner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum ObservationAction {
     TaskProtocol,
@@ -231,72 +232,4 @@ pub fn markers() -> &'static [ObservationMarker] {
 
 pub fn lookup(name: &str) -> Option<&'static ObservationMarker> {
     markers().iter().find(|marker| marker.name == name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashSet;
-
-    #[test]
-    fn registered_markers_have_unique_names_and_fields() {
-        let mut names = HashSet::new();
-        for marker in markers() {
-            assert!(marker.name.starts_with("NOVAROCKS_"));
-            assert!(
-                names.insert(marker.name),
-                "duplicate marker {}",
-                marker.name
-            );
-            assert_eq!(lookup(marker.name), Some(marker));
-            let mut fields = HashSet::new();
-            for key in marker.keys {
-                assert!(!key.is_empty());
-                assert!(
-                    fields.insert(key),
-                    "duplicate field {} in {}",
-                    key,
-                    marker.name
-                );
-            }
-        }
-        assert!(lookup("NOVAROCKS_UNKNOWN_MARKER").is_none());
-    }
-
-    #[test]
-    fn first_scan_chunk_keeps_the_split_observation_fields() {
-        let marker = lookup(CONNECTOR_SCAN_FIRST_CHUNK).unwrap();
-        assert_eq!(marker.activation, Observation(ReaderMarker));
-        assert_eq!(
-            marker.keys,
-            [
-                "provider",
-                "plan_node",
-                "scheduled_split_sequence_id",
-                "rows"
-            ]
-        );
-    }
-
-    #[test]
-    fn participation_lifecycle_records_use_their_own_action_and_epoch() {
-        for name in [
-            PARTICIPATION_LEASE_EXPIRED,
-            PARTICIPATION_TERMINATION_COMPLETED,
-        ] {
-            let marker = lookup(name).unwrap();
-            assert_eq!(marker.activation, Observation(ParticipationLifecycle));
-            assert!(marker.keys.contains(&"close_epoch"));
-        }
-        let completed = lookup(PARTICIPATION_TERMINATION_COMPLETED).unwrap();
-        assert!(completed.keys.contains(&"cause"));
-        assert!(!completed.keys.contains(&"retained_tasks"));
-    }
-
-    #[test]
-    fn release_and_terminal_events_require_task_observation() {
-        for name in [PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
-            assert_eq!(lookup(name).unwrap().activation, Observation(TaskProtocol));
-        }
-    }
 }

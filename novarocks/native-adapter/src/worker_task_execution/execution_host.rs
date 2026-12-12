@@ -322,7 +322,7 @@ fn drop_content_apply_insert(
     };
     let Some(scope) = controls
         .claim_task(
-            novarocks_failpoint::QueryLifecycleFaultKind::MvContentApplyDropInsert,
+            novarocks_dev_controls::QueryLifecycleFaultKind::MvContentApplyDropInsert,
             identity,
             false,
         )
@@ -333,7 +333,7 @@ fn drop_content_apply_insert(
     scope.record_hit().map_err(evidence)?;
     eprintln!(
         "{} execution_id={}:{}:{} driver_id={} task_key={:x}:{:x} token={}",
-        novarocks_failpoint::observation_marker::MV_CONTENT_APPLY_INSERT_DROPPED,
+        novarocks_observation_markers::MV_CONTENT_APPLY_INSERT_DROPPED,
         scope.execution_id.query_id().high(),
         scope.execution_id.query_id().low(),
         scope.execution_id.attempt_id().get(),
@@ -1219,8 +1219,7 @@ impl RpcTaskExecutionHost {
         if let Some(observations) = self.queries.observation_controls()
             && let Some(observer) = observations
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
                     execution,
                 )
                 .map_err(|detail| {
@@ -1239,8 +1238,7 @@ impl RpcTaskExecutionHost {
         if let Some(observations) = self.queries.observation_controls()
             && let Some(observer) = observations
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     execution,
                 )
                 .map_err(|detail| {
@@ -1663,8 +1661,7 @@ impl RpcTaskExecutionHost {
             .as_deref()
             .map(|controls| {
                 controls.observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                     identity.query_execution_id(),
                 )
             })
@@ -1681,7 +1678,7 @@ impl RpcTaskExecutionHost {
             let observed_task_key = task_key;
             let duplicate_count = preflight.duplicate_sequences().len();
             sink.observe(&format!(
-                "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={}", novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
+                "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
                 execution_id.query_id().high(),
                 execution_id.query_id().low(),
                 execution_id.attempt_id().get(),
@@ -1694,7 +1691,7 @@ impl RpcTaskExecutionHost {
             ));
             if duplicate_count > 0 {
                 sink.observe(&format!(
-                    "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} duplicate={} duplicate_splits_skipped={}", novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_DUPLICATE,
+                    "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} duplicate={} duplicate_splits_skipped={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_DUPLICATE,
                     execution_id.query_id().high(),
                     execution_id.query_id().low(),
                     execution_id.attempt_id().get(),
@@ -1708,7 +1705,7 @@ impl RpcTaskExecutionHost {
             if outcome.no_more_splits {
                 sink.observe(&format!(
                     "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={}",
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_NO_MORE,
+                    novarocks_observation_markers::TASK_SPLIT_NO_MORE,
                     execution_id.query_id().high(),
                     execution_id.query_id().low(),
                     execution_id.attempt_id().get(),
@@ -2200,7 +2197,7 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
     fn reserve_test_update_consumption(
         &self,
         request: &novarocks_execution_types::UpdateTask,
-        control: novarocks_failpoint::scope::ControlCancellation,
+        control: novarocks_dev_controls::scope::ControlCancellation,
     ) -> Result<Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>, HostRejection>
     {
         let runtime = self.task_runtime(request.identity()).ok_or_else(|| {

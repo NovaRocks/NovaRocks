@@ -22,7 +22,7 @@ use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use crate::scenarios::paimon::scan_statement_actor::combine;
 use crate::scenarios::task_create_hold::{HeldCreate, HoldListener};
 use novarocks_cluster_harness::LaunchProfile;
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     COORDINATOR_FROZEN_LIMIT, EXCHANGE_SNAPSHOT, ObservationAction, TASK_PREPARED_DOP,
     TASK_PREPARED_LIMIT, TASK_SPLIT_ASSIGNMENT_ACCEPTED,
 };

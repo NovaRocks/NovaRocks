@@ -832,7 +832,7 @@ impl HeldExpiry {
         };
         let marker = format!(
             "{} token={token}",
-            novarocks_failpoint::observation_marker::MV_DOCUMENT_EXPIRY_PLANNED
+            novarocks_observation_markers::MV_DOCUMENT_EXPIRY_PLANNED
         );
         loop {
             if context.handle().fe_log_contents()?.contains(&marker) {

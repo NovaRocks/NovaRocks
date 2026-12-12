@@ -156,7 +156,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         {
                             eprintln!(
                                 "{} process_id={process} operation_id={identity} cause=scope-closed",
-                                novarocks_failpoint::observation_marker::WORKER_DRAIN_ACQUIRE_REFUSED,
+                                novarocks_observation_markers::WORKER_DRAIN_ACQUIRE_REFUSED,
                             );
                         }
                         request_error(identity, error)
@@ -320,7 +320,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                                             let execution = participation.query_execution_id();
                                             eprintln!(
                                                 "{} process_id={process} execution_id={}:{}:{} operation_id={identity} outcome={outcome:?}",
-                                                novarocks_failpoint::observation_marker::WORKER_DRAIN_ESTABLISH_DELIVERY,
+                                                novarocks_observation_markers::WORKER_DRAIN_ESTABLISH_DELIVERY,
                                                 execution.query_id().high(),
                                                 execution.query_id().low(),
                                                 execution.attempt_id().get(),
@@ -1171,7 +1171,7 @@ fn drop_task_update_ack(
 mod task_update_ack_tests {
     use super::*;
     use crate::test_controls::tests::{bind_fixture, controlled, controlled_replay, task};
-    use novarocks_failpoint::QueryLifecycleFaultKind;
+    use novarocks_dev_controls::QueryLifecycleFaultKind;
 
     fn domain(outcome: OperationOutcome) -> WorkerParticipationReplyBody {
         WorkerParticipationReplyBody::TaskDomain {

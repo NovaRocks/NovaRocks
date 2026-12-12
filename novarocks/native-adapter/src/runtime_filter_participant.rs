@@ -2316,8 +2316,8 @@ mod session_rendezvous_tests {
     #[test]
     fn accepted_contribution_hold_releases_on_session_end_and_waiter_really_exits() {
         let mut fixture = controlled("runtime-filter-contribution-ack-drop-rendezvous");
-        let kind=novarocks_failpoint::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous;
-        novarocks_failpoint::target_binding::StatementExecutionBinding::new(
+        let kind=novarocks_dev_controls::QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous;
+        novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
             "rpc-tests".into(),
             fixture.token.clone(),
             0,

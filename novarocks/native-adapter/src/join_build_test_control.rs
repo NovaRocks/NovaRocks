@@ -16,12 +16,12 @@
 // under the License.
 //! A finite statement/Task action at the existing build publication point.
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
+use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution::runtime::{
     join_test_control::JoinBuildPublicationControl,
     task::{ExecutionFailure, ExecutionResult},
 };
 use novarocks_execution_types::TaskIdentity;
-use novarocks_failpoint::QueryLifecycleFaultKind;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},

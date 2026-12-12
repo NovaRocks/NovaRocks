@@ -1544,7 +1544,7 @@ impl CoordinatorApplicationHost {
                 let namespace = host.execution_runtime_owner.namespace;
                 eprintln!(
                     "{} query_process_namespace={namespace}",
-                    novarocks_failpoint::observation_marker::QUERY_PROCESS_NAMESPACE
+                    novarocks_observation_markers::QUERY_PROCESS_NAMESPACE
                 );
             }
         }

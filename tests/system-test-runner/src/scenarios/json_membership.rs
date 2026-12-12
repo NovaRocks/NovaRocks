@@ -130,8 +130,17 @@ impl Scenario for JsonMembership {
             observations: (0..cluster_size)
                 .flat_map(|index| {
                     [
-                        (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None),
-                        (index, novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str(), None),
+                        (
+                            index,
+                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                            None,
+                        ),
+                        (
+                            index,
+                            novarocks_observation_markers::ObservationAction::ExchangeSnapshot
+                                .as_str(),
+                            None,
+                        ),
                     ]
                 })
                 .collect(),
@@ -343,7 +352,7 @@ impl ProbePark {
             line.contains(
                 format!(
                     "{} event=driver_wake",
-                    novarocks_failpoint::observation_marker::WRITER_DIAGNOSTIC
+                    novarocks_observation_markers::WRITER_DIAGNOSTIC
                 )
                 .as_str(),
             ) && line.contains(&self.task)
@@ -377,7 +386,7 @@ fn assert_retained_query_work(
             line.contains(
                 format!(
                     "{} event=join_build_keys_retained",
-                    novarocks_failpoint::observation_marker::WRITER_DIAGNOSTIC
+                    novarocks_observation_markers::WRITER_DIAGNOSTIC
                 )
                 .as_str(),
             )
@@ -445,7 +454,7 @@ fn await_held_probe(
                 line.contains(
                     format!(
                         "{} event=driver_park",
-                        novarocks_failpoint::observation_marker::WRITER_DIAGNOSTIC
+                        novarocks_observation_markers::WRITER_DIAGNOSTIC
                     )
                     .as_str(),
                 ) && line.contains(&task_field)

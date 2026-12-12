@@ -3322,8 +3322,9 @@ dependencies = [
  "libc",
  "novarocks-cluster-types",
  "novarocks-connector-types",
+ "novarocks-dev-controls",
  "novarocks-execution-types",
- "novarocks-failpoint",
+ "novarocks-observation-markers",
  "novarocks-proto",
  "novarocks-result-types",
  "novarocks-rpc-codec",
@@ -3461,11 +3462,11 @@ dependencies = [
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
  "novarocks-coordination-types",
+ "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
- "novarocks-failpoint",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-http-access",
@@ -3476,6 +3477,7 @@ dependencies = [
  "novarocks-memory",
  "novarocks-mv",
  "novarocks-native-adapter",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
@@ -3524,6 +3526,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-dev-controls"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "novarocks-cluster-types",
+ "novarocks-execution-types",
+ "novarocks-observation-markers",
+ "serde",
+ "serde_json",
+ "socket2 0.6.5",
+ "tokio",
+]
+
+[[package]]
 name = "novarocks-error-manifest"
 version = "0.1.0"
 dependencies = [
@@ -3561,7 +3577,6 @@ dependencies = [
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
- "novarocks-failpoint",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-iceberg",
@@ -3570,6 +3585,7 @@ dependencies = [
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-query",
@@ -3636,19 +3652,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-failpoint"
-version = "0.1.0"
-dependencies = [
- "libc",
- "novarocks-cluster-types",
- "novarocks-execution-types",
- "serde",
- "serde_json",
- "socket2 0.6.5",
- "tokio",
-]
-
-[[package]]
 name = "novarocks-failure-types"
 version = "0.1.0"
 
@@ -3667,8 +3670,9 @@ dependencies = [
  "libc",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-failpoint",
+ "novarocks-dev-controls",
  "novarocks-failure-types",
+ "novarocks-observation-markers",
  "novarocks-resource-api",
  "novarocks-scalar-types",
  "novarocks-secret",
@@ -3783,11 +3787,12 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-failpoint",
+ "novarocks-dev-controls",
  "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-iceberg-functions",
+ "novarocks-observation-markers",
  "novarocks-proto",
  "novarocks-resource-api",
  "novarocks-rpc-codec",
@@ -3958,17 +3963,18 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-control-runtime",
+ "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
- "novarocks-failpoint",
  "novarocks-functions",
  "novarocks-http-access",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
@@ -4016,6 +4022,10 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
 ]
+
+[[package]]
+name = "novarocks-observation-markers"
+version = "0.1.0"
 
 [[package]]
 name = "novarocks-paimon"
@@ -4106,9 +4116,9 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-constant-types",
  "novarocks-coordination-types",
+ "novarocks-dev-controls",
  "novarocks-execution-types",
  "novarocks-expression-types",
- "novarocks-failpoint",
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-logical-execution",
@@ -4223,7 +4233,8 @@ name = "novarocks-server"
 version = "0.1.0"
 dependencies = [
  "libc",
- "novarocks-failpoint",
+ "novarocks-dev-controls",
+ "novarocks-observation-markers",
  "novarocks-server-application",
  "novarocks-test-support",
  "serde_json",
@@ -4252,11 +4263,11 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-coordinator",
+ "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
- "novarocks-failpoint",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-http-access",
@@ -4266,6 +4277,7 @@ dependencies = [
  "novarocks-memory",
  "novarocks-mv",
  "novarocks-native-adapter",
+ "novarocks-observation-markers",
  "novarocks-paimon",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
@@ -4362,8 +4374,9 @@ dependencies = [
  "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-connector-types",
- "novarocks-failpoint",
+ "novarocks-dev-controls",
  "novarocks-fs",
+ "novarocks-observation-markers",
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-test-functional-catalog",
@@ -4549,13 +4562,14 @@ dependencies = [
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-expression-types",
- "novarocks-failpoint",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-iceberg",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
@@ -4743,14 +4757,15 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
+ "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
- "novarocks-failpoint",
  "novarocks-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-result-types",
  "novarocks-rpc-codec",

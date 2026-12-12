@@ -27,15 +27,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail, ensure};
 use novarocks_cluster_harness::{build_novarocks_command, test_sessions::ClusterTestSessionPlan};
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     ROLE_BEFORE_READY, ROLE_LIFECYCLE_DOMAIN,
     liveness::RunnerSession,
-    observation_marker::{
-        READY, ROLE_LIFECYCLE_HELD, ROLE_TERMINATION_OBSERVED, WORKER_FIRST_RUNNING_ANNOUNCE,
-    },
     role_lifecycle_hold_socket_path,
     session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
     target_binding::RoleProcessReceipt,
+};
+use novarocks_observation_markers::{
+    READY, ROLE_LIFECYCLE_HELD, ROLE_TERMINATION_OBSERVED, WORKER_FIRST_RUNNING_ANNOUNCE,
 };
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort, capture_command_until};
 use serde_json::{Value, json};

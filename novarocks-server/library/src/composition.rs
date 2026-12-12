@@ -439,7 +439,7 @@ pub(crate) fn compose_worker_server_config(
     filesystem: FsAccessResources,
     scan_io: &ScanIoServices,
     #[cfg(novarocks_dev_controls)] test_session: Option<
-        novarocks_failpoint::liveness::PreparedRoleSession,
+        novarocks_dev_controls::liveness::PreparedRoleSession,
     >,
 ) -> anyhow::Result<WorkerServerConfig> {
     let worker_trust = native_trust
@@ -648,7 +648,7 @@ pub(crate) fn compose_coordinator_role_config(
     runtime: tokio::runtime::Handle,
     filesystem: FsAccessResources,
     #[cfg(novarocks_dev_controls)] test_session: Option<
-        novarocks_failpoint::liveness::PreparedRoleSession,
+        novarocks_dev_controls::liveness::PreparedRoleSession,
     >,
 ) -> anyhow::Result<CoordinatorRoleConfig> {
     let trino_settings = config

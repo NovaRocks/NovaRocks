@@ -1456,7 +1456,7 @@ struct HostActionRendezvous {
 impl HostActionRendezvous {
     fn bind(token: &str) -> Result<Self> {
         let path =
-            novarocks_failpoint::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
+            novarocks_dev_controls::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -2091,7 +2091,7 @@ impl HeldOrdinary {
             deadline,
         };
         for (operation, token) in operations {
-            let path = novarocks_failpoint::rpc_ingress_hold_socket_path(&token)
+            let path = novarocks_dev_controls::rpc_ingress_hold_socket_path(&token)
                 .map_err(anyhow::Error::msg)?;
             let listener = UnixListener::bind(&path)
                 .with_context(|| format!("bind Hold rendezvous {}", path.display()))?;

@@ -28,7 +28,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleStatementObservation, TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleLaunchReference, RoleSlot},
 };
-use novarocks_failpoint::session::DomainGrant;
+use novarocks_dev_controls::session::DomainGrant;
 use serde_json::json;
 #[cfg(test)]
 use std::time::Duration;
@@ -47,13 +47,13 @@ use std::{
 };
 
 pub(in crate::scenarios) const READER: &str =
-    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str();
+    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str();
 pub(super) const GRPC: &str =
-    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str();
+    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str();
 pub(super) const MATERIAL: &str =
-    novarocks_failpoint::observation_marker::ObservationAction::CatalogMaterialization.as_str();
+    novarocks_observation_markers::ObservationAction::CatalogMaterialization.as_str();
 pub(super) const LIFECYCLE: &str =
-    novarocks_failpoint::observation_marker::ObservationAction::CatalogLifecycle.as_str();
+    novarocks_observation_markers::ObservationAction::CatalogLifecycle.as_str();
 pub(super) const HOLD: &str = "catalog-hold";
 pub(super) const FAILURE: &str = "catalog-failure";
 
@@ -271,7 +271,7 @@ impl Owner {
                     index < 3 && unique.insert((index, action)),
                     "duplicate connector Fault target"
                 );
-                novarocks_failpoint::QueryLifecycleFaultKind::parse(action)
+                novarocks_dev_controls::QueryLifecycleFaultKind::parse(action)
                     .context("unsupported connector Fault")?;
                 let be = (RoleSlot::Backend(index), spec.be_launch[index]);
                 let target = launches
@@ -939,7 +939,7 @@ mod tests {
 
     #[test]
     fn declaration_byte_overflow_fails_before_owner_publication() {
-        use novarocks_failpoint::QueryLifecycleFaultKind::{
+        use novarocks_dev_controls::QueryLifecycleFaultKind::{
             CreateTaskAckDrop, EstablishParticipationAckDrop, RootTaskExecutionFailureBeforeData,
             RuntimeFilterContributionAckDrop, RuntimeFilterFeedbackContractDigestCorrupt,
             TaskStatusSubscriptionDrop,

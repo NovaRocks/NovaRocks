@@ -303,7 +303,7 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 必须由 `module_path!()` 去掉 crate 段后拼出，不能写死；入口测试在开头输出一行标记，父测试先确认标记出现，再判断
 子进程的结果。这样测试移动到别的模块后不会静默空跑。入口测试只在父测试为子进程设置的环境变量存在时才执行，
 否则直接返回，作为普通测试运行时不做任何事；标记是同一文件里输出方与检查方共用的常量。生产代码输出、由测试消费的日志标记
-仍按 AGENTS.md 在 `novarocks/failpoint/src/observation_marker.rs` 登记。`novarocks/control-runtime/tests/it/actor_failure_policy.rs`
+仍按 AGENTS.md 在 `novarocks/observation/markers/src/lib.rs` 登记。`novarocks/control-runtime/tests/it/actor_failure_policy.rs`
 是这种写法。
 
 ### testkit 的“两份类型”规则

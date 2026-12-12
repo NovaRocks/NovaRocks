@@ -166,7 +166,7 @@ impl RpcRootResultReader {
     /// ACK-only requests.
     #[cfg(novarocks_dev_controls)]
     fn observe_read(&self, request: &RootResultRead, response: &RpcRootReadResponse) {
-        use novarocks_failpoint::observation_marker::{ObservationAction, ROOT_ACK_ACCEPTED};
+        use novarocks_observation_markers::{ObservationAction, ROOT_ACK_ACCEPTED};
 
         let RpcRootReadResponse::Owned(reply) = response else {
             return;
@@ -195,7 +195,7 @@ impl RpcRootResultReader {
     fn observe_read_marker(
         &self,
         identity: novarocks_execution_types::task_execution::identity::TaskIdentity,
-        action: novarocks_failpoint::observation_marker::ObservationAction,
+        action: novarocks_observation_markers::ObservationAction,
         marker: impl FnOnce() -> Option<String>,
     ) {
         let Some(controls) = &self.observation_controls else {
@@ -313,7 +313,7 @@ impl RpcRootResultReader {
                     }
                     let execution = identity.query_execution_id();
                     eprintln!(
-                        "{} execution_id={}:{}:{} stage={} task={} backend={} token={} accepted_consumed={}", novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED,
+                        "{} execution_id={}:{}:{} stage={} task={} backend={} token={} accepted_consumed={}", novarocks_observation_markers::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED,
                         execution.query_id().high(),
                         execution.query_id().low(),
                         execution.attempt_id().get(),
@@ -467,7 +467,7 @@ fn root_marker_identity(
     let execution = identity.query_execution_id();
     format!(
         "{} query_hi={} query_lo={} attempt={} stage={} task={} backend={} protocol=root-v1",
-        novarocks_failpoint::observation_marker::GRPC_FETCH_TYPED,
+        novarocks_observation_markers::GRPC_FETCH_TYPED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -598,7 +598,7 @@ fn write_root_read_fault(
     if request.wanted().unwrap().get() == 1
         && matches!(&reply.outcome, RootReadOutcome::Data(_))
         && let Some(claim) = controls.claim(
-            novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadBeforeDataFailure,
+            novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadBeforeDataFailure,
             root.query_execution_id(),
             root.worker_process_id(),
             true,
@@ -617,7 +617,7 @@ fn write_root_read_fault(
         )));
     }
     let Some(claim) = controls.claim(
-        novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure,
+        novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure,
         root.query_execution_id(),
         root.worker_process_id(),
         true,
@@ -710,7 +710,7 @@ mod write_prefix_tests {
     #[test]
     fn real_first_data_is_refused_before_offer_without_any_task_control() {
         let kind =
-            novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadBeforeDataFailure;
+            novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadBeforeDataFailure;
         let fixture = controlled(kind.as_str());
         bind_fixture(&fixture, kind);
         let (request, mut original) = reply(&fixture, 1, 0);
@@ -734,7 +734,7 @@ mod write_prefix_tests {
     #[test]
     fn exact_role_claim_withholds_prefetch_then_refuses_only_after_original_ack() {
         let kind =
-            novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
+            novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
         let fixture = controlled(kind.as_str());
         let binding = bind_fixture(&fixture, kind);
         // No Task registry/control is created: the original Root channel may
@@ -787,7 +787,7 @@ mod write_prefix_tests {
     #[test]
     fn unbound_foreign_and_client_reads_cannot_spend_the_write_action() {
         let kind =
-            novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
+            novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
         let fixture = controlled(kind.as_str());
         let (request, mut original) = reply(&fixture, 2, 1);
         let before = original.clone();
@@ -828,7 +828,7 @@ mod write_prefix_tests {
     #[test]
     fn fused_first_end_cannot_masquerade_as_an_incomplete_prefix() {
         let kind =
-            novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
+            novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
         let fixture = controlled(kind.as_str());
         bind_fixture(&fixture, kind);
         let (request, mut original) = reply(&fixture, 1, 0);
