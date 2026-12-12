@@ -25,9 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_types::{
-    ConnectorProviderBindingKey, ConnectorTableHandle, ConnectorWriteOperationId,
-};
+use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorTableHandle};
 
 use crate::mv::domain::rewrite::context::{MvRewriteAnalysisFacts, MvRewriteSourceSnapshot};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
@@ -124,38 +122,29 @@ pub(crate) struct MvFirstRefreshWriteRequest {
     target_catalog: String,
     target_namespace: String,
     target_name: String,
-    staging_branch: String,
     current_catalog: Option<String>,
     current_database: String,
     expected_target_snapshot_id: Option<i64>,
     target_table: ConnectorTableHandle,
     write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
     observed_binding: ConnectorProviderBindingKey,
-    operation_id: ConnectorWriteOperationId,
 }
 
 impl MvFirstRefreshWriteRequest {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The constructor validates every frozen refresh-artifact field independently; an input wrapper would duplicate the immutable artifact without adding an invariant."
-    )]
     pub(crate) fn try_new(
         target_catalog: String,
         target_namespace: String,
         target_name: String,
-        staging_branch: String,
         current_catalog: Option<String>,
         current_database: String,
         expected_target_snapshot_id: Option<i64>,
         target_table: ConnectorTableHandle,
         write_input_fields: Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>,
         observed_binding: ConnectorProviderBindingKey,
-        operation_id: ConnectorWriteOperationId,
     ) -> Result<Self, String> {
         if target_catalog.is_empty()
             || target_namespace.is_empty()
             || target_name.is_empty()
-            || staging_branch.is_empty()
             || current_database.is_empty()
             || write_input_fields.is_empty()
             || target_table.owner() != &observed_binding.instance_id
@@ -166,14 +155,12 @@ impl MvFirstRefreshWriteRequest {
             target_catalog,
             target_namespace,
             target_name,
-            staging_branch,
             current_catalog,
             current_database,
             expected_target_snapshot_id,
             target_table,
             write_input_fields,
             observed_binding,
-            operation_id,
         })
     }
 
@@ -187,10 +174,6 @@ impl MvFirstRefreshWriteRequest {
 
     pub(crate) fn target_name(&self) -> &str {
         &self.target_name
-    }
-
-    pub(crate) fn staging_branch(&self) -> &str {
-        &self.staging_branch
     }
 
     pub(crate) fn current_catalog(&self) -> Option<&str> {
@@ -220,10 +203,6 @@ impl MvFirstRefreshWriteRequest {
     pub(crate) fn observed_binding(&self) -> &ConnectorProviderBindingKey {
         &self.observed_binding
     }
-
-    pub(crate) const fn operation_id(&self) -> ConnectorWriteOperationId {
-        self.operation_id
-    }
 }
 
 /// Opaque application artifact consumed by the staging lifecycle.
@@ -235,10 +214,6 @@ pub struct PreparedMvFirstRefreshWrite {
 }
 
 impl PreparedMvFirstRefreshWrite {
-    pub fn operation_id(&self) -> ConnectorWriteOperationId {
-        self.request.operation_id()
-    }
-
     pub(crate) fn observed_binding(&self) -> &ConnectorProviderBindingKey {
         self.request.observed_binding()
     }
@@ -283,18 +258,6 @@ impl PreparedMvFirstRefreshWrite {
 
     pub(crate) fn into_full_overwrite(mut self) -> Self {
         self.write_mode = MvStagedRefreshWriteMode::FullOverwrite;
-        self
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged MV execution assembly and recovery wiring."
-    )]
-    pub(crate) fn with_publication_intent(
-        mut self,
-        publication_intent: MvRefreshPublicationIntent,
-    ) -> Self {
-        self.publication_intent = publication_intent;
         self
     }
 
@@ -364,7 +327,6 @@ impl MvFirstRefreshWritePreparer {
         if publication_intent.target_catalog() != request.target_catalog()
             || publication_intent.target_namespace() != request.target_namespace()
             || publication_intent.target_name() != request.target_name()
-            || publication_intent.staging_branch() != request.staging_branch()
         {
             return Err(
                 "MV first-refresh publication intent does not match write target".to_string(),
@@ -390,16 +352,14 @@ pub(crate) enum MvIncrementalExecutionArtifact {
     },
 }
 
-/// Application handoff before an incremental write is admitted. It carries
-/// request lifecycle identity but no provider table or prepared writer.
+/// Application handoff before an incremental write is admitted. It pins the
+/// observed target generation, handle, and snapshot.
 pub(crate) struct MvIncrementalWriteRequest {
     pub(crate) target_catalog: String,
     pub(crate) target_namespace: String,
     pub(crate) target_name: String,
-    pub(crate) staging_branch: String,
     pub(crate) expected_target_snapshot_id: Option<i64>,
     pub(crate) observed_binding: ConnectorProviderBindingKey,
-    pub(crate) operation_id: ConnectorWriteOperationId,
     /// The opaque target handle frozen with this request, so the publication
     /// base is asked of the same object the preparation admitted.
     target_table: novarocks_connector_types::ConnectorTableHandle,
@@ -414,17 +374,14 @@ impl MvIncrementalWriteRequest {
         target_catalog: String,
         target_namespace: String,
         target_name: String,
-        staging_branch: String,
         current_database: String,
         expected_target_snapshot_id: Option<i64>,
         observed_binding: ConnectorProviderBindingKey,
-        operation_id: ConnectorWriteOperationId,
         target_table: novarocks_connector_types::ConnectorTableHandle,
     ) -> Result<Self, String> {
         if target_catalog.is_empty()
             || target_namespace.is_empty()
             || target_name.is_empty()
-            || staging_branch.is_empty()
             || current_database.is_empty()
         {
             return Err("invalid MV incremental write request identity".to_string());
@@ -433,10 +390,8 @@ impl MvIncrementalWriteRequest {
             target_catalog,
             target_namespace,
             target_name,
-            staging_branch,
             expected_target_snapshot_id,
             observed_binding,
-            operation_id,
             target_table,
         })
     }
@@ -459,10 +414,6 @@ impl PreparedMvIncrementalWrite {
 
     pub(crate) const fn mode(&self) -> MvIncrementalWriteMode {
         self.mode
-    }
-
-    pub fn operation_id(&self) -> ConnectorWriteOperationId {
-        self.request.operation_id
     }
 
     pub(crate) fn publication_intent(&self) -> &MvRefreshPublicationIntent {
@@ -510,7 +461,6 @@ impl MvIncrementalWritePreparer {
         if publication_intent.target_catalog() != request.target_catalog
             || publication_intent.target_namespace() != request.target_namespace
             || publication_intent.target_name() != request.target_name
-            || publication_intent.staging_branch() != request.staging_branch
         {
             return Err(
                 "MV incremental publication intent does not match write target".to_string(),
@@ -576,37 +526,5 @@ impl PreparedMvMetadataOnlyWrite {
 
     pub(crate) const fn observed_binding(&self) -> &ConnectorProviderBindingKey {
         &self.observed_binding
-    }
-}
-
-#[cfg(test)]
-mod incremental_tests {
-    use super::*;
-
-    #[test]
-    fn sqlx2_mv_incremental_request_rejects_missing_staging_identity() {
-        let result = MvIncrementalWriteRequest::try_new(
-            "ice".to_string(),
-            "db".to_string(),
-            "mv".to_string(),
-            String::new(),
-            "db".to_string(),
-            Some(7),
-            ConnectorProviderBindingKey {
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice")
-                    .expect("instance"),
-                incarnation: novarocks_connector_types::ProviderBindingEpoch::from_bytes([1; 16]),
-            },
-            ConnectorWriteOperationId::from_bytes([2; 16]),
-            novarocks_connector_types::ConnectorTableHandle::try_new(
-                novarocks_connector_types::ConnectorInstanceId::parse("ice").expect("instance"),
-                bytes::Bytes::from_static(b"mv-target"),
-            )
-            .expect("target handle"),
-        );
-        match result {
-            Err(error) => assert_eq!(error, "invalid MV incremental write request identity"),
-            Ok(_) => panic!("missing staging branch must fail"),
-        }
     }
 }

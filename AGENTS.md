@@ -394,7 +394,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   提供标量函数的登记、签名语言和 Trino 重载选择。族作者提供类型化行体或整批工厂，
   `novarocks/scalar/builtin-functions/src/lib.rs` 按函数包顺序组合 builtin。
   Server 继续封存实际受检安装。共享值语义和族实现的归属见
-  [ADR-0321](docs/adr/ADR-0321-author-scalar-functions-through-one-registration.md)。
+  [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。
 
 - `novarocks/scalar/expression/src/typing.rs` 拥有节点级定型、转换和原重载定稿。
   `novarocks/sql/parser/src/syntax_call.rs` 投影特殊语法的原实参，SQL 使用原语句准入并发射已定型转换。

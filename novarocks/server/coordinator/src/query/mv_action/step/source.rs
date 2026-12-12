@@ -990,9 +990,7 @@ impl Body {
         match &prepared.prepared.work {
             PreparedMvRefreshWork::PrivateAggregate(_) => {}
             PreparedMvRefreshWork::DataProducing { write, .. } => {
-                if write.operation_id() != self.attempt.write_operation_id()
-                    || write.publication_intent().publication_id() != self.attempt.publication_id
-                {
+                if write.publication_intent().publication_id() != self.attempt.publication_id {
                     return Err(domain_error(MvApplicationError::new(
                         MvApplicationErrorKind::InvalidRequest,
                         "SQL-prepared MV write differs from its Lake publication identity",
@@ -1112,7 +1110,7 @@ impl Body {
             PreparedAggregateStateWrite::try_new(&private.plan, attempt.publication_id)
                 .map_err(connector_error)?,
         );
-        self.state_attempt = Some(attempt.clone());
+        self.state_attempt = Some(attempt);
         let initial = InitialComputationReservation::new(
             self.input
                 .services
@@ -1153,7 +1151,7 @@ impl Body {
             .state_write
             .as_ref()
             .unwrap()
-            .prepare(private, &attempt, &session, source.io.captured_sources())
+            .prepare(private, &session, source.io.captured_sources())
             .map_err(connector_error)?;
         let turn = self.turn(&source.io);
         self.state_write_preparation = Some(

@@ -63,7 +63,7 @@ use novarocks_mv::{
     persistence::aggregate_state::{
         AggregateStateRecord, AggregateStateUpdate, build_aggregate_state_publication,
     },
-    product::{MvIncrementalWriteMode, MvRefreshAttemptIdentity},
+    product::MvIncrementalWriteMode,
     publication::{
         MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
     },
@@ -379,7 +379,6 @@ impl PreparedAggregateStateWrite {
     pub(crate) fn prepare(
         &self,
         prepared: &PreparedPrivateAggregateRefresh,
-        attempt: &MvRefreshAttemptIdentity,
         session: &ConnectorWriteSession,
         sources: Arc<CapturedRefreshSources>,
     ) -> Result<PreparedMvRefreshWrite, ConnectorError> {
@@ -508,7 +507,6 @@ impl PreparedAggregateStateWrite {
             };
             return prepare_aggregate_delta_write(
                 &self.target,
-                attempt,
                 intent,
                 artifact,
                 sources,
@@ -522,7 +520,6 @@ impl PreparedAggregateStateWrite {
         }
         prepare_aggregate_full_write(
             &self.target,
-            attempt,
             intent,
             artifact,
             sources,
@@ -716,7 +713,6 @@ pub(crate) fn aggregate_publication_bases(
 
 pub(crate) fn prepare_aggregate_full_write(
     target: &MvTargetBinding,
-    attempt: &MvRefreshAttemptIdentity,
     intent: MvRefreshPublicationIntent,
     artifact: SqlMvFirstRefreshArtifact,
     sources: Arc<CapturedRefreshSources>,
@@ -730,7 +726,6 @@ pub(crate) fn prepare_aggregate_full_write(
         table.instance_id.as_str().to_owned(),
         table.namespace.to_string(),
         table.table.to_string(),
-        attempt.staging_branch(),
         Some(current_catalog.to_owned()),
         current_database.to_owned(),
         target.current_snapshot_id(),
@@ -743,7 +738,6 @@ pub(crate) fn prepare_aggregate_full_write(
             instance_id: binding.descriptor().instance_id.clone(),
             incarnation: binding.incarnation(),
         },
-        attempt.write_operation_id(),
     )?;
     let write = MvFirstRefreshWritePreparer::prepare_full_overwrite(request, artifact, intent)?;
     Ok(PreparedMvRefreshWrite::first_refresh(write, sources))
@@ -751,7 +745,6 @@ pub(crate) fn prepare_aggregate_full_write(
 
 pub(crate) fn prepare_aggregate_delta_write(
     target: &MvTargetBinding,
-    attempt: &MvRefreshAttemptIdentity,
     intent: MvRefreshPublicationIntent,
     source: SqlMvFirstRefreshArtifact,
     sources: Arc<CapturedRefreshSources>,
@@ -764,14 +757,12 @@ pub(crate) fn prepare_aggregate_delta_write(
         table.instance_id.as_str().to_owned(),
         table.namespace.to_string(),
         table.table.to_string(),
-        attempt.staging_branch(),
         current_database.to_owned(),
         target.current_snapshot_id(),
         novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: binding.descriptor().instance_id.clone(),
             incarnation: binding.incarnation(),
         },
-        attempt.write_operation_id(),
         target.handle().clone(),
     )?;
     Ok(PreparedMvRefreshWrite::aggregate_delta(

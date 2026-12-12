@@ -180,7 +180,7 @@ fn prepare_first_refresh_document_write_request(
     }
     if !exact_lease.matches_provider_instance(prepared.target_table().owner()) {
         return Err(invalid_activation(
-            "MV first-refresh staging table belongs to a different connector instance".to_string(),
+            "MV first-refresh target table belongs to a different connector instance".to_string(),
         ));
     }
     let target = crate::catalog_application::resolver::TargetBackend {
@@ -693,11 +693,32 @@ pub(super) async fn begin_pending_document_write_async_in(
 mod tests {
 
     use arrow::datatypes::{DataType, Field};
-    use novarocks_connector_api::connector::ConnectorWriteIntent;
-    use novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape;
+    use bytes::Bytes;
+    use novarocks_connector_api::connector::write_stack::{
+        ConnectorManagedPublicationShape, ConnectorWriteSessionFlavor,
+    };
+    use novarocks_connector_api::connector::{
+        ConnectorStopOwner, ConnectorWriteBaseVersion, ConnectorWriteControl, ConnectorWriteIntent,
+        ConnectorWritePreparation, ConnectorWritePreparationOutcome,
+        ConnectorWritePreparationRequest,
+    };
+    use novarocks_connector_types::{
+        ConnectorExactSemanticRevision, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTableHandle, ConnectorTableObjectId,
+        ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+        ProviderBindingEpoch,
+    };
+    use novarocks_mv::product::{MvIncrementalRewriteEvidence, MvRefreshAttemptIdentity, MvTarget};
+    use novarocks_mv::publication::MvRefreshPublicationBase;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
-    use super::{
-        ConnectorWriteInputRequest, MvIncrementalWriteMode, incremental_publication_write_input,
+    use super::*;
+    use crate::mv::domain::test_admission::{KeyedProjectionFixture, publication_admission};
+    use crate::query_execution::mv_assembly::refresh_artifact::{
+        MvFirstRefreshLogicalContext, MvFirstRefreshWritePreparer, MvFirstRefreshWriteRequest,
+        MvIncrementalExecutionArtifact, MvIncrementalWritePreparer,
     };
 
     fn target_write_fields() -> Vec<novarocks_connector_types::ConnectorWriteFieldRequest> {
@@ -809,6 +830,248 @@ mod tests {
                 incremental_publication_write_input(mode, &[]).is_err(),
                 "{mode:?} must not sign an empty write input"
             );
+        }
+    }
+
+    struct PublicationBaseControl(ConnectorProviderBindingKey);
+
+    impl ConnectorWriteControl for PublicationBaseControl {
+        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+            &self.0
+        }
+
+        fn prepare_write(
+            &self,
+            request: ConnectorWritePreparationRequest,
+        ) -> Result<ConnectorWritePreparationOutcome, ConnectorError> {
+            assert_eq!(request.target_ref.as_str(), "main");
+            let ConnectorWriteInputRequest::Data { fields } = request.input else {
+                panic!("test refresh only appends data");
+            };
+            let input = ConnectorWriteInputShape::Data {
+                fields: fields
+                    .iter()
+                    .enumerate()
+                    .map(|(ordinal, field)| {
+                        ConnectorWriteFieldBinding::try_new_typed(
+                            ConnectorWriteFieldToken::from_bytes([ordinal as u8 + 1; 32]),
+                            field.field().clone(),
+                            field.execution_type().unwrap().clone(),
+                        )
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            ConnectorWritePreparation::try_new(
+                self.0.clone(),
+                request.table,
+                request.target_ref,
+                request.intent,
+                ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"current-main"))?,
+                input,
+                Bytes::from_static(b"write-preparation"),
+            )
+            .map(ConnectorWritePreparationOutcome::Prepared)
+        }
+    }
+
+    fn logical_context() -> MvFirstRefreshLogicalContext {
+        use crate::mv::domain::model::AffectedTargetPartitions;
+        use crate::mv::domain::rewrite::context::{
+            MvRewriteAnalysisFacts, MvRewriteSourceSnapshot,
+        };
+        use novarocks_catalog_types::naming::TableIdentity;
+        use novarocks_mv::persistence::identity::{DocumentRevision, PartitionSpecVersion};
+        use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+        use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
+
+        let source = ConnectorTableObjectId::try_new(Bytes::from_static(b"source")).unwrap();
+        let facts =
+            KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "db", "mv"), None)
+                .build()
+                .unwrap();
+        MvFirstRefreshLogicalContext {
+            mv_definition: StoredKeyedMvProjection { mv_id: 1, facts },
+            rebuild_layout: None,
+            recovery_publication: None,
+            base_refs: vec![TableIdentity::new("ice", "db", "base")],
+            pin: vec![MvRewriteSourceSnapshot {
+                occurrence_id: SqlMvRelationOccurrenceId::new(7),
+                snapshot_id: 12,
+                semantic_revision:
+                    ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
+                        ConnectorProviderId::parse("iceberg").unwrap(),
+                        &source,
+                        Some(12),
+                    )
+                    .unwrap(),
+                table_object_id: source,
+            }],
+            previous: Vec::new(),
+            equivalent_context_from: BTreeMap::new(),
+            analysis: MvRewriteAnalysisFacts {
+                definition_revision: DocumentRevision::from_canonical_bytes(b"definition"),
+                partition_spec_version: PartitionSpecVersion::try_new(vec![1]).unwrap(),
+                join: None,
+                partition: None,
+                aggregate: None,
+                sql_source_fields: BTreeMap::new(),
+                direct_output_sources: BTreeMap::new(),
+            },
+            target_table_uuid: "target".to_owned(),
+            affected_partitions: AffectedTargetPartitions::Unpartitioned,
+            frozen_base_overlays: None,
+        }
+    }
+
+    fn publication_intent(
+        attempt: &MvRefreshAttemptIdentity,
+        technique: MvRefreshPublicationTechnique,
+        target: &str,
+    ) -> MvRefreshPublicationIntent {
+        let publication_id = attempt.publication_id;
+        let object = ConnectorTableObjectId::try_new(Bytes::from_static(b"target")).unwrap();
+        let admission = publication_admission("ice", "db", target, publication_id, &object);
+        MvRefreshPublicationIntent::try_new(
+            publication_id,
+            object,
+            Some(7),
+            admission,
+            technique,
+            vec![
+                MvRefreshPublicationBase::try_new(
+                    7,
+                    "ice.db.base".to_owned(),
+                    ConnectorTableObjectId::try_new(Bytes::from_static(b"source")).unwrap(),
+                    None,
+                    Some(12),
+                )
+                .unwrap(),
+            ],
+            "fingerprint".to_owned(),
+            "ice".to_owned(),
+            "db".to_owned(),
+            target.to_owned(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn first_and_incremental_refresh_begin_on_main_with_the_bound_publication_intent() {
+        let binding = ConnectorProviderBindingKey {
+            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+        };
+        let table =
+            ConnectorTableHandle::try_new(binding.instance_id.clone(), Bytes::from_static(b"mv"))
+                .unwrap();
+        let lease = ConnectorWrite::new_with_control_runtime_id(
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            binding.clone(),
+            Arc::new(PublicationBaseControl(binding.clone())),
+            || {},
+        )
+        .unwrap();
+        let stop = ConnectorStopOwner::new();
+        let context = ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(30),
+            stop.view(),
+            1024,
+            8192,
+        )
+        .unwrap();
+        let fields = target_write_fields();
+        let first = MvFirstRefreshWriteRequest::try_new(
+            "ice".to_owned(),
+            "db".to_owned(),
+            "mv".to_owned(),
+            Some("ice".to_owned()),
+            "db".to_owned(),
+            Some(7),
+            table.clone(),
+            Arc::from(fields.clone()),
+            binding.clone(),
+        )
+        .unwrap();
+        let incremental = || {
+            MvIncrementalWriteRequest::try_new(
+                "ice".to_owned(),
+                "db".to_owned(),
+                "mv".to_owned(),
+                "db".to_owned(),
+                Some(7),
+                binding.clone(),
+                table.clone(),
+            )
+            .unwrap()
+        };
+        let prepare_incremental = |intent| {
+            MvIncrementalWritePreparer::prepare(
+                incremental(),
+                logical_context(),
+                MvIncrementalWriteMode::FastAppend,
+                MvIncrementalRewriteEvidence::None,
+                MvIncrementalExecutionArtifact::CanonicalQuery,
+                intent,
+            )
+        };
+
+        let product = novarocks_mv::service::MvKeyedProductService::default();
+        let first_attempt = product.reserve_refresh_attempt();
+        let incremental_attempt = product.reserve_refresh_attempt();
+        let full = MvRefreshPublicationTechnique::Full;
+        let delta = MvRefreshPublicationTechnique::Incremental;
+        let wrong_full = publication_intent(&first_attempt, full, "other_mv");
+        let wrong_delta = publication_intent(&incremental_attempt, delta, "other_mv");
+        assert_eq!(
+            MvFirstRefreshWritePreparer::prepare_join_logical(
+                first.clone(),
+                logical_context(),
+                wrong_full,
+            )
+            .err()
+            .unwrap(),
+            "MV first-refresh publication intent does not match write target"
+        );
+        assert_eq!(
+            prepare_incremental(wrong_delta).err().unwrap(),
+            "MV incremental publication intent does not match write target"
+        );
+
+        let full_intent = publication_intent(&first_attempt, full, "mv");
+        let delta_intent = publication_intent(&incremental_attempt, delta, "mv");
+        let first = MvFirstRefreshWritePreparer::prepare_join_logical(
+            first,
+            logical_context(),
+            full_intent.clone(),
+        )
+        .unwrap();
+        let incremental = prepare_incremental(delta_intent.clone()).unwrap();
+        let first_begin =
+            prepare_first_refresh_document_write_request(&first, context.clone(), &lease).unwrap();
+        let incremental_begin = prepare_incremental_document_write_request(
+            incremental.request(),
+            &table,
+            incremental.publication_intent(),
+            incremental.mode(),
+            &fields,
+            context,
+            &lease,
+        )
+        .unwrap();
+
+        for (begin, intent, attempt) in [
+            (first_begin, full_intent, first_attempt),
+            (incremental_begin, delta_intent, incremental_attempt),
+        ] {
+            assert_eq!(begin.target_ref.as_str(), "main");
+            begin.validate_document_publication().unwrap();
+            let ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. } =
+                begin.flavor
+            else {
+                panic!("refresh must carry a document publication");
+            };
+            assert_eq!(declaration.publication_id(), attempt.publication_id);
+            assert_eq!(declaration.admission(), intent.admission());
         }
     }
 

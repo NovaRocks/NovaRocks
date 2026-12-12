@@ -285,7 +285,6 @@ pub struct IcebergMetadataContext {
     /// Opaque per-generation cache identity. It is local-only and prevents
     /// two catalog generations in one query scope from sharing a table view.
     attempt_metadata_cache_owner: u64,
-    table_coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
 }
 
 #[allow(dead_code)]
@@ -414,9 +413,6 @@ impl IcebergMetadataContext {
             resources,
             novarocks_catalog,
             drop_cleanup: Arc::new(crate::catalog_control::drop_cleanup::DropCleanupQueue::new()),
-            table_coordination: Arc::new(
-                crate::catalog::table_coordination::IcebergTableCoordination::default(),
-            ),
             attempt_metadata_cache_owner: NEXT_ATTEMPT_METADATA_CACHE_OWNER
                 .fetch_add(1, Ordering::Relaxed),
         })
@@ -433,26 +429,9 @@ impl IcebergMetadataContext {
             resources,
             novarocks_catalog,
             drop_cleanup: Arc::new(crate::catalog_control::drop_cleanup::DropCleanupQueue::new()),
-            table_coordination: Arc::new(
-                crate::catalog::table_coordination::IcebergTableCoordination::default(),
-            ),
             attempt_metadata_cache_owner: NEXT_ATTEMPT_METADATA_CACHE_OWNER
                 .fetch_add(1, Ordering::Relaxed),
         }
-    }
-
-    pub(crate) fn with_table_coordination(
-        mut self,
-        coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
-    ) -> Self {
-        self.table_coordination = coordination;
-        self
-    }
-
-    pub(crate) fn table_coordination(
-        &self,
-    ) -> &Arc<crate::catalog::table_coordination::IcebergTableCoordination> {
-        &self.table_coordination
     }
 
     /// Pure facts of the current original generation. Actual requests may
@@ -739,145 +718,6 @@ impl IcebergMetadataContext {
                 snapshots,
             ),
         }
-    }
-
-    /// Probe the UUID, wait in the logical catalog's domain, then establish a
-    /// fresh attempt base under the lock. Both observations retain the exact
-    /// request's original control and generation-specific credential binding.
-    pub(crate) fn coordinate_table_for_request(
-        &self,
-        namespace: &str,
-        table: &str,
-        request: &ConnectorRequestContext,
-    ) -> Result<
-        (
-            crate::catalog::table_coordination::IcebergTableCoordinationGuard,
-            IcebergPhysicalTable,
-        ),
-        novarocks_connector_types::ConnectorError,
-    > {
-        self.coordinate_table_for_request_with_snapshots(
-            namespace,
-            table,
-            request,
-            crate::catalog::SnapshotLoading::All,
-        )
-    }
-
-    pub(crate) fn coordinate_table_for_request_with_snapshots(
-        &self,
-        namespace: &str,
-        table: &str,
-        request: &ConnectorRequestContext,
-        snapshots: crate::catalog::SnapshotLoading,
-    ) -> Result<
-        (
-            crate::catalog::table_coordination::IcebergTableCoordinationGuard,
-            IcebergPhysicalTable,
-        ),
-        novarocks_connector_types::ConnectorError,
-    > {
-        use novarocks_connector_types::ConnectorError;
-        let observed = self
-            .observe_table_classified_for_request_with_snapshots(
-                namespace, table, request, snapshots,
-            )
-            .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
-        let uuid = observed.table.metadata().uuid();
-        let coordination = Arc::clone(self.table_coordination());
-        let wait_request = request.clone();
-        let activity = self.resources.catalog_runtime().activity().cloned();
-        let guard = self
-            .resources
-            .catalog_runtime()
-            .block_on(async move {
-                let _waiting = activity.as_ref().map(|owner| {
-                    owner.enter(
-                        novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination,
-                    )
-                });
-                coordination.acquire(uuid, &wait_request).await
-            })
-            .map_err(|message| ConnectorError::new(ConnectorErrorKind::Unavailable, message))??;
-        let fresh = self
-            .observe_table_classified_for_request_with_snapshots(
-                namespace, table, request, snapshots,
-            )
-            .map_err(|(kind, message)| {
-                if kind == ConnectorErrorKind::NotFound {
-                    ConnectorError::table_object_binding(
-                        novarocks_connector_types::ConnectorTableObjectBindingFailure::Missing,
-                        message,
-                    )
-                } else {
-                    ConnectorError::new(kind, message)
-                }
-            })?;
-        if fresh.table.metadata().uuid() != uuid {
-            return Err(ConnectorError::table_object_binding(
-                novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
-                "Iceberg table UUID changed while waiting for catalog coordination",
-            ));
-        }
-        Ok((guard, fresh))
-    }
-
-    pub(crate) async fn coordinate_table_for_request_async(
-        &self,
-        namespace: &str,
-        table: &str,
-        request: &ConnectorRequestContext,
-    ) -> Result<
-        (
-            crate::catalog::table_coordination::IcebergTableCoordinationGuard,
-            IcebergPhysicalTable,
-        ),
-        novarocks_connector_types::ConnectorError,
-    > {
-        use novarocks_connector_types::ConnectorError;
-        let observed = self
-            .observe_table_classified_for_request_with_snapshots_async(
-                namespace,
-                table,
-                request,
-                crate::catalog::SnapshotLoading::All,
-            )
-            .await
-            .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
-        let uuid = observed.table.metadata().uuid();
-        let guard = {
-            let _waiting = self.resources.catalog_runtime().activity().map(|owner| {
-                owner.enter(
-                    novarocks_connector_api::connector::CatalogActivityPhase::TableCoordination,
-                )
-            });
-            self.table_coordination.acquire(uuid, request).await?
-        };
-        let fresh = self
-            .observe_table_classified_for_request_with_snapshots_async(
-                namespace,
-                table,
-                request,
-                crate::catalog::SnapshotLoading::All,
-            )
-            .await
-            .map_err(|(kind, message)| {
-                if kind == ConnectorErrorKind::NotFound {
-                    ConnectorError::table_object_binding(
-                        novarocks_connector_types::ConnectorTableObjectBindingFailure::Missing,
-                        message,
-                    )
-                } else {
-                    ConnectorError::new(kind, message)
-                }
-            })?;
-        if fresh.table.metadata().uuid() != uuid {
-            return Err(ConnectorError::table_object_binding(
-                novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
-                "Iceberg table UUID changed while waiting for catalog coordination",
-            ));
-        }
-        Ok((guard, fresh))
     }
 
     /// Observe a mutation admission frontier without reusing planning caches.
@@ -2417,7 +2257,7 @@ mod tests {
     // both cache implementations. The local warehouse/runtime belong to this
     // test; every guard is dropped before the runtime and warehouse exit.
     #[test]
-    fn coordinated_observation_bypasses_request_and_generation_caches() {
+    fn authoritative_observation_bypasses_request_and_generation_caches() {
         use novarocks_connector_api::connector::ConnectorStopOwner;
         use std::time::{Duration, Instant};
 
@@ -2503,24 +2343,10 @@ mod tests {
             cached.table.metadata().uuid(),
             stale.table.metadata().uuid()
         );
-        let (guard, fresh) = context
-            .coordinate_table_for_request("analytics", "frozen", &request)
-            .expect("fresh coordinated observation");
+        let fresh = context
+            .observe_table_classified_for_request("analytics", "frozen", &request)
+            .expect("fresh authoritative observation");
         assert_eq!(fresh.table.metadata().uuid(), actual_uuid);
-        // A same-table caller cannot enter before the observation's holder
-        // releases, while a different UUID continues immediately.
-        runtime.block_on(async {
-            let pending = context.table_coordination().acquire(actual_uuid, &request);
-            tokio::pin!(pending);
-            assert!(futures::poll!(&mut pending).is_pending());
-            let other = context
-                .table_coordination()
-                .acquire(stale.table.metadata().uuid(), &request)
-                .await
-                .expect("different UUID progresses");
-            drop(other);
-        });
-        drop(guard);
     }
     #[tokio::test]
     async fn cancelled_async_cache_loader_wakes_existing_waiter_and_does_not_cache_absence() {

@@ -1121,14 +1121,12 @@ async fn prepare_coordinator_first_refresh_write(
             physical.instance_id.as_str().to_owned(),
             physical.namespace.to_string(),
             physical.table.to_string(),
-            attempt.staging_branch(),
             current_catalog.map(str::to_string),
             current_database.to_string(),
             expected_target_snapshot_id,
             table,
             Arc::clone(&target_write_fields),
             observed_binding,
-            attempt.write_operation_id(),
         )?;
         let prepared = MvFirstRefreshWritePreparer::prepare_join_logical(
             request,
@@ -1243,14 +1241,12 @@ async fn prepare_coordinator_first_refresh_write(
         physical.instance_id.as_str().to_owned(),
         physical.namespace.to_string(),
         physical.table.to_string(),
-        attempt.staging_branch(),
         current_catalog.map(str::to_string),
         current_database.to_string(),
         expected_target_snapshot_id,
         table,
         target_write_fields,
         observed_binding,
-        attempt.write_operation_id(),
     )?;
     let prepared = MvFirstRefreshWritePreparer::prepare(request, physical_sql, publication_intent)?;
     Ok((
@@ -1481,7 +1477,6 @@ pub(crate) async fn prepare_aggregate_result(
             prepare_private_aggregate_result_window(query, &table, from, state_snapshot, layout)?;
         prepare_aggregate_delta_write(
             &private.result_target,
-            attempt,
             intent,
             artifact,
             sources,
@@ -1497,7 +1492,6 @@ pub(crate) async fn prepare_aggregate_result(
             prepare_private_aggregate_result_projection(query, &table, state_snapshot, layout)?;
         prepare_aggregate_full_write(
             &private.result_target,
-            attempt,
             intent,
             artifact,
             sources,
@@ -2679,11 +2673,9 @@ async fn prepare_coordinator_incremental_write(
             target.catalog.clone(),
             target.namespace.clone(),
             target.table.clone(),
-            attempt.staging_branch(),
             current_database.to_string(),
             *target_snapshot_id,
             observed_binding,
-            attempt.write_operation_id(),
             target_binding.handle().clone(),
         )?;
         let admitted_publication = io
@@ -2912,11 +2904,9 @@ async fn prepare_canonical_incremental_write(
         target.catalog.clone(),
         target.namespace.clone(),
         target.table.clone(),
-        attempt.staging_branch(),
         current_database.to_string(),
         target_snapshot_id,
         observed_binding,
-        attempt.write_operation_id(),
         target_binding.handle().clone(),
     )?;
     let mut admitted_publication = io

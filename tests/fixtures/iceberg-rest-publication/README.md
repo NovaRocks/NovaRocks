@@ -190,25 +190,25 @@ retries use a fresh artifact directory and preserve the original failure.
 The `catalog-publication/expiry-concurrency` scenario uses fresh tables
 for each property. It checks an external move of an existing ref (actual REST
 409 and a fresh successful attempt), a new branch followed by an append (exact
-branch snapshot and manifest-list plus branch reads), and an externally added
-tag removed by the frozen expiry (Applied error containing the lost tag,
-snapshot and manifest-list). For the lost tag it independently registers the
-pre-expiry metadata under a source name, then reads that exact old snapshot
-after GC. The seed ends with a full overwrite so this first snapshot's data
-is absent from current main. This other catalog entry is invisible to the expiry's protection
-scan: its successful read and the exact manifest-list HEAD prove retained
-source files, rather than inferring preservation from current main row counts.
+branch snapshot and manifest-list plus branch reads), and a same-catalog tag
+removed by the frozen expiry. In the last case the proxy holds the expiry
+before forwarding it to the catalog. The tag SQL succeeds and the tag is
+visible through an independent REST read before the expiry is released.
+Each SQL statement reaches a successful terminal page and forwards one
+commit. The FE logs the lost tag, snapshot ID and exact manifest-list path
+as a cleanup warning. The test registers the original metadata under a
+separate source name and reads the exact old snapshot after reclamation.
+The seed truncates the original rows before the final append, so the old
+snapshot's data is absent from main. The independent source read and the
+manifest-list HEAD verify that reclamation protected the old snapshot's files.
 
-The same scenario observes a local ref in `SHOW FULL PROCESSLIST` while a
-same-catalog expiry is held, requires zero ref dispatch before conclusion,
-and requires rejection of the removed snapshot afterwards. A separate short
-budget phase observes expiry Unknown, successfully creates a local tag in
-that same logical catalog, then releases the original request and observes
-the late expiry remove it. Files must remain readable. This phase documents
-the explicit limit of local serialization after Unknown; it does not claim
-that the lock prevents the late application window. Cross-generation lock
-identity, cancellation and different-table progress are tested by the
-catalog lifecycle owner, not inferred from this same-generation scenario.
+A separate short-budget phase holds expiry after Java checks its commit
+requirements. The original SQL reports CommitUnknown, then tag SQL succeeds
+in the same catalog while expiry remains held. After release, the original
+Java commit attempt conflicts and exits. A refreshed successor in the same
+HTTP request applies expiry and exits, removing the tag and old snapshot
+from metadata. Each SQL statement forwards one commit request and the old
+snapshot's files remain readable.
 
 For every slow-body mutation, `stream-deadline` preserves the complete arm
 trace (`sequence`, `arm_id`, `event`), SQL outcome and before/after actual HTTP

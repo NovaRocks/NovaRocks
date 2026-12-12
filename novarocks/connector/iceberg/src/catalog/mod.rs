@@ -71,7 +71,6 @@ pub(crate) mod publication;
 pub(crate) mod publication_dispatch;
 pub(crate) mod rest;
 pub(crate) mod staged_metadata_path;
-pub(crate) mod table_coordination;
 pub(crate) mod view_request;
 
 use std::fmt::Debug;

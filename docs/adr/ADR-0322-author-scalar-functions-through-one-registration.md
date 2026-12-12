@@ -1,5 +1,5 @@
 ---
-id: ADR-0321
+id: ADR-0322
 title: "Author scalar functions through one registration"
 domain: [sql-compiler, pipeline-execution]
 status: active

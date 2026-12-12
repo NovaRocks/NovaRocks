@@ -78,7 +78,6 @@ pub type IcebergReadControlInstaller = Arc<
 pub struct IcebergConnectorFactory {
     control_resources: IcebergMetadataResources,
     provider_id: ConnectorProviderId,
-    table_coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
     read_control_installer: Option<IcebergReadControlInstaller>,
     role_deployment: Option<Arc<crate::role_binding::IcebergControlCatalogDeployment>>,
 }
@@ -89,9 +88,6 @@ impl IcebergConnectorFactory {
             control_resources,
             provider_id: ConnectorProviderId::parse(PROVIDER_ID)
                 .expect("static Iceberg provider ID is valid"),
-            table_coordination: Arc::new(
-                crate::catalog::table_coordination::IcebergTableCoordination::default(),
-            ),
             read_control_installer: None,
             role_deployment: None,
         }
@@ -102,14 +98,6 @@ impl IcebergConnectorFactory {
         deployment: Option<Arc<crate::role_binding::IcebergControlCatalogDeployment>>,
     ) -> Self {
         self.role_deployment = deployment;
-        self
-    }
-
-    pub(crate) fn with_table_coordination(
-        mut self,
-        coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
-    ) -> Self {
-        self.table_coordination = coordination;
         self
     }
 
@@ -253,13 +241,8 @@ impl IcebergConnectorFactory {
         if let Some(control) = control {
             ConnectorOperationControl::check_active(control)?;
         }
-        let runtime = Arc::new(
-            runtime
-                .map_err(unavailable)?
-                .with_table_coordination(Arc::clone(&self.table_coordination)),
-        );
         Ok(IcebergUnpublishedControl {
-            runtime,
+            runtime: Arc::new(runtime.map_err(unavailable)?),
             durable_properties,
         })
     }
@@ -1244,9 +1227,7 @@ mod tests {
         );
     }
     #[test]
-    fn real_generations_share_explicit_coordination_but_keep_independent_catalog_clients() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-        use std::time::{Duration, Instant};
+    fn generations_keep_independent_catalog_clients() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let access = crate::access_binding::IcebergReadBinding::new(
@@ -1256,13 +1237,10 @@ mod tests {
             novarocks_fs::TokioRefreshExecutor::shared(runtime.handle().clone()),
             Arc::new(TokioFileIoSpawner::new(runtime.handle().clone())),
         );
-        let coordination =
-            Arc::new(crate::catalog::table_coordination::IcebergTableCoordination::default());
         let factory = IcebergConnectorFactory::new(IcebergMetadataResources::new(
             access,
             runtime.handle().clone(),
-        ))
-        .with_table_coordination(Arc::clone(&coordination));
+        ));
         let properties = warehouse.catalog_properties().to_vec();
         let (first_creation, first) = factory
             .create_control_with_runtime(factory_request(&factory, "ice", properties.clone()))
@@ -1270,44 +1248,13 @@ mod tests {
         let (second_creation, second) = factory
             .create_control_with_runtime(factory_request(&factory, "ice", properties))
             .unwrap();
-        assert!(Arc::ptr_eq(
-            first.table_coordination(),
-            second.table_coordination()
-        ));
         assert!(!Arc::ptr_eq(
             first.novarocks_catalog(),
             second.novarocks_catalog()
         ));
-        let stop = ConnectorStopOwner::new();
-        let request = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(5),
-            stop.view(),
-            1024,
-            1024,
-        )
-        .unwrap();
-        let table = uuid::Uuid::now_v7();
-        runtime.block_on(async {
-            let holder = first
-                .table_coordination()
-                .acquire(table, &request)
-                .await
-                .unwrap();
-            let waiting = second.table_coordination().acquire(table, &request);
-            tokio::pin!(waiting);
-            assert!(futures::poll!(&mut waiting).is_pending());
-            let other = second
-                .table_coordination()
-                .acquire(uuid::Uuid::now_v7(), &request)
-                .await
-                .unwrap();
-            drop(other);
-            drop(first_creation);
-            drop(first);
-            drop(holder);
-            let granted = waiting.await.expect("G2 follows G1's completed holder");
-            drop(granted);
-        });
-        drop(second_creation);
+        assert_ne!(
+            first_creation.binding().control_runtime_id(),
+            second_creation.binding().control_runtime_id()
+        );
     }
 }

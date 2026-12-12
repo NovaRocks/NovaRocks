@@ -17,8 +17,7 @@
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorRefAction, ConnectorRefreshPublicationGuard, ConnectorRequestContext,
-    ExternalMutationEvidence, StatisticsArtifactDraft,
+    ConnectorRequestContext, ExternalMutationEvidence, StatisticsArtifactDraft,
 };
 use novarocks_connector_types::{
     ConnectorCommittedVersion, MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_METRICS,
@@ -99,32 +98,6 @@ fn committed_version_is_bounded_and_redacted() {
         .kind(),
         ConnectorErrorKind::ResourceExhausted
     );
-}
-
-#[test]
-fn guarded_publication_carries_the_provider_committed_version() {
-    let committed_version =
-        ConnectorCommittedVersion::try_new(Bytes::from_static(b"provider-private"), Some(42))
-            .expect("committed version");
-    let guard = ConnectorRefreshPublicationGuard::new(
-        novarocks_connector_types::testkit::lake_publication_id(),
-    );
-    let action = ConnectorRefAction::FastForwardBranch {
-        source_branch: Arc::from("mv-refresh-3"),
-        target_branch: Arc::from("main"),
-        committed_version: committed_version.clone(),
-        expected_target_snapshot_id: Some(41),
-        expected_table_uuid: Arc::from("00000000-0000-0000-0000-000000000001"),
-        guard,
-    };
-
-    match action {
-        ConnectorRefAction::FastForwardBranch {
-            committed_version: actual,
-            ..
-        } => assert_eq!(actual, committed_version),
-        _ => panic!("guarded publication must retain the committed version"),
-    }
 }
 
 #[test]
@@ -239,19 +212,6 @@ fn external_mutation_evidence_is_bounded_and_redacted() {
         .kind(),
         ConnectorErrorKind::ResourceExhausted,
     );
-}
-
-#[test]
-fn refresh_publication_guard_is_a_single_publication_identity() {
-    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
-    let guard = ConnectorRefreshPublicationGuard::new(publication_id);
-    let same = ConnectorRefreshPublicationGuard::new(publication_id);
-    let different = ConnectorRefreshPublicationGuard::new(
-        novarocks_connector_types::testkit::lake_publication_id(),
-    );
-    assert_eq!(guard.digest(), same.digest());
-    assert_ne!(guard.digest(), different.digest());
-    assert_eq!(guard.publication_id(), publication_id);
 }
 
 #[test]
