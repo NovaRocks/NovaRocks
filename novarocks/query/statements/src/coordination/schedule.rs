@@ -23,6 +23,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_connector_types::CatalogHandle;
 use novarocks_coordination_types::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
@@ -31,7 +32,6 @@ use novarocks_execution_types::{
     failure::FailureProjection,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
-use novarocks_spi::connector::CatalogHandle;
 
 use crate::api::{
     BackendScanWork, CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity,

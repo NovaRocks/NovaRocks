@@ -917,7 +917,7 @@ mod tests {
     };
     use arrow::array::{Array, Int32Array};
     use arrow::datatypes::DataType;
-    use novarocks_spi::connector::ConnectorScalarValue;
+    use novarocks_connector_types::ConnectorScalarValue;
 
     use super::*;
 

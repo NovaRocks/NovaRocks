@@ -58,7 +58,7 @@ pub enum TypeCodecError {
     Control(CompileControlError),
     ValueType(ValueTypeError),
     Carrier(CarrierParameterError),
-    Writer(novarocks_connector_contract::ConnectorError),
+    Writer(novarocks_connector_types::ConnectorError),
     ResourceSource(&'static str),
     Logical(crate::value_type_table::LogicalTypeCodecError),
     ExecutionValue(novarocks_scalar_types::ExecutionValueTypeError),
@@ -120,8 +120,8 @@ impl From<CarrierParameterError> for TypeCodecError {
     }
 }
 
-impl From<novarocks_connector_contract::ConnectorError> for TypeCodecError {
-    fn from(error: novarocks_connector_contract::ConnectorError) -> Self {
+impl From<novarocks_connector_types::ConnectorError> for TypeCodecError {
+    fn from(error: novarocks_connector_types::ConnectorError) -> Self {
         Self::Writer(error)
     }
 }
@@ -145,10 +145,10 @@ impl<H> From<CarrierParameterError>
         Self::Codec(TypeCodecError::Carrier(error))
     }
 }
-impl<H> From<novarocks_connector_contract::ConnectorError>
+impl<H> From<novarocks_connector_types::ConnectorError>
     for crate::host_projection_v2::ProjectionFailure<TypeCodecError, H>
 {
-    fn from(error: novarocks_connector_contract::ConnectorError) -> Self {
+    fn from(error: novarocks_connector_types::ConnectorError) -> Self {
         Self::Codec(TypeCodecError::Writer(error))
     }
 }
@@ -1298,21 +1298,19 @@ impl<'source> EncodedTypeTable<'source> {
 /// proof of provider capability. Encoding checks the exact occurrence count
 /// and root namespace uniqueness before emitting any definition.
 pub struct WriterTypeSource<'source> {
-    recipe: &'source novarocks_connector_contract::ConnectorWriteRecipeDraft,
+    recipe: &'source novarocks_connector_types::ConnectorWriteRecipeDraft,
     field_ids: &'source [u32],
     value_ids: Option<&'source [u32]>,
 }
 impl<'source> WriterTypeSource<'source> {
-    pub(crate) fn recipe(
-        &self,
-    ) -> &'source novarocks_connector_contract::ConnectorWriteRecipeDraft {
+    pub(crate) fn recipe(&self) -> &'source novarocks_connector_types::ConnectorWriteRecipeDraft {
         self.recipe
     }
     pub(crate) fn field_ids(&self) -> &'source [u32] {
         self.field_ids
     }
     pub fn new(
-        recipe: &'source novarocks_connector_contract::ConnectorWriteRecipeDraft,
+        recipe: &'source novarocks_connector_types::ConnectorWriteRecipeDraft,
         field_ids: &'source [u32],
     ) -> Self {
         Self {
@@ -1322,7 +1320,7 @@ impl<'source> WriterTypeSource<'source> {
         }
     }
     pub(crate) fn new_with_value_ids(
-        recipe: &'source novarocks_connector_contract::ConnectorWriteRecipeDraft,
+        recipe: &'source novarocks_connector_types::ConnectorWriteRecipeDraft,
         field_ids: &'source [u32],
         value_ids: &'source [u32],
     ) -> Self {

@@ -46,7 +46,6 @@ use async_trait::async_trait;
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_proto::novarocks;
-use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
@@ -82,6 +81,7 @@ use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
 use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
 use novarocks_user_error::UserError;
@@ -457,10 +457,10 @@ impl StatisticsCommandConsumer for CoordinatorStatisticsCommandConsumer {
 /// Project only the domain author's retained verdict into supervisor metadata.
 /// The original Lake terminal, target, receipt, and cause remain domain-owned.
 pub(crate) const fn external_effect_from_lake(
-    disposition: novarocks_spi::connector::LakePublicationDisposition,
+    disposition: novarocks_connector_types::LakePublicationDisposition,
 ) -> novarocks_query::api::StatementExternalEffectDisposition {
+    use novarocks_connector_types::LakePublicationDisposition as D;
     use novarocks_query::api::StatementExternalEffectDisposition as E;
-    use novarocks_spi::connector::LakePublicationDisposition as D;
     match disposition {
         D::KnownUncommitted => E::KnownUncommitted,
         D::CommitUnknown => E::CommitUnknown,
@@ -471,7 +471,7 @@ pub(crate) const fn external_effect_from_lake(
 pub(crate) fn maintenance_command_error(
     error: novarocks_table_maintenance::runtime::TerminalError,
 ) -> CommandError {
-    use novarocks_spi::connector::LakePublicationDisposition;
+    use novarocks_connector_types::LakePublicationDisposition;
     use novarocks_table_maintenance::runtime::MaintenanceJobState;
     // Only the publication owner's original terminal state provides this fact.
     // A capability refusal cannot prove that a publication was uncommitted.
@@ -576,7 +576,7 @@ enum RoutedExecutionError {
     Application(QueryServiceError),
     Execution {
         input: Box<novarocks_query::execution_error::ExecutionFailureInput>,
-        terminal: Option<novarocks_spi::connector::LakePublicationTerminal>,
+        terminal: Option<novarocks_connector_types::LakePublicationTerminal>,
         compile_control: Option<novarocks_scalar_types::CompileControlError>,
         external_effect_disposition:
             Option<novarocks_query::api::StatementExternalEffectDisposition>,
@@ -591,7 +591,7 @@ enum RoutedExecutionError {
     User(UserError),
     Publication {
         message: String,
-        terminal: novarocks_spi::connector::LakePublicationTerminal,
+        terminal: novarocks_connector_types::LakePublicationTerminal,
         compile_control: Option<novarocks_scalar_types::CompileControlError>,
     },
 }
@@ -1679,7 +1679,7 @@ async fn resolve_database_context(
     resolver: &SessionCatalogService,
     current_catalog: Option<&str>,
     namespace: SessionNamespace<'_>,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<DatabaseContext, QueryServiceError> {
     let requested_catalog = namespace
@@ -1950,16 +1950,15 @@ mod tests {
 
     #[test]
     fn compiled_dml_refusal_preserves_publication_terminal_at_the_client_boundary() {
-        use novarocks_failure_types::FailureProjection;
-        use novarocks_spi::connector::{
-            LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-            LakePublicationTarget,
+        use novarocks_connector_types::{
+            LakePublicationDisposition, LakePublicationFamily, LakePublicationTarget,
         };
+        use novarocks_failure_types::FailureProjection;
         let target =
             LakePublicationTarget::try_new("ice".into(), "db".into(), Some("orders".into()), None)
                 .unwrap();
         let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             target,
             None,
@@ -2163,13 +2162,13 @@ mod tests {
     #[test]
     fn prepared_distributed_failure_route_keeps_selected_task_and_root_input() {
         use crate::query_execution::contract::DistributedQueryError;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, TaskIdentity};
         use novarocks_execution_types::{StageId, TaskId};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::{
             ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
         };
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 8), AttemptId::new(1).unwrap()).unwrap(),
@@ -2221,10 +2220,10 @@ mod tests {
     #[test]
     fn prepared_distributed_failure_route_uses_original_domain_and_control_projection() {
         use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_query::execution_error::{ExecutionFailureSite, QueryFailureReason};
         use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 
         let source = ConnectorError::new(ConnectorErrorKind::Unavailable, "private provider cause");
         let expected = source.failure_fact();
@@ -2272,12 +2271,11 @@ mod tests {
 
     #[test]
     fn caller_cancellation_keeps_publication_verdict_without_replacing_selected_input() {
-        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-        use novarocks_spi::connector::{
-            LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-            LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
-            LakePublicationTerminal,
+        use novarocks_connector_types::{
+            LakePublicationDisposition, LakePublicationFamily, LakePublicationMarkerHeader,
+            LakePublicationNextAction, LakePublicationTarget, LakePublicationTerminal,
         };
+        use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
         let control = CompileControlError::from_domain(LayoutResourceError::SourceModel);
         for reason in [
@@ -2294,7 +2292,7 @@ mod tests {
             ] {
                 let terminal = LakePublicationTerminal::new(
                     LakePublicationMarkerHeader::new(
-                        LakePublicationId::new_v7(),
+                        novarocks_connector_types::testkit::lake_publication_id(),
                         LakePublicationFamily::Write,
                     ),
                     LakePublicationTarget::try_new(
@@ -2347,14 +2345,13 @@ mod tests {
 
     #[test]
     fn selected_task_execution_survives_dml_publication_and_sql_descriptor() {
+        use novarocks_connector_types::{
+            ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationTarget,
+        };
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
         use novarocks_execution_types::{SafeDetail, TaskFailurePhase, identity::TaskIdentity};
         use novarocks_failure_types::FailureProjection;
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorErrorKind, LakePublicationFamily, LakePublicationId,
-            LakePublicationTarget,
-        };
         let identity = TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(91, 7), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(2).unwrap(),
@@ -2379,7 +2376,7 @@ mod tests {
         )
         .unwrap();
         let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::Write,
             target,
             None,
@@ -2442,12 +2439,10 @@ mod tests {
 
     #[test]
     fn original_control_failure_preserves_publication_verdict_and_is_not_cancellation() {
+        use novarocks_connector_types::{LakePublicationFamily, LakePublicationTarget};
         use novarocks_failure_types::FailureProjection;
         use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
-        };
-        use novarocks_spi::connector::{
-            LakePublicationFamily, LakePublicationId, LakePublicationTarget,
         };
         let target = LakePublicationTarget::try_new(
             "catalog".into(),
@@ -2457,7 +2452,7 @@ mod tests {
         )
         .unwrap();
         let mut attempt = crate::dml::attempt::DmlPublicationAttempt::new(
-            LakePublicationId::new_v7(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             LakePublicationFamily::DataMutation,
             target,
             None,
@@ -3263,8 +3258,8 @@ mod maintenance_failure_cause_tests {
 
     #[test]
     fn command_projection_and_late_fallback_keep_original_source_and_publication() {
-        let mutation = novarocks_spi::connector::ConnectorMutationFailure::from_connector(
-            novarocks_spi::connector::ConnectorError::compile_interruption(
+        let mutation = novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
+            novarocks_connector_types::ConnectorError::compile_interruption(
                 CompileControlError::from_domain(novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic),
             ),
         );
@@ -3300,8 +3295,8 @@ mod mv_guard_application_cause_tests {
 
     #[test]
     fn dml_guard_application_retains_original_qse_and_cause_through_late_stop() {
-        let provider = novarocks_spi::connector::ConnectorError::from_domain_static(
-            novarocks_spi::connector::ConnectorErrorKind::Interrupted,
+        let provider = novarocks_connector_types::ConnectorError::from_domain_static(
+            novarocks_connector_types::ConnectorErrorKind::Interrupted,
             CompileControlError::ResourceExhausted,
             "original guarded DML provider refusal",
         );

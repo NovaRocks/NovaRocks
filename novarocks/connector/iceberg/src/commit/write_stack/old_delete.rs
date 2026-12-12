@@ -19,10 +19,9 @@
 
 use std::collections::BTreeSet;
 
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorError;
 use novarocks_fs::FileCancellation;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorOperationControl, ConnectorRequestContext,
-};
 use roaring::RoaringTreemap;
 
 use crate::access_binding::IcebergReadBinding;
@@ -49,22 +48,24 @@ impl ScopedOldPositionsOutcome {
 
 /// Complete shared-Parquet observations live in this writer's fixed request.
 pub(crate) struct ScopedOldPositions {
-    resources: novarocks_spi::connector::ConnectorExecutionResources,
+    resources: novarocks_connector_api::connector::ConnectorExecutionResources,
     puffin_lengths: std::collections::BTreeMap<
         (String, u64),
-        novarocks_spi::connector::ConnectorResourceReservation,
+        novarocks_connector_api::connector::ConnectorResourceReservation,
     >,
     parquet: std::collections::BTreeMap<
         (String, u64),
         (
             crate::position_delete::PositionDeleteIndex,
-            novarocks_spi::connector::ConnectorResourceReservation,
+            novarocks_connector_api::connector::ConnectorResourceReservation,
         ),
     >,
 }
 
 impl ScopedOldPositions {
-    pub(crate) fn new(resources: novarocks_spi::connector::ConnectorExecutionResources) -> Self {
+    pub(crate) fn new(
+        resources: novarocks_connector_api::connector::ConnectorExecutionResources,
+    ) -> Self {
         Self {
             resources,
             puffin_lengths: std::collections::BTreeMap::new(),
@@ -84,7 +85,8 @@ impl ScopedOldPositions {
         request: &ConnectorRequestContext,
     ) -> Result<ScopedOldPositionsOutcome, ConnectorError> {
         use crate::delete_semantics::{DeleteContentAddress, DeleteFormat, DeleteKind};
-        use novarocks_spi::connector::{ConnectorErrorKind, ConnectorResourceClass};
+        use novarocks_connector_api::connector::ConnectorResourceClass;
+        use novarocks_connector_types::ConnectorErrorKind;
         let target = facts.data.frozen.identity().path();
         let row_count = facts.data.frozen.facts().record_count;
         let context = binding.file_read_context(
@@ -146,7 +148,7 @@ impl ScopedOldPositions {
                             + std::mem::size_of::<(
                                 String,
                                 u64,
-                                novarocks_spi::connector::ConnectorResourceReservation,
+                                novarocks_connector_api::connector::ConnectorResourceReservation,
                             )>() as u64;
                         match self
                             .resources

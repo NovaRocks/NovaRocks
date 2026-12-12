@@ -20,7 +20,7 @@ use crate::commit::model::*;
 use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::*;
 use crate::iceberg::{NamespaceIdent, TableIdent, TableRequirement, TableUpdate};
-use novarocks_spi::connector::ConnectorWriteOperationId;
+use novarocks_connector_types::ConnectorWriteOperationId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -1154,13 +1154,13 @@ async fn ref_retention_staging_generates_set_ref_assertion_but_requires_explicit
 }
 
 fn artifactless_context(
-    stop: &novarocks_spi::connector::ConnectorStopOwner,
-) -> novarocks_spi::connector::ConnectorRequestContext {
-    novarocks_spi::connector::ConnectorRequestContext::try_new(
+    stop: &novarocks_connector_api::connector::ConnectorStopOwner,
+) -> novarocks_connector_api::connector::ConnectorRequestContext {
+    novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap()
 }
@@ -1168,7 +1168,7 @@ fn artifactless_context(
 #[test]
 fn artifactless_existing_schema_stages_canonical_ids_and_parent_requirements_without_io() {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let attempt = AttemptToken::new(token(), 9);
     let schema = Schema::builder()
         .with_fields(vec![
@@ -1225,7 +1225,7 @@ fn artifactless_existing_schema_stages_canonical_ids_and_parent_requirements_wit
 #[test]
 fn artifactless_ref_retention_requires_exact_remove_assertion_and_rejects_artifact_shapes() {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let context = artifactless_context(&stop);
     let freeze = |shape, change| {
         freeze_existing_change(
@@ -1269,7 +1269,7 @@ fn artifactless_ref_retention_requires_exact_remove_assertion_and_rejects_artifa
 
 #[test]
 fn artifactless_preparation_stop_preserves_original_typed_reason() {
-    use novarocks_spi::connector::{ConnectorMutationFailureKind, ConnectorStopOwner};
+    use novarocks_connector_api::connector::{ConnectorMutationFailureKind, ConnectorStopOwner};
     let base = fixture(FormatVersion::V2);
     let stop = ConnectorStopOwner::new();
     let context = artifactless_context(&stop);
@@ -1295,7 +1295,7 @@ fn freeze_uuid_fixture(
     requirements: Vec<TableRequirement>,
 ) -> crate::iceberg::Result<FrozenRequest> {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     freeze_existing_change(
         TableIdent::from_strs(["db", "t"]).unwrap(),
         "main",

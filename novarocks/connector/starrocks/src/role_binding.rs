@@ -27,13 +27,13 @@ use std::fmt;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use novarocks_spi::connector::{CatalogProperties, ConnectorProviderId};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory, ConnectorExecutionRoleBinding,
     ConnectorExecutionRoleBindingFactory, ConnectorMaterializationError,
     ConnectorMaterializationErrorClass, ConnectorMaterializationRetryDisposition,
     MaterializationContext, NormalizedCatalogProperties,
 };
+use novarocks_connector_types::{CatalogProperties, ConnectorProviderId};
 
 use crate::{
     STARROCKS_PROVIDER_ID, StarRocksConnectorConfig, StarRocksControlGeneration,
@@ -132,13 +132,13 @@ impl ConnectorControlRoleBindingFactory for StarRocksControlRoleBindingFactory {
 
     fn open_catalog(
         &self,
-        _identity: novarocks_spi::connector::CatalogScopeIdentity,
-    ) -> Arc<dyn novarocks_spi::connector::ProviderCatalogControlFactory> {
+        _identity: novarocks_connector_api::connector::CatalogScopeIdentity,
+    ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
         Arc::new(self.clone())
     }
 }
 
-impl novarocks_spi::connector::ProviderCatalogControlFactory
+impl novarocks_connector_api::connector::ProviderCatalogControlFactory
     for StarRocksControlRoleBindingFactory
 {
     fn materialize(
@@ -252,9 +252,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::{
         CatalogHandle, CatalogProperty, CatalogVersion, ConnectorError, ConnectorInstanceId,
-        ConnectorRequestContext,
     };
 
     struct MetadataMustNotRun;
@@ -298,7 +298,7 @@ mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             128 * 1024,
         )
@@ -359,11 +359,13 @@ mod tests {
             .expect("normalize StarRocks properties");
         let binding = futures::executor::block_on(
             factory
-                .open_catalog(novarocks_spi::connector::CatalogScopeIdentity::new(
-                    ConnectorProviderId::parse("starrocks").expect("provider"),
-                    ConnectorInstanceId::parse("fixture").expect("instance"),
-                    Default::default(),
-                ))
+                .open_catalog(
+                    novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                        ConnectorProviderId::parse("starrocks").expect("provider"),
+                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        Default::default(),
+                    ),
+                )
                 .materialize(
                     normalized.clone(),
                     MaterializationContext::new(Instant::now() + Duration::from_secs(1)),
@@ -400,11 +402,13 @@ mod tests {
 
         let blue = futures::executor::block_on(
             factory
-                .open_catalog(novarocks_spi::connector::CatalogScopeIdentity::new(
-                    ConnectorProviderId::parse("starrocks").expect("provider"),
-                    ConnectorInstanceId::parse("fixture").expect("instance"),
-                    Default::default(),
-                ))
+                .open_catalog(
+                    novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                        ConnectorProviderId::parse("starrocks").expect("provider"),
+                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        Default::default(),
+                    ),
+                )
                 .materialize(
                     blue,
                     MaterializationContext::new(Instant::now() + Duration::from_secs(1)),
@@ -413,11 +417,13 @@ mod tests {
         .expect("materialize blue catalog");
         let green = futures::executor::block_on(
             factory
-                .open_catalog(novarocks_spi::connector::CatalogScopeIdentity::new(
-                    ConnectorProviderId::parse("starrocks").expect("provider"),
-                    ConnectorInstanceId::parse("fixture").expect("instance"),
-                    Default::default(),
-                ))
+                .open_catalog(
+                    novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                        ConnectorProviderId::parse("starrocks").expect("provider"),
+                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        Default::default(),
+                    ),
+                )
                 .materialize(
                     green,
                     MaterializationContext::new(Instant::now() + Duration::from_secs(1)),
@@ -430,8 +436,8 @@ mod tests {
                 .execution_distribution()
                 .declaration(&request_context())
                 .expect("blue declaration")
-                .starrocks_local_binding(),
-            Some("metadata-blue")
+                .local_binding(),
+            "metadata-blue"
         );
         assert_eq!(
             green
@@ -439,8 +445,8 @@ mod tests {
                 .execution_distribution()
                 .declaration(&request_context())
                 .expect("green declaration")
-                .starrocks_local_binding(),
-            Some("metadata-green")
+                .local_binding(),
+            "metadata-green"
         );
     }
 
@@ -468,11 +474,13 @@ mod tests {
             .expect("the definition is structurally valid");
         let error = match futures::executor::block_on(
             factory
-                .open_catalog(novarocks_spi::connector::CatalogScopeIdentity::new(
-                    ConnectorProviderId::parse("starrocks").expect("provider"),
-                    ConnectorInstanceId::parse("fixture").expect("instance"),
-                    Default::default(),
-                ))
+                .open_catalog(
+                    novarocks_connector_api::connector::CatalogScopeIdentity::new(
+                        ConnectorProviderId::parse("starrocks").expect("provider"),
+                        ConnectorInstanceId::parse("fixture").expect("instance"),
+                        Default::default(),
+                    ),
+                )
                 .materialize(
                     unknown,
                     MaterializationContext::new(Instant::now() + Duration::from_secs(1)),

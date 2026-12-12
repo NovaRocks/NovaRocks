@@ -20,10 +20,9 @@ use novarocks_cluster_harness::{
     isolated_iceberg_rest::IsolatedIcebergRestFixture,
     publication_catalog::{CatalogRequestEvent, PublicationCatalogFixture},
 };
-use novarocks_spi::connector::{
-    ConnectorCatalogMutationReceiving, ConnectorStorageTableIdentifier, ConnectorTableObjectId,
-    ConnectorViewDefinition,
-};
+use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
+use novarocks_connector_types::ConnectorTableObjectId;
+use novarocks_connector_types::{ConnectorStorageTableIdentifier, ConnectorViewDefinition};
 use serde_json::{Value, json};
 
 const NS: &str = "db";
@@ -126,7 +125,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
         .unwrap();
     let apply = |operation| {
         let request = ConnectorCatalogMutationRequest {
-            operation_id: ConnectorMutationOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             target: ConnectorProviderBindingKey {
                 instance_id: provider.descriptor().instance_id.clone(),
                 incarnation: provider.incarnation(),
@@ -176,7 +175,7 @@ fn materialized_view_mutations_and_purge_on_real_rest() {
     });
     let uuid = first.version.uuid;
     let view_url = format!("{namespace_url}/views/v");
-    let independently_read = |receipt: &novarocks_spi::connector::ConnectorCurrentView| {
+    let independently_read = |receipt: &novarocks_connector_types::ConnectorCurrentView| {
         assert_eq!(receipt.version.uuid, uuid);
         assert_eq!(
             receipt.kind,

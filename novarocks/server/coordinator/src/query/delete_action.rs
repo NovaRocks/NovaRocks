@@ -31,8 +31,8 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::WriteBeginReceiving,
 };
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_query::session_control::GovernedStatementAction;
-use novarocks_spi::connector::ConnectorRequestContext;
 
 struct DeleteFamily;
 
@@ -88,10 +88,10 @@ struct PreparationInput {
     reference: String,
     context: ConnectorRequestContext,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     retained_target: Option<ConnectorWriteTargetBinding>,
     begin_receiving: Arc<WriteBeginReceiving>,
-    operation_id: novarocks_spi::connector::ConnectorWriteOperationId,
+    operation_id: novarocks_connector_types::ConnectorWriteOperationId,
 }
 pub(crate) fn prepare(
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
@@ -175,7 +175,7 @@ fn prepare_row(
     input: DeleteStatementInput,
     target: crate::catalog_application::resolver::TargetBackend,
     reference: String,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     io: Arc<MetadataIoAdmission>,
     retained_target: Option<ConnectorWriteTargetBinding>,
 ) -> Result<
@@ -213,11 +213,13 @@ fn prepare_row(
         Arc::clone(&session_receiving),
         Arc::clone(input.context.execution().session_property_inputs()),
     );
-    let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let publication_id =
+        novarocks_connector_types::LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID");
     let attempt = DmlPublicationAttempt::new(
         publication_id,
-        novarocks_spi::connector::LakePublicationFamily::DataMutation,
-        novarocks_spi::connector::LakePublicationTarget::try_new(
+        novarocks_connector_types::LakePublicationFamily::DataMutation,
+        novarocks_connector_types::LakePublicationTarget::try_new(
             target.catalog.clone(),
             target.namespace.clone(),
             Some(target.table.clone()),
@@ -236,7 +238,7 @@ fn prepare_row(
         planning_pin,
         retained_target,
         begin_receiving: Arc::clone(&begin_receiving),
-        operation_id: novarocks_spi::connector::ConnectorWriteOperationId::from(publication_id),
+        operation_id: novarocks_connector_types::ConnectorWriteOperationId::from(publication_id),
     });
     Ok(write_action::prepare::<DeleteFamily>(WriteStatementStart {
         kernel,

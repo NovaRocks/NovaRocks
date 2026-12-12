@@ -2488,7 +2488,7 @@ fn lower_write_layout_key<H>(
     input: ProgramNodeId,
     input_layout: &novarocks_local_program::StaticLayout,
     slots: &[novarocks_local_program::SlotId],
-    recipe: novarocks_connector_contract::ConnectorWriteLayoutRecipe,
+    recipe: novarocks_connector_api::ConnectorWriteLayoutRecipe,
     work: &mut CompileCheckpoints<'_>,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<(ProgramNodeKind, novarocks_local_program::StaticLayout), crate::FragmentCreationError<H>>

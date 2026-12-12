@@ -27,14 +27,16 @@ use std::time::Instant;
 
 #[cfg(test)]
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorError, ConnectorErrorKind,
-    ConnectorExecutionDistribution, ConnectorInstanceDescriptor, ConnectorInstanceId,
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorExecutionDistribution,
     ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest,
-    ConnectorProviderBinding, ConnectorProviderId, ConnectorRequestContext, ConnectorScan,
-    ConnectorScanHandle, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
-    ConnectorSplitPlanningResult, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableMetadata, ConnectorTableRequest, ProviderBindingEpoch,
+    ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningRequest,
+    ConnectorSplitPlanningResult, ConnectorTableMetadata, ConnectorTableRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
+    ConnectorTableIdentity, ProviderBindingEpoch,
 };
 
 use crate::domain::{StarRocksConnectorConfig, StarRocksResolvedTable, invalid};
@@ -80,7 +82,7 @@ impl StarRocksControlGeneration {
             provider_id: ConnectorProviderId::parse(STARROCKS_PROVIDER_ID)?,
             instance_id: config.instance_id.clone(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let provider = Arc::new(Provider {
             descriptor: descriptor.clone(),
             incarnation,
@@ -90,6 +92,9 @@ impl StarRocksControlGeneration {
         ConnectorControlBinding::try_new(
             descriptor,
             incarnation,
+            novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             provider.clone(),
             provider.clone(),
             provider,
@@ -172,15 +177,17 @@ impl ConnectorMetadata for Provider {
     fn load_table(
         &self,
         _request: ConnectorTableRequest,
-        _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         // This retired provider has no execution type author. Do not publish
         // carrier-only table facts as an active typed read capability.
         Err(
-            novarocks_connector_contract::PureProviderCompileError::Provider(
+            novarocks_connector_types::PureProviderCompileError::Provider(
                 starrocks_read_unsupported(),
             ),
         )
@@ -220,7 +227,9 @@ impl ConnectorExecutionDistribution for Provider {
         context: &ConnectorRequestContext,
     ) -> Result<ConnectorProviderBinding, ConnectorError> {
         self.active(context)?;
-        ConnectorProviderBinding::starrocks(
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("starrocks")
+                .expect("valid static provider identity"),
             self.descriptor.instance_id.as_str(),
             self.incarnation.to_bytes(),
             self.config.local_binding.as_str(),
@@ -240,10 +249,13 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use novarocks_spi::connector::{
-        ConnectorBatchBudget, ConnectorReadSelector, ConnectorScanSelection,
-        ConnectorTableObjectCaptureRequest, ConnectorTableObjectId,
-        ConnectorTableObjectRebindRequest, ConnectorTableObjectSelector, ConnectorTableResolution,
+    use novarocks_connector_api::connector::{
+        ConnectorBatchBudget, ConnectorTableObjectCaptureRequest,
+        ConnectorTableObjectRebindRequest, ConnectorTableResolution,
+    };
+    use novarocks_connector_types::{
+        ConnectorReadSelector, ConnectorScanSelection, ConnectorTableObjectId,
+        ConnectorTableObjectSelector,
     };
 
     use super::*;
@@ -257,7 +269,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(2),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             128 * 1024,
         )
@@ -323,7 +335,7 @@ mod tests {
             .expect("typed declaration");
 
         assert_eq!(declaration.provider_id().as_str(), "starrocks");
-        assert_eq!(declaration.starrocks_local_binding(), Some("default"));
+        assert_eq!(declaration.local_binding(), "default");
     }
 
     #[test]
@@ -351,7 +363,7 @@ mod tests {
                     projection: vec![0],
                     static_predicates: Vec::new(),
                     selection: ConnectorScanSelection::Snapshot(ConnectorReadSelector::Current),
-                    purpose: novarocks_spi::connector::ConnectorReadPurpose::Query,
+                    purpose: novarocks_connector_api::connector::ConnectorReadPurpose::Query,
                     limit: None,
                     batch: ConnectorBatchBudget {
                         max_rows: NonZeroUsize::new(1).expect("batch rows"),
@@ -385,7 +397,7 @@ mod tests {
     fn metadata_still_resolves_namespaces_and_tables_through_the_remote_cluster() {
         let (binding, transport) = binding();
 
-        let namespace = novarocks_spi::connector::ConnectorNamespaceIdentity {
+        let namespace = novarocks_connector_types::ConnectorNamespaceIdentity {
             instance_id: binding.descriptor().instance_id.clone(),
             namespace: Arc::from("db"),
         };
@@ -403,7 +415,8 @@ mod tests {
                 .metadata()
                 .list_tables(ConnectorListTablesRequest {
                     namespace,
-                    page_size: novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
+                    page_size:
+                        novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
                     context: context(),
                 })
                 .expect("table listing")

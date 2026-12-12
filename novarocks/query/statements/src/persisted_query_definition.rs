@@ -23,7 +23,7 @@
 //! facts.
 
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_spi::connector::ConnectorInstanceId;
+use novarocks_connector_types::ConnectorInstanceId;
 use serde::{Deserialize, Serialize};
 
 pub const PERSISTED_QUERY_DEFINITION_FORMAT_VERSION: u16 = 1;

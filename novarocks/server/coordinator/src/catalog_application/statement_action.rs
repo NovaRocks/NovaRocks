@@ -72,8 +72,8 @@ fn health(cause: SharedFailureCause) -> StatementBackendHealthFailure {
 /// again before the catalog mutation. No placeholder command is required.
 pub(crate) fn admit_create_catalog_name(
     name: &str,
-) -> Result<novarocks_spi::connector::ConnectorInstanceId, SharedFailureCause> {
-    let instance = novarocks_spi::connector::ConnectorInstanceId::parse(name)
+) -> Result<novarocks_connector_types::ConnectorInstanceId, SharedFailureCause> {
+    let instance = novarocks_connector_types::ConnectorInstanceId::parse(name)
         .map_err(|error| invalid(error.to_string()))?;
     novarocks_catalog::validate_catalog_create_name(&instance).map_err(SharedFailureCause::new)?;
     Ok(instance)
@@ -90,7 +90,7 @@ pub(crate) fn prepare(
             Mutation::Create(lower_semantic_create_catalog(&command).map_err(invalid)?)
         }
         CatalogSqlCommand::DropCatalog { name, if_exists } => Mutation::Drop(CatalogDropCommand {
-            instance_id: novarocks_spi::connector::ConnectorInstanceId::parse(&name)
+            instance_id: novarocks_connector_types::ConnectorInstanceId::parse(&name)
                 .map_err(|error| invalid(error.to_string()))?,
             if_exists,
         }),

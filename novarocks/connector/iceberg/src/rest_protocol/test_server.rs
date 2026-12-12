@@ -138,7 +138,7 @@ async fn view_endpoint_declarations_override_fallback_and_do_not_grant_storage_t
         REST_VIEW_ENDPOINTS_ENABLED_PROPERTY, REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY,
     };
     use crate::iceberg::{NamespaceIdent, TableIdent};
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
     for (fallback, local_storage, advertised, expected) in [
         (false, false, None, (false, false)),
         (true, true, None, (true, true)),

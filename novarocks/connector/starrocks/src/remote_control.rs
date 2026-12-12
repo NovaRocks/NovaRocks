@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 
 use arrow::datatypes::{DataType, Field, Schema};
 use bytes::Bytes;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorRequestContext};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
@@ -515,7 +516,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             4096,
             4096,
         )

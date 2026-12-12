@@ -66,9 +66,9 @@ pub use contract::{
 };
 pub use creation::ProgramCreationFailure;
 pub use layout::{LayoutCompileError, LayoutCreationFailure, LayoutError, StaticLayout};
-pub use novarocks_connector_contract::{
-    ScanColumnId, StaticConnectorScan, StaticConnectorScanError, StaticScanAssignment,
-    StaticScanDynamicFilter,
+pub use novarocks_connector_api::StaticConnectorScan;
+pub use novarocks_connector_types::{
+    ScanColumnId, StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
 };
 // The partition vocabulary of `StaticStreamBranch`, re-exported so a compiler
 // can author a stream sink without a second execution-types dependency.

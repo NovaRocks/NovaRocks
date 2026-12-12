@@ -19,6 +19,8 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::DocumentIdentity;
+use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_mv::{
     aggregate_refresh::{AggregateResultPublication, AggregateStateWindow, AggregateStateWrite},
     persistence::identity::DocumentRevision,
@@ -33,7 +35,6 @@ use novarocks_query::{
         OutputContract,
     },
 };
-use novarocks_spi::connector::{ConnectorTableObjectId, DocumentIdentity};
 
 use crate::query_execution::{
     artifact::PreparedDistributedAttemptTemplate,
@@ -82,12 +83,12 @@ use crate::{
         planning::{sql_compile_control_from_execution, statistics::QueryStatisticsContext},
     },
 };
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
     preparation::{FrozenReadAccess, ReadAccessSink},
 };
-use novarocks_spi::connector::ConnectorRequestContext;
 use novarocks_sql::{
     compiler::{
         ProviderReadFact, SqlCapturedCatalog, SqlCompilation, SqlCompileControl,

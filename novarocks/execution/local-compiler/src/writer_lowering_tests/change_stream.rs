@@ -18,7 +18,7 @@
 //! An independently frozen Router -> two writers -> UnionAll -> finish graph.
 use super::*;
 use novarocks_local_program::{
-    DataStreamPartitionType, ExchangeDeliveryRequirement, ProgramOutputRole,
+    DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeInputOrder, ProgramOutputRole,
     ProgramWriteLayoutPreference, StaticStreamRouting,
 };
 use novarocks_scalar_types::{PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId};
@@ -1023,7 +1023,7 @@ fn router_has_independent_summary_and_occurrence_preserving_provider_branches() 
                 .count(),
             3
         );
-        for fragment in WRITERS {
+        for (route, fragment) in routes.iter().zip(WRITERS) {
             let writer = compile(
                 &Arc::new(packages.remove(&fragment).unwrap()),
                 if matches!(mode, Colocation::Singleton) {
@@ -1039,6 +1039,10 @@ fn router_has_independent_summary_and_occurrence_preserving_provider_branches() 
                 facts.role,
                 ProgramOutputRole::ProviderRoute { .. }
             ));
+            let branch = &branches[route.branch as usize];
+            assert_eq!(facts.role, branch.contract().role);
+            assert_eq!(facts.order, ExchangeInputOrder::Unordered);
+            assert_eq!(facts.order, branch.contract().order);
             assert_eq!(facts.delivery, ExchangeDeliveryRequirement::MustDrain);
             let receiver = writer.graph().nodes()[node.index()].output_layout();
             assert_eq!(receiver.schema().field(0).name(), "c1");

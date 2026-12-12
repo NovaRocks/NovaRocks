@@ -2816,7 +2816,7 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
                 .prepay(
                     effect,
                     &self.requests.lock().unwrap(),
-                    novarocks_task_codec::TransportBudget::DEFAULT,
+                    novarocks_rpc_codec::TransportBudget::DEFAULT,
                 )
                 .unwrap()
         }

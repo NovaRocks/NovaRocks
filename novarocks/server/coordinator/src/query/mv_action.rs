@@ -34,6 +34,8 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshProviderActivation,
 };
 use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_mv::{
     activity::MvActivityOwner,
     service::{MvKeyedProductService, MvProductOperations},
@@ -50,9 +52,6 @@ use novarocks_query::{
         StatementActionValue,
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
-};
-use novarocks_spi::connector::{
-    ConnectorInstanceId, ConnectorOperationControl, ConnectorRequestContext,
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
 use novarocks_workload_control::{WorkError, WorkScope};
@@ -129,9 +128,9 @@ impl From<QueryServiceError> for MvPhaseFailure {
 pub(crate) fn classify_refresh_execution_failure(
     error: &QueryServiceError,
 ) -> novarocks_mv::refresh_failure::MvRefreshFailureClass {
+    use novarocks_connector_types::ConnectorErrorKind;
     use novarocks_failure_types::{FailureClass, FailureProjection, ResourceScope};
     use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
-    use novarocks_spi::connector::ConnectorErrorKind;
 
     let cause = error.failure_cause();
     let fact = error

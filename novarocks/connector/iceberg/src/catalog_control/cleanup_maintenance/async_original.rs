@@ -24,11 +24,12 @@ use std::{
     task::{Context, Poll},
 };
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncOutput as Output,
     ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart as Start, ConnectorMetadata,
-    ConnectorTableObjectBindingFailure, LakePublicationDisposition, ProviderMetadataCpuPort,
+    ProviderMetadataCpuPort,
 };
+use novarocks_connector_types::{ConnectorTableObjectBindingFailure, LakePublicationDisposition};
 
 use super::super::orphan_files::{Deletions, OrphanScan};
 use super::*;
@@ -245,7 +246,7 @@ pub(super) fn install_in(
 }
 
 pub(in crate::catalog_control) fn scope_error(
-    error: novarocks_spi::connector::OriginalResultCheckError,
+    error: novarocks_connector_api::connector::OriginalResultCheckError,
 ) -> ConnectorError {
     ConnectorError::compile_interruption(novarocks_scalar_types::CompileControlError::from_domain(
         error,

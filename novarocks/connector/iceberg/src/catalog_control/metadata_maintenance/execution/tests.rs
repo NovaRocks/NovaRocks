@@ -31,7 +31,7 @@ fn row() -> (Arc<Active>, Arc<Terminal>, Arc<MaintenanceExecution>) {
     let active = Arc::new(Mutex::new(HashMap::new()));
     let terminal = Arc::new(Mutex::new(HashMap::new()));
     let row = Arc::new(MaintenanceExecution::new(
-        ConnectorMutationOperationId::new(),
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
         [7; 32],
         Arc::downgrade(&active),
         Arc::clone(&terminal),
@@ -80,7 +80,7 @@ async fn cancelled_borrow_keeps_original_active_future_until_actual_exit() {
     let mut execution = ConnectorMetadataMaintenanceExecution::from_source(row.clone());
     assert_eq!(
         execution.cleanup_responsibility(),
-        novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
     );
     let mut wait = Box::pin(execution.wait());
     assert!(futures::poll!(&mut wait).is_pending());
@@ -101,7 +101,7 @@ async fn cancelled_borrow_keeps_original_active_future_until_actual_exit() {
     assert_eq!(row.state.lock().unwrap().phase, Phase::Closed);
     assert_eq!(
         execution.cleanup_responsibility(),
-        novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Disposed
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Disposed
     );
     assert_eq!(
         terminal

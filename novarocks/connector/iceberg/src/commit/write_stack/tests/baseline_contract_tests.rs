@@ -17,7 +17,7 @@
 
 //! Regression coverage for provider-authored delete session inputs.
 use super::*;
-use novarocks_spi::connector::ConnectorWriteInputRequest;
+use novarocks_connector_api::connector::ConnectorWriteInputRequest;
 use std::fs;
 
 fn physical_bytes(root: &std::path::Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
@@ -46,12 +46,12 @@ fn empty_existing_variant_v3_delete_preparation_begins_and_aborts_without_public
 }
 
 fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: bool) {
-    use novarocks_spi::connector::write_stack::ConnectorWriteSessionAbortRequest;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest;
+    use novarocks_connector_api::connector::{
         ConnectorMetadata, ConnectorRowMutationIntent, ConnectorRowMutationPreparationOutcome,
-        ConnectorRowMutationPreparationRequest, ConnectorTableIdentity, ConnectorTableRequest,
-        ConnectorTableResolution, ConnectorWriteOperationId,
+        ConnectorRowMutationPreparationRequest, ConnectorTableRequest, ConnectorTableResolution,
     };
+    use novarocks_connector_types::ConnectorTableIdentity;
     let lake = FrozenRewriteLake::new_version(version);
     let name = if variant { "existing_variant" } else { "t" };
     let namespace = if variant { "variant_db" } else { "db" };
@@ -96,9 +96,9 @@ fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: b
     .unwrap();
     let preparation = match crate::commit::row_mutation_preparation::prepare_row_mutation(
         ConnectorRowMutationPreparationRequest {
-            operation_id: ConnectorWriteOperationId::new(),
+            operation_id: novarocks_connector_types::testkit::connector_write_operation_id(),
             table: loaded.table,
-            target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
             intent: ConnectorRowMutationIntent::Delete,
             context: context.clone(),
         },
@@ -146,8 +146,8 @@ fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: b
         .begin_write(ConnectorWriteBeginRequest {
             catalog_session: Default::default(),
             table: Arc::from(format!("{namespace}.{name}")),
-            target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
-            intent: novarocks_spi::connector::ConnectorWriteIntent::RowDelta,
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
+            intent: novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta,
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input,
             base: Some(preparation.base_version().clone()),
@@ -176,7 +176,7 @@ fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: b
         lake.control
             .abort_write(ConnectorWriteSessionAbortRequest {
                 commit: session.commit_session(),
-                production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
+                production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
                 context,
             })
             .unwrap(),
@@ -207,8 +207,8 @@ fn empty_delete_session(version: crate::iceberg::spec::FormatVersion, variant: b
 
 #[test]
 fn ordinary_equality_delete_sessions_apply_the_existing_table_shape_guards() {
-    use novarocks_spi::connector::write_stack::ConnectorWriteSessionAbortRequest;
-    use novarocks_spi::connector::{ConnectorErrorKind, ConnectorWriteFieldRequest};
+    use novarocks_connector_api::connector::write_stack::ConnectorWriteSessionAbortRequest;
+    use novarocks_connector_types::{ConnectorErrorKind, ConnectorWriteFieldRequest};
     for (version, partitioned, expected) in [
         (
             crate::iceberg::spec::FormatVersion::V1,
@@ -252,8 +252,8 @@ fn ordinary_equality_delete_sessions_apply_the_existing_table_shape_guards() {
         let result = lake.control.begin_write(ConnectorWriteBeginRequest {
             catalog_session: Default::default(),
             table: Arc::from(table_name),
-            target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
-            intent: novarocks_spi::connector::ConnectorWriteIntent::RowDelta,
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
+            intent: novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta,
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input: ConnectorWriteInputRequest::EqualityDelete {
                 equality_fields: vec![
@@ -278,7 +278,7 @@ fn ordinary_equality_delete_sessions_apply_the_existing_table_shape_guards() {
                 lake.control
                     .abort_write(ConnectorWriteSessionAbortRequest {
                         commit: session.commit_session(),
-                        production: novarocks_spi::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
+                        production: novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
                         context,
                             })
                     .unwrap();

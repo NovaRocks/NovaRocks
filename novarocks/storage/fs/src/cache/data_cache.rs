@@ -24,7 +24,7 @@ use super::{
     BlockCache, CacheDomain, CacheOptions, DataCacheIoOptions, ExternalDataCacheRangeOptions,
 };
 use bytes::Bytes;
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 
 pub trait DataCacheMetricsRecorder {
     fn record_cache_hit(&self, length: usize);

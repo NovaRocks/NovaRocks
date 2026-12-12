@@ -23,12 +23,13 @@ use crate::mv::domain::staged_create::{
     },
 };
 use crate::query_execution::mv_assembly::refresh_preparation::pure_reader::capture_visible_refresh_analysis;
+use novarocks_connector_api::connector::{
+    ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
+    ConnectorRequestContext,
+};
+use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorTableObjectId};
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, decode_view_keyed_versions,
-};
-use novarocks_spi::connector::{
-    ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-    ConnectorMutationOperationId, ConnectorRequestContext, ConnectorTableObjectId,
 };
 
 pub(super) fn requires_result_reset(
@@ -74,10 +75,10 @@ pub(super) async fn reset_to_current_view(
     use crate::mv::domain::persistence::source_bindings::{
         MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
     };
-    use novarocks_spi::connector::ConnectorOperationControl;
+    use novarocks_connector_api::connector::ConnectorOperationControl;
     let public = binding.require_public_view()?.clone();
     let planning = binding.planning_pin();
-    let operation = ConnectorMutationOperationId::new();
+    let operation = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let resolution = &current.definition.query.resolution;
     let sql = &current.definition.query.effective_sql;
     let identity = novarocks_catalog_types::naming::TableIdentity::new(
@@ -295,7 +296,7 @@ async fn prepare_aggregate_layout(
 ) -> Result<
     Option<(
         novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
-        novarocks_spi::connector::ConnectorDocumentVersion,
+        novarocks_connector_api::connector::ConnectorDocumentVersion,
     )>,
     RefreshError,
 > {
@@ -329,7 +330,7 @@ async fn prepare_aggregate_layout(
         .project_keyed_documents_from_observed(&metadata, context.clone())
         .map_err(|error| RefreshError::user(error.to_string()))?;
     let object = ConnectorTableObjectId::try_new(bytes::Bytes::from(state.table_uuid.to_string()))?;
-    let owner = novarocks_spi::connector::aggregate_state_storage_owner(&observed.slots)?;
+    let owner = novarocks_connector_api::connector::aggregate_state_storage_owner(&observed.slots)?;
     if observed.object_id != object
         || owner.as_ref() != Some(&current.view.object_id)
         || !state.matches_state_table(

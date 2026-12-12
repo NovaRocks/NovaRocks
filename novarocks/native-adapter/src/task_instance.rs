@@ -38,8 +38,8 @@ use novarocks_execution_types::QueryId;
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::lifecycle::ScanRangeParams;
-use novarocks_proto_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
+use novarocks_rpc_codec::lifecycle::ScanRangeParams;
+use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 /// The immutable Execution facts of one fragment instance.
 #[derive(Debug)]

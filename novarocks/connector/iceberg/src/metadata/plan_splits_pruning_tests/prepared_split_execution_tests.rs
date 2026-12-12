@@ -26,15 +26,20 @@ use crate::catalog::{CatalogNamespaceName, CatalogTableName, NovaRocksCatalog, S
 use crate::loaded_table::{IcebergLoadedTable, IcebergPhysicalTable};
 use crate::typed_boundary::IcebergTypedBoundary;
 use crate::typed_read::HiveTransactionHandle;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparedSourceRead, ConnectorReadDynamicFilterSnapshot, ConnectorReadRequestControl,
-    ConnectorReadSourceProjection, ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation,
-    ConnectorReadSplitSource, ConnectorSession, TupleDomain,
+    ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation, ConnectorReadSplitSource,
+    ConnectorSession,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis,
-    ConnectorOriginalResultScope, ConnectorProcessLocalPayload, ConnectorTableObjectBindingFailure,
-    ProviderMetadataCpuInput, ProviderMetadataCpuPort, ProviderMetadataCpuSource,
+use novarocks_connector_api::connector::{
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorOriginalResultScope,
+    ConnectorProcessLocalPayload, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
+    ProviderMetadataCpuSource,
+};
+use novarocks_connector_types::ConnectorReadSourceProjection;
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorTableObjectBindingFailure,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,7 +68,7 @@ impl NovaRocksCatalog for ObservationCatalog {
     }
     async fn list_namespaces(
         &self,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.inner.list_namespaces(bound).await
     }
@@ -73,7 +78,7 @@ impl NovaRocksCatalog for ObservationCatalog {
     async fn list_tables(
         &self,
         name: CatalogNamespaceName,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.inner.list_tables(name, bound).await
     }
@@ -124,7 +129,7 @@ impl NovaRocksCatalog for ObservationCatalog {
     async fn list_views(
         &self,
         name: CatalogNamespaceName,
-        bound: novarocks_spi::connector::ConnectorListingPageSize,
+        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.inner.list_views(name, bound).await
     }
@@ -320,12 +325,12 @@ async fn source_fixture_with_history(
         snapshots[1],
     );
     let request = if matches!(metadata_only, Some(EmptyWindow::SameSnapshot)) {
-        novarocks_spi::connector::read_stack::ConnectorReadSourcePreparationRequest::change_window(
+        novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest::change_window(
             request.name().clone(),
             request.observed_table().clone(),
             request.observed_source_facts().clone(),
             request.object_id().clone(),
-            novarocks_spi::connector::read_stack::ConnectorReadChangeWindow::new(
+            novarocks_connector_types::ConnectorReadChangeWindow::new(
                 snapshots[1],
                 snapshots[1],
             ),
@@ -333,7 +338,7 @@ async fn source_fixture_with_history(
             request.to_revision().clone(),
         )
     } else if snapshot_only {
-        novarocks_spi::connector::read_stack::ConnectorReadSourcePreparationRequest::snapshot(
+        novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest::snapshot(
             request.name().clone(),
             request.observed_table().clone(),
             request.observed_source_facts().clone(),
@@ -524,7 +529,7 @@ impl Fixture {
     fn table(
         &self,
         projection: ConnectorReadSourceProjection,
-    ) -> novarocks_spi::connector::read_stack::ConnectorReadTableHandle {
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadTableHandle {
         self.read
             .metadata()
             .project_prepared_source_read(&self.session, &self.prepared, projection)
@@ -535,7 +540,7 @@ impl Fixture {
         projection: ConnectorReadSourceProjection,
         cpu: Arc<dyn ProviderMetadataCpuPort>,
         owner: &mut Option<ConnectorProcessLocalPayload>,
-    ) -> novarocks_spi::connector::read_stack::ConnectorReadSplitOpenFuture {
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture {
         let table = self.table(projection);
         self.read.splits().get_splits(
             ConnectorReadSplitOpenRequest::new(
@@ -543,7 +548,7 @@ impl Fixture {
                 table,
                 Vec::new(),
                 std::collections::BTreeSet::new(),
-                novarocks_spi::connector::read_stack::ConnectorReadConstraint::of_summary(
+                novarocks_connector_api::connector::read_stack::ConnectorReadConstraint::of_summary(
                     TupleDomain::all(),
                 ),
             )
@@ -563,8 +568,9 @@ impl Fixture {
     }
     fn adapter(
         &self,
-    ) -> novarocks_spi::connector::read_stack::adapter::ReadRuntimeAdapter<IcebergTypedBoundary>
-    {
+    ) -> novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<
+        IcebergTypedBoundary,
+    > {
         Arc::new(IcebergTypedBoundary::new(
             self.provider.descriptor.clone(),
             self.provider.incarnation,
@@ -649,10 +655,11 @@ fn snapshot_mut(value: &mut serde_json::Value, id: i64) -> &mut serde_json::Valu
 
 #[test]
 fn change_window_entries_emit_every_expected_range_through_the_natural_final_batch() {
-    use novarocks_spi::connector::read_stack::{
-        ConnectorReadChangeWindow, ConnectorReadRelationPreparationKind,
-        ConnectorReadRelationPreparationRequest, SchemaTableName,
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorReadRelationPreparationKind, ConnectorReadRelationPreparationRequest,
+        SchemaTableName,
     };
+    use novarocks_connector_types::ConnectorReadChangeWindow;
 
     let (executor, _warehouse, provider) = provider();
     executor.block_on(async {
@@ -743,7 +750,7 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
                         .await
                         .unwrap()
                 } else {
-                    use novarocks_spi::connector::read_stack::ConnectorReadConstraint;
+                    use novarocks_connector_api::connector::read_stack::ConnectorReadConstraint;
                     explicit_read
                         .splits()
                         .get_splits(
@@ -903,16 +910,22 @@ struct InactiveOpeningScope {
     deadline: Instant,
     calls: AtomicUsize,
 }
-impl novarocks_spi::connector::ConnectorOriginalResultScopeCheck for InactiveOpeningScope {
+impl novarocks_connector_api::connector::ConnectorOriginalResultScopeCheck
+    for InactiveOpeningScope
+{
     fn original_deadline(&self) -> Instant {
         self.deadline
     }
-    fn check_active(&self) -> Result<(), novarocks_spi::connector::OriginalResultCheckError> {
+    fn check_active(
+        &self,
+    ) -> Result<(), novarocks_connector_api::connector::OriginalResultCheckError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        Err(novarocks_spi::connector::OriginalResultCheckError::new(
-            novarocks_spi::connector::OriginalResultCheckClass::Control,
-            InactiveOpeningControl,
-        ))
+        Err(
+            novarocks_connector_api::connector::OriginalResultCheckError::new(
+                novarocks_connector_api::connector::OriginalResultCheckClass::Control,
+                InactiveOpeningControl,
+            ),
+        )
     }
 }
 
@@ -1031,7 +1044,7 @@ fn actual_snapshot_to_without_from_reads_its_frozen_table_after_later_append() {
         assert!(fixture.prepared.request().from_revision().is_none());
         assert!(matches!(
             fixture.prepared.request().selection(),
-            novarocks_spi::connector::read_stack::ConnectorReadSourceSelection::Snapshot(id)
+            novarocks_connector_types::ConnectorReadSourceSelection::Snapshot(id)
                 if id == fixture.to
         ));
         fixture.observe(|value| {
@@ -1311,7 +1324,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
     use crate::iceberg::spec::UnboundPartitionSpec;
     use crate::loaded_table::IcebergVendedS3RenewalCapability;
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_spi::connector::read_stack::{
+    use novarocks_connector_api::connector::read_stack::{
         ConnectorReadSourcePreparationRequest, SchemaTableName,
     };
 
@@ -1550,7 +1563,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
                     table,
                     Vec::new(),
                     std::collections::BTreeSet::new(),
-                    novarocks_spi::connector::read_stack::ConnectorReadConstraint::of_summary(
+                    novarocks_connector_api::connector::read_stack::ConnectorReadConstraint::of_summary(
                         TupleDomain::all(),
                     ),
                 )

@@ -41,7 +41,7 @@ use crate::{
     physical_value_v2::{ValueProjectionLimits, ValueSource, decode_values, encode_values},
 };
 use arrow::datatypes::DataType;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
     ConnectorReadBinding, ConnectorReadInputVersion, ConnectorReadRelationKind,

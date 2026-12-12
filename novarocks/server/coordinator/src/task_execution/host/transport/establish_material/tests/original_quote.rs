@@ -21,7 +21,7 @@
 use super::*;
 use novarocks_execution_types::{AdmissionTicketId, LeaseValidFor};
 use novarocks_proto::novarocks::{QueryOptions, RuntimeFilterContribution};
-use novarocks_task_codec::domain::stored_message;
+use novarocks_rpc_codec::domain::stored_message;
 use std::time::Duration;
 
 #[test]

@@ -17,11 +17,13 @@
 
 pub(crate) mod inventory;
 
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,
-    ConnectorTableObjectCaptureRequest, ConnectorTableObjectId, ConnectorTableObjectSelector,
-    ConnectorTableResolution,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
+    ConnectorTableObjectCaptureRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTableObjectSelector,
 };
 use std::sync::Arc;
 
@@ -29,7 +31,7 @@ use crate::catalog_application::resolver::TargetBackend;
 
 /// Read-only classification from the document owner's actual managed facts.
 pub(crate) fn is_materialized_view_documents(
-    view: &novarocks_spi::connector::KeyedDocumentView,
+    view: &novarocks_connector_api::connector::KeyedDocumentView,
 ) -> bool {
     view.roots
         .contains_key(novarocks_mv::persistence::keyed_documents::MV_DOCUMENT_OWNER)
@@ -79,7 +81,7 @@ impl IcebergMvUserMutation {
 /// connector registry.
 pub fn reject_if_iceberg_mv_table_with_ports(
     connector_control: &dyn ConnectorControlResolver,
-    storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
@@ -93,7 +95,7 @@ pub fn reject_if_iceberg_mv_table_with_ports(
     let exact_lease = ConnectorControlResolver::acquire_current(connector_control, &instance_id)
         .map_err(|error| format!("acquire exact Iceberg generation for MV guard: {error}"))?;
     let context = crate::connector::connector_request_context(
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
     )?;
     reject_if_iceberg_mv_table_with_planning_pin_and_context(
         storage_observation,
@@ -110,7 +112,7 @@ pub fn reject_if_iceberg_mv_table_with_ports(
 /// response contributes to the same attempt collector rather than reopening
 /// metadata under an unbound control-only context.
 pub fn reject_if_iceberg_mv_table_with_planning_pin_and_context(
-    _storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
     _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
@@ -205,7 +207,7 @@ pub(crate) fn check_iceberg_mv_table_mutation(
         Ok(view) => view,
         Err(error) => return Err(format!("observe MV mutation guard: {error}").into()),
     };
-    if novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
+    if novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
         .map_err(|error| format!("observe aggregate state ownership: {error}"))?
         .is_some()
     {
@@ -229,7 +231,7 @@ pub(crate) fn check_iceberg_mv_table_mutation(
 
 /// Same exact lease and root guard after direct physical awaits.
 pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
-    _storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
@@ -283,13 +285,13 @@ pub(crate) async fn reject_if_iceberg_mv_table_with_planning_pin_and_context_asy
 
 /// Same original guard algorithm, with the selected generation's governed binding CPU.
 pub(crate) async fn reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
-    _storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    _storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: &ConnectorControlPlanningPin,
     readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
-    cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
     guarded_iceberg_table_object_with_cpu(exact_lease, readiness, target, mutation, context, cpu)
         .await
@@ -303,7 +305,7 @@ pub(crate) async fn guarded_iceberg_table_object_with_cpu(
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
-    cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+    cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
 ) -> Result<Option<ConnectorTableObjectId>, novarocks_query::session_error::QueryServiceError> {
     if target.provider_id.as_str() != "iceberg" {
         return Ok(None);
@@ -360,7 +362,7 @@ async fn reject_bound_iceberg_mv_table_async(
     mutation: IcebergMvUserMutation,
     context: ConnectorRequestContext,
     identity: ConnectorTableIdentity,
-    binding: novarocks_spi::connector::ConnectorTableObjectBinding,
+    binding: novarocks_connector_api::connector::ConnectorTableObjectBinding,
 ) -> Result<ConnectorTableObjectId, novarocks_query::session_error::QueryServiceError> {
     if binding.metadata.identity != identity {
         return Err(super::readiness::application_error(
@@ -388,7 +390,7 @@ pub(crate) fn reject_from_admitted_iceberg_table(
     _readiness: &crate::mv::domain::readiness::MvReadinessPort,
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     context: ConnectorRequestContext,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
     if target.provider_id.as_str() != "iceberg" {
@@ -415,13 +417,17 @@ fn check_iceberg_mv_observation(
     target: &TargetBackend,
     mutation: IcebergMvUserMutation,
     observed: Result<
-        novarocks_spi::connector::KeyedDocumentView,
-        novarocks_spi::connector::document_storage::KeyedDocumentReadError,
+        novarocks_connector_api::connector::KeyedDocumentView,
+        novarocks_connector_api::connector::document_storage::KeyedDocumentReadError,
     >,
 ) -> Result<(), novarocks_query::session_error::QueryServiceError> {
     let view = match observed {
         Ok(view) => view,
-        Err(novarocks_spi::connector::document_storage::KeyedDocumentReadError::Invalid(error)) => {
+        Err(
+            novarocks_connector_api::connector::document_storage::KeyedDocumentReadError::Invalid(
+                error,
+            ),
+        ) => {
             return Err(super::readiness::connector_application_error(error));
         }
         Err(error) => {
@@ -432,7 +438,7 @@ fn check_iceberg_mv_observation(
             );
         }
     };
-    if novarocks_spi::connector::aggregate_state_storage_owner(&view.slots)
+    if novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
         .map_err(super::readiness::connector_application_error)?
         .is_some()
     {

@@ -216,7 +216,7 @@ fn control_page<T>(action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
 
 fn control_page_with_rows<T>(rows: u32, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
     use crate::exec::pipeline::driver_step::DriverTurn;
-    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use std::num::{NonZeroU32, NonZeroU64};
 
     let control = crate::runtime::runtime_state::RuntimeErrorState::default();
@@ -474,9 +474,9 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
             QueryMemoryBinding::for_worker_scope(execution, &manager, scope.clone()).unwrap();
         let runtime = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let control = runtime.error_state();
-        let pages = WorkPages::new(novarocks_spi::connector::ScanOutputPolicy {
+        let pages = WorkPages::new(novarocks_connector_api::connector::ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::new(8).unwrap(),
-            ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+            ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
         });
         let state = RetainedMulticast::prepare(NonZeroUsize::MIN, 1, pages, runtime.query_memory())
             .unwrap();

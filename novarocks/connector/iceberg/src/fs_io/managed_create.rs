@@ -17,12 +17,13 @@
 
 use bytes::Bytes;
 use futures::StreamExt;
-use novarocks_fs::{FileCancellation, FsAccessHandle, FsScheme};
-use novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorIoCleanupFuture, ConnectorIoPermit,
-    ConnectorIoStreamCustody, ConnectorOperationControl, ConnectorRequestContext,
+use novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext;
+use novarocks_connector_api::connector::{
+    ConnectorIoCleanupFuture, ConnectorIoPermit, ConnectorIoStreamCustody,
+    ConnectorOperationControl, ConnectorRequestContext,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_fs::{FileCancellation, FsAccessHandle, FsScheme};
 use sha2::{Digest, Sha256};
 
 use crate::access_binding::IcebergReadBinding;
@@ -59,7 +60,7 @@ impl ManagedWriteObjects {
         &self,
         binding: &IcebergReadBinding,
         path: &str,
-        written_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
+        written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
     ) -> Result<Box<dyn FileWrite>> {
         let original = binding.request_context().ok_or_else(|| {
             Error::new(
@@ -217,7 +218,7 @@ struct ManagedFileWrite {
     stream: Option<ConnectorIoStreamCustody>,
     size: u64,
     progress: StagedWriteProgress,
-    written_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
+    written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
     digest: Sha256,
 }
 

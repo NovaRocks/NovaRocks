@@ -22,7 +22,8 @@
 
 use std::{collections::BTreeMap, fmt};
 
-use novarocks_connector_contract::{ConnectorReadPublicFacts, ConnectorWriteRecipe};
+use novarocks_connector_api::ConnectorWriteRecipe;
+use novarocks_connector_types::ConnectorReadPublicFacts;
 #[cfg(test)]
 use novarocks_scalar_types::arrow_data_types_exact;
 use novarocks_scalar_types::{

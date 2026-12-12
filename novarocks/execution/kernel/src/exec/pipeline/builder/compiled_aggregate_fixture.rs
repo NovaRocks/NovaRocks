@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{BoundFunction, ExprKind, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, CallEffectInput,
@@ -767,7 +767,7 @@ pub(crate) fn packages_with_reads(
     plan: &PhysicalPlan,
     reads: &BTreeMap<
         novarocks_physical_plan::ProviderReadOccurrenceId,
-        novarocks_connector_contract::FrozenConnectorRead,
+        novarocks_connector_types::FrozenConnectorRead,
     >,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
     let pruning = plan
@@ -1253,6 +1253,7 @@ pub(crate) fn result_sink(
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
         &crate::runtime::execution_runtime::test_execution_runtime(),
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink")
 }

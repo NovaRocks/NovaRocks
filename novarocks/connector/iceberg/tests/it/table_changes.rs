@@ -53,7 +53,7 @@ fn table_changes_describes_wide_ordered_columns_and_reads_a_narrow_projection() 
             instance_id: instance_id.clone(),
             provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
         },
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
         HiveTransactionHandle::new(true, [2; 16]),
         Arc::new(context),

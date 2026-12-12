@@ -18,16 +18,16 @@
 //! Statement-owned capabilities; the registry contains none of these ports.
 use arrow::record_batch::RecordBatch;
 use async_trait::async_trait;
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
+    DiscoveryRelationKind,
+};
 use novarocks_mv::freshness::MvSourceObservation;
 use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
 use novarocks_mv::readiness::MvListedManageability;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
-use novarocks_spi::connector::{
-    ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
-    DiscoveryRelationKind,
-};
 use novarocks_sql::system_table::{SystemTableDeclaration, SystemTableKeyConstraint};
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::sync::Arc;
@@ -245,7 +245,7 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         _catalog: &str,
         _schema: &str,
         _name: &str,
-    ) -> Result<Option<novarocks_spi::connector::ConnectorCurrentView>, SystemTableError> {
+    ) -> Result<Option<novarocks_connector_types::ConnectorCurrentView>, SystemTableError> {
         Ok(None)
     }
     async fn discover_relation(

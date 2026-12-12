@@ -24,7 +24,7 @@ use crate::query_execution::{
     split_assignment_round::RoundSplitAssignmentPlan,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
-use novarocks_spi::connector::{self as spi, read_stack as read};
+use novarocks_connector_api::connector::{self as spi, read_stack as read};
 use std::sync::Weak;
 
 #[derive(Default)]
@@ -44,7 +44,10 @@ impl read::ConnectorReadSplitSource for OriginalSource {
         &mut self,
         max_size: usize,
         _: &read::ConnectorReadDynamicFilterSnapshot,
-    ) -> Result<read::ConnectorSplitBatch<read::ConnectorReadSplit>, spi::ConnectorError> {
+    ) -> Result<
+        read::ConnectorSplitBatch<read::ConnectorReadSplit>,
+        novarocks_connector_types::ConnectorError,
+    > {
         assert!(max_size > 0);
         self.observed.call.wait();
         self.finished = true;
@@ -53,7 +56,7 @@ impl read::ConnectorReadSplitSource for OriginalSource {
     fn is_finished(&self) -> bool {
         self.finished
     }
-    fn close(&mut self) -> Result<(), spi::ConnectorError> {
+    fn close(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
         assert_eq!(self.observed.closes.fetch_add(1, Ordering::AcqRel), 0);
         Ok(())
     }
@@ -71,25 +74,37 @@ impl spi::ConnectorReadWireEncoder for EmptySourceEncoder {
     fn encode_relation_payload(
         &self,
         _: &read::ConnectorReadRelation,
-    ) -> Result<spi::ConnectorReadRelationPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorReadRelationPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("the original empty source has no relation payload")
     }
     fn encode_column_payload(
         &self,
         _: &read::ConnectorReadColumnHandle,
-    ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("the original empty source has no column payload")
     }
     fn encode_transaction_payload(
         &self,
         _: &read::ConnectorReadTransactionHandle,
-    ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("the original empty source has no transaction payload")
     }
     fn encode_split_payload(
         &self,
         _: &read::ConnectorReadSplit,
-    ) -> Result<spi::ConnectorReadSplitPayload, spi::ConnectorCodecError> {
+    ) -> Result<
+        novarocks_connector_types::ConnectorReadSplitPayload,
+        novarocks_connector_types::ConnectorCodecError,
+    > {
         unreachable!("the original empty source emits no split payload")
     }
 }

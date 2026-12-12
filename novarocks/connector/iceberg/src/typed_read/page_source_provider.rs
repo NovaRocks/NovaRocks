@@ -29,18 +29,18 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderPreparationStart, ProviderPreparedPageSource,
+};
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSession, ConnectorTurn,
+    DynamicFilter, OwnedConnectorPageStream,
+};
+use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, CacheOptions, DataCachePolicy, FileIdentity, FileReadContext, FileReadRange,
     FileReaderOptions, ParquetInterpretationPolicy, ParquetMetadataInspection, PreparedFileInput,
     ReaderSizing, inspect_parquet_metadata_from_prepared, parquet_footer_range,
-};
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::adapter::{
-    ProviderPreparationStart, ProviderPreparedPageSource,
-};
-use novarocks_spi::connector::read_stack::{
-    ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSession, ConnectorTurn,
-    DynamicFilter, OwnedConnectorPageStream,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -398,7 +398,7 @@ impl IcebergPreparedPageSource {
 
 impl<P> ProviderPreparedPageSource<P> for IcebergPreparedPageSource
 where
-    P: novarocks_spi::connector::read_stack::adapter::ProviderReadRuntime<
+    P: novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -517,7 +517,7 @@ impl IcebergPageSourceProvider {
         access_binding: IcebergReadBinding,
         context: FileReadContext,
         options: IcebergPageSourceProviderOptions,
-        resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+        resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
     ) -> Self {
         let delete_manager = Arc::new(DeleteManager::new(access_binding.clone(), context.clone()));
         let system_tables = Arc::new(
@@ -525,7 +525,7 @@ impl IcebergPageSourceProvider {
                 access_binding.clone(),
                 context.clone(),
                 std::num::NonZeroUsize::new(
-                    novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+                    novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
                         .max_rows
                         .get() as usize,
                 )
@@ -554,10 +554,10 @@ impl IcebergPageSourceProvider {
     }
 }
 
-impl<P> novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider<P>
+impl<P> novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider<P>
     for IcebergPageSourceProvider
 where
-    P: novarocks_spi::connector::read_stack::adapter::ProviderReadRuntime<
+    P: novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -572,7 +572,9 @@ where
         execution: Option<&IcebergReadExecution>,
         split: &IcebergReadSplit,
         scheduled_split_sequence_id: u64,
-        columns: &[novarocks_spi::connector::read_stack::Assignment<IcebergColumnHandle>],
+        columns: &[novarocks_connector_api::connector::read_stack::Assignment<
+            IcebergColumnHandle,
+        >],
         _dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
     ) -> Result<ProviderPreparationStart<P>, ConnectorError> {
         let execution =
@@ -628,7 +630,9 @@ where
         execution: Option<&IcebergReadExecution>,
         split: &IcebergReadSplit,
         scheduled_split_sequence_id: u64,
-        columns: &[novarocks_spi::connector::read_stack::Assignment<IcebergColumnHandle>],
+        columns: &[novarocks_connector_api::connector::read_stack::Assignment<
+            IcebergColumnHandle,
+        >],
         dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {

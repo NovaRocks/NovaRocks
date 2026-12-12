@@ -2303,7 +2303,7 @@ mod tests {
             Operator::LogicalChangeEventExpand(ChangeEventExpandOp {
                 events: vec![ChangeEventSpec {
                     predicate: Some(predicate),
-                    effect: novarocks_spi::connector::ConnectorRowMutationEffect::Delete,
+                    effect: novarocks_connector_types::ConnectorRowMutationEffect::Delete,
                     assignments: vec![
                         ChangeEventOutputExpr {
                             write_input: None,

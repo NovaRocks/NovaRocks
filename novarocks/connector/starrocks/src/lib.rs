@@ -54,7 +54,7 @@ mod role_binding;
 pub mod control;
 pub mod execution;
 pub mod remote_control;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 pub use control::{StarRocksControlGeneration, StarRocksMetadataSource};
 pub use domain::{

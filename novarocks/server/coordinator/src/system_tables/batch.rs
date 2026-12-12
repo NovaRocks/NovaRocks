@@ -26,6 +26,7 @@ use arrow::array::{
 use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, TimeUnit};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND;
 use novarocks_functions::selected_copy::{
     CopyConstructionError, preflight_arrow_node_structure_construction,
@@ -35,7 +36,6 @@ use novarocks_scalar_types::owned_resources::layout::arc_layout;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::system_table::SystemTableDeclaration;
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure,

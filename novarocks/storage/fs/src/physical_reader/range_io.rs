@@ -90,8 +90,7 @@ pub(crate) fn read_decoder_ranges(
 /// a time, each still admitted to the shared range service -- and handed back
 /// in the decoder's original range order, whatever order they complete in.
 /// The first error drops the groups still in flight, which stops their
-/// requests; their exit stays observed by the operations they were admitted
-/// to.
+/// requests. Their backing stays with each physical read until it exits.
 pub(crate) async fn read_decoder_ranges_async(
     reader: &BoundChunkReader,
     ranges: &[Range<u64>],
@@ -183,7 +182,7 @@ mod tests {
         TokioFileIoSpawner,
     };
     use bytes::BytesMut;
-    use novarocks_spi::connector::StorageAccessDomainId;
+    use novarocks_connector_types::StorageAccessDomainId;
     use std::num::NonZeroUsize;
     use std::sync::Arc;
 
@@ -325,7 +324,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("prepared.bin");
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
-        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let scan_bytes = task_bytes.child();
         let access = FsAccessResolver::new()
             .resolve_location(
@@ -350,7 +349,6 @@ mod tests {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             spawner.clone(),
-            handle.clone(),
         );
         let mut backing = BytesMut::with_capacity(64);
         backing.extend_from_slice(b"abcdefghijkl");
@@ -367,7 +365,8 @@ mod tests {
                 io_spawner: spawner,
                 range: Some(service.bind(
                     FileRangeScope::for_test(1, 0, 1, 1, 0, 1).unwrap(),
-                    novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+                    Default::default(),
+                    Default::default(),
                 )),
             },
             None,
@@ -392,7 +391,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory");
         let path = directory.path().join("prepared.bin");
         std::fs::write(&path, b"abcdefghijkl").expect("fixture");
-        let task_bytes = novarocks_spi::connector::ConnectorIoBytes::default();
+        let task_bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
         let scan_bytes = task_bytes.child();
         let access = FsAccessResolver::new()
             .resolve_location(
@@ -417,7 +416,6 @@ mod tests {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             spawner.clone(),
-            handle.clone(),
         );
         let metrics = Arc::new(ReaderMetrics::default());
         let cancellation = FileCancellation::new();
@@ -443,7 +441,8 @@ mod tests {
                 io_spawner: spawner,
                 range: Some(service.bind(
                     FileRangeScope::for_test(1, 0, 1, 1, 0, 1).unwrap(),
-                    novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+                    Default::default(),
+                    Default::default(),
                 )),
             },
             None,

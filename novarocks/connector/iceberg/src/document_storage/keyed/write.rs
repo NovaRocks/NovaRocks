@@ -23,10 +23,10 @@
 use super::{envelope, keys, limits, record, view};
 use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{Snapshot, TableMetadata};
-use novarocks_spi::connector::{
-    ConnectorDocumentVersion, ConnectorError, ConnectorErrorKind, DocumentIdentity, KeyedCreate,
-    KeyedMarkerWrite, KeyedPublication,
+use novarocks_connector_api::connector::{
+    ConnectorDocumentVersion, DocumentIdentity, KeyedCreate, KeyedMarkerWrite, KeyedPublication,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::{BTreeMap, HashMap};
 
 fn invalid(message: impl Into<String>) -> ConnectorError {
@@ -276,7 +276,7 @@ pub(crate) fn refusal_with_retained_bytes(
     runtime: &crate::metadata_context::IcebergMetadataContext,
     namespace: &str,
     table: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
     error: ConnectorError,
 ) -> ConnectorError {
     let fallback = error.clone();
@@ -293,7 +293,7 @@ pub(crate) async fn refusal_with_retained_bytes_async(
     runtime: &crate::metadata_context::IcebergMetadataContext,
     namespace: &str,
     table: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
     error: ConnectorError,
 ) -> ConnectorError {
     if error.kind() != ConnectorErrorKind::InvalidRequest {

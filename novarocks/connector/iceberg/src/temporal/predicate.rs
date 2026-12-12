@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Domain, Range, ValueSet,
 };
 

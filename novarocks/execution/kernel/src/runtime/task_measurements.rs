@@ -26,12 +26,12 @@ use std::time::Instant;
 // best-effort and stays independent of the user-selected profile cadence.
 const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
+use novarocks_connector_api::connector::ConnectorIoBytes;
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
-use novarocks_spi::connector::ConnectorIoBytes;
 
 pub struct TaskExecutionMeasurements {
     counters: Mutex<TaskExecutionCounters>,
@@ -232,6 +232,15 @@ impl TaskExecutionMeasurements {
         measurement.input.enable();
         measurement.output.enable();
         Some(measurement)
+    }
+
+    pub(crate) fn register_profile_operator(
+        &self,
+        identity: &crate::runtime::profile::CompiledOperatorProfile,
+    ) {
+        if let Some(node) = identity.single_plan_node_id() {
+            self.register(node, &identity.label);
+        }
     }
 
     /// Attach optional diagnostics produced by the original requested profile.

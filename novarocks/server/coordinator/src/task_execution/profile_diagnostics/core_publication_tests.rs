@@ -33,7 +33,7 @@ use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_coordination_types::{AttemptComputationCut, MonotonicClock};
 use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
+use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 use std::num::NonZeroU64;
 
 struct OriginalRecords {

@@ -25,8 +25,8 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
-use novarocks_spi::connector::{CatalogHandle, ConnectorInstanceDescriptor};
+use novarocks_connector_api::connector::write_stack::{ProviderWriteRuntime, WriteRuntimeAdapter};
+use novarocks_connector_types::{CatalogHandle, ConnectorInstanceDescriptor};
 
 use crate::commit::write_stack::domain::{
     IcebergCommitFragment, IcebergWriteCommitSession, IcebergWriterHandle,

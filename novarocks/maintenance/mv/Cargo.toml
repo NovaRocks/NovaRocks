@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 novarocks-builtin-functions.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-failure-types.workspace = true
@@ -21,7 +22,7 @@ bytes.workspace = true
 futures.workspace = true
 hex.workspace = true
 novarocks-query.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-state-store.workspace = true
 novarocks-state-store-runtime.workspace = true
@@ -31,7 +32,7 @@ serde_bytes.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
-uuid = { workspace = true, features = ["serde"] }
+uuid = { workspace = true, features = ["serde", "v7"] }
 
 [dev-dependencies]
 arrow-schema.workspace = true

@@ -41,7 +41,7 @@ pub enum CatalogSqlCommand {
     CreateDatabase {
         name: ObjectName,
         if_not_exists: bool,
-        properties: Vec<(String, novarocks_spi::connector::DdlPropertyValue)>,
+        properties: Vec<(String, novarocks_connector_types::DdlPropertyValue)>,
     },
     DropDatabase {
         name: ObjectName,
@@ -90,7 +90,7 @@ pub struct CreateTableSqlCommand {
     pub like: Option<ObjectName>,
     pub columns: Vec<TableColumnSqlCommand>,
     pub comment: Option<String>,
-    pub properties: Vec<(String, novarocks_spi::connector::DdlPropertyValue)>,
+    pub properties: Vec<(String, novarocks_connector_types::DdlPropertyValue)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

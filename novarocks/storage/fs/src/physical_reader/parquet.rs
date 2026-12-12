@@ -42,7 +42,7 @@ use crate::{
     FileReadRequest, FileReaderOptions, FileResult, MinMaxPredicateValue,
     ParquetInterpretationPolicy, PreparedFileInput, ScanPredicate, ScanPredicateDomain,
 };
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 
 mod representation;
 

@@ -18,7 +18,7 @@
 use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema};
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_spi::connector::{ConnectorReadSelector, ConnectorTablePlanningFacts};
+use novarocks_connector_types::{ConnectorReadSelector, ConnectorTablePlanningFacts};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     CatalogRelationFact, ProviderReadFact, SqlFactBatch, SqlNeedBatch, StatisticsFact,

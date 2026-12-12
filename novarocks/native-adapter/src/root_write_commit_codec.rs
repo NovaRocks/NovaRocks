@@ -46,9 +46,8 @@ use arrow::array::{
     MapArray, RecordBatch, StringArray,
 };
 use arrow::datatypes::{DataType, Field};
-use novarocks_result_render::{RenderTurn, RenderTurnStatus};
-use novarocks_spi::connector::write_stack::{
-    MAX_CONNECTOR_WRITE_TARGETS, ROOT_WRITE_RESULT_BLOB_TYPE_COLUMN, ROOT_WRITE_RESULT_BODY_COLUMN,
+use novarocks_connector_api::connector::write_stack::{
+    ROOT_WRITE_RESULT_BLOB_TYPE_COLUMN, ROOT_WRITE_RESULT_BODY_COLUMN,
     ROOT_WRITE_RESULT_COLUMN_COUNT, ROOT_WRITE_RESULT_FRAGMENT_COLUMN,
     ROOT_WRITE_RESULT_INPUT_FIELDS_COLUMN, ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_COLUMN,
     ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_COLUMN, ROOT_WRITE_RESULT_KIND_COLUMN,
@@ -56,9 +55,11 @@ use novarocks_spi::connector::write_stack::{
     ROOT_WRITE_RESULT_REQUESTED_COLUMN, ROOT_WRITE_RESULT_ROW_COUNT_COLUMN,
     ROOT_WRITE_RESULT_TARGET_COLUMN, RootRowKind,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS;
+use novarocks_connector_types::{
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
+use novarocks_result_render::{RenderTurn, RenderTurnStatus};
 
 pub const WRITE_COMMIT_HEADER_BYTES: usize = 48;
 pub const DELETE_VERIFICATION_PAYLOAD_BYTES: usize = 40;

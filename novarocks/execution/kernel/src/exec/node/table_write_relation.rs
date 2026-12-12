@@ -20,7 +20,7 @@
 //!
 //! The relations themselves — their columns, their kind codes, and their
 //! kind-versus-nullability invariants — are defined once in
-//! `novarocks_spi::connector::write_stack::relation`, because the SQL planner,
+//! `novarocks_connector_api::connector::write_stack::relation`, because the SQL planner,
 //! the execution engine, the backend, and the coordinator must all agree on them.
 //! This module adds the execution-local slot binding, fragment batch layout,
 //! and the two narrow codec ports below.
@@ -36,18 +36,19 @@ use std::mem::size_of;
 
 use arrow::datatypes::Schema;
 use arrow::error::ArrowError;
+use novarocks_connector_types::ConnectorError;
 use novarocks_functions::selected_copy::null_array_buffer_capacity;
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
-use novarocks_spi::connector::ConnectorError;
 
 use crate::exec::pipeline::operator::ConstructionFailure;
-use novarocks_local_program::SlotId;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ROOT_WRITE_RESULT_COLUMN_COUNT, RootWriteResultSchema,
     WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX,
-    WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX, WriteTargetOrdinal,
-    WriterAuxiliaryChannel, WriterMultiplexSchema, write_relation_column_id,
+    WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel,
+    WriterMultiplexSchema, write_relation_column_id,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_local_program::SlotId;
 
 use crate::exec::chunk::{ChunkSchema, ChunkSchemaRef};
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
@@ -330,20 +331,21 @@ impl WriterMultiplexRelationSchema {
                     )
                 })?
                 .into_parts();
-            let value =
-                if ordinal < novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT {
-                    // This is the fixed protocol purpose; the contract itself is
-                    // the sole author of these four plain scalar fields.
-                    novarocks_scalar_types::FunctionValueType::new(
-                        field.data_type().clone(),
-                        field.is_nullable(),
-                    )
-                } else {
-                    contract.auxiliary_channels()[ordinal
-                        - novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT]
-                        .value_type()
-                        .clone()
-                };
+            let value = if ordinal
+                < novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT
+            {
+                // This is the fixed protocol purpose; the contract itself is
+                // the sole author of these four plain scalar fields.
+                novarocks_scalar_types::FunctionValueType::new(
+                    field.data_type().clone(),
+                    field.is_nullable(),
+                )
+            } else {
+                contract.auxiliary_channels()[ordinal
+                    - novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT]
+                    .value_type()
+                    .clone()
+            };
             slots.push(ChunkSlotSchema::try_new_typed(
                 SlotId::new(slot_id),
                 field,
@@ -465,14 +467,14 @@ impl WriterMultiplexRelationTemplate {
         }
         if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT
             || layout.slots().len() - WRITE_RELATION_COLUMN_COUNT
-                > novarocks_spi::connector::write_stack::MAX_WRITER_AUXILIARY_CHANNELS
+                > novarocks_connector_api::connector::write_stack::MAX_WRITER_AUXILIARY_CHANNELS
         {
             return Err(relation_failure(
                 WriteRelationViolation::Layout,
                 "writer relation column count exceeds its frozen contract",
             ));
         }
-        novarocks_spi::connector::write_stack::relation::validate_writer_prefix_schema(
+        novarocks_connector_api::connector::write_stack::relation::validate_writer_prefix_schema(
             layout.schema().fields(),
         )
         .map_err(relation_connector)?;
@@ -513,8 +515,8 @@ impl WriterMultiplexRelationTemplate {
     {
         use crate::exec::chunk::ArrayNormalizationStep;
         use crate::exec::pipeline::operator::ConstructionFailure;
+        use novarocks_connector_api::connector::write_stack::relation::WriterSchemaCreationFailure as Failure;
         use novarocks_scalar_types::ValueSchemaCreation;
-        use novarocks_spi::connector::write_stack::relation::WriterSchemaCreationFailure as Failure;
         use std::alloc::Layout;
         let owner = factory.begin_compiled_layout_construction(&self.layout)?;
         let schema = ChunkSchema::from_compiled_layout_owned_observed::<ConstructionFailure>(
@@ -682,7 +684,7 @@ impl RootWriteResultRelationTemplate {
                 "compiled root write result requires a complete typed layout",
             ));
         }
-        novarocks_spi::connector::write_stack::relation::validate_root_write_result_schema(
+        novarocks_connector_api::connector::write_stack::relation::validate_root_write_result_schema(
             layout.schema(),
         )
         .map_err(relation_connector)?;
@@ -861,7 +863,7 @@ mod tests {
         let writer = WriterMultiplexRelationSchema::empty();
         assert_eq!(
             writer.contract().arrow_schema(),
-            novarocks_spi::connector::write_stack::writer_output_schema().as_ref()
+            novarocks_connector_api::connector::write_stack::writer_output_schema().as_ref()
         );
         let root = RootWriteResultRelationSchema::fixed();
         assert_eq!(
@@ -959,7 +961,7 @@ mod tests {
             )
         };
         let writer_layout = layout(
-            novarocks_spi::connector::write_stack::writer_output_schema(),
+            novarocks_connector_api::connector::write_stack::writer_output_schema(),
             &writer_types,
             3,
         )
@@ -1005,11 +1007,12 @@ mod tests {
         assert!(layout(Arc::new(Schema::new(drifted)), &root_types, 20).is_err());
         // A legal complete but nullable kind is still a different writer
         // relation. It reaches the real SPI validator with its own promise.
-        let mut nullable_kind = novarocks_spi::connector::write_stack::writer_output_schema()
-            .fields()
-            .iter()
-            .map(|field| field.as_ref().clone())
-            .collect::<Vec<_>>();
+        let mut nullable_kind =
+            novarocks_connector_api::connector::write_stack::writer_output_schema()
+                .fields()
+                .iter()
+                .map(|field| field.as_ref().clone())
+                .collect::<Vec<_>>();
         nullable_kind[0] = nullable_kind[0].clone().with_nullable(true);
         let mut nullable_types = writer_types.clone();
         nullable_types[0] = FunctionValueType::new(DataType::Int8, true);
@@ -1022,7 +1025,7 @@ mod tests {
     fn typed_relation_carriers_bind_every_generic_slot() {
         let writer = WriterMultiplexRelationSchema::try_new(
             WriterMultiplexSchema::try_new(vec![
-                novarocks_spi::connector::write_stack::WriterAuxiliaryChannel::try_new(
+                novarocks_connector_api::connector::write_stack::WriterAuxiliaryChannel::try_new(
                     7,
                     "opaque_aux",
                     novarocks_scalar_types::FunctionValueType::new(
@@ -1114,7 +1117,7 @@ mod writer_template_creator_tests {
         );
         assert_eq!(
             late.field().name(),
-            novarocks_spi::connector::write_stack::WRITE_RELATION_KIND_COLUMN
+            novarocks_connector_api::connector::write_stack::WRITE_RELATION_KIND_COLUMN
         );
         drop(late);
         assert_eq!(tracker.current(), 0);

@@ -38,7 +38,7 @@ mod count_handoff_tests {
         },
         session_error::QueryServiceError,
     };
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU32, NonZeroUsize},

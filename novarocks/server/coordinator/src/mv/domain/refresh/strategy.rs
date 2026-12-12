@@ -17,9 +17,11 @@
 
 //! Refresh strategy selection from one exact set of source and target facts.
 
+use novarocks_connector_api::connector::{
+    ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
+};
 use novarocks_mv::persistence::codec::PendingVerificationRequirement;
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
-use novarocks_spi::connector::{ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RefreshStrategy {
@@ -217,7 +219,7 @@ mod tests {
 
     #[test]
     fn selects_content_only_over_exact_eligible_windows() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorChangeWindowNegativeWeight as Weight, ConnectorChangeWindowNetZeroBasis,
             ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume,
         };

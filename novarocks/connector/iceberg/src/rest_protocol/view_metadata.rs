@@ -19,11 +19,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use novarocks_failure_types::{FailureFact, FailureProjection};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorIcebergViewVersion, ConnectorObjectKind,
-    ConnectorStorageTableIdentifier,
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{
+    ConnectorIcebergViewVersion, ConnectorObjectKind, ConnectorStorageTableIdentifier,
 };
+use novarocks_failure_types::{FailureFact, FailureProjection};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::sync::Arc;

@@ -30,7 +30,7 @@ use axum::body::Body;
 use axum::http::{Request, Response, header};
 use bytes::Bytes;
 use hyper::body::Frame;
-use novarocks_proto_codec::rpc::{RpcBodyKind, RpcEndpointDomain, RpcMethod};
+use novarocks_rpc_codec::rpc::{RpcBodyKind, RpcEndpointDomain, RpcMethod};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tonic::codegen::Body as HttpBody;
 use tonic::{Code, Status};

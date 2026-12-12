@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::DataType;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValidation;
 use novarocks_local_compiler::{

@@ -13,12 +13,12 @@ use crate::query_execution::dml::{
     mutation_match_read::{describe_mutation_match_read, mutation_match_select},
 };
 use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_api::connector::{
+    ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorWriteOperationId};
 use novarocks_query::session_error::QueryServiceError;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorRowMutationIntent,
-    ConnectorRowMutationPreparation, ConnectorRowMutationStrategy, ConnectorWriteOperationId,
-};
 use novarocks_sql::analyze_error::AnalyzeError;
 
 pub(super) struct DescribedMutationTarget {
@@ -93,7 +93,7 @@ pub(super) async fn admit_described_mutation_target(
     };
     let (_, signed) = binding.prepare_row_mutation(
         &reference,
-        ConnectorWriteOperationId::new(),
+        ConnectorWriteOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         intent,
         input.connector.clone(),
     )?;

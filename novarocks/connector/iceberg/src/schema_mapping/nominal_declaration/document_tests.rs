@@ -20,7 +20,7 @@ use crate::iceberg::spec::{
     FormatVersion, NestedField, PartitionSpec, SortOrder, TableMetadataBuilder,
 };
 use crate::scalar_integer_domain::ScalarIntegerDomain;
-use novarocks_spi::connector::{ConnectorColumnPath, ConnectorSchemaChange};
+use novarocks_connector_types::{ConnectorColumnPath, ConnectorSchemaChange};
 use std::sync::Arc;
 
 fn metadata() -> TableMetadata {
@@ -255,10 +255,8 @@ fn tiny_small_remain_top_level_and_document_limits_are_resource_errors() {
 
 #[test]
 fn planning_semantic_kind_follows_external_rename_by_source_id() {
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorStopOwner,
-        ConnectorTableColumnSemanticKind,
-    };
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableColumnSemanticKind};
     let mut raw = serde_json::to_value(metadata()).unwrap();
     raw["schemas"][0]["fields"][0]["name"] = serde_json::json!("renamed_hll");
     raw["schemas"][0]["fields"][1]["name"] = serde_json::json!("renamed_bitmap");
@@ -309,7 +307,7 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
 
 #[test]
 fn declared_smallint_modify_refuses_other_domains_before_publication() {
-    use novarocks_spi::connector::ConnectorDataType as D;
+    use novarocks_connector_types::ConnectorDataType as D;
     let metadata = metadata();
     let change = |data_type| ConnectorSchemaChange::ModifyColumn {
         path: ConnectorColumnPath {

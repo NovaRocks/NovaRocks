@@ -114,14 +114,15 @@ fn claim_batch_hold(
     action: &str,
     token: Option<&str>,
 ) -> Result<Option<crate::test_controls::RpcHoldClaim>, tonic::Status> {
-    let operations = novarocks_task_codec::operation::decode_ordinary_operation_batch(
+    let operations = novarocks_rpc_codec::operation::decode_ordinary_operation_batch(
         request,
-        novarocks_task_codec::TransportBudget::DEFAULT,
-        novarocks_proto_codec::FieldPath::root("hold_target"),
+        novarocks_rpc_codec::TransportBudget::DEFAULT,
+        novarocks_rpc_codec::FieldPath::root("hold_target"),
+        std::time::Instant::now(),
     )
     .map_err(|error| tonic::Status::invalid_argument(error.to_string()))?;
     for operation in operations {
-        if let novarocks_task_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(
+        if let novarocks_rpc_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(
             request,
         ) = operation
             && let Some(claim) = controls
@@ -1647,8 +1648,8 @@ pub(crate) fn connector_reader_close_hold(
             hold_connector_reader_close(&controls, identity, plan_node, split_sequence)
                 .await
                 .map_err(|detail| {
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::Internal,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::Internal,
                         detail,
                     )
                 })

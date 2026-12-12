@@ -52,7 +52,7 @@ use crate::host_projection_v2::{AdmissionRefusal, ProjectionFailure};
 #[derive(Clone, Copy)]
 pub(super) enum SourceLaw<'source> {
     Strict,
-    Writer(&'source novarocks_connector_contract::ConnectorWriteRecipeDraft),
+    Writer(&'source novarocks_connector_types::ConnectorWriteRecipeDraft),
 }
 impl SourceLaw<'_> {
     pub(super) fn is_strict(self) -> bool {

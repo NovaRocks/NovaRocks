@@ -22,7 +22,7 @@ use crate::{
     ControlStorageConfig, WorkClass, WorkError, WorkOwner, WorkRequest, WorkScope, WorkloadConfig,
     WorkloadControl,
 };
-use novarocks_resource_contract::SharedDependency;
+use novarocks_resource_api::SharedDependency;
 use std::{
     future::Future,
     pin::Pin,

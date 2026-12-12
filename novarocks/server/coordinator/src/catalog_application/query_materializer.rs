@@ -25,10 +25,10 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorProviderBindingKey,
-    ConnectorRequestContext,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorProviderBindingKey;
 
 use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
@@ -101,7 +101,7 @@ pub fn connector_query_binding_from_materialization(
                 snapshot_id,
                 QueryScanMaterialization {
                     table: materialization.read_table.clone(),
-                    selector: novarocks_spi::connector::ConnectorReadSelector::SnapshotId(
+                    selector: novarocks_connector_types::ConnectorReadSelector::SnapshotId(
                         snapshot_id,
                     ),
                     mv_partition_selection: None,
@@ -176,8 +176,8 @@ pub trait QueryTableBindingLoader: Send + Sync {
         crate::catalog_application::query_catalog::relation::ConnectorQueryRelationMaterialization,
     > {
         Err(CatalogResolutionError::from_connector(
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unsupported,
                 "ordinary relation loader is not injected",
             ),
         ))
@@ -189,8 +189,8 @@ pub trait QueryTableBindingLoader: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = CatalogResolutionResult<crate::catalog_application::query_catalog::relation::ConnectorQueryRelationMaterialization>> + Send + 'a>>{
         Box::pin(async {
             Err(CatalogResolutionError::from_connector(
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::Unsupported,
                     "asynchronous ordinary relation loader is not injected",
                 ),
             ))
@@ -295,7 +295,8 @@ pub struct CatalogServiceMaterializer<'a> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
-    mv_storage_for_definition: Option<Arc<dyn novarocks_spi::connector::MvStorageObservationPort>>,
+    mv_storage_for_definition:
+        Option<Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>>,
 }
 
 /// One application-owned relation overlay for a generated query.
@@ -348,7 +349,7 @@ impl QueryLocalTableOverlay {
 impl<'a> CatalogServiceMaterializer<'a> {
     pub(crate) fn with_mv_storage_for_definition(
         mut self,
-        storage: Arc<dyn novarocks_spi::connector::MvStorageObservationPort>,
+        storage: Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
     ) -> Self {
         self.mv_storage_for_definition = Some(storage);
         self
@@ -412,7 +413,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
 
     pub(crate) fn observe_catalog_qualifications(
         &self,
-        candidates: &[novarocks_spi::connector::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::ConnectorInstanceId],
     ) -> Result<
         novarocks_sql::compiler::CatalogQualifications,
         novarocks_sql::compiler::SqlCompileError,
@@ -437,7 +438,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
             return Ok(None);
         };
         let instance_id =
-            novarocks_spi::connector::ConnectorInstanceId::parse(catalog).map_err(|error| {
+            novarocks_connector_types::ConnectorInstanceId::parse(catalog).map_err(|error| {
                 CatalogResolutionError::failed(format!(
                     "invalid catalog instance `{catalog}`: {error}"
                 ))
@@ -844,10 +845,10 @@ pub(crate) struct OriginalCatalogMetadataLookup {
     key: QueryTableBindingKey,
     observation: Option<novarocks_catalog::CatalogRuntimeObservation>,
     quoted: Option<QualifiedCatalogRead>,
-    pub(crate) planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    pub(crate) planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     pub(crate) namespace: String,
     pub(crate) physical_table: String,
-    pub(crate) resolution: novarocks_spi::connector::ConnectorTableResolution,
+    pub(crate) resolution: novarocks_connector_api::connector::ConnectorTableResolution,
     metadata_kind: novarocks_sql::planning::catalog::MetadataTableKind,
 }
 impl CatalogServiceMaterializer<'_> {
@@ -863,7 +864,7 @@ impl CatalogServiceMaterializer<'_> {
             return Ok(None);
         };
         let id =
-            novarocks_spi::connector::ConnectorInstanceId::parse(catalog).map_err(|error| {
+            novarocks_connector_types::ConnectorInstanceId::parse(catalog).map_err(|error| {
                 MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, error.to_string())
             })?;
         application
@@ -980,7 +981,8 @@ impl CatalogServiceMaterializer<'_> {
                 planning_pin,
                 namespace: relation.namespace.clone(),
                 physical_table,
-                resolution: novarocks_spi::connector::ConnectorTableResolution::ProviderReadAlias,
+                resolution:
+                    novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
                 metadata_kind: kind,
             },
         )))
@@ -993,8 +995,8 @@ impl CatalogServiceMaterializer<'_> {
         &self,
         lookup: Box<OriginalCatalogMetadataLookup>,
         observed: Result<
-            novarocks_spi::connector::ConnectorTableMetadata,
-            novarocks_spi::connector::ConnectorError,
+            novarocks_connector_api::connector::ConnectorTableMetadata,
+            novarocks_connector_types::ConnectorError,
         >,
     ) -> Result<
         novarocks_sql::compiler::CatalogRelationFact,
@@ -1007,7 +1009,7 @@ impl CatalogServiceMaterializer<'_> {
             Ok(metadata) => crate::catalog_application::query_catalog::connector_table_materialization_from_metadata(
                 metadata, lookup.planning_pin,
             ).map_err(CatalogResolutionError::failed),
-            Err(error) if error.kind() == novarocks_spi::connector::ConnectorErrorKind::NotFound => {
+            Err(error) if error.kind() == novarocks_connector_types::ConnectorErrorKind::NotFound => {
                 let missing = CatalogResolutionError::missing(format!("unknown table: {}.{}", relation.namespace, relation.table));
                 let cached = self.bind_for_sql(lookup.key, |_| Err(missing)).and_then(|_| unreachable!());
                 return original_catalog_fact(&lookup.need, cached);
@@ -1169,7 +1171,7 @@ pub fn build_catalog_service_provider<'a>(
     current_catalog: Option<&'a str>,
     catalog_service: &'a QueryCatalogService,
     controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     _lookup_mode: TableLookupMode,
     catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
 ) -> CatalogServiceMaterializer<'a> {
@@ -1192,7 +1194,7 @@ pub fn build_catalog_service_provider_with_query_local_overlays<'a>(
     current_catalog: Option<&'a str>,
     catalog_service: &'a QueryCatalogService,
     controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     _lookup_mode: TableLookupMode,
     overlays: Vec<QueryLocalTableOverlay>,
     catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
@@ -1216,7 +1218,7 @@ pub fn build_catalog_service_provider_with_bindings_and_query_local_overlays<'a>
     current_catalog: Option<&'a str>,
     catalog_service: &'a QueryCatalogService,
     controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     bindings: Arc<QueryTableBindingStore>,
     overlays: Vec<QueryLocalTableOverlay>,
     catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
@@ -1237,7 +1239,7 @@ pub fn build_catalog_service_provider_with_bindings_and_query_local_overlays<'a>
 /// metadata; SQL itself never names the Iceberg provider.
 pub fn iceberg_table_binding_loader<'a>(
     controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Box<dyn QueryTableBindingLoader + 'a> {
     Box::new(IcebergTableBindingLoader {
         controls,
@@ -1247,7 +1249,7 @@ pub fn iceberg_table_binding_loader<'a>(
 
 struct IcebergTableBindingLoader<'a> {
     controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 }
 
 impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
@@ -1271,7 +1273,7 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
             self.connector_context.clone(),
             namespace,
             &alias,
-            novarocks_spi::connector::ConnectorTableResolution::ProviderReadAlias,
+            novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
         )?;
         Ok(PreparedQueryTableBinding {
             materialization,
@@ -1297,7 +1299,7 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
                 self.connector_context.clone(),
                 namespace,
                 &alias,
-                novarocks_spi::connector::ConnectorTableResolution::ProviderReadAlias,
+                novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
             )
             .await?;
             Ok(PreparedQueryTableBinding {
@@ -1323,7 +1325,7 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
             catalog,
             namespace,
             table,
-            novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
+            novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
         )?;
         connector_query_binding_from_materialization(
             materialization,
@@ -1381,7 +1383,7 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
             let alias = format!("{table}${}", metadata_table_alias_suffix(kind)?);
             let materialization = crate::catalog_application::query_catalog::load_connector_table_materialization_with_resolution_async(
                 self.controls, self.connector_context.clone(), catalog, namespace, &alias,
-                novarocks_spi::connector::ConnectorTableResolution::ProviderReadAlias,
+                novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
             ).await?;
             Ok(PreparedQueryTableBinding {
                 materialization,
@@ -1584,7 +1586,7 @@ mod tests {
                         write_default: None,
                         logical_type: None,
                     };
-                    view_columns.push(novarocks_spi::connector::ConnectorViewColumn {
+                    view_columns.push(novarocks_connector_types::ConnectorViewColumn {
                         name: "partition".into(),
                         value_type: partition.declared_value_type().unwrap(),
                     });
@@ -1597,7 +1599,7 @@ mod tests {
                         ("total_size", true),
                     ]
                     .map(|(name, nullable)| {
-                        novarocks_spi::connector::ConnectorViewColumn {
+                        novarocks_connector_types::ConnectorViewColumn {
                             name: name.into(),
                             value_type: novarocks_scalar_types::FunctionValueType::new(
                                 arrow::datatypes::DataType::Int64,
@@ -1624,10 +1626,10 @@ mod tests {
                 let resolved = super::super::query_catalog::relation::project_derived_view(
                     resolved,
                     token,
-                    &novarocks_spi::connector::ConnectorDerivedView {
+                    &novarocks_connector_api::connector::ConnectorDerivedView {
                         name: format!("{table}$partitions").into(),
-                        definition: novarocks_spi::connector::ConnectorViewDefinition {
-                            dialect: novarocks_spi::connector::ConnectorViewDialect::Trino,
+                        definition: novarocks_connector_types::ConnectorViewDefinition {
+                            dialect: novarocks_connector_types::ConnectorViewDialect::Trino,
                             raw_sql: format!(
                                 r#"SELECT {partition}sum(record_count) AS record_count, count(*) AS file_count,
                                    sum(file_size_in_bytes) AS total_size FROM "{catalog}"."{db}"."{table}$files"
@@ -1647,8 +1649,8 @@ mod tests {
                 Ok(binding)
             }
         }
-        let provider = novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap();
-        let binding = novarocks_spi::connector::ConnectorProviderBinding::try_new(
+        let provider = novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap();
+        let binding = novarocks_connector_types::ConnectorProviderBinding::try_new(
             provider.clone(),
             "ice",
             [72; 16],
@@ -1820,7 +1822,7 @@ mod tests {
                 "default_catalog",
                 "orders",
                 binding,
-                novarocks_spi::connector::ConnectorReadSelector::Current,
+                novarocks_connector_types::ConnectorReadSelector::Current,
             ),
             binding,
         )
@@ -1832,7 +1834,7 @@ mod tests {
                 "ice",
                 "__nr_overlay_orders",
                 binding,
-                novarocks_spi::connector::ConnectorReadSelector::SnapshotId(7),
+                novarocks_connector_types::ConnectorReadSelector::SnapshotId(7),
             ),
             statistics_pin: None,
             admission: QueryTableBindingAdmission::Local,
@@ -1850,7 +1852,7 @@ mod tests {
         catalog: &str,
         table: &str,
         binding: SqlTableBindingId,
-        selector: novarocks_spi::connector::ConnectorReadSelector,
+        selector: novarocks_connector_types::ConnectorReadSelector,
     ) -> ResolvedAnalyzerTable {
         novarocks_sql::planning::catalog::materialize_connector_read_table(
             novarocks_sql::planning::catalog::ConnectorReadTableFacts {
@@ -1862,7 +1864,7 @@ mod tests {
                 schema: std::sync::Arc::new(arrow::datatypes::Schema::empty()),
                 binding,
                 selector,
-                planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
             },
         )
         .expect("test catalog facts materialize")
@@ -1950,9 +1952,9 @@ mod tests {
                 } else {
                     uuid::Uuid::from_u128(2)
                 },
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice")
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice")
                     .expect("instance ID"),
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .expect("provider ID"),
                 generation,
             }
@@ -1979,7 +1981,7 @@ mod tests {
 
         fn admit_catalog(
             &self,
-            _instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+            _instance_id: &novarocks_connector_types::ConnectorInstanceId,
         ) -> novarocks_catalog::CatalogAdmission {
             let attempt = self.admissions.fetch_add(1, Ordering::SeqCst);
             novarocks_catalog::CatalogAdmission::Ready(Self::observation(if attempt == 0 {
@@ -2016,7 +2018,7 @@ mod tests {
 
         fn admit_catalog(
             &self,
-            _instance_id: &novarocks_spi::connector::ConnectorInstanceId,
+            _instance_id: &novarocks_connector_types::ConnectorInstanceId,
         ) -> novarocks_catalog::CatalogAdmission {
             novarocks_catalog::CatalogAdmission::Unavailable {
                 reason: "projection is stale".to_string(),
@@ -2250,7 +2252,7 @@ mod tests {
                             catalog,
                             "orders",
                             binding,
-                            novarocks_spi::connector::ConnectorReadSelector::SnapshotId(7),
+                            novarocks_connector_types::ConnectorReadSelector::SnapshotId(7),
                         );
                         Ok(facts)
                     },

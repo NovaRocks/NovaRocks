@@ -1749,7 +1749,7 @@ fn admitted_metadata(
 ) -> Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission> {
     use crate::query_execution::backend_execution_adapter::source_cohort::tests::drive;
     let io = crate::query_execution::maintenance::io_admission::MetadataIoAdmission::for_original_source(
-        root, vec![novarocks_resource_contract::SharedDependency::LocalHost],
+        root, vec![novarocks_resource_api::SharedDependency::LocalHost],
     ).unwrap();
     for _ in 0..256 {
         if io
@@ -1766,7 +1766,7 @@ fn admitted_metadata(
 #[tokio::test(flavor = "current_thread")]
 async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_footer() {
     use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorOperationControl, ConnectorRequestContext,
         ConnectorStopOwner,
     };
@@ -1946,7 +1946,7 @@ async fn existing_metadata_obligation_uses_same_root_and_receives_post_stop_foot
 #[tokio::test(flavor = "current_thread")]
 async fn obligation_stop_wakes_owner_and_retains_the_already_accepted_call() {
     use crate::query_execution::backend_execution_adapter::source_cohort::tests as cohort;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorRequestContext, ConnectorStopOwner,
     };
     struct Notified(AtomicUsize);

@@ -36,17 +36,17 @@ use novarocks_execution::task_execution::{
     FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskIdentity, TaskOperationId,
 };
 use novarocks_execution_types::{SafeDetail, WorkerProcessDescriptor, failure::FailureProjection};
-use novarocks_proto_codec::FieldPath;
-use novarocks_proto_codec::rpc::RpcMethod;
 use novarocks_query::{
     api::QueryExecutionError,
     coordination::RootResultFetchFailure,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::operation::{
     decode_operation_outcome, encode_fetch_dynamic_filters, encode_get_final_task_info,
 };
-use novarocks_task_codec::status::decode_final_task_info;
+use novarocks_rpc_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::status::decode_final_task_info;
 
 use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
 
@@ -555,7 +555,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                     "root read has no frozen route",
                 )
             })?;
-            let wire = novarocks_task_codec::root_result::encode_read(&request);
+            let wire = novarocks_rpc_codec::root_result::transport::encode_read(&request);
             let deadline = grace.deadline_for(request.max_wait());
             let expires_at = tokio::time::Instant::now() + deadline;
             let (mut grpc, acquired) = tokio::time::timeout_at(
@@ -622,7 +622,7 @@ impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
                     "root read exceeded its transport window",
                 )
             })??;
-            let response = novarocks_task_codec::root_result::decode_response(
+            let response = novarocks_rpc_codec::root_result::transport::decode_response(
                 response,
                 &request,
                 request.consumed(),

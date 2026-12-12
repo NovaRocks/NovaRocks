@@ -36,7 +36,7 @@ use novarocks_execution::task_execution::{
     ExchangeEdgeId, ParticipationRef, PlanNodeId, TaskIdentity,
 };
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 
 use super::creation::{
     AttemptTopology, EdgeDestination, EdgeProducer, PricedTaskCreation, SharedEdge,
@@ -169,7 +169,7 @@ pub struct TaskNode {
     instance_index: usize,
     task_key: UniqueId,
     split_plan_nodes: Vec<PlanNodeId>,
-    catalog_handles: Arc<[novarocks_spi::connector::CatalogHandle]>,
+    catalog_handles: Arc<[novarocks_connector_types::CatalogHandle]>,
 }
 
 impl TaskNode {

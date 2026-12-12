@@ -192,7 +192,7 @@ impl CompiledWindowProcessorFactory {
             program,
             node,
             error,
-            novarocks_spi::connector::ENGINE_OUTPUT_POLICY.max_rows,
+            novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY.max_rows,
         )
     }
 

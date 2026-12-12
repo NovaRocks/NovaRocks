@@ -20,16 +20,17 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Schema, SchemaRef};
-use novarocks_connector_contract::{
-    ConnectorWriteInputShape, ConnectorWriteLayoutRecipeCompiler, ConnectorWriteLayoutRecipeDraft,
-    ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-    PureProviderCompileError,
+use novarocks_connector_api::connector::ConnectorDecodeContext;
+use novarocks_connector_api::{ConnectorWriteLayoutRecipeCompiler, ConnectorWriteRecipeCompiler};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorFieldPath,
+};
+use novarocks_connector_types::{
+    ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft, ConnectorWriteRecipeDraft,
+    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureProviderCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
-    ConnectorDecodeLedger, ConnectorFieldPath,
-};
 
 use super::codec::IcebergWriteValueCodec;
 use super::domain::{IcebergWriteBranch, IcebergWriterHandle};
@@ -81,7 +82,7 @@ impl ConnectorWriteLayoutRecipeCompiler for IcebergWriteLayoutRecipeCompiler {
             work.flush()?;
             let canonical = super::codec::encode_write_layout(&schema, &spec)
                 .map_err(|error| invalid("layout", error.to_string()))?;
-            let payload = novarocks_connector_contract::ConnectorEncodedPayload::new(
+            let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
                 draft.payload().header().clone(),
                 canonical,
             );

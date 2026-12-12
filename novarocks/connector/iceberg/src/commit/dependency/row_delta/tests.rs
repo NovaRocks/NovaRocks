@@ -18,9 +18,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use novarocks_connector_api::connector::ConnectorMutationFailureKind;
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_failure_types::FailureProjection;
 use novarocks_failure_types::connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT;
-use novarocks_spi::connector::{ConnectorMutationFailureKind, ConnectorWriteOperationId};
 use tempfile::TempDir;
 
 use iceberg::spec::DataFile;

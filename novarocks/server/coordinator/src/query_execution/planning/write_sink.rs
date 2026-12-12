@@ -31,10 +31,11 @@ use crate::catalog_application::query_bindings::{
     QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey, QueryTableBindingStore,
     QueryWriteTargetAdmission,
 };
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::ConnectorControlPlanningPin;
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteLayoutPreference, ConnectorWriteTargetPlan,
 };
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorWriteInputShape};
+use novarocks_connector_types::ConnectorWriteInputShape;
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::planning::dml::{
     DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget, DmlWriteTargetField,
@@ -164,7 +165,7 @@ fn admitted_write_input_columns(
 /// Project the provider's complete declaration beside its original source field.
 /// Source annotations, field IDs and defaults do not author execution identity.
 fn admitted_write_column(
-    binding: &novarocks_spi::connector::ConnectorWriteFieldBinding,
+    binding: &novarocks_connector_types::ConnectorWriteFieldBinding,
 ) -> Result<ColumnDef, String> {
     let field = binding.field();
     let value_type = binding.execution_type().ok_or_else(|| {
@@ -216,10 +217,10 @@ fn validate_mode(mode: DmlWriteSinkMode, input: &ConnectorWriteInputShape) -> Re
 mod tests {
     use arrow::datatypes::{DataType, Field};
     use novarocks_catalog_types::schema::{ColumnDef, SqlType};
-    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
     };
+    use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
     use novarocks_sql::column_value_type::ColumnValueType;
 
     use super::admitted_write_input_columns;

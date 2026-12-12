@@ -28,7 +28,7 @@ use crate::physical_type_v2::{
     encode_borrowed_type_namespaces_sources_in,
 };
 use arrow::datatypes::{DataType, Field, TimeUnit};
-use novarocks_connector_contract as c;
+use novarocks_connector_types as c;
 use novarocks_physical_plan as p;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::{collections::HashMap, sync::Mutex};

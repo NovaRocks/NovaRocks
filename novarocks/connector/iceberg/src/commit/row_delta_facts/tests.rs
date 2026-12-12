@@ -65,13 +65,14 @@ fn keeps_new_delete_references_separate_and_accounts_for_owned_facts() {
         .find(|target| target.branch().writes_deletes())
         .unwrap();
     let creation = IcebergCreationScope::try_new(handle.session_id(), [2; 16], [3; 32]).unwrap();
-    let writer = novarocks_spi::connector::write_stack::ConnectorWriterPhysicalContext::new(
-        [1; 16],
-        1,
-        [4; 16],
-        0,
-        position.ordinal().get(),
-    );
+    let writer =
+        novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext::new(
+            [1; 16],
+            1,
+            [4; 16],
+            0,
+            position.ordinal().get(),
+        );
     let replacement = fixed_dv_fragment("s3://warehouse/table/new.puffin", dv, vec![old.clone()]);
     let identity = creation
         .identity(

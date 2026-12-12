@@ -21,6 +21,9 @@ use super::*;
 use crate::query::table_property_computation::LikeColumnsCpuInput;
 use crate::query_execution::like_source_read::LikeSourceRead;
 use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
+use novarocks_connector_types::{
+    ConnectorColumnDefinition, ConnectorDataType, ConnectorDefaultValue, CreatePolicy,
+};
 use novarocks_query::api::CatalogTableReadBinding;
 use novarocks_sql::semantic::TableColumnDef;
 use std::{future::poll_fn, pin::pin};
@@ -64,7 +67,7 @@ fn seed_source(setup: &ConnectorCatalogMutationSession, instance: &ConnectorInst
     ];
     let outcome = setup
         .execute_operation(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorCatalogMutationOperation::CreateTable {
                 table: source_table(instance),
                 columns,

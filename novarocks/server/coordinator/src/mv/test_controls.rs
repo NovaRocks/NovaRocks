@@ -125,7 +125,7 @@ impl DocumentExpiryClaim {
     /// Called only after the exact full-load remove set has been planned.
     pub(crate) async fn after_planning(
         &mut self,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<(), String> {
         let trigger = self
             .directory
@@ -164,7 +164,7 @@ impl DocumentExpiryClaim {
     }
     pub(crate) fn ensure_active(
         &self,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<(), String> {
         if !self.claim.cancellation().is_active() {
             return Err("MV document expiry authorization is closed".into());
@@ -494,7 +494,7 @@ impl MvTestControls {
         catalog: &str,
         namespace: &str,
         mv: &str,
-        publication_id: &novarocks_spi::connector::LakePublicationId,
+        publication_id: &novarocks_connector_types::LakePublicationId,
     ) -> Result<(), String> {
         for action in &self.actions {
             if let Some(barrier) =
@@ -518,7 +518,7 @@ impl MvTestControls {
         catalog: &str,
         namespace: &str,
         mv: &str,
-        publication_id: &novarocks_spi::connector::LakePublicationId,
+        publication_id: &novarocks_connector_types::LakePublicationId,
     ) -> Result<Option<AuthorizedBarrier>, String> {
         let Action::KnownCommitted { target, directory } = &action.action else {
             return Ok(None);
@@ -1801,7 +1801,7 @@ pub(crate) mod tests {
         let trigger =
             novarocks_failpoint::mv_known_committed_before_projector_cas_trigger_path(&directory);
         std::fs::write(&trigger, "hold").unwrap();
-        let publication = novarocks_spi::connector::LakePublicationId::new_v7();
+        let publication = novarocks_connector_types::testkit::lake_publication_id();
         let wake = Arc::new(CountWake(AtomicUsize::new(0)));
         let waker = Waker::from(Arc::clone(&wake));
         let mut cx = Context::from_waker(&waker);
@@ -1962,10 +1962,10 @@ pub(crate) mod tests {
     fn expiry_grant(token: &str) -> Value {
         json!({"action":"document-expiry","catalog":"ice","namespace":"sales","mv":"orders","token":token})
     }
-    fn expiry_context() -> novarocks_spi::connector::ConnectorRequestContext {
-        novarocks_spi::connector::ConnectorRequestContext::try_new(
+    fn expiry_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
+        novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(2),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
         )
@@ -2136,7 +2136,7 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn document_expiry_planned_barrier_exits_on_original_stop_or_deadline() {
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 
         let directory = std::env::temp_dir().join(format!("nrmvexpiry-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&directory).unwrap();

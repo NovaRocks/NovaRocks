@@ -18,7 +18,7 @@
 //! The Trino-aligned typed Iceberg read control model.
 //!
 //! This module owns the concrete Iceberg types behind the generic read stack
-//! in `novarocks-spi`: the worker-visible table handle, the field-ID column
+//! in `novarocks-connector-api`: the worker-visible table handle, the field-ID column
 //! handle, the byte-range split with its full delete closure, and the lazy
 //! split source that cuts one pinned snapshot's files into splits.
 //!

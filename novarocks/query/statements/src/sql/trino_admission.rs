@@ -544,7 +544,7 @@ fn select_trino_statement_owner(
         }),
         Statement::TruncateTable(node) => catalog(CatalogSqlCommand::TruncateTable {
             table: lower_object_name(&node.table_name),
-            target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main()
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main()
                 .as_str()
                 .to_owned(),
         }),

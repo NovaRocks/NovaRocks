@@ -104,7 +104,7 @@ impl ViewEngine for SessionViewEngine {
     fn create_external_view(
         &self,
         _request: CreateExternalViewRequest,
-        _context: &novarocks_spi::connector::ConnectorRequestContext,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<(), novarocks_query::api::CommandError> {
         unreachable!("session view must not create external views")
     }
@@ -112,8 +112,8 @@ impl ViewEngine for SessionViewEngine {
     fn drop_external_view(
         &self,
         _target: &ViewTarget,
-        _context: &novarocks_spi::connector::ConnectorRequestContext,
-        _policy: novarocks_spi::connector::DropPolicy,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        _policy: novarocks_connector_types::DropPolicy,
     ) -> Result<(), novarocks_query::api::CommandError> {
         unreachable!("session view must not drop external views")
     }
@@ -121,7 +121,7 @@ impl ViewEngine for SessionViewEngine {
     fn load_external_view(
         &self,
         _target: &ViewTarget,
-        _context: &novarocks_spi::connector::ConnectorRequestContext,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<ResolvedExternalView>, novarocks_query::api::CommandError> {
         Ok(None)
     }
@@ -129,7 +129,7 @@ impl ViewEngine for SessionViewEngine {
     fn analyze_view_definition(
         &self,
         request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
-        _context: &novarocks_spi::connector::ConnectorRequestContext,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
         let preparation =
             novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new_definition(
@@ -156,14 +156,15 @@ impl ViewEngine for SessionViewEngine {
 }
 
 fn view_context() -> ViewRequestContext<'static> {
-    static CONTEXT: std::sync::OnceLock<novarocks_spi::connector::ConnectorRequestContext> =
-        std::sync::OnceLock::new();
+    static CONTEXT: std::sync::OnceLock<
+        novarocks_connector_api::connector::ConnectorRequestContext,
+    > = std::sync::OnceLock::new();
     let connector_context = CONTEXT.get_or_init(|| {
-        novarocks_spi::connector::ConnectorRequestContext::try_new(
+        novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + Duration::from_secs(300),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .unwrap()
     });
@@ -322,7 +323,7 @@ async fn original_process_health_blocks_ready_and_triggers_running_host_observat
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_outgoing_io_holds_state_store_until_original_public_exit() {
     use novarocks_native_adapter::rpc_lane::coordinator_lane_connector;
-    use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
     use novarocks_rpc_trust::RpcEndpointConnector;
     use tower::ServiceExt;
 

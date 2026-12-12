@@ -19,8 +19,8 @@
 
 use std::{num::NonZeroU32, sync::Arc, time::Duration};
 
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_local_program::LocalProgram;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 
 use super::super::family_fixture::{
     delivery::{DeliveredBatches, DeliveryBuffer, RecordingSink},

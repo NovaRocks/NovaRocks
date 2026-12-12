@@ -60,7 +60,7 @@ use crate::exec::operators::compiled_writer_statistics::{
 };
 use crate::exec::operators::table_writer::{WriterPageProjection, WriterProjectionFactory};
 use crate::exec::operators::{TableFinishOperatorFactory, TableWriterOperatorFactory};
-use crate::exec::pipeline::operator_factory::OperatorFactory;
+use crate::exec::pipeline::{driver_step::WorkPages, operator_factory::OperatorFactory};
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::ExecutionResult;
 use novarocks_expression::CompiledExpressionInstance;
@@ -73,6 +73,7 @@ pub(crate) fn compiled_table_writer_factory(
     display_id: i32,
     binding: &TableWriterRuntimeBinding,
     error: &Arc<RuntimeErrorState>,
+    work_pages: WorkPages,
 ) -> ExecutionResult<TableWriterOperatorFactory> {
     let node = program.graph().nodes().get(id.index()).ok_or_else(|| {
         failure::contract(format_args!(
@@ -110,6 +111,7 @@ pub(crate) fn compiled_table_writer_factory(
         relation,
         partial_aggregate_factory,
         binding,
+        work_pages,
     )
 }
 

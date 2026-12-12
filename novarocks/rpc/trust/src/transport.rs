@@ -58,8 +58,8 @@ impl RpcClientTransport {
         &self,
         endpoint: &'a RpcEndpoint,
     ) -> Result<
-        novarocks_resource_contract::SelectedNetworkOrigin<'a>,
-        novarocks_resource_contract::DependencyFactError,
+        novarocks_resource_api::SelectedNetworkOrigin<'a>,
+        novarocks_resource_api::DependencyFactError,
     > {
         RpcEndpointConnector::selected_origin_for(endpoint, self.mode())
     }

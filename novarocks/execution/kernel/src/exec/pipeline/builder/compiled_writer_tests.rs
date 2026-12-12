@@ -32,11 +32,19 @@ use arrow::array::{Array, BinaryArray, Int8Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::{
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
+    ConnectorWriteExecution, root_write_result_schema, writer_output_schema,
+};
+use novarocks_connector_api::{
+    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+    PureProviderProgramDefinition,
+};
+use novarocks_connector_types::{CatalogHandle, ConnectorErrorKind};
+use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
     ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
-    PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+    ConnectorWriteRecipeDraft, PureProviderCompileError,
 };
 use novarocks_expression_types::RootScope;
 use novarocks_functions::ConstantValidation;
@@ -57,11 +65,6 @@ use novarocks_physical_plan::{
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
-use novarocks_spi::connector::write_stack::{
-    ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorWriteExecution, root_write_result_schema, writer_output_schema,
-};
-use novarocks_spi::connector::{CatalogHandle, ConnectorErrorKind};
 
 use crate::exec::chunk::Chunk;
 use crate::exec::fragment::program::FragmentNodeId;
@@ -71,11 +74,15 @@ use crate::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
 };
 use crate::exec::operators::table_writer::tests::{
-    TestFragmentEncoder, adapter, catalog_handle, commit_fragment, request_context, writer_handle,
+    TestFragmentEncoder, TestWriteExecution, WriteExecutionStats, adapter, catalog_handle,
+    commit_fragment, request_context, writer_handle,
 };
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::ExchangeBindings;
-use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution_with_profiler;
+use crate::exec::pipeline::executor::{
+    prepare_compiled_program_pipeline_execution_with_profiler,
+    prepare_compiled_program_with_sink_materializer,
+};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::runtime_state::RuntimeState;
@@ -88,7 +95,7 @@ use crate::runtime::task::instance::{
 };
 use crate::runtime::task::io::exchange::test_support::{Fixture, UnitLoopback};
 use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
-use crate::runtime::task::sink::materialize_compiled_sink;
+use crate::runtime::task::sink::{MaterializedCompiledSink, materialize_compiled_sink};
 
 const WRITER_FINST: UniqueId = UniqueId::new(0x81, 0x01);
 const FINISH_FINST: UniqueId = UniqueId::new(0x82, 0x02);
@@ -945,6 +952,7 @@ fn run_insert(
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
         &fixture.runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink");
     run(
@@ -1055,6 +1063,75 @@ fn compiled_insert_values_writes_pages_and_publishes_the_root_relation() {
     }
     assert_eq!(summary, Some(2));
     assert_eq!(fragments, [b"staged".to_vec()]);
+}
+
+#[test]
+fn task_output_policy_sizes_writer_fragments_through_the_compiled_pipeline() {
+    let insert = insert(&[(Some(1), "a"), (Some(2), "b")], 1);
+    let fragment_bytes = 64 * 1024 + 1;
+    let fixture = Fixture::new();
+    let output = ResultSinkBuffer::new();
+    let mut bindings = CompiledWriterBindings::default();
+    bindings
+        .bind_writer(
+            root_of(&insert.writer),
+            TableWriterRuntimeBinding::try_new(
+                writer_handle(),
+                Arc::new(
+                    TestWriteExecution::new(Arc::new(WriteExecutionStats::default()))
+                        .with_fragments(3, fragment_bytes),
+                ),
+                TableWriterPhysicalContextTemplate::new([1; 16], 1, [2; 16], 0),
+                request_context(),
+                Arc::new(TestFragmentEncoder),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let policy = novarocks_connector_api::connector::ScanOutputPolicy {
+        soft_target_new_column_bytes: 64 * 1024,
+        ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
+    };
+    prepare_compiled_program_with_sink_materializer(
+        insert.writer,
+        |_, authors| {
+            authors.seal().expect("no independent summary outputs");
+            Ok(MaterializedCompiledSink::single(Box::new(
+                ResultSinkFactory::new(output.clone()),
+            )))
+        },
+        ExchangeBindings::default(),
+        crate::exec::pipeline::binding::ScanBindings::default(),
+        bindings,
+        Some((WRITER_FINST.high(), WRITER_FINST.low())),
+        None,
+        1,
+        policy,
+        fixture.state(WRITER_FINST),
+        Arc::new(NoopTaskEventSink),
+        None,
+    )
+    .expect("build the actual compiled writer")
+    .start()
+    .join()
+    .expect("write and publish the complete relation");
+    let chunks = output.take_chunks();
+    assert_eq!(
+        chunks.iter().map(Chunk::len).collect::<Vec<_>>(),
+        [1, 1, 1, 1]
+    );
+    for (ordinal, chunk) in chunks[1..].iter().enumerate() {
+        let fragments = chunk
+            .record_batch()
+            .column(3)
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .expect("writer commit-fragment column");
+        assert_eq!(
+            fragments.value(0),
+            vec![u8::try_from(ordinal).unwrap(); fragment_bytes]
+        );
+    }
 }
 
 /// A nullable value feeding a NOT NULL provider field is the writer's row
@@ -1440,6 +1517,11 @@ mod statistics {
     use std::time::Instant;
 
     use arrow::array::{ArrayRef, Int32Array, ListArray, MapArray, StructArray};
+    use novarocks_connector_api::connector::write_stack::{
+        ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
+        ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
+        WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
+    };
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
     use novarocks_functions::{
         AggregateStateFormatIdentity, EngineFunctionCatalogBuilder, FunctionBindingRequest,
@@ -1457,11 +1539,6 @@ mod statistics {
         WriterAggregateCall, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
     };
     use novarocks_scalar_types::SemanticParameters;
-    use novarocks_spi::connector::write_stack::{
-        ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
-        ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
-        WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
-    };
 
     use crate::exec::chunk::ChunkSchema;
     use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
@@ -1549,7 +1626,8 @@ mod statistics {
                     driver_threads: 1,
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
-                    exchange_max_transmit_batched_bytes: 16 * 1024 * 1024,
+                    partitioning_buffer_bytes:
+                        crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1024,
                     local_exchange_max_buffered_rows: 1024,
@@ -2750,7 +2828,7 @@ mod statistics {
         drivers: usize,
         rows: &[(i64, Option<&str>)],
     ) -> Vec<RecordBatch> {
-        use novarocks_spi::connector::write_stack::RootRowKind;
+        use novarocks_connector_api::connector::write_stack::RootRowKind;
         let target = i32::try_from(target).unwrap();
         let sketches = expected_theta(rows);
         vec![
@@ -2851,6 +2929,7 @@ mod statistics {
             0,
             &binding(&recorded),
             &state.error_state(),
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
         )
         .unwrap();
         let compiled_writer = run_writer(&compiled_factory, &pages, &state);
@@ -2941,7 +3020,8 @@ mod statistics {
                 .unwrap();
             for row in 0..chunk.len() {
                 if kinds.value(row)
-                    != novarocks_spi::connector::write_stack::RootRowKind::ArtifactDraft.to_wire()
+                    != novarocks_connector_api::connector::write_stack::RootRowKind::ArtifactDraft
+                        .to_wire()
                 {
                     continue;
                 }
@@ -3089,6 +3169,7 @@ mod statistics {
                 0,
                 &binding(&recorded),
                 &state.error_state(),
+                crate::exec::pipeline::driver_step::WorkPages::ENGINE,
             )
             .unwrap();
             let pages = drivers(i64::from(target) * 100)
@@ -3207,6 +3288,7 @@ mod statistics {
             0,
             &binding(&recorded).with_aggregate_guard(Arc::new(Reject(Boundary::PartialUpdate))),
             &state.error_state(),
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
         )
         .unwrap();
         let mut writer = factory.create(1, 0);
@@ -3255,6 +3337,7 @@ mod statistics {
             0,
             &binding(&recorded),
             &state.error_state(),
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
         )
         .unwrap();
         let relation =
@@ -3369,6 +3452,7 @@ mod statistics {
             0,
             &binding(&recorded),
             &state.error_state(),
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
         )
         .unwrap();
         let source = run_writer(&writer, &[vec![page(&compiled.writer, &rows)]], &state);

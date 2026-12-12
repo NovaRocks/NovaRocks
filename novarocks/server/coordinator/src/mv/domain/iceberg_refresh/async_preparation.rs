@@ -19,15 +19,14 @@ use super::*;
 use crate::mv::domain::refresh::recovery::StrictRecovery;
 use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError as RefreshError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
 use novarocks_mv::persistence::identity::DocumentRevision;
 use novarocks_mv::persistence::rebuild_classification::{
     DefinitionAnalysisFailure, RebuildEvidence, ReplacementEvidence,
 };
 use novarocks_mv::persistence::resolution::ApplicablePublication;
 use novarocks_query::sql::session::registry::SessionPropertyInputs;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorProviderBindingKey,
-};
 #[path = "private_aggregate_refresh.rs"]
 pub(crate) mod private_aggregate_refresh;
 #[path = "refresh_reset.rs"]
@@ -62,7 +61,10 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
     pub(crate) refresh_start_ms: u64,
-    pub(crate) view_sources: Vec<(novarocks_spi::connector::ConnectorMvSourceName, i32)>,
+    pub(crate) view_sources: Vec<(
+        novarocks_connector_api::connector::ConnectorMvSourceName,
+        i32,
+    )>,
     pub(crate) explicit_recovery: Option<Vec<novarocks_mv::persistence::codec::RecoverySource>>,
 
     pub(crate) can_incrementally_refresh: bool,
@@ -79,12 +81,14 @@ pub(crate) struct PlannedRequestedRefresh {
 
 pub(crate) struct PlannedPrivateAggregateRefresh {
     pub(crate) result: StoredKeyedMvProjection,
-    pub(crate) definition_markers_remove: BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
+    pub(crate) definition_markers_remove:
+        BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
     pub(crate) state_target: Option<MvTargetBinding>,
     pub(crate) binding: novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
-    pub(crate) observation: Option<novarocks_spi::connector::ConnectorAggregateStateObservation>,
+    pub(crate) observation:
+        Option<novarocks_connector_api::connector::ConnectorAggregateStateObservation>,
     pub(crate) baseline: novarocks_mv::aggregate_refresh::AggregateRefreshBaseline,
     pub(crate) replace_state_layout: bool,
     pub(crate) candidate: RefreshBindingCandidate,
@@ -140,7 +144,10 @@ impl PlannedPrivateAggregateRefresh {
 
     pub(crate) fn state_observation(
         &self,
-    ) -> Result<&novarocks_spi::connector::ConnectorAggregateStateObservation, ConnectorError> {
+    ) -> Result<
+        &novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+        ConnectorError,
+    > {
         self.observation.as_ref().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -152,7 +159,7 @@ impl PlannedPrivateAggregateRefresh {
 
 pub(crate) struct RefreshRebuildBinding {
     pub(crate) candidate: RefreshBindingCandidate,
-    pub(crate) markers_remove: BTreeSet<novarocks_spi::connector::ConnectorMarkerKey>,
+    pub(crate) markers_remove: BTreeSet<novarocks_connector_api::connector::ConnectorMarkerKey>,
 }
 
 pub(crate) struct RefreshBindingCandidate {
@@ -264,7 +271,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
     stored: &StoredKeyedMvProjection,
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefreshBindingObservation, RefreshError> {
     prepare_refresh_binding_candidate_with_replay(io, source, stored, target, schema, None, context)
         .await
@@ -277,7 +284,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
     replay: Option<&StrictRecovery>,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefreshBindingObservation, RefreshError> {
     use crate::mv::domain::persistence::source_bindings::{
         MvViewBindingInput, MvViewBindingTarget, observe_mv_view_binding,
@@ -479,7 +486,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     full_sources: bool,
     session_properties: Option<&SessionPropertyInputs>,
     expected_replay: Option<&crate::mv::domain::refresh::pending_fence::PendingFence>,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<PlannedRequestedRefresh, RefreshError> {
     let iceberg_target =
         resolve_refresh_target(current_catalog, current_database, &stmt.name_parts)
@@ -745,8 +752,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             if !matches!(
                 receipt.window_facts(),
                 Some(
-                    novarocks_spi::connector::ConnectorChangeWindowFacts::NetZero(_)
-                        | novarocks_spi::connector::ConnectorChangeWindowFacts::Difference { .. }
+                    novarocks_connector_api::connector::ConnectorChangeWindowFacts::NetZero(_)
+                        | novarocks_connector_api::connector::ConnectorChangeWindowFacts::Difference { .. }
                 )
             ) {
                 return Err(RefreshError::user(format!(
@@ -1627,7 +1634,7 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     target: MvTarget,
     stmt: &MvRefreshRequest,
     branch_count: usize,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefreshPlan, RefreshError> {
     let RefreshPlanningFacts {
         iceberg_target,
@@ -1797,7 +1804,7 @@ pub(crate) async fn plan_iceberg_all_bases_aggregate_mv_refresh(
     current_database: &str,
     caps: &RefreshCapabilities,
     canonical_select_query: &ast::Query,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefreshPlan, RefreshError> {
     let RefreshPlanningFacts {
         iceberg_target,
@@ -1963,7 +1970,7 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
     current_database: &str,
     caps: &RefreshCapabilities,
     canonical_select_query: &ast::Query,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefreshPlan, RefreshError> {
     let RefreshPlanningFacts {
         iceberg_target,
@@ -2275,7 +2282,7 @@ pub(crate) async fn captured_refresh_decision_original(
     baseline: &RefreshStateBaseline,
     query: &novarocks_sql_parser::ast::Query,
     full: bool,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ExecutableRefreshDecision, RefreshError> {
     validate_published_refresh_aggregate_contracts(projection, full)?;
     let refs = definition_base_refs(projection)?;
@@ -2313,7 +2320,7 @@ async fn previous_refresh_locators(
     io: &MvRefreshPreparationIo,
     baseline: &RefreshStateBaseline,
     connector_control: &dyn ConnectorControlRegistry,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<PreviousRefreshLocators, RefreshError> {
     let previous_sources = match baseline {
         RefreshStateBaseline::SnapshotBacked {
@@ -2336,7 +2343,7 @@ async fn previous_refresh_locators(
 pub(crate) async fn plan_aggregate_mv_affected_partitions(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base: &RefreshBaseRelationOccurrence,
     state_baseline: &RefreshStateBaseline,
     projection: &StoredKeyedMvProjection,
@@ -2387,7 +2394,7 @@ pub(crate) async fn plan_aggregate_mv_affected_partitions(
 async fn plan_prepared_base_partitions(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base: &RefreshBaseRelationOccurrence,
     baseline: &RefreshStateBaseline,
     projection: &StoredKeyedMvProjection,
@@ -2404,7 +2411,7 @@ async fn plan_prepared_base_partitions(
     let receipt = captured
         .receipt(Some(revision))
         .ok_or("partition planning has no original typed window")?;
-    let novarocks_spi::connector::read_stack::ConnectorReadSourceSelection::ChangeWindow(window) =
+    let novarocks_connector_types::ConnectorReadSourceSelection::ChangeWindow(window) =
         receipt.request().selection()
     else {
         return Err("partition planning cannot use a snapshot as a window".into());
@@ -2438,7 +2445,7 @@ async fn plan_multi_base_affected_partitions_original(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
     baseline: &RefreshStateBaseline,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     projection: &StoredKeyedMvProjection,
     target_partition: &mv_schema::MvPartitionContract,
     mode: RefreshMode,
@@ -2503,7 +2510,7 @@ pub(crate) async fn validate_target_snapshot_original(
     target: &IcebergMvTarget,
     definition: &StoredKeyedMvProjection,
     binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), RefreshError> {
     let documents = binding.planning_pin().derive_document_storage_lease()?;
     let request = crate::mv::domain::staged_create::keyed_request(
@@ -2536,10 +2543,10 @@ mod partition_planning_tests {
     };
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
-    use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
     };
+    use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
     use novarocks_state_store::{
         StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
         StateStoreReadExecution,
@@ -2764,7 +2771,7 @@ mod partition_planning_tests {
                 trc_controls.clone(),
                 host.clone(),
                 readiness,
-                Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+                Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 entrance,
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),

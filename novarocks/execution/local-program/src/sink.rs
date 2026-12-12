@@ -37,15 +37,15 @@ use novarocks_expression::CompiledExprSet;
 pub enum ProgramOutputRole {
     Relational,
     ProviderRoute {
-        target: novarocks_connector_contract::WriteTargetOrdinal,
+        target: novarocks_connector_types::WriteTargetOrdinal,
     },
     PositionContribution {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId,
-        target: novarocks_connector_contract::WriteTargetOrdinal,
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId,
+        target: novarocks_connector_types::WriteTargetOrdinal,
     },
     PositionShards {
-        group: novarocks_connector_contract::ConnectorMutationContributionGroupId,
-        target: novarocks_connector_contract::WriteTargetOrdinal,
+        group: novarocks_connector_types::ConnectorMutationContributionGroupId,
+        target: novarocks_connector_types::WriteTargetOrdinal,
     },
     Summary(novarocks_result_types::SummaryKind),
     WriterResults,
@@ -177,6 +177,7 @@ pub enum StaticStreamRouting {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StaticStreamContract {
     pub role: ProgramOutputRole,
+    pub order: crate::ExchangeInputOrder,
     pub delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     pub routing: StaticStreamRouting,
 }
@@ -403,7 +404,7 @@ pub enum ProgramWriteLayoutPreference {
 pub struct StaticRouterRoute {
     pub branch: u32,
     pub layout: ProgramWriteLayoutPreference,
-    pub accepted_effects: Arc<[novarocks_connector_contract::ConnectorRowMutationEffect]>,
+    pub accepted_effects: Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
 }
 
 #[derive(Clone, Debug)]
@@ -806,6 +807,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -833,6 +835,7 @@ mod tests {
             vec![],
             vec![SlotId::new(1), SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -848,6 +851,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(1)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -870,6 +874,7 @@ mod tests {
                     vec![crate::test_support::root(0, 2)],
                     vec![],
                     crate::StaticStreamContract {
+                        order: crate::ExchangeInputOrder::Unordered,
                         role: crate::ProgramOutputRole::Relational,
                         delivery:
                             novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
@@ -919,6 +924,7 @@ mod tests {
             expressions,
             Vec::new(),
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -1057,6 +1063,7 @@ mod tests {
             vec![crate::test_support::root(0, 0)],
             vec![SlotId::new(9), SlotId::new(3)],
             crate::StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role: crate::ProgramOutputRole::Relational,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 routing: crate::StaticStreamRouting::Ordinary,
@@ -1141,7 +1148,7 @@ mod tests {
 mod router_contract_tests {
     use super::*;
     use arrow_schema::{DataType, Field, Schema};
-    use novarocks_connector_contract::{ConnectorRowMutationEffect, WriteTargetOrdinal};
+    use novarocks_connector_types::{ConnectorRowMutationEffect, WriteTargetOrdinal};
     use novarocks_result_types::SummaryKind;
     struct Control;
     impl PureCompileControl for Control {
@@ -1196,6 +1203,7 @@ mod router_contract_tests {
             vec![],
             columns,
             StaticStreamContract {
+                order: crate::ExchangeInputOrder::Unordered,
                 role,
                 delivery: novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
                 routing: StaticStreamRouting::Ordinary,
@@ -1248,7 +1256,7 @@ mod router_contract_tests {
     }
     #[test]
     fn repeated_router_target_requires_the_same_position_contribution_group() {
-        use novarocks_connector_contract::ConnectorMutationContributionGroupId;
+        use novarocks_connector_types::ConnectorMutationContributionGroupId;
 
         let (_, units, mut routes) = fixture();
         routes.push(StaticRouterRoute {

@@ -29,12 +29,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::RwLock;
 
-use novarocks_execution_types::task_execution::status::TaskFailureCategory;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorStorageResolver, CredentialLeaseDescriptor,
-    CredentialLeaseId, CredentialLeaseProvider, ResolvedVendedS3Access, StorageAccessRequest,
-    StorageCredentialScopePrefix,
+use novarocks_connector_api::connector::{
+    ConnectorStorageResolver, CredentialLeaseDescriptor, CredentialLeaseId,
+    CredentialLeaseProvider, ResolvedVendedS3Access, StorageAccessRequest,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 
 use crate::HostRejection;
 
@@ -249,10 +249,12 @@ mod tests {
     use std::thread;
 
     use super::ParticipationCredentialSlot;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, CredentialLeaseDescriptor,
-        CredentialLeaseId, CredentialLeaseProvider, CredentialRenewalPath,
-        CredentialRoutingContext, StorageAccessDomainId, StorageAccessRequest,
+    use novarocks_connector_api::connector::{
+        CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
+        CredentialRenewalPath, CredentialRoutingContext, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
         StorageCredentialScopePrefix,
     };
 
@@ -275,8 +277,8 @@ mod tests {
         announcing_lease(seed, epoch, prefixes, None)
     }
 
-    fn credential_table() -> novarocks_spi::connector::CredentialTableIdentity {
-        novarocks_spi::connector::CredentialTableIdentity::try_new(
+    fn credential_table() -> novarocks_connector_api::connector::CredentialTableIdentity {
+        novarocks_connector_api::connector::CredentialTableIdentity::try_new(
             vec![std::sync::Arc::from("sales")],
             std::sync::Arc::from("orders"),
             std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),

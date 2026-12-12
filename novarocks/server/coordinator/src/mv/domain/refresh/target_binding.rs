@@ -36,10 +36,12 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{Schema, SchemaRef};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind, ConnectorInstanceId,
-    ConnectorRequestContext, ConnectorTableColumnRole, ConnectorTableHandle,
-    ConnectorTableIdentity, ConnectorTableMetadata, ConnectorTablePlanningFacts,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableColumnRole,
+    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTablePlanningFacts,
 };
 
 use novarocks_catalog_types::naming::TableIdentity;
@@ -60,7 +62,7 @@ pub struct MvTargetBinding {
     metadata: ConnectorTableMetadata,
     planning_pin: ConnectorControlPlanningPin,
     observation: MvRefreshTargetObservation,
-    public_view: Option<Arc<novarocks_spi::connector::ConnectorCurrentView>>,
+    public_view: Option<Arc<novarocks_connector_types::ConnectorCurrentView>>,
 }
 
 impl MvTargetBinding {
@@ -79,7 +81,7 @@ impl MvTargetBinding {
 
     pub(crate) fn with_public_view(
         mut self,
-        view: Arc<novarocks_spi::connector::ConnectorCurrentView>,
+        view: Arc<novarocks_connector_types::ConnectorCurrentView>,
     ) -> Self {
         self.public_view = Some(view);
         self
@@ -87,13 +89,13 @@ impl MvTargetBinding {
 
     pub(crate) fn public_view(
         &self,
-    ) -> Option<&Arc<novarocks_spi::connector::ConnectorCurrentView>> {
+    ) -> Option<&Arc<novarocks_connector_types::ConnectorCurrentView>> {
         self.public_view.as_ref()
     }
 
     pub(crate) fn require_public_view(
         &self,
-    ) -> Result<&Arc<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError> {
+    ) -> Result<&Arc<novarocks_connector_types::ConnectorCurrentView>, ConnectorError> {
         self.public_view().ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -144,7 +146,7 @@ impl MvTargetBinding {
     /// complete execution declaration as independent write-admission facts.
     pub(crate) fn write_input_fields(
         &self,
-    ) -> Result<Arc<[novarocks_spi::connector::ConnectorWriteFieldRequest]>, String> {
+    ) -> Result<Arc<[novarocks_connector_types::ConnectorWriteFieldRequest]>, String> {
         let source = self.physical_write_schema()?;
         let mut fields = Vec::with_capacity(source.fields().len());
         for (ordinal, _) in self.metadata.schema().fields().iter().enumerate() {
@@ -197,7 +199,7 @@ pub(crate) fn validate_target_lease(
 }
 
 pub(crate) fn complete_target_binding(
-    storage_observation: &dyn novarocks_spi::connector::MvStorageObservationPort,
+    storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
     exact_lease: ConnectorControlPlanningPin,
     metadata: ConnectorTableMetadata,
     connector_context: &ConnectorRequestContext,
@@ -261,7 +263,7 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
         ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
         ConnectorTablePlanningFacts,
@@ -285,7 +287,7 @@ mod tests {
     #[test]
     fn physical_write_schema_drops_read_only_system_fields_and_preserves_write_facts() {
         let hidden_metadata = HashMap::from([(
-            novarocks_spi::connector::CONNECTOR_FIELD_HIDDEN_FROM_SQL.to_string(),
+            novarocks_connector_types::CONNECTOR_FIELD_HIDDEN_FROM_SQL.to_string(),
             "true".to_string(),
         )]);
         let read_schema = Arc::new(Schema::new_with_metadata(
@@ -315,7 +317,7 @@ mod tests {
                     ConnectorTableColumnRole::Ordinary,
                 )
                 .with_write_input(Some(
-                    novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                    novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                         read_schema
                             .field(1)
                             .clone()
@@ -353,7 +355,7 @@ mod tests {
             vec![],
             vec![],
             vec![],
-            &crate::connector::test_request_context(),
+            crate::connector::test_request_context().max_total_payload_bytes(),
         )
         .expect("valid planning facts");
 
@@ -384,7 +386,7 @@ mod tests {
             )],
             vec![],
             vec![],
-            &crate::connector::test_request_context(),
+            crate::connector::test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         assert!(

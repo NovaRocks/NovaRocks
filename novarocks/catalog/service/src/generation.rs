@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
 use std::sync::{Arc, Mutex, Weak};
 
-use novarocks_spi::connector::{CatalogHandle, ConnectorControlRuntimeId, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, ConnectorControlRuntimeId, ConnectorInstanceId};
 
 /// A fully constructed provider runtime that has not entered Catalog routing.
 /// Dropping it releases every provider resource without changing current state.
@@ -497,7 +497,7 @@ impl std::error::Error for CatalogGenerationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::CatalogVersion;
+    use novarocks_connector_types::CatalogVersion;
 
     fn name(value: &str) -> ConnectorInstanceId {
         ConnectorInstanceId::try_from_canonical(value).expect("catalog name")
@@ -508,7 +508,11 @@ mod tests {
     }
 
     fn prepared<T>(handle: CatalogHandle, runtime: T) -> PreparedCatalogGeneration<T> {
-        PreparedCatalogGeneration::new(ConnectorControlRuntimeId::new(), handle, runtime)
+        PreparedCatalogGeneration::new(
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
+            handle,
+            runtime,
+        )
     }
 
     #[test]
@@ -518,7 +522,7 @@ mod tests {
         let warehouse = name("warehouse");
         let lake_handle = handle(&lake, 1);
         let warehouse_handle = handle(&warehouse, 1);
-        let lake_runtime = ConnectorControlRuntimeId::new();
+        let lake_runtime = novarocks_connector_types::testkit::connector_control_runtime_id();
 
         let mut duplicate_runtime = vec![
             PreparedCatalogGeneration::new(lake_runtime, lake_handle.clone(), "lake"),
@@ -691,7 +695,7 @@ mod tests {
     #[test]
     fn a_retired_runtime_identity_cannot_be_published_again() {
         let catalog = name("warehouse");
-        let runtime_id = ConnectorControlRuntimeId::new();
+        let runtime_id = novarocks_connector_types::testkit::connector_control_runtime_id();
         let first = handle(&catalog, 8);
         let replacement = handle(&catalog, 9);
         let owner = CatalogGenerationOwner::new();

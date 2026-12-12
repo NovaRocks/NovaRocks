@@ -345,6 +345,7 @@ pub(crate) mod test_support {
                 result,
                 gates,
                 &self.runtime,
+                crate::exec::pipeline::driver_step::WorkPages::ENGINE,
             )
         }
     }

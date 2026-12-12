@@ -18,7 +18,7 @@
 //! Original request receiving while the same Source progress Body is borrowed.
 use super::fixtures::{drive_original, original_governor};
 use super::*;
-use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use novarocks_workload_control::{CancellationReason, RootWork, WorkloadControl};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
@@ -47,7 +47,7 @@ fn source(root: &WorkOwner) -> Arc<MetadataIoAdmission> {
 }
 fn route() -> SharedDependency {
     SharedDependency::Network(
-        novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+        novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
             &url::Url::parse("https://original-pending-source.invalid").unwrap(),
         )
         .unwrap(),

@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_connector_contract::{ConnectorRowMutationEffect as Effect, WriteTargetOrdinal};
+use novarocks_connector_types::{ConnectorRowMutationEffect as Effect, WriteTargetOrdinal};
 use novarocks_execution_types::{DataStreamPartitionType, ExchangeDeliveryRequirement};
 use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts,
@@ -228,6 +228,7 @@ fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> S
         vec![],
         layout.slots().to_vec(),
         StaticStreamContract {
+            order: novarocks_local_program::ExchangeInputOrder::Unordered,
             role,
             delivery: ExchangeDeliveryRequirement::MustDrain,
             routing: StaticStreamRouting::Ordinary,
@@ -493,7 +494,8 @@ fn state() -> RuntimeState {
                     driver_threads: 2,
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
-                    exchange_max_transmit_batched_bytes: 1024,
+                    partitioning_buffer_bytes:
+                        crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1024,
                     local_exchange_max_buffered_rows: 1024,
@@ -600,9 +602,9 @@ fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecuti
         None,
         None,
         i32::try_from(dop).unwrap(),
-        novarocks_spi::connector::ScanOutputPolicy {
+        novarocks_connector_api::connector::ScanOutputPolicy {
             max_rows: std::num::NonZeroU32::MIN,
-            ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+            ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
         },
         state.clone(),
         Arc::new(NoopTaskEventSink),
@@ -936,9 +938,9 @@ fn run_content_apply_target_phase(verify_only: bool) {
         capture.drive_for_test(&state).unwrap().next,
         NextStep::Finished
     ));
-    let pages = WorkPages::new(novarocks_spi::connector::ScanOutputPolicy {
+    let pages = WorkPages::new(novarocks_connector_api::connector::ScanOutputPolicy {
         max_rows: std::num::NonZeroU32::MIN,
-        ..novarocks_spi::connector::ENGINE_OUTPUT_POLICY
+        ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
     });
     let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();

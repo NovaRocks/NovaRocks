@@ -105,6 +105,7 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
         ConnectorControlBinding::try_new_with_statistics(
             identity.descriptor.clone(),
             identity.incarnation,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             identity.clone(),
             identity.clone(),
             identity.clone(),
@@ -157,7 +158,7 @@ fn empty_completion_owners(
             trc_controls.clone(),
             Arc::new(UnifiedStatisticsResolver::default()),
             inventory.candidate_reader(),
-            Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+            Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
             dispatcher,
             blocking,
             Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -314,12 +315,12 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             || Ok(binding),
         )
         .expect("original binding store token");
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(

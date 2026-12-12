@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn queue_and_encoding_partitions_keep_the_original_work_key_and_real_usage_through_return() {
         let layout =
-            RpcTransportCapacity::from_transport(novarocks_task_codec::TransportBudget::DEFAULT)
+            RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
                 .unwrap();
         let ledger =
             RuntimeLedger::with_keyed_families(layout.process_limits(), layout.keyed_families())

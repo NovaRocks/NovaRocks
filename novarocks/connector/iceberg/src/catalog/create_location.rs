@@ -16,7 +16,8 @@
 // under the License.
 
 use futures::StreamExt;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, ConnectorOperationControl};
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::maintenance_error::filesystem_failure;

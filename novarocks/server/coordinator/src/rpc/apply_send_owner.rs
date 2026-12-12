@@ -21,7 +21,7 @@
 use super::transport_supervisor::RpcTransportEncodingPermit;
 #[cfg(test)]
 use crate::task_execution::intent::TaskOperationQueuePermit;
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use std::{
     any::Any,
     future::Future,

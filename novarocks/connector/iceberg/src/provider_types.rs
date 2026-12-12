@@ -16,11 +16,12 @@
 // under the License.
 
 use bytes::Bytes;
-use novarocks_spi::connector::provider::ProviderReadTypes;
-use novarocks_spi::connector::read_stack::ConnectorReadSplitFacts;
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+use novarocks_connector_api::connector::provider::ProviderReadTypes;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSplitFacts;
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
 };
+use novarocks_connector_types::ConnectorCodecError;
 
 use crate::typed_read::runtime::IcebergReadExecution;
 use crate::typed_read::{

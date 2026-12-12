@@ -23,7 +23,7 @@
 use super::*;
 use arrow_array::{ListArray, types::Int64Type};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::LegacyBindingMetadata;
 use novarocks_expression_types::{ExprKind, PhysicalCallRequest, RootOrdinal, RootScope};
 use novarocks_functions::{

@@ -27,20 +27,23 @@ use std::sync::{Arc, Mutex};
 use arrow::array::RecordBatch;
 use bytes::Bytes;
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_proto::catalog as catalog_dto;
-use novarocks_proto::connector_write as write_dto;
-use novarocks_proto_codec::connector_common::encode_connector_payload_message;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
     ConnectorWriteExecution, ConnectorWriterHandle, ProviderWriteRuntime, WriteRuntimeAdapter,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorExecutionWriteBinding,
-    ConnectorFieldPath, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
+use novarocks_connector_api::connector::{
+    ConnectorExecutionWriteBinding, ConnectorWriteFragmentWireEncoder,
+    ConnectorWriteHandleWireDecoder,
 };
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind, ConnectorFieldPath,
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+};
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_proto::catalog as catalog_dto;
+use novarocks_proto::connector_write as write_dto;
+use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
 const TEST_WRITE_PROVIDER: &str = "test";
@@ -95,28 +98,28 @@ impl ConnectorWriteHandleWireDecoder for StubHandleDecoder {
     fn decode_writer_handle_payload(
         &self,
         payload: &ConnectorEncodedPayload,
-    ) -> Result<ConnectorWriterHandle, novarocks_spi::connector::ConnectorCodecError> {
+    ) -> Result<ConnectorWriterHandle, novarocks_connector_types::ConnectorCodecError> {
         let expected = synthetic_header(ConnectorCodecCategory::WriteHandle);
         payload
             .header()
-            .validate_expected::<novarocks_spi::connector::ConnectorCodecError>(
+            .validate_expected::<novarocks_connector_types::ConnectorCodecError>(
                 expected.provider_id(),
                 expected.catalog(),
                 expected.category(),
             )?;
         let value = std::str::from_utf8(payload.payload())
             .map_err(|error| {
-                novarocks_spi::connector::ConnectorCodecError::new(
+                novarocks_connector_types::ConnectorCodecError::new(
                     ConnectorFieldPath::root("writer_handle").field("provider_payload"),
-                    novarocks_spi::connector::ConnectorCodecErrorKind::InvalidValue,
+                    novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
                     format!("synthetic writer handle is not UTF-8: {error}"),
                 )
             })?
             .to_owned();
         if value.is_empty() {
-            return Err(novarocks_spi::connector::ConnectorCodecError::new(
+            return Err(novarocks_connector_types::ConnectorCodecError::new(
                 ConnectorFieldPath::root("writer_handle").field("provider_payload"),
-                novarocks_spi::connector::ConnectorCodecErrorKind::InvalidValue,
+                novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
                 "synthetic writer handle must not be empty",
             ));
         }
@@ -136,15 +139,15 @@ impl ConnectorWriteFragmentWireEncoder for StubFragmentEncoder {
     fn encode_commit_fragment_payload(
         &self,
         fragment: &ConnectorCommitFragment,
-    ) -> Result<ConnectorEncodedPayload, novarocks_spi::connector::ConnectorCodecError> {
+    ) -> Result<ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError> {
         let value = self
             .adapter
             .commit_fragment(fragment)
             .cloned()
             .map_err(|error| {
-                novarocks_spi::connector::ConnectorCodecError::new(
+                novarocks_connector_types::ConnectorCodecError::new(
                     ConnectorFieldPath::root("commit_fragment"),
-                    novarocks_spi::connector::ConnectorCodecErrorKind::InvalidValue,
+                    novarocks_connector_types::ConnectorCodecErrorKind::InvalidValue,
                     error.to_string(),
                 )
             })?;
@@ -260,11 +263,11 @@ pub fn test_write_binding(
 
 struct NoVendedStorage;
 
-impl novarocks_spi::connector::ConnectorStorageResolver for NoVendedStorage {
+impl novarocks_connector_api::connector::ConnectorStorageResolver for NoVendedStorage {
     fn resolve_vended_s3(
         &self,
-        _: &novarocks_spi::connector::StorageAccessRequest,
-    ) -> Result<novarocks_spi::connector::ResolvedVendedS3Access, ConnectorError> {
+        _: &novarocks_connector_api::connector::StorageAccessRequest,
+    ) -> Result<novarocks_connector_api::connector::ResolvedVendedS3Access, ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "test fixture has no vended storage lease",
@@ -272,16 +275,16 @@ impl novarocks_spi::connector::ConnectorStorageResolver for NoVendedStorage {
     }
 }
 
-pub fn never_cancelled() -> novarocks_spi::connector::ConnectorStopView {
-    novarocks_spi::connector::ConnectorStopOwner::new().view()
+pub fn never_cancelled() -> novarocks_connector_api::connector::ConnectorStopView {
+    novarocks_connector_api::connector::ConnectorStopOwner::new().view()
 }
 
-pub fn test_request_context() -> novarocks_spi::connector::ConnectorRequestContext {
-    novarocks_spi::connector::ConnectorRequestContext::try_new(
+pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
+    novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         never_cancelled(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .expect("request context")
 }
@@ -297,7 +300,7 @@ pub fn test_write_scan_runtime(
         novarocks_execution::connector::SplitQueueKey::new(execution_id, task_key),
         novarocks_execution::connector::SplitQueueConfig::default(),
     );
-    let session = novarocks_spi::connector::read_stack::ConnectorSession::try_new(
+    let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         "write-test",
         "novarocks",
         "UTC",

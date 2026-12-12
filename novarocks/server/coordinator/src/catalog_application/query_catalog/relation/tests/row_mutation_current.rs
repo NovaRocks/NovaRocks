@@ -24,11 +24,14 @@ use crate::catalog_application::query_materializer::{
 };
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorMutationEffectField, ConnectorMutationMatchContract, ConnectorMutationSourceField,
     ConnectorRowMutationIntent, ConnectorRowMutationPreparation, ConnectorRowMutationStrategy,
-    ConnectorWriteBaseVersion, ConnectorWriteFieldToken, ConnectorWriteOperationId,
-    ConnectorWriteTargetRef,
+    ConnectorWriteBaseVersion, ConnectorWriteTargetRef,
+};
+use novarocks_connector_types::{
+    ConnectorProviderBindingKey, ConnectorWriteFieldToken, ConnectorWriteOperationId,
+    ProviderBindingEpoch,
 };
 use novarocks_sql::compiler::{
     CatalogRelationOutcome, SqlCapturedCatalogPreparation, SqlCompileControl,

@@ -763,7 +763,7 @@ fn accepted_original_task_source_crosses_both_compile_views_and_metadata_before_
         let expected = raw.failure_fact();
         let owner = RpcNodePreparation::new(preparation_identity(&binding));
         owner.report_failure(raw.clone());
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let control = TaskPreparationControl::new(stop.view(), owner.stop_view());
         let interruption = control
             .checkpoint(CompilePhase::LowerProgram, 0)

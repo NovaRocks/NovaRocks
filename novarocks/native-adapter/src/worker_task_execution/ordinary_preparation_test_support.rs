@@ -20,6 +20,8 @@
 use super::*;
 use crate::established_query_options::query_options_fingerprint;
 use crate::worker_task_execution::node_test_support::{factory_from_host, inspect_install};
+use novarocks_connector_api::connector::{ResolvedVendedS3Access, StorageAccessRequest};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_execution::runtime::{
     mem_tracker::MemTracker,
     participation_resources::ParticipationResources,
@@ -32,9 +34,6 @@ use novarocks_execution_types::{
 };
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ResolvedVendedS3Access, StorageAccessRequest,
-};
 use novarocks_worker::{
     ParticipationHost, ReleasedParticipationEvidence, SharedFactsRequest,
     WorkerResultRetainedLimits,
@@ -273,7 +272,7 @@ pub fn observe_original_native_preparation(
         topology,
     )
     .unwrap();
-    let assignment = novarocks_task_codec::creation::decode_task_assignment(
+    let assignment = novarocks_rpc_codec::creation::decode_task_assignment(
         proto::TaskAssignment {
             instance_ordinal: 0,
             initial_scan_ranges: Vec::new(),

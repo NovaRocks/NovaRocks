@@ -24,11 +24,11 @@
 
 use crate::persistence::identity::{NativeDataVersion, ObjectIdentity as MvObjectIdentity};
 use bytes::Bytes;
-use novarocks_query::api::{DataVersion, ObjectIdentity, ProviderFactFormat};
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision, ConnectorProviderId,
     MAX_CONNECTOR_SEMANTIC_FACT_FORMAT_BYTES, MAX_CONNECTOR_SEMANTIC_FACT_VALUE_BYTES,
 };
+use novarocks_query::api::{DataVersion, ObjectIdentity, ProviderFactFormat};
 
 const FACT_ENVELOPE_MAGIC: &[u8; 8] = b"NRMVFCT1";
 
@@ -97,7 +97,7 @@ pub fn restore_exact_query_revision(
 /// for byte against the identity the provider reported.
 pub fn persisted_object_names(
     identity: &MvObjectIdentity,
-    object: &novarocks_spi::connector::ConnectorTableObjectId,
+    object: &novarocks_connector_types::ConnectorTableObjectId,
 ) -> Result<bool, ConnectorError> {
     Ok(decode_fact(identity.as_bytes())?.value == object.as_bytes().as_ref())
 }
@@ -108,8 +108,8 @@ pub fn persisted_object_names(
 /// inside is handed back unchanged and stays opaque.
 pub fn restore_persisted_object(
     identity: &MvObjectIdentity,
-) -> Result<novarocks_spi::connector::ConnectorTableObjectId, ConnectorError> {
-    novarocks_spi::connector::ConnectorTableObjectId::try_new(Bytes::from(
+) -> Result<novarocks_connector_types::ConnectorTableObjectId, ConnectorError> {
+    novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(
         decode_fact(identity.as_bytes())?.value,
     ))
 }
@@ -142,7 +142,7 @@ fn encode_fact(format: &ProviderFactFormat, value: &[u8]) -> Result<Vec<u8>, Con
 }
 
 fn encode_connector_fact(
-    fact: &novarocks_spi::connector::ConnectorSemanticFact,
+    fact: &novarocks_connector_types::ConnectorSemanticFact,
 ) -> Result<Vec<u8>, ConnectorError> {
     encode_fact_parts(
         fact.provider().as_str(),

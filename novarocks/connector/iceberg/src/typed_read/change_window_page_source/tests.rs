@@ -23,13 +23,14 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{Array, Int64Array, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::{
+    CompleteAllDynamicFilter, SchemaTableName, SplitWeight,
+};
+use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_connector_types::TupleDomain;
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FsAccessResolver, TokioFileIoRuntime,
     TokioFileIoSpawner,
-};
-use novarocks_spi::connector::ConnectorErrorKind;
-use novarocks_spi::connector::read_stack::{
-    CompleteAllDynamicFilter, SchemaTableName, SplitWeight, TupleDomain,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -417,7 +418,9 @@ fn drain(source: &mut DrivenStream<'_>) -> Vec<(i64, i32)> {
 }
 
 /// One page's `(id, __change_op)` pairs.
-fn signed_rows(page: novarocks_spi::connector::read_stack::SourcePage) -> Vec<(i64, i32)> {
+fn signed_rows(
+    page: novarocks_connector_api::connector::read_stack::SourcePage,
+) -> Vec<(i64, i32)> {
     let (count, columns) = page.into_columns().expect("materialize");
     assert_eq!(columns.len(), 2, "id and the derived sign");
     assert_eq!(
@@ -459,7 +462,7 @@ fn read_streamed_with<T>(
     handle: &IcebergChangeWindowHandle,
     split: &IcebergChangeSplit,
     columns: &[IcebergColumnHandle],
-    rows_from_page: impl Fn(novarocks_spi::connector::read_stack::SourcePage) -> Vec<T>,
+    rows_from_page: impl Fn(novarocks_connector_api::connector::read_stack::SourcePage) -> Vec<T>,
 ) -> Vec<T> {
     use futures::StreamExt;
 
@@ -507,8 +510,9 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
         IcebergTableHandle, IcebergTableHandleParams,
     };
     use arrow::array::{DictionaryArray, StringViewArray, types::Int32Type};
-    use novarocks_spi::connector::read_stack::adapter::ProviderReadPageSourceProvider;
-    use novarocks_spi::connector::read_stack::{Assignment, ConnectorSession, ConnectorValueType};
+    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorSession};
+    use novarocks_connector_types::ConnectorValueType;
 
     let cities = [
         Some("Brighton Marina"),

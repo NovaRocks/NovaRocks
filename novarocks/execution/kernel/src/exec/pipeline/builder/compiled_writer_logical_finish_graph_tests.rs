@@ -21,7 +21,7 @@ mod logical_finish_graph {
     use super::*;
     use crate::runtime::task::io::ExchangeReceiverKey;
     use novarocks_physical_plan as p;
-    use novarocks_spi::connector::write_stack::RootRowKind;
+    use novarocks_connector_api::connector::write_stack::RootRowKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const SUMMARY_EDGE: p::EdgeId = p::EdgeId::new(77);
@@ -229,7 +229,7 @@ mod logical_finish_graph {
                     driver_time_slice: Duration::from_millis(2),
                     exchange_send_buffer_bytes: 64 * 1024 * 1024,
                     // Keep real partial/count/commit outputs in separate data frames.
-                    exchange_max_transmit_batched_bytes: 1,
+                    partitioning_buffer_bytes: 1,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,
                     local_exchange_max_buffered_rows: 1,

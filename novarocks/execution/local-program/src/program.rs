@@ -25,9 +25,10 @@ use std::sync::Arc;
 
 use crate::SlotId;
 use arrow_schema::{DataType, FieldRef};
-use novarocks_connector_contract::{
-    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorReadProgramRecipe,
-    ConnectorRowMutationEffect, WriteTargetOrdinal,
+use novarocks_connector_api::ConnectorReadProgramRecipe;
+use novarocks_connector_types::{
+    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect,
+    WriteTargetOrdinal,
 };
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
@@ -561,7 +562,7 @@ pub enum TableFunctionOutputSlot {
 #[derive(Clone, Debug)]
 pub struct ProgramWriteLayoutEffects {
     pub slot: SlotId,
-    pub accepted: Arc<[novarocks_connector_contract::ConnectorRowMutationEffect]>,
+    pub accepted: Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
 }
 
 #[derive(Clone, Debug)]
@@ -653,7 +654,7 @@ pub enum ProgramNodeKind {
         input: ProgramNodeId,
         key_inputs: Box<[SlotId]>,
         output_key: SlotId,
-        recipe: novarocks_connector_contract::ConnectorWriteLayoutRecipe,
+        recipe: novarocks_connector_api::ConnectorWriteLayoutRecipe,
         branch: usize,
         effects: Option<ProgramWriteLayoutEffects>,
     },
@@ -3454,6 +3455,7 @@ mod tests {
                 vec![],
                 vec![SlotId::new(1)],
                 crate::StaticStreamContract {
+                    order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
                     delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: crate::StaticStreamRouting::Ordinary,
@@ -3818,6 +3820,7 @@ mod tests {
                 vec![],
                 vec![SlotId::new(1)],
                 crate::StaticStreamContract {
+                    order: crate::ExchangeInputOrder::Unordered,
                     role: crate::ProgramOutputRole::Relational,
                     delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                     routing: crate::StaticStreamRouting::Ordinary,

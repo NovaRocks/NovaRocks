@@ -21,7 +21,8 @@
 //! runtime split address. Splits themselves are task facts, never program facts.
 
 use crate::lowering::FragmentCompileError;
-use novarocks_connector_contract::{ConnectorReadProgramRecipe, ConnectorReadRelationKind};
+use novarocks_connector_api::ConnectorReadProgramRecipe;
+use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, CompiledScanInput, ProgramNodeId, ProgramNodeKind, ProgramScanSource,

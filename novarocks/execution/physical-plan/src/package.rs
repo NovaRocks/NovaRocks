@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorWriteRecipeDraft, FrozenConnectorRead, WriteTargetOrdinal,
 };
 use novarocks_scalar_types::{
@@ -54,7 +54,7 @@ pub struct FragmentPackageInput {
     /// The recipe is a structurally checked draft, not a capability proof.
     pub scans: BTreeMap<NodeId, FrozenConnectorRead>,
     pub writes: BTreeMap<NodeId, ConnectorWriteRecipeDraft>,
-    pub layouts: BTreeMap<NodeId, novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft>,
+    pub layouts: BTreeMap<NodeId, novarocks_connector_types::ConnectorWriteLayoutRecipeDraft>,
     pub annotations: Box<[PlanAnnotation]>,
 }
 
@@ -532,7 +532,7 @@ impl FragmentPackage {
 
     pub fn layouts(
         &self,
-    ) -> &BTreeMap<NodeId, novarocks_connector_contract::ConnectorWriteLayoutRecipeDraft> {
+    ) -> &BTreeMap<NodeId, novarocks_connector_types::ConnectorWriteLayoutRecipeDraft> {
         &self.0.layouts
     }
 

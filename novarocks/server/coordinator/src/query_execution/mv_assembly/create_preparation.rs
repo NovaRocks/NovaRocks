@@ -29,15 +29,16 @@ use crate::mv::domain::{
     },
     staged_create::public_definition::PreparedMvPublicDefinition,
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext,
+    ConnectorTableMetadata, ConnectorTableResolution, ConnectorViewRequest,
+};
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
 use novarocks_mv::{
     management::{PublicMvMutationKey, PublicMvMutationObligation},
     persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorCurrentView, ConnectorError, ConnectorErrorKind,
-    ConnectorObjectKind, ConnectorOperationControl, ConnectorRequestContext,
-    ConnectorTableMetadata, ConnectorTableResolution, ConnectorViewRequest,
 };
 use std::sync::Arc;
 
@@ -52,7 +53,7 @@ fn unsupported_mv_create(message: &'static str) -> PreparationError {
 /// Original SQL, exact operation identity and already selected application
 /// leaves. This reader can observe and check a target before any write begins.
 pub(crate) struct MvCreatePreparationInput {
-    pub(crate) operation: novarocks_spi::connector::ConnectorMutationOperationId,
+    pub(crate) operation: novarocks_connector_types::ConnectorMutationOperationId,
 
     pub(crate) ports: IcebergMvCorePorts,
     pub(crate) planning: ConnectorControlPlanningPin,
@@ -324,20 +325,18 @@ async fn observe_replace_target(
 }
 
 struct NamedCreate {
-    view: novarocks_spi::connector::ConnectorViewIdentity,
-    storage: novarocks_spi::connector::ConnectorStorageTableIdentifier,
+    view: novarocks_connector_types::ConnectorViewIdentity,
+    storage: novarocks_connector_types::ConnectorStorageTableIdentifier,
 }
 
 impl NamedCreate {
     fn new(
         planning: &ConnectorControlPlanningPin,
         target: &crate::mv::domain::refresh::target::IcebergMvTarget,
-        operation: novarocks_spi::connector::ConnectorMutationOperationId,
+        operation: novarocks_connector_types::ConnectorMutationOperationId,
     ) -> Self {
-        use novarocks_spi::connector::{
-            ConnectorStorageTableIdentifier, ConnectorViewIdentity,
-            document_storage::mv_storage_table_name,
-        };
+        use novarocks_connector_api::connector::document_storage::mv_storage_table_name;
+        use novarocks_connector_types::{ConnectorStorageTableIdentifier, ConnectorViewIdentity};
         let namespace: Arc<str> = target.namespace.as_str().into();
         Self {
             view: ConnectorViewIdentity {
@@ -361,7 +360,7 @@ impl NamedCreate {
         replacement: Option<&ObservedMvReplacement>,
         io: &MvRefreshPreparationIo,
     ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
-        use novarocks_spi::connector::{
+        use novarocks_connector_types::{
             ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewDialect,
         };
         let definition = ConnectorViewDefinition {
@@ -554,7 +553,7 @@ mod tests {
         .await;
         let capacity = io.root_capacity().unwrap();
         let window = capacity.try_window_alias().unwrap();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
@@ -603,7 +602,7 @@ mod tests {
                 trc_controls.clone(),
                 host,
                 readiness,
-                Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+                Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 entrance,
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -614,12 +613,12 @@ mod tests {
         let sql = "SELECT 1 AS id FROM ice.db.orders";
         let planning = ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-                novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+                novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
                 8,
             )),
             || {},
         );
-        let owner = novarocks_spi::connector::ConnectorProviderBindingKey {
+        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: planning.binding().descriptor().instance_id.clone(),
             incarnation: planning.binding().incarnation(),
         };
@@ -652,7 +651,7 @@ mod tests {
         };
         let source = MvRefreshPreparationOriginal::for_create(
             MvCreatePreparationInput {
-                operation: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+                operation: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                     *uuid::Uuid::now_v7().as_bytes(),
                 ),
                 ports,
@@ -696,7 +695,7 @@ mod tests {
         assert_eq!(cause.failure_fact().class(), FailureClass::Control);
         assert_eq!(
             cause
-                .downcast_ref::<novarocks_spi::connector::ConnectorError>()
+                .downcast_ref::<novarocks_connector_types::ConnectorError>()
                 .unwrap()
                 .kind(),
             ConnectorErrorKind::Cancelled

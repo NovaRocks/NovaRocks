@@ -111,15 +111,15 @@ impl InternalResultRetention {
     pub(crate) fn try_spi_guard(
         &self,
     ) -> Result<
-        novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
         novarocks_workload_control::WorkError,
     > {
         // The guard must retain actual data-byte receipts as well as the
         // original responsibility pin. A pin alone is not byte authority.
         Ok(
-            novarocks_spi::connector::ConnectorPayloadRetentionGuard::from_byte_budget(Arc::new(
-                self.clone(),
-            )),
+            novarocks_connector_api::connector::ConnectorPayloadRetentionGuard::from_byte_budget(
+                Arc::new(self.clone()),
+            ),
         )
     }
     pub(crate) fn reserve_bytes(&self, additional: usize) -> Result<(), WorkError> {
@@ -151,7 +151,9 @@ impl InternalResultRetention {
         }
     }
     // Explicit old infallible bridge, as with SPI's existing Clone callers.
-    pub(crate) fn spi_guard(&self) -> novarocks_spi::connector::ConnectorPayloadRetentionGuard {
+    pub(crate) fn spi_guard(
+        &self,
+    ) -> novarocks_connector_api::connector::ConnectorPayloadRetentionGuard {
         self.try_spi_guard()
             .expect("original Internal payload retention pin clone failed")
     }
@@ -166,12 +168,11 @@ impl InternalResultRetention {
         binding: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         bytes: usize,
     ) -> Result<
-        novarocks_spi::connector::ConnectorPayloadRetentionGuard,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        novarocks_connector_types::ConnectorError,
     > {
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-        };
+        use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let bytes = u64::try_from(bytes).map_err(|_| {
             ConnectorError::from_domain(
                 ConnectorErrorKind::ResourceExhausted,
@@ -189,13 +190,13 @@ impl InternalResultRetention {
         Ok(ConnectorPayloadRetentionGuard::new(receipt))
     }
 }
-impl novarocks_spi::connector::ConnectorPayloadByteBudget for InternalResultRetention {
+impl novarocks_connector_api::connector::ConnectorPayloadByteBudget for InternalResultRetention {
     fn reserve_bytes(
         &self,
         bytes: usize,
     ) -> Result<
-        novarocks_spi::connector::ConnectorPayloadRetentionGuard,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        novarocks_connector_types::ConnectorError,
     > {
         Self::reserve_for_binding(&self.binding, bytes)
     }
@@ -2207,17 +2208,17 @@ mod tests {
     }
 
     struct MetadataCanary {
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drops: Arc<std::sync::atomic::AtomicUsize>,
         barrier: std::sync::Mutex<Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>>,
     }
-    impl novarocks_spi::connector::ProviderMetadataCpuSource for MetadataCanary {
-        fn descriptor(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+    impl novarocks_connector_api::connector::ProviderMetadataCpuSource for MetadataCanary {
+        fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
             &self.descriptor
         }
-        fn incarnation(&self) -> novarocks_spi::connector::ProviderBindingEpoch {
-            novarocks_spi::connector::ProviderBindingEpoch::from_bytes([19; 16])
+        fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+            novarocks_connector_types::ProviderBindingEpoch::from_bytes([19; 16])
         }
         fn run_metadata(&self) {
             use std::sync::atomic::Ordering;
@@ -2237,19 +2238,21 @@ mod tests {
         }
     }
     struct MetadataCanaryObservation {
-        original: Weak<dyn novarocks_spi::connector::ProviderMetadataCpuSource>,
+        original: Weak<dyn novarocks_connector_api::connector::ProviderMetadataCpuSource>,
         calls: Arc<std::sync::atomic::AtomicUsize>,
         drops: Arc<std::sync::atomic::AtomicUsize>,
     }
     fn metadata_canary(
         barrier: Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>,
     ) -> (
-        novarocks_spi::connector::ProviderMetadataCpuInput,
+        novarocks_connector_api::connector::ProviderMetadataCpuInput,
         MetadataCanaryObservation,
     ) {
-        use novarocks_spi::connector::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+        use novarocks_connector_api::connector::{
             ProviderMetadataCpuInput, ProviderMetadataCpuSource,
+        };
+        use novarocks_connector_types::{
+            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
         };
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -2272,7 +2275,7 @@ mod tests {
     type OriginalCpuForwarder = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
     fn original_metadata_forwarder(
         fixture: &RootCpuBackpressure,
-        input: novarocks_spi::connector::ProviderMetadataCpuInput,
+        input: novarocks_connector_api::connector::ProviderMetadataCpuInput,
         cancellation: &QueryCancellationSource,
     ) -> (
         Arc<InternalCpuRetirement<OperationOutput>>,
@@ -2288,7 +2291,7 @@ mod tests {
     }
     fn original_metadata_forwarder_controlled(
         fixture: &RootCpuBackpressure,
-        input: novarocks_spi::connector::ProviderMetadataCpuInput,
+        input: novarocks_connector_api::connector::ProviderMetadataCpuInput,
         source: InternalCpuActionSource,
         control: CpuWorkControl,
     ) -> (
@@ -2362,7 +2365,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn positive_metadata_obligation_uses_same_queue_after_root_cancel_and_keeps_finite_control()
      {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
         };
         use std::sync::atomic::Ordering;
@@ -3348,7 +3351,7 @@ mod original_failure_tests {
             tokio::runtime::Handle::current(),
             Arc::new(trust),
             novarocks_native_adapter::CoordinatorRpcTransport::plaintext(),
-            novarocks_task_codec::TransportBudget::DEFAULT,
+            novarocks_rpc_codec::TransportBudget::DEFAULT,
         )
         .unwrap()
     }

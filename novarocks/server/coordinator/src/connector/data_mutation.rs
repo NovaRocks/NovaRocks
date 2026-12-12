@@ -21,16 +21,20 @@ use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationExecuteRequest,
-    ConnectorDataMutationOperation, ConnectorDataMutationReceipt,
-    ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver,
-    ConnectorDataMutationSession, ConnectorDeleteCondition, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorMutationFailure, ConnectorMutationOperationId,
+use novarocks_connector_api::connector::{
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationReconcileRequest,
+    ConnectorDataMutationResolver, ConnectorDataMutationSession, ConnectorMutationFailure,
     ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload, ConnectorRequestContext,
-    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
-    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
-    ExternalMutationOutcome, REGISTER_EXISTING_FILES_KIND,
+    ConnectorTableRequest, ConnectorTableResolution, ExternalMutationEffect,
+    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+};
+use novarocks_connector_types::{
+    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
+    ConnectorDataMutationReceipt, ConnectorDeleteCondition, REGISTER_EXISTING_FILES_KIND,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
+    ConnectorTableHandle, ConnectorTableIdentity,
 };
 
 /// The statement-level operation before its provider-owned table handle is
@@ -74,7 +78,7 @@ impl DataMutationIntent {
 
     fn into_operation(
         self,
-        table: novarocks_spi::connector::ConnectorTableHandle,
+        table: novarocks_connector_types::ConnectorTableHandle,
     ) -> Result<ConnectorDataMutationOperation, ConnectorError> {
         match self {
             Self::RegisterExistingFiles {
@@ -189,7 +193,7 @@ pub fn resolve_data_mutation(
 
 pub struct DataMutationSession {
     session: ConnectorDataMutationSession,
-    plan: novarocks_spi::connector::ConnectorDataMutationPlan,
+    plan: novarocks_connector_types::ConnectorDataMutationPlan,
     context: ConnectorRequestContext,
     main_truncate: bool,
     delete_condition: Option<ConnectorProcessLocalPayload>,
@@ -291,7 +295,7 @@ impl DataMutationSession {
         let operation = intent.into_operation(target).map_err(|error| {
             ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Planning(error),
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             }
         })?;
         let plan = session
@@ -303,7 +307,7 @@ impl DataMutationSession {
             )
             .map_err(|error| ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Planning(error),
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
             })?;
         Ok(Self {
             session,
@@ -315,11 +319,11 @@ impl DataMutationSession {
         })
     }
 
-    pub fn plan_ref(&self) -> &novarocks_spi::connector::ConnectorDataMutationPlan {
+    pub fn plan_ref(&self) -> &novarocks_connector_types::ConnectorDataMutationPlan {
         &self.plan
     }
 
-    pub fn descriptor_ref(&self) -> &novarocks_spi::connector::ConnectorInstanceDescriptor {
+    pub fn descriptor_ref(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
         self.session.descriptor()
     }
 
@@ -513,40 +517,44 @@ mod tests {
 
     use arrow::datatypes::Schema;
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorControlRuntimeId, ConnectorDataMutation, ConnectorDataMutationPlan,
-        ConnectorDataMutationPlanSummary, ConnectorDataMutationPlanningRequest,
-        ConnectorInstanceDescriptor, ConnectorListTablesRequest, ConnectorMetadata,
-        ConnectorMutationFailureKind, ConnectorNamespaceRequest, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorTableMetadata, ConnectorTablePlanningFacts,
-        ProviderBindingEpoch,
+    use novarocks_connector_api::connector::{
+        ConnectorDataMutation, ConnectorDataMutationPlanningRequest, ConnectorListTablesRequest,
+        ConnectorMetadata, ConnectorMutationFailureKind, ConnectorNamespaceRequest,
+        ConnectorTableMetadata,
     };
+    use novarocks_connector_types::{
+        ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTablePlanningFacts, ProviderBindingEpoch,
+    };
+    use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary};
 
     use super::*;
 
     fn empty_table_metadata(
-        header: novarocks_spi::connector::ConnectorTableMetadataHeader,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        header: novarocks_connector_api::connector::ConnectorTableMetadataHeader,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         // This fixture explicitly declares a zero-column table.
         let schema = creation.arc(Schema::empty())?;
         let storage = creation.storage();
         let execution = {
             let (request, work) = creation.observers();
-            novarocks_connector_contract::ConnectorReadExecutionSchema::try_new_observed(
+            novarocks_connector_types::ConnectorReadExecutionSchema::try_new_observed(
                 schema.clone(),
                 Vec::new().into_boxed_slice(),
                 storage,
                 |layout| {
                     request(layout)
-                        .map_err(novarocks_connector_contract::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
                 },
                 |units| {
                     work(units)
-                        .map_err(novarocks_connector_contract::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
                 },
             )?
         };
@@ -631,7 +639,7 @@ mod tests {
             )
             .expect("evidence")
             .with_process_local_payload(
-                novarocks_spi::connector::ConnectorProcessLocalPayload::new(
+                novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
                     self.key.clone(),
                     Arc::new(String::from("original provider owner")),
                 ),
@@ -666,10 +674,10 @@ mod tests {
         fn load_table(
             &self,
             request: ConnectorTableRequest,
-            creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             self.metadata_calls.fetch_add(1, Ordering::SeqCst);
             if matches!(self.mode, Mode::MetadataFailure) {
@@ -680,14 +688,14 @@ mod tests {
                 .into());
             }
             empty_table_metadata(
-                novarocks_spi::connector::ConnectorTableMetadataHeader {
+                novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                     identity: request.table,
                     planning_facts: ConnectorTablePlanningFacts::empty(),
                     definition_facts:
-                        novarocks_spi::connector::ConnectorTableDefinitionFacts::empty(),
+                        novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                     version: None,
                     statistics_data_version: None,
-                    table: novarocks_spi::connector::ConnectorTableHandle::try_new(
+                    table: novarocks_connector_types::ConnectorTableHandle::try_new(
                         self.descriptor.instance_id.clone(),
                         Bytes::from_static(b"table"),
                     )?,
@@ -717,8 +725,7 @@ mod tests {
                     "planning rejected the source",
                 ));
             }
-            ConnectorDataMutationPlan::try_new(
-                &request,
+            request.freeze_plan(
                 [3; 32],
                 ConnectorDataMutationPlanSummary::new(1, 2, 3),
                 Bytes::from_static(b"plan"),
@@ -760,12 +767,13 @@ mod tests {
                         ConnectorMutationFailureKind::Conflict,
                         "base state changed",
                     ),
-                    cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                    cleanup:
+                        novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 });
             }
             self.events.lock().expect("events").push("provider");
             Ok(ExternalMutationOutcome::KnownCommitted {
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::Applied,
                 receipt: self.receipt(&request.plan),
                 finalization: ExternalMutationFinalization::Complete,
@@ -814,7 +822,7 @@ mod tests {
             }
             self.events.lock().expect("events").push("provider");
             Ok(ExternalMutationOutcome::KnownCommitted {
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete,
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
                 effect: ExternalMutationEffect::Applied,
                 receipt: ConnectorDataMutationReceipt::try_new(
                     self.descriptor.clone(),
@@ -896,7 +904,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             1024,
         )
@@ -955,7 +963,7 @@ mod tests {
     }
 
     fn test_registration_author() -> ConnectorPayloadRetentionGuard {
-        use novarocks_spi::connector::ConnectorPayloadByteBudget;
+        use novarocks_connector_api::connector::ConnectorPayloadByteBudget;
         struct TestAuthor;
         impl ConnectorPayloadByteBudget for TestAuthor {
             fn reserve_bytes(
@@ -1094,7 +1102,7 @@ mod tests {
             let mut session = DataMutationSession::plan(
                 &Resolver::new(provider.clone()),
                 &provider.descriptor.instance_id,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table(&provider.descriptor.instance_id),
                 intent,
                 context,
@@ -1128,7 +1136,7 @@ mod tests {
             let mut session = DataMutationSession::plan(
                 &Resolver::new(provider.clone()),
                 &provider.descriptor.instance_id,
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table(&provider.descriptor.instance_id),
                 truncate_intent(),
                 context(),
@@ -1203,7 +1211,7 @@ mod tests {
             resolve(&provider),
             ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Planning(_),
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
         assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
@@ -1218,7 +1226,7 @@ mod tests {
             resolve(&provider),
             ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Planning(_),
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
         assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
@@ -1247,7 +1255,7 @@ mod tests {
             resolve(&provider),
             ResolvedDataMutation::KnownUncommitted {
                 failure: KnownUncommittedDataMutation::Provider(_),
-                cleanup: novarocks_spi::connector::ExternalMutationFinalization::Complete
+                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
         assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);

@@ -31,7 +31,7 @@ use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{DataContentType, DataFileFormat, Struct};
 use arrow::datatypes::SchemaRef as ArrowSchemaRef;
 use arrow::record_batch::RecordBatch;
-use novarocks_spi::connector::ConnectorExecutionResources;
+use novarocks_connector_api::connector::ConnectorExecutionResources;
 use parquet::arrow::{ArrowWriter, PARQUET_FIELD_ID_META_KEY};
 use parquet::basic::Compression;
 use parquet::file::properties::WriterProperties;

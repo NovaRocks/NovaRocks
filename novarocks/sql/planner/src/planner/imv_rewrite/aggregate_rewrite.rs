@@ -1716,7 +1716,7 @@ fn aggregate_state_names(
             | crate::compiler::mv_rewrite::SqlImvAggregateStateRole::AvgSum
             | crate::compiler::mv_rewrite::SqlImvAggregateStateRole::AvgCount => {
                 if contract_column.iceberg_primitive()
-                    != Some(novarocks_spi::connector::IcebergSourcePrimitive::Binary)
+                    != Some(novarocks_connector_types::IcebergSourcePrimitive::Binary)
                 {
                     return Err(format!(
                         "Iceberg IMV aggregate rewrite aggregate state column {} must have Iceberg binary source type, got {}",
@@ -1751,7 +1751,7 @@ fn aggregate_state_names(
             }
             crate::compiler::mv_rewrite::SqlImvAggregateStateRole::RetractionCount => {
                 if contract_column.iceberg_primitive()
-                    != Some(novarocks_spi::connector::IcebergSourcePrimitive::Long)
+                    != Some(novarocks_connector_types::IcebergSourcePrimitive::Long)
                 {
                     return Err(format!(
                         "Iceberg IMV aggregate rewrite aggregate retraction count state column {} must have Iceberg long source type, got {}",
@@ -2634,7 +2634,7 @@ mod tests {
     }
 
     fn single_state_column(
-        primitive: novarocks_spi::connector::IcebergSourcePrimitive,
+        primitive: novarocks_connector_types::IcebergSourcePrimitive,
     ) -> SqlImvAggregateStateColumnContract {
         SqlImvAggregateStateColumnContract {
             column_name: "__agg_state_s".to_string(),
@@ -2647,7 +2647,7 @@ mod tests {
         SqlImvAggregateStateColumnContract {
             column_name: "__agg_state___ivm_row_count".to_string(),
             source_type: crate::compiler::mv_rewrite::test_iceberg_source_primitive(
-                novarocks_spi::connector::IcebergSourcePrimitive::Long,
+                novarocks_connector_types::IcebergSourcePrimitive::Long,
             ),
             role: SqlImvAggregateStateRoleContract::RetractionCount,
         }
@@ -2655,7 +2655,7 @@ mod tests {
 
     fn build_ctx() -> RewriteContext<'static> {
         build_ctx_with_state_columns(vec![
-            single_state_column(novarocks_spi::connector::IcebergSourcePrimitive::Binary),
+            single_state_column(novarocks_connector_types::IcebergSourcePrimitive::Binary),
             retraction_count_state_column(),
         ])
     }
@@ -2680,7 +2680,7 @@ mod tests {
     fn build_branch_ctx() -> RewriteContext<'static> {
         build_ctx_with_state_columns_target_partition_and_branch(
             vec![
-                single_state_column(novarocks_spi::connector::IcebergSourcePrimitive::Binary),
+                single_state_column(novarocks_connector_types::IcebergSourcePrimitive::Binary),
                 retraction_count_state_column(),
             ],
             None,
@@ -4005,7 +4005,7 @@ mod tests {
         let rule = RewriteAggregateStateRule;
         let mut ctx = build_ctx_with_state_columns_and_target_partition(
             vec![
-                single_state_column(novarocks_spi::connector::IcebergSourcePrimitive::Binary),
+                single_state_column(novarocks_connector_types::IcebergSourcePrimitive::Binary),
                 retraction_count_state_column(),
             ],
             Some(SqlImvPartitionContract {
@@ -4294,7 +4294,7 @@ mod tests {
     fn rewrite_aggregate_state_rejects_non_binary_state_column() {
         let rule = RewriteAggregateStateRule;
         let mut ctx = build_ctx_with_state_columns(vec![
-            single_state_column(novarocks_spi::connector::IcebergSourcePrimitive::String),
+            single_state_column(novarocks_connector_types::IcebergSourcePrimitive::String),
             retraction_count_state_column(),
         ]);
         let arena_rc = ctx.scalar_arena();
@@ -4319,7 +4319,7 @@ mod tests {
     fn rewrite_aggregate_state_rejects_missing_hidden_retraction_count_state() {
         let rule = RewriteAggregateStateRule;
         let mut ctx = build_ctx_with_state_columns(vec![single_state_column(
-            novarocks_spi::connector::IcebergSourcePrimitive::Binary,
+            novarocks_connector_types::IcebergSourcePrimitive::Binary,
         )]);
         let arena_rc = ctx.scalar_arena();
         let expr = to_optimizer_expr(

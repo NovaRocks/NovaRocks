@@ -42,7 +42,7 @@ pub use submission::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use novarocks_spi::connector::{CatalogHandle, CatalogProperties};
+use novarocks_connector_types::{CatalogHandle, CatalogProperties};
 use sha2::{Digest, Sha256};
 
 use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
@@ -60,11 +60,11 @@ use novarocks_execution_types::QueryId;
 #[cfg(test)]
 use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
-use novarocks_proto_codec::catalog::CatalogSet;
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 #[cfg(test)]
 use novarocks_query::api::{QueryResult, ResultField as QueryResultColumn};
+use novarocks_rpc_codec::catalog::CatalogSet;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 pub type FragmentId = u32;
 
@@ -666,7 +666,9 @@ impl PreparedDistributedQuery {
     pub(crate) fn rewritten_target_fact(
         &self,
     ) -> Result<
-        Option<&novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact>,
+        Option<
+            &novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact,
+        >,
         String,
     > {
         self.attempt_access.rewritten_target_fact()
@@ -1391,7 +1393,7 @@ pub fn task_key_for_contract_test(
 ) -> UniqueId {
     let execution_id = QueryExecutionId::new(
         query_id,
-        novarocks_proto_codec::lifecycle::AttemptId::new(1)
+        novarocks_rpc_codec::lifecycle::AttemptId::new(1)
             .expect("contract fixtures use a nonzero initial attempt"),
     )
     .expect("contract fixtures use a nonzero query id");
@@ -1411,14 +1413,14 @@ pub fn task_key_for_contract_test(
 pub(crate) struct PlacementAssignment {
     instance_ordinal: u32,
     pipeline_dop: std::num::NonZeroUsize,
-    initial_scan_ranges: BTreeMap<i32, Vec<novarocks_proto_codec::lifecycle::ScanRangeParams>>,
+    initial_scan_ranges: BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>>,
 }
 
 impl PlacementAssignment {
     pub(crate) fn new(
         instance_ordinal: u32,
         pipeline_dop: std::num::NonZeroUsize,
-        initial_scan_ranges: BTreeMap<i32, Vec<novarocks_proto_codec::lifecycle::ScanRangeParams>>,
+        initial_scan_ranges: BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>>,
     ) -> Self {
         Self {
             instance_ordinal,
@@ -1445,7 +1447,7 @@ impl PlacementAssignment {
     /// arrive later as a separate domain.
     pub(crate) fn into_initial_scan_ranges(
         self,
-    ) -> BTreeMap<i32, Vec<novarocks_proto_codec::lifecycle::ScanRangeParams>> {
+    ) -> BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>> {
         self.initial_scan_ranges
     }
 }
@@ -1988,7 +1990,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
         ConnectorProviderId,
     };
@@ -2000,8 +2002,8 @@ mod tests {
         validate_prepared_template_affinity, validate_request_match,
     };
     use novarocks_execution_types::QueryId;
-    use novarocks_proto_codec::catalog::CatalogSet;
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
+    use novarocks_rpc_codec::catalog::CatalogSet;
+    use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
 
     fn catalog_properties(name: &str, version: u8, warehouse: &str) -> CatalogProperties {
         CatalogProperties::new(
@@ -2082,7 +2084,7 @@ mod tests {
 
     #[test]
     fn original_writer_catalog_survives_without_reads_and_merges_exact_read_once() {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationFinalization,
             ExternalMutationOutcome,
         };

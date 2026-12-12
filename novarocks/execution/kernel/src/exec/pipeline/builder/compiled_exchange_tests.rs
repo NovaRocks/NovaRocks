@@ -28,7 +28,7 @@ use std::time::Duration;
 use arrow::array::{Array, ArrayRef, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
@@ -771,6 +771,7 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
         &fixture.runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink");
     run(
@@ -916,6 +917,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
         None,
         None,
         &runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     ));
     assert!(
         no_result_sink.contains("requires a result sink"),
@@ -930,6 +932,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
         Some(Box::new(ResultSinkFactory::new(ResultSinkBuffer::new()))),
         None,
         &runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     ));
     assert!(
         stray_result_sink.contains("cannot take a result sink"),
@@ -944,6 +947,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
         None,
         None,
         &runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     ));
     assert!(
         no_destinations.contains("cannot be materialized with assignment none"),
@@ -1075,6 +1079,7 @@ fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {
             Some(Box::new(ResultSinkFactory::new(output.clone()))),
             None,
             &fixture.runtime,
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
         )
         .expect("compiled result sink");
         run(
@@ -1529,6 +1534,7 @@ fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
             None,
             gated.then(|| Arc::clone(&gates)),
             &runtime,
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
         )
         .unwrap();
         assert_eq!(factory.is_edge_gated(), gated);

@@ -26,14 +26,13 @@
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 
-#[cfg(test)]
-use novarocks_spi::connector::ConnectorWriteOperationId;
-use novarocks_spi::connector::write_stack::{ConnectorWriteTargetPlan, WriteTargetOrdinal};
-use novarocks_spi::connector::{
-    ConnectorDistributedRewritePlan, ConnectorDistributedRewriteReceipt, ConnectorError,
-    ConnectorErrorKind, ConnectorRequestContext, ConnectorWriteCohortId, ConnectorWriteReceipt,
-    SharedConnectorDistributedRewrite,
+use novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan;
+use novarocks_connector_api::connector::{
+    ConnectorDistributedRewritePlan, ConnectorDistributedRewriteReceipt, ConnectorRequestContext,
+    ConnectorWriteCohortId, ConnectorWriteReceipt, SharedConnectorDistributedRewrite,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::query_execution::cohort_read::QueryPinnedFileSetRead;
@@ -46,7 +45,7 @@ use novarocks_sql::planning::query_execution::{
 /// Admit the synthetic source used by one pinned rewrite cohort read.
 pub(crate) fn admit_pinned_rewrite_scan_binding(
     bindings: &QueryTableBindingStore,
-    input_schema: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    input_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     read: QueryPinnedFileSetRead,
 ) -> Result<SqlTableBindingId, String> {
     crate::query_execution::pinned_connector_read::admit_pinned_file_set_scan_binding(
@@ -61,7 +60,7 @@ pub(crate) fn admit_pinned_rewrite_scan_binding(
 /// Preparation freezes the relation restricted to exactly the files the
 /// provider pinned for this cohort; no normal table lookup may run.
 pub(crate) fn pinned_rewrite_scan_physical_plan(
-    input_schema: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    input_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     binding: SqlTableBindingId,
 ) -> Result<FrozenConnectorScanPlan, String> {
     crate::query_execution::pinned_connector_read::pinned_file_set_scan_physical_plan(
@@ -78,7 +77,7 @@ pub(crate) fn pinned_rewrite_scan_physical_plan(
 /// is admitted beside the binding, and only the freeze puts the two together.
 pub(crate) fn rewrite_cohort_provider_read_need(
     binding: SqlTableBindingId,
-    input_schema: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    input_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     cohort: &crate::catalog_application::query_bindings::QueryFrozenCohortRead,
 ) -> Result<novarocks_sql::compiler::ProviderReadNeed, String> {
     use crate::catalog_application::query_bindings::QueryFrozenCohortRead;
@@ -188,9 +187,10 @@ impl ConnectorDistributedRewriteSession {
     /// Field names/maps and the actual request Vecs are owned here.
     pub(crate) fn original_begin_request_from_identity(
         plan: &ConnectorDistributedRewritePlan,
-        table: &novarocks_spi::connector::ConnectorTableIdentity,
+        table: &novarocks_connector_types::ConnectorTableIdentity,
         context: ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest, String> {
+    ) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest, String>
+    {
         rewrite_begin_request_from_identity(plan, table, context)
     }
     pub fn plan(&self) -> &ConnectorDistributedRewritePlan {
@@ -282,7 +282,7 @@ fn validate_rewrite_target_groups(
     plan: &ConnectorDistributedRewritePlan,
     mut targets: impl Iterator<
         Item = (
-            novarocks_spi::connector::write_stack::WriteTargetOrdinal,
+            novarocks_connector_types::WriteTargetOrdinal,
             Option<[u8; 32]>,
         ),
     >,
@@ -313,18 +313,18 @@ fn validate_rewrite_target_groups(
 #[cfg(test)]
 fn rewrite_begin_request(
     plan: &ConnectorDistributedRewritePlan,
-    table: &novarocks_spi::connector::ConnectorTableMetadata,
+    table: &novarocks_connector_api::connector::ConnectorTableMetadata,
     context: ConnectorRequestContext,
-) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest, String> {
+) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest, String> {
     rewrite_begin_request_from_identity(plan, &table.identity, context)
 }
 
 fn rewrite_begin_request_from_identity(
     plan: &ConnectorDistributedRewritePlan,
-    table: &novarocks_spi::connector::ConnectorTableIdentity,
+    table: &novarocks_connector_types::ConnectorTableIdentity,
     context: ConnectorRequestContext,
-) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest, String> {
-    use novarocks_spi::connector::ConnectorWriteAdmissionPurpose;
+) -> Result<novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest, String> {
+    use novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose;
 
     let mut cohorts = plan.cohorts().iter();
     let preparation = cohorts
@@ -336,7 +336,7 @@ fn rewrite_begin_request_from_identity(
     }
 
     Ok(
-        novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest {
+        novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest {
             catalog_session: Default::default(),
             table: Arc::from(
                 format!("{}.{}", table.namespace, table.table).as_str(),
@@ -353,7 +353,7 @@ fn rewrite_begin_request_from_identity(
             )?,
             base: None,
             flavor:
-                novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::DistributedRewrite { shape: plan.shape(), frozen: plan.frozen().clone() },
+                novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::DistributedRewrite { shape: plan.shape(), frozen: plan.frozen().clone() },
             context,
         },
     )
@@ -385,7 +385,7 @@ fn invalid(message: impl Into<String>) -> ConnectorError {
 /// SQL declarations are projected from complete signed execution bindings.
 /// Source annotations and physical binary/string resemblance confer no domain.
 pub(crate) fn connector_execution_columns(
-    schema: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+    schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
 ) -> Result<Vec<novarocks_catalog_types::schema::ColumnDef>, String> {
     schema
         .schema()
@@ -418,16 +418,20 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorControlBinding,
-        ConnectorDistributedRewrite, ConnectorDistributedRewriteCohortPlan,
-        ConnectorDistributedRewritePlanSummary, ConnectorDistributedRewritePlanningRequest,
-        ConnectorExecutionDistribution, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorMetadata, ConnectorProviderBinding, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorScanPlanning, ConnectorTableHandle,
-        ConnectorWriteBaseVersion, ConnectorWriteCohortId, ConnectorWriteControl,
+    use novarocks_connector_api::connector::{
+        ConnectorControlBinding, ConnectorDistributedRewrite,
+        ConnectorDistributedRewriteCohortPlan, ConnectorDistributedRewritePlanSummary,
+        ConnectorDistributedRewritePlanningRequest, ConnectorExecutionDistribution,
+        ConnectorMetadata, ConnectorScanPlanning, ConnectorWriteBaseVersion,
+        ConnectorWriteCohortId, ConnectorWriteControl, ConnectorWriteIntent,
+        ConnectorWritePreparation,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
+        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBinding,
+        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle,
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ConnectorWriteIntent, ConnectorWritePreparation, ProviderBindingEpoch,
+        ProviderBindingEpoch,
     };
 
     use super::*;
@@ -435,7 +439,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
         )
@@ -462,7 +466,7 @@ mod tests {
         owner: ConnectorProviderBindingKey,
         table: ConnectorTableHandle,
         schema: &arrow::datatypes::SchemaRef,
-        execution_schema: &novarocks_connector_contract::ConnectorReadExecutionSchema,
+        execution_schema: &novarocks_connector_types::ConnectorReadExecutionSchema,
     ) -> ConnectorWritePreparation {
         let binding = |index: usize, field: &Field| {
             ConnectorWriteFieldBinding::try_new_typed(
@@ -493,7 +497,7 @@ mod tests {
         ConnectorWritePreparation::try_new(
             owner,
             table,
-            novarocks_spi::connector::ConnectorWriteTargetRef::main(),
+            novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
             ConnectorWriteIntent::RewriteDataFiles,
             ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"base")).unwrap(),
             ConnectorWriteInputShape::RowLineage {
@@ -510,17 +514,17 @@ mod tests {
     /// Its schema is the SQL-visible one, so it also carries the Iceberg
     /// metadata columns the provider exposes for reads. None of them is a
     /// writer input.
-    fn table_metadata() -> novarocks_spi::connector::ConnectorTableMetadata {
+    fn table_metadata() -> novarocks_connector_api::connector::ConnectorTableMetadata {
         let instance = ConnectorInstanceId::parse("rewrite-session-instance").unwrap();
         crate::connector::schema_creation::declared_test_metadata(
-            novarocks_spi::connector::ConnectorTableMetadataHeader {
-                identity: novarocks_spi::connector::ConnectorTableIdentity {
+            novarocks_connector_api::connector::ConnectorTableMetadataHeader {
+                identity: novarocks_connector_types::ConnectorTableIdentity {
                     instance_id: instance.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("orders"),
                 },
-                planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::empty(),
-                definition_facts: novarocks_spi::connector::ConnectorTableDefinitionFacts::empty(),
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
+                definition_facts: novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
                 table: ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table"))
@@ -559,16 +563,16 @@ mod tests {
         fn begin_scan(
             &self,
             _table: &ConnectorTableHandle,
-            _request: novarocks_spi::connector::ConnectorBeginScanRequest,
-        ) -> Result<novarocks_spi::connector::ConnectorScan, ConnectorError> {
+            _request: novarocks_connector_api::connector::ConnectorBeginScanRequest,
+        ) -> Result<novarocks_connector_api::connector::ConnectorScan, ConnectorError> {
             unreachable!("rewrite session does not plan scans")
         }
 
         fn plan_splits(
             &self,
-            _scan: &novarocks_spi::connector::ConnectorScanHandle,
-            _request: novarocks_spi::connector::ConnectorSplitPlanningRequest,
-        ) -> Result<novarocks_spi::connector::ConnectorSplitPlanningResult, ConnectorError>
+            _scan: &novarocks_connector_types::ConnectorScanHandle,
+            _request: novarocks_connector_api::connector::ConnectorSplitPlanningRequest,
+        ) -> Result<novarocks_connector_api::connector::ConnectorSplitPlanningResult, ConnectorError>
         {
             unreachable!("rewrite session does not plan scans")
         }
@@ -580,29 +584,30 @@ mod tests {
         }
         fn namespace_exists(
             &self,
-            _request: novarocks_spi::connector::ConnectorNamespaceRequest,
+            _request: novarocks_connector_api::connector::ConnectorNamespaceRequest,
         ) -> Result<bool, ConnectorError> {
             unreachable!("rewrite session does not load metadata")
         }
         fn table_exists(
             &self,
-            _request: novarocks_spi::connector::ConnectorTableRequest,
+            _request: novarocks_connector_api::connector::ConnectorTableRequest,
         ) -> Result<bool, ConnectorError> {
             unreachable!("rewrite session does not load metadata")
         }
         fn list_tables(
             &self,
-            _request: novarocks_spi::connector::ConnectorListTablesRequest,
-        ) -> Result<Vec<novarocks_spi::connector::ConnectorTableIdentity>, ConnectorError> {
+            _request: novarocks_connector_api::connector::ConnectorListTablesRequest,
+        ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError>
+        {
             unreachable!("rewrite session does not load metadata")
         }
         fn load_table(
             &self,
-            _request: novarocks_spi::connector::ConnectorTableRequest,
-            _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _request: novarocks_connector_api::connector::ConnectorTableRequest,
+            _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
-            novarocks_spi::connector::ConnectorTableMetadata,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_api::connector::ConnectorTableMetadata,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             unreachable!("rewrite session does not load metadata")
         }
@@ -623,10 +628,10 @@ mod tests {
         fn plan_rewrite(
             &self,
             _request: ConnectorDistributedRewritePlanningRequest,
-            _creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+            _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorDistributedRewritePlan,
-            novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
         > {
             unreachable!()
         }
@@ -657,7 +662,9 @@ mod tests {
             &self,
             _context: &ConnectorRequestContext,
         ) -> Result<ConnectorProviderBinding, ConnectorError> {
-            ConnectorProviderBinding::iceberg(
+            ConnectorProviderBinding::try_new(
+                novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                    .expect("valid static provider identity"),
                 self.descriptor.instance_id.as_str(),
                 self.key.incarnation.to_bytes(),
                 "test",
@@ -708,13 +715,13 @@ mod tests {
             instance_id: instance.clone(),
             incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
         };
-        let operation_id = ConnectorWriteOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_write_operation_id();
         let table =
             ConnectorTableHandle::try_new(instance.clone(), Bytes::from_static(b"table")).unwrap();
         let request = ConnectorDistributedRewritePlanningRequest::try_new(
             operation_id,
             key.clone(),
-            novarocks_spi::connector::ConnectorDistributedRewriteOperation::OptimizeDataFiles {
+            novarocks_connector_api::connector::ConnectorDistributedRewriteOperation::OptimizeDataFiles {
                 table: table.clone(),
                 file_size_threshold_bytes: 1024,
             },
@@ -746,7 +753,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>();
                 let execution_schema =
-                    novarocks_connector_contract::ConnectorReadExecutionSchema::try_new(
+                    novarocks_connector_types::ConnectorReadExecutionSchema::try_new(
                         schema.clone(),
                         bindings.into_boxed_slice(),
                         storage,
@@ -757,8 +764,8 @@ mod tests {
                 crate::connector::schema_creation::with_schema_creation(&context(), |creation| {
                     ConnectorDistributedRewriteCohortPlan::try_new_typed(
                         ConnectorWriteCohortId::derive(operation_id, b"test", digest).unwrap(),
-                        novarocks_spi::connector::ConnectorRewriteCohortRead::PinnedFileSet(
-                            novarocks_spi::connector::ConnectorPinnedFileSet::try_new(
+                        novarocks_connector_api::connector::ConnectorRewriteCohortRead::PinnedFileSet(
+                            novarocks_connector_types::ConnectorPinnedFileSet::try_new(
                                 "db",
                                 "orders",
                                 1,
@@ -787,7 +794,10 @@ mod tests {
             },
             Bytes::from_static(b"plan"),
             cohort_plans,
-            novarocks_spi::connector::ConnectorProcessLocalPayload::new(key.clone(), Arc::new(())),
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
+                key.clone(),
+                Arc::new(()),
+            ),
         )
         .unwrap();
         let rewrite = Arc::new(TestRewrite {
@@ -796,13 +806,14 @@ mod tests {
         });
         let rewrite_session = SharedConnectorDistributedRewrite::new(
             descriptor.clone(),
-            novarocks_spi::connector::ConnectorControlRuntimeId::from_bytes([7; 16]),
+            novarocks_connector_types::ConnectorControlRuntimeId::from_bytes([7; 16]),
             key.incarnation,
-            novarocks_spi::connector::ConnectorControlPlanningPin::new(
+            novarocks_connector_api::connector::ConnectorControlPlanningPin::new(
                 Arc::new(
                     ConnectorControlBinding::try_new(
                         descriptor.clone(),
                         key.incarnation,
+                        novarocks_connector_types::testkit::connector_control_runtime_id(),
                         Arc::new(TestMetadata {
                             instance: key.instance_id.clone(),
                         }),
@@ -907,7 +918,7 @@ mod tests {
     /// write plan's sink and target then disagree on column count.
     #[test]
     fn the_begin_request_projects_the_frozen_writer_input_not_the_table_schema() {
-        use novarocks_spi::connector::ConnectorWriteInputRequest;
+        use novarocks_connector_api::connector::ConnectorWriteInputRequest;
 
         let (plan, _lease) = fixture(2);
         let table = table_metadata();
@@ -921,7 +932,7 @@ mod tests {
         else {
             panic!("a row-lineage rewrite must keep the shape its groups signed");
         };
-        let names = |fields: &[novarocks_spi::connector::ConnectorWriteFieldRequest]| {
+        let names = |fields: &[novarocks_connector_types::ConnectorWriteFieldRequest]| {
             fields
                 .iter()
                 .map(|field| field.field().name().clone())
@@ -972,8 +983,7 @@ mod tests {
             .enumerate()
             .map(|(i, cohort)| {
                 (
-                    novarocks_spi::connector::write_stack::WriteTargetOrdinal::try_new(i as u32)
-                        .unwrap(),
+                    novarocks_connector_types::WriteTargetOrdinal::try_new(i as u32).unwrap(),
                     Some(cohort.group_digest()),
                 )
             })

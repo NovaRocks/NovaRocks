@@ -190,7 +190,7 @@ fn schema_metadata_hand_oracle_is_independent_of_complete_field_metadata() {
     use crate::physical_type_v2::{
         decode_source_field_table_input_derived_with_creator, encode_source_field_table_pure_in,
     };
-    use novarocks_connector_contract::{ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape};
+    use novarocks_connector_types::{ConnectorSourceSchemaFacts, ConnectorSourceSchemaShape};
     use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
     let control = Control::default();
     let declared = FunctionValueType::try_with_logical_type(
@@ -377,7 +377,7 @@ fn schema_metadata_hand_oracle_is_independent_of_complete_field_metadata() {
 }
 #[test]
 fn schema_field_namespace_requires_original_arc_and_real_connector_schema() {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadInputVersion,
         ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadStaticFacts, ScanColumnId,
     };

@@ -21,17 +21,17 @@ use crate::commit::write_stack::control::{
 };
 use crate::commit::write_stack::test_support::FixtureByteAuthor;
 use crate::distributed_rewrite::FrozenRewritePlanContent;
-use novarocks_failure_types::{
-    FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
-};
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteAbortProduction, ConnectorWriteFinishPublication, ConnectorWriteFinishRequest,
     ConnectorWriteSessionAbortRequest,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorMutationFailureKind, ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck,
     ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload,
     ConnectorWriteIntent, OriginalResultCheckClass, OriginalResultCheckError,
+};
+use novarocks_failure_types::{
+    FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
 };
 
 struct OriginalRewriteFixture {
@@ -149,11 +149,13 @@ fn distributed_rewrite_begin_uses_the_exact_frozen_source_with_catalog_offline()
 
 fn truncate_table(lake: &FrozenRewriteLake) {
     use crate::catalog_control::data_mutation::IcebergDataMutationAdapter;
-    use novarocks_spi::connector::{
-        ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationOperation,
-        ConnectorDataMutationPlanningRequest, ConnectorMetadata, ConnectorMutationOperationId,
-        ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
+    use novarocks_connector_api::connector::{
+        ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
+        ConnectorDataMutationPlanningRequest, ConnectorMetadata, ConnectorTableRequest,
+        ConnectorTableResolution,
     };
+    use novarocks_connector_types::ConnectorDataMutationOperation;
+    use novarocks_connector_types::ConnectorTableIdentity;
 
     let context = request_context();
     let key = lake.control.binding_key();
@@ -183,7 +185,7 @@ fn truncate_table(lake: &FrozenRewriteLake) {
     let plan = mutation
         .plan_mutation(
             ConnectorDataMutationPlanningRequest::try_new(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 key.clone(),
                 ConnectorDataMutationOperation::truncate_main(table.table),
                 context.clone(),

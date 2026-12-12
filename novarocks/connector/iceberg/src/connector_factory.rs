@@ -37,16 +37,19 @@ use crate::metadata_context::IcebergMetadataContext;
 use crate::provider_binding::IcebergInstanceDistribution;
 use crate::resources::IcebergMetadataResources;
 use crate::typed_boundary::{IcebergTypedBoundary, IcebergTypedRequestControlFactory};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadMetadata, ConnectorReadRegistrationPin, ConnectorReadRequestControlFactory,
     ConnectorReadSplitManager,
 };
-use novarocks_spi::connector::{
-    CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, ConnectorControlBinding,
-    ConnectorControlCreation, ConnectorControlFactory, ConnectorControlFactoryRequest,
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorOperationControl,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadWireEncoder,
-    MaterializationContext, ProviderBindingEpoch,
+use novarocks_connector_api::connector::{
+    ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
+    ConnectorControlFactoryRequest, ConnectorOperationControl, ConnectorReadWireEncoder,
+    MaterializationContext,
+};
+use novarocks_connector_types::{
+    CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, ConnectorError,
+    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
+    ConnectorProviderId, ProviderBindingEpoch,
 };
 use std::sync::Arc;
 
@@ -289,7 +292,7 @@ impl IcebergConnectorFactory {
             provider_id: self.provider_id.clone(),
             instance_id: request.instance_id().clone(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let provider = Arc::new(IcebergMetadata::new(
             descriptor.clone(),
             incarnation,
@@ -331,9 +334,13 @@ impl IcebergConnectorFactory {
         let staged_create = Some(Arc::new(IcebergStagedCreateAdapter::try_new(Arc::clone(
             &provider,
         ))?));
+        let control_runtime_id = novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
+            uuid::Uuid::now_v7().into_bytes(),
+        );
         let mut binding = ConnectorControlBinding::try_new_with_all_maintenance_capabilities_cleanup_and_staged_create(
                 descriptor.clone(),
                 incarnation,
+                control_runtime_id,
                 provider.clone(),
                 provider.clone(),
                 Arc::new(IcebergInstanceDistribution::new(descriptor.clone(), incarnation)),
@@ -342,7 +349,7 @@ impl IcebergConnectorFactory {
                 Some(metadata_maintenance),
                 Some(distributed_rewrite),
                 Some(cleanup_maintenance),
-                staged_create.map(|capability| capability as Arc<dyn novarocks_spi::connector::ConnectorStagedCreate>),
+                staged_create.map(|capability| capability as Arc<dyn novarocks_connector_api::connector::ConnectorStagedCreate>),
                 Some(write_control),
                 Some(provider.clone()),
             )?
@@ -448,7 +455,7 @@ fn credential_like_property(key: &str) -> bool {
 }
 
 fn rest_access_delegation_mode(
-    properties: &novarocks_spi::connector::CatalogProperties,
+    properties: &novarocks_connector_types::CatalogProperties,
     execution_properties: &[(String, String)],
 ) -> Result<RestAccessDelegationMode, ConnectorError> {
     let object_store_binding = properties
@@ -487,13 +494,13 @@ fn unavailable(error: String) -> ConnectorError {
 mod tests {
     use std::sync::{Arc, Mutex, Weak};
 
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::read_stack::ConnectorReadRegistrationPin;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
+    use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
         CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
         ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference,
     };
+    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
 
@@ -1238,7 +1245,7 @@ mod tests {
     }
     #[test]
     fn real_generations_share_explicit_coordination_but_keep_independent_catalog_clients() {
-        use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
         use std::time::{Duration, Instant};
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();

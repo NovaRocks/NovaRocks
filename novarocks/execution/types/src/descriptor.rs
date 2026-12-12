@@ -36,7 +36,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::str::FromStr;
 use std::sync::{Arc, OnceLock};
 
-pub use novarocks_connector_contract::CatalogHandle;
+pub use novarocks_connector_types::CatalogHandle;
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_cluster_types::{RpcEndpoint, UniqueId};

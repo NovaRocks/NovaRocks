@@ -33,11 +33,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorInstanceId, ConnectorProcessLocalPayload, ConnectorRequestContext,
-    ConnectorStatistics, ConnectorTableHandle, ProviderBindingEpoch, StatisticsDataVersion,
-    StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest,
+use novarocks_connector_api::connector::{
+    ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorStatistics,
     StatisticsReadRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorInstanceId, ConnectorTableHandle, ProviderBindingEpoch,
+};
+use novarocks_connector_types::{
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsMetricRequest,
 };
 
 /// Application-side classification of a statistics read that cannot be
@@ -56,7 +61,8 @@ pub enum StatisticsResolutionFailure {
 #[derive(Clone)]
 pub struct ResolvedStatisticsTable {
     pub table: ConnectorTableHandle,
-    pub row_mutation_current: Option<novarocks_spi::connector::ConnectorRowMutationCurrent>,
+    pub row_mutation_current:
+        Option<novarocks_connector_api::connector::ConnectorRowMutationCurrent>,
     pub observed_source: Option<ConnectorProcessLocalPayload>,
     pub data_version: StatisticsDataVersion,
     pub incarnation: ProviderBindingEpoch,
@@ -126,7 +132,7 @@ impl UnifiedStatisticsResolver {
             })
             .await
             .map_err(|error| match error.kind() {
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData => {
+                novarocks_connector_types::ConnectorErrorKind::CorruptData => {
                     StatisticsResolutionFailure::CorruptEvidence(error.to_string())
                 }
                 _ => StatisticsResolutionFailure::Connector(error),
@@ -172,9 +178,12 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::StatisticsReader;
+    use novarocks_connector_types::{
         ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        StatisticsEvidenceRevision, StatisticsMetricState, StatisticsReader, StatisticsRowCoverage,
+    };
+    use novarocks_connector_types::{
+        StatisticsEvidenceRevision, StatisticsMetricState, StatisticsRowCoverage,
     };
 
     use super::*;
@@ -216,7 +225,7 @@ mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1,
             1,
         )

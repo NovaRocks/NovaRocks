@@ -51,11 +51,9 @@ use arrow::array::{
     Array, BinaryArray, FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array, ListArray,
     MapArray, StringArray, StructArray,
 };
+use novarocks_connector_api::connector::StatisticsArtifactIdentity;
 #[cfg(test)]
-use novarocks_execution::exec::chunk::Chunk;
-use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordView;
-#[cfg(test)]
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
     ROOT_WRITE_RESULT_FRAGMENT_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
     ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX, ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX,
@@ -63,15 +61,18 @@ use novarocks_spi::connector::write_stack::{
     ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_REQUESTED_INDEX,
     ROOT_WRITE_RESULT_ROW_COUNT_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
 };
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     RootRowKind, RootWriteResultMembershipValidator, RootWriteResultRowShape,
-    WriteRowCountAccumulator, WriteStatisticsArtifact, WriteTargetOrdinal, row_count_from_wire,
+    WriteRowCountAccumulator, WriteStatisticsArtifact, row_count_from_wire,
     target_ordinal_from_wire, validate_artifact_draft_nested_values,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-    MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, StatisticsArtifactDraft, StatisticsArtifactIdentity,
-};
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+#[cfg(test)]
+use novarocks_execution::exec::chunk::Chunk;
+use novarocks_native_adapter::root_write_commit_codec::WriteCommitRecordView;
 
 /// Source-preserving rejection from the original write decoder.
 #[derive(Debug)]
@@ -163,15 +164,15 @@ impl RootWriteDecodeFailure {
         (self.message, self.source)
     }
     #[cfg(test)]
-    pub(crate) fn into_connector_error(self) -> novarocks_spi::connector::ConnectorError {
+    pub(crate) fn into_connector_error(self) -> novarocks_connector_types::ConnectorError {
         let (message, source) = self.into_parts();
         match source {
-            Some(source) => novarocks_spi::connector::ConnectorError::from_domain(
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+            Some(source) => novarocks_connector_types::ConnectorError::from_domain(
+                novarocks_connector_types::ConnectorErrorKind::CorruptData,
                 source,
             ),
-            None => novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+            None => novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::CorruptData,
                 message,
             ),
         }
@@ -267,8 +268,10 @@ impl DecodedPreparedWriteSet {
     #[cfg(test)]
     pub(crate) fn fragment_decode_author(
         &self,
-    ) -> Result<novarocks_spi::connector::ConnectorPayloadRetentionGuard, RootWriteDecodeFailure>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        RootWriteDecodeFailure,
+    > {
         fragment_decode_author(self.retention.as_ref(), self.local_decode)
     }
 }
@@ -276,8 +279,11 @@ impl DecodedPreparedWriteSet {
 fn fragment_decode_author(
     retention: Option<&InternalResultRetention>,
     _explicit_local: bool,
-) -> Result<novarocks_spi::connector::ConnectorPayloadRetentionGuard, RootWriteDecodeFailure> {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+) -> Result<
+    novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+    RootWriteDecodeFailure,
+> {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     if let Some(retention) = retention {
         return retention
             .try_spi_guard()
@@ -285,7 +291,7 @@ fn fragment_decode_author(
     }
     #[cfg(test)]
     if _explicit_local {
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
         };
 
@@ -322,11 +328,13 @@ pub(crate) struct RootWriteDecodeContract {
 impl RootWriteDecodeContract {
     pub(crate) fn try_new(
         query_targets: &[WriteTargetOrdinal],
-        session_targets: &[novarocks_spi::connector::write_stack::ConnectorWriteTargetPlan],
+        session_targets: &[novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan],
         declared_summary_kinds: PerKind<()>,
     ) -> Result<Self, String> {
-        novarocks_spi::connector::write_stack::validate_query_target_ordinals(query_targets)
-            .map_err(|error| format!("write Root query target set: {error}"))?;
+        novarocks_connector_api::connector::write_stack::validate_query_target_ordinals(
+            query_targets,
+        )
+        .map_err(|error| format!("write Root query target set: {error}"))?;
         let expected_targets = query_targets.iter().copied().collect::<BTreeSet<_>>();
         if expected_targets.len() != query_targets.len() {
             return Err("write Root query target set contains a duplicate ordinal".into());
@@ -697,8 +705,8 @@ impl RootWriteResultDecoder {
             ),
             None if explicit_local => assembly.push(body, consume),
             None => {
-                let error = novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                let error = novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                     "write Root assembly requires its original byte-budget author",
                 );
                 Err(RootRecordAssemblyError::Sink(
@@ -721,8 +729,10 @@ impl RootWriteResultDecoder {
 
     pub(super) fn fragment_decode_author(
         &self,
-    ) -> Result<novarocks_spi::connector::ConnectorPayloadRetentionGuard, RootWriteDecodeFailure>
-    {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
+        RootWriteDecodeFailure,
+    > {
         #[cfg(test)]
         let explicit_local = self.local_assembly;
         #[cfg(not(test))]
@@ -893,8 +903,8 @@ impl RootWriteResultDecoder {
                     )
                     .map_err(|error| {
                         RootWriteDecodeFailure::source(
-                            novarocks_spi::connector::ConnectorError::new(
-                                novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                            novarocks_connector_types::ConnectorError::new(
+                                novarocks_connector_types::ConnectorErrorKind::CorruptData,
                                 error.to_string(),
                             ),
                         )
@@ -1159,15 +1169,15 @@ fn charge_total(
     label: &str,
 ) -> Result<usize, RootWriteDecodeFailure> {
     let total = current.checked_add(additional).ok_or_else(|| {
-        RootWriteDecodeFailure::source(novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+        RootWriteDecodeFailure::source(novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
             format!("{label} budget overflow"),
         ))
     })?;
     if total > limit {
         return Err(RootWriteDecodeFailure::source(
-            novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+            novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                 format!("{label} budget exceeded"),
             ),
         ));

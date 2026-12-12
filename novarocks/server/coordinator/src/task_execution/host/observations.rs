@@ -249,7 +249,7 @@ impl ObservationBudget {
     /// pool, not a second grant or a new configurable transport quota.
     pub(crate) fn for_task_attempt() -> Self {
         let max_frame_bytes =
-            novarocks_task_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES + 4096;
+            novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES + 4096;
         // This is ONLY the original canonical-request share. Its owner retains
         // that one share through real request/reply custody. Queue wrappers and
         // transient projections require the separate original metadata author.

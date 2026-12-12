@@ -31,11 +31,11 @@ use novarocks_cluster_harness::s3_write_fault::{
     AckTarget, ReadbackPause, S3Operation, S3WriteEvent, S3WriteFault,
 };
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
+use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use novarocks_fs::{
     FsAccessHandle, FsAccessResolver, ObjectStoreAccessContext, ObjectStoreConfig,
     ObjectStoreProviderPool, ObjectStoreProviderPoolOptions, SecretValue,
 };
-use novarocks_spi::connector::{StaticCredentialReference, StorageAccessDomainId};
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256, Sha512};

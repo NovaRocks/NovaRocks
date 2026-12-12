@@ -17,15 +17,17 @@
 
 //! Complete frozen read validation without a runtime adapter or metadata I/O.
 
-use novarocks_connector_contract::{
-    ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadProgramCompiler,
-    ConnectorReadRelationRecipeDraft, FrozenConnectorRead, PureProviderCompileError,
+use novarocks_connector_api::ConnectorReadProgramCompiler;
+use novarocks_connector_api::connector::ConnectorDecodeContext;
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
+};
+use novarocks_connector_types::{
+    ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadRelationRecipeDraft,
+    FrozenConnectorRead, PureProviderCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
-    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
-};
 
 use super::{IcebergReadRecipeCompiler, MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES};
 use crate::provider_types::IcebergReadTypes;
@@ -240,7 +242,7 @@ fn decode<T>(
         MAX_PRIVATE_RETAINED_BYTES,
         MAX_PRIVATE_READ_BYTES,
         1_000_000,
-        novarocks_spi::connector::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+        novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
     )
     .expect("Iceberg recipe decode limits are finite");
     let mut ledger = ConnectorDecodeLedger::new(limits);

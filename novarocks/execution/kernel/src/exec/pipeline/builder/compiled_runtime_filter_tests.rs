@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::DataType;
+use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
     FilterConsumerAtExpr, FilterLateApplyGranularity, FilterNullOrder, FilterNullSemantics,
@@ -41,7 +42,6 @@ use novarocks_physical_plan::{JoinKind, JoinSide};
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
 };
-use novarocks_spi::connector::ConnectorScalarValue;
 
 use super::aggregate_fixture::result_sink;
 use super::family_fixture::int64_rows;
@@ -2650,8 +2650,7 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
             tracker,
             state.error_state(),
         ));
-        let (mut host, connector) =
-            novarocks_spi::connector::read_stack::ConnectorTurnControl::new();
+        let (mut host, connector) = crate::exec::pipeline::driver_step::ConnectorTurnControl::new();
         host.begin(std::time::Instant::now() + std::time::Duration::from_secs(3600));
         operator.bind_connector_turn(connector, host.observation());
         operator.prepare().unwrap();

@@ -149,17 +149,20 @@ mod tests {
     use super::*;
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
-    use novarocks_mv::product::MvTarget;
-    use novarocks_spi::connector::{
-        ConnectorCommittedVersion, ConnectorInstanceId, ConnectorRequestContext,
-        ConnectorTableIdentity, ConnectorTableObjectId, MvObservedSourceField,
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, MvObservedSourceField,
         MvSchemaValidationObservation as SpiObservation,
     };
+    use novarocks_connector_types::ConnectorCommittedVersion;
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
+    };
+    use novarocks_mv::product::MvTarget;
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             16384,
         )
@@ -248,7 +251,7 @@ mod tests {
             })
             .collect();
         crate::mv::domain::storage_observation::source_schema_from_spi(
-            novarocks_spi::connector::MvSourceSchemaObservation::try_new(
+            novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
                     instance_id: ConnectorInstanceId::parse(&occurrence.catalog_at_binding)
                         .unwrap(),
@@ -257,7 +260,7 @@ mod tests {
                 },
                 ConnectorTableObjectId::try_new(Bytes::copy_from_slice(object)).unwrap(),
                 Bytes::from_static(b"source-schema-after-rename"),
-                novarocks_spi::connector::MvSourceFormatVersion::V3,
+                novarocks_connector_api::connector::MvSourceFormatVersion::V3,
                 Some(1),
                 true,
                 fields,

@@ -44,9 +44,9 @@ async fn source(
 ) -> Arc<CoordinatorSystemTableFacts> {
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(
@@ -90,7 +90,7 @@ async fn source_in_registry(
         Arc::new(ConnectorControlHost::new()),
         Arc::new(UnifiedStatisticsResolver::default()),
         readiness.candidate_reader(),
-        Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+        Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
         dispatcher,
         blocking,
         Arc::new(novarocks_query::view::QueryViewService::new()),

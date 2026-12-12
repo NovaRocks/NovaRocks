@@ -23,7 +23,16 @@ use super::{
 };
 use crate::management::{DeploymentOwner, ManagedMvTarget, ProcessIncarnation};
 use bytes::Bytes;
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCommittedVersion, ConnectorControlRuntimeId,
+    ConnectorCurrentView, ConnectorDocumentFormat, ConnectorError, ConnectorErrorKind,
+    ConnectorExactSemanticRevision, ConnectorIcebergViewVersion, ConnectorInstanceId,
+    ConnectorObjectKind, ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableIdentity,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorViewDialect,
+    ConnectorViewIdentity, LakePublicationDisposition, LakePublicationFamily,
+    LakePublicationTerminal, ProviderBindingEpoch,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
@@ -701,7 +710,8 @@ impl MvKeyedObservedCurrentDocuments {
             && self.view.current_snapshot_file_totals.is_empty()
             && self.view.current_records.iter().any(|record| {
                 record.owner == MV_DOCUMENT_OWNER
-                    && record.name == novarocks_spi::connector::MV_STORAGE_RESET_RECORD_NAME
+                    && record.name
+                        == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
                     && record.binding == Some(public.root_binding)
                     && record.payload.is_empty()
             })
@@ -796,7 +806,7 @@ pub fn pending_release_for_publication(
     intent: &crate::publication::MvRefreshPublicationIntent,
     previous: &crate::persistence::identity::PublicationIdentity,
     original: &LakePublicationTerminal,
-) -> Result<Option<novarocks_spi::connector::KeyedMarkerWrite>, MvDocumentError> {
+) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
     pending_release_under_refusal(current, intent, previous, original, None)
 }
 
@@ -808,7 +818,7 @@ pub fn pending_release_after_recovery_refusal(
     previous: &crate::persistence::identity::PublicationIdentity,
     original: &LakePublicationTerminal,
     pending: &crate::persistence::codec::PendingEvidence,
-) -> Result<Option<novarocks_spi::connector::KeyedMarkerWrite>, MvDocumentError> {
+) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
     pending_release_under_refusal(current, intent, previous, original, Some(pending))
 }
 
@@ -818,7 +828,7 @@ fn pending_release_under_refusal(
     previous: &crate::persistence::identity::PublicationIdentity,
     original: &LakePublicationTerminal,
     recovering: Option<&crate::persistence::codec::PendingEvidence>,
-) -> Result<Option<novarocks_spi::connector::KeyedMarkerWrite>, MvDocumentError> {
+) -> Result<Option<novarocks_connector_api::connector::KeyedMarkerWrite>, MvDocumentError> {
     use crate::publication::MvRefreshPublicationTechnique;
     if original.disposition() != LakePublicationDisposition::KnownUncommitted
         || original.header().family() != LakePublicationFamily::MaterializedViewRefresh
@@ -890,7 +900,7 @@ fn pending_release_under_refusal(
     if current.markers.get(&key) == Some(&value) {
         return Ok(None);
     }
-    Ok(Some(novarocks_spi::connector::KeyedMarkerWrite {
+    Ok(Some(novarocks_connector_api::connector::KeyedMarkerWrite {
         markers: BTreeMap::from([(key, value)]),
     }))
 }
@@ -1060,7 +1070,7 @@ pub struct MvHistoricalPublication {
     pub interpretation: InterpretationDocument,
     pub versions: MvKeyedVersions,
     pub publication: KeyedPublicationDocument,
-    pub record: novarocks_spi::connector::ConnectorSnapshotRecord,
+    pub record: novarocks_connector_api::connector::ConnectorSnapshotRecord,
     pub carrier_snapshot: i64,
     pub visited_snapshots: Vec<i64>,
     snapshot_id: i64,
@@ -1182,7 +1192,7 @@ impl MvHistoricalPublication {
 }
 
 pub fn resolve_historical_keyed_publication(
-    full: &novarocks_spi::connector::FullKeyedDocumentView,
+    full: &novarocks_connector_api::connector::FullKeyedDocumentView,
     snapshot: i64,
 ) -> Result<MvHistoricalPublication, MvDocumentError> {
     resolve_historical_view_publication(&full.current, snapshot, |requested| {
@@ -1996,6 +2006,9 @@ fn keyed_view_from_fixture(
 pub(crate) mod tests {
     pub(crate) use super::keyed_view_fixture as fixture;
     use super::*;
+    use novarocks_connector_types::{
+        LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
+    };
     #[test]
     fn pending_release_requires_the_original_refusal_and_exact_attempt_and_scope() {
         use crate::persistence::identity::{
@@ -2015,7 +2028,7 @@ pub(crate) mod tests {
             .publication
             .unwrap()
             .publication_id;
-        let attempt = LakePublicationId::new_v7();
+        let attempt = novarocks_connector_types::testkit::lake_publication_id();
         let admission = crate::test_admission::publication_admission(
             view.table.instance_id.as_str(),
             &view.table.namespace,
@@ -2115,7 +2128,7 @@ pub(crate) mod tests {
                 &intent,
                 &previous,
                 &terminal(
-                    LakePublicationId::new_v7(),
+                    novarocks_connector_types::testkit::lake_publication_id(),
                     LakePublicationDisposition::KnownUncommitted
                 ),
             )
@@ -2186,7 +2199,7 @@ pub(crate) mod tests {
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-18"), Some(18))
                 .unwrap();
         let evidence = PendingEvidence {
-            attempt: LakePublicationId::new_v7().to_bytes(),
+            attempt: novarocks_connector_types::testkit::lake_publication_id().to_bytes(),
             refresh_identity: uuid::Uuid::now_v7(),
             source_windows: publication
                 .inputs
@@ -2517,6 +2530,10 @@ pub(crate) mod tests {
 mod view_document_tests {
     use super::*;
     use crate::persistence::test_support::MvDocumentFixture;
+    use novarocks_connector_types::{
+        ConnectorStorageTableIdentifier, ConnectorViewColumn, ConnectorViewDefinition,
+        ConnectorViewMetadataValue,
+    };
     use std::sync::Arc;
 
     #[test]

@@ -35,7 +35,7 @@ struct Starting {
     intent: RewriteIntent,
     rewrite: SharedConnectorDistributedRewrite,
     product: Arc<TableMaintenanceProduct>,
-    dependencies: Vec<novarocks_spi::connector::SharedDependency>,
+    dependencies: Vec<novarocks_resource_api::SharedDependency>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -73,7 +73,7 @@ pub(crate) fn prepare_resolved_optimize(
     engine: RequestScopedMaintenanceEngine,
     target: MaintenanceTarget,
     file_size_threshold_bytes: u64,
-    planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     execution: &QueryExecutionContext,
     family: novarocks_result_types::ClientPresentationFamily,
     #[cfg(novarocks_dev_controls)] observation: Option<
@@ -100,7 +100,7 @@ fn prepare_resolved_intent(
     engine: RequestScopedMaintenanceEngine,
     target: MaintenanceTarget,
     intent: RewriteIntent,
-    planning: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     execution: &QueryExecutionContext,
     family: novarocks_result_types::ClientPresentationFamily,
     #[cfg(novarocks_dev_controls)] observation: Option<
@@ -206,10 +206,10 @@ async fn run_direct_product(
         let metadata = input.rewrite.metadata().clone();
         let (binding, _snapshot) = metadata
             .capture_table_object_with_snapshot_cpu(
-                novarocks_spi::connector::ConnectorTableObjectCaptureRequest {
+                novarocks_connector_api::connector::ConnectorTableObjectCaptureRequest {
                     table: identity,
-                    resolution: novarocks_spi::connector::ConnectorTableResolution::StrictBaseTable,
-                    selector: novarocks_spi::connector::ConnectorTableObjectSelector::Current,
+                    resolution: novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
+                    selector: novarocks_connector_types::ConnectorTableObjectSelector::Current,
                     context: input.engine.connector_context.clone(),
                 },
                 binding_cpu.clone(),
@@ -504,10 +504,11 @@ mod tests {
 
     #[test]
     fn optimize_gate_follows_residual_until_actual_metadata_work_and_alias_exit() {
-        use novarocks_resource_contract::SharedDependency;
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
+        use novarocks_connector_api::connector::{
+            ConnectorIoAdmissionPort, ConnectorIoCleanupFuture,
         };
+        use novarocks_connector_types::ConnectorError;
+        use novarocks_resource_api::SharedDependency;
         use novarocks_table_maintenance::activity::TableMaintenanceActivity;
         use novarocks_workload_control::{
             CancellationReason, ControlStorageConfig, ResponsibilityConfig,

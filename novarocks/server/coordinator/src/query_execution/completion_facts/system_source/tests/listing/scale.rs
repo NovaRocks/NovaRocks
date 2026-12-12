@@ -135,10 +135,13 @@ fn receive_and_run(
     let model =
         novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(control)
             .unwrap();
-    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
-        std::convert::Infallible,
-    >::try_new(&[], vec![], control)
-    .unwrap();
+    let providers =
+        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+            &[],
+            vec![],
+            control,
+        )
+        .unwrap();
     let compiler = CompiledPackageInterpreter::new(
         model,
         PackageDecodeLimits::FROZEN,
@@ -174,7 +177,7 @@ fn receive_and_run(
                 driver_time_slice:
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1 << 20,
-                exchange_max_transmit_batched_bytes: 1 << 20,
+                partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1 << 20,
                 local_exchange_max_buffered_rows: 4096,

@@ -265,7 +265,7 @@ fn prepare_in_one_row_pages(
 }
 
 fn one_row_pages() -> WorkPages {
-    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     WorkPages::new(ScanOutputPolicy {
         max_rows: std::num::NonZeroU32::MIN,
         ..ENGINE_OUTPUT_POLICY

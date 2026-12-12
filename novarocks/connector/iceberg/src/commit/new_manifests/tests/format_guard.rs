@@ -23,7 +23,7 @@ use crate::commit::write_stack::domain::{
     IcebergCommitFragment, IcebergPositionDeleteFileArtifact,
 };
 use crate::commit::write_stack::test_support::{paid_fragments, sample_metrics, sample_partition};
-use novarocks_spi::connector::ConnectorMutationFailure;
+use novarocks_connector_api::connector::ConnectorMutationFailure;
 
 #[tokio::test]
 async fn v2_delete_manifest_is_rejected_after_upgrade_on_first_write_and_reuse() {

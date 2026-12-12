@@ -18,12 +18,12 @@
 //! Finite pre-dispatch FE metadata; unknown remote object bytes are not held here.
 use super::*;
 use crate::query_execution::artifact::TaskManifestBinding;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_query::api::PlanSeal;
-use novarocks_spi::connector::read_stack::runtime::ConnectorRewrittenTargetFact;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::read_stack::runtime::ConnectorRewrittenTargetFact;
+use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteProductionProof, ConnectorWriterPhysicalContext,
 };
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_query::api::PlanSeal;
 use novarocks_workload_control::joint_admission::{
     UnreceivedProductionGrant, UnreceivedProductionOwner, UnreceivedProductionQuote,
     UnreceivedProductionReady,

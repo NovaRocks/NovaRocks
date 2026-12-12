@@ -19,8 +19,8 @@
 
 use std::collections::HashMap;
 
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
 use parquet::basic::Type as PhysicalType;
 use parquet::file::metadata::ParquetMetaData;
 

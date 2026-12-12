@@ -22,7 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
 };
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::{ConnectorMutationContributionGroupId, WriteTargetOrdinal};
+use novarocks_connector_types::{ConnectorMutationContributionGroupId, WriteTargetOrdinal};
 use novarocks_execution_types::{
     DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeInputOrder,
 };
@@ -238,6 +238,7 @@ fn programs() -> [Arc<LocalProgram>; 2] {
             vec![],
             input.slots().to_vec(),
             StaticStreamContract {
+                order: novarocks_local_program::ExchangeInputOrder::Unordered,
                 role,
                 delivery,
                 routing: StaticStreamRouting::Ordinary,

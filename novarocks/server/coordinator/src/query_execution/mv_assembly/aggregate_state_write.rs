@@ -43,6 +43,21 @@ use crate::mv::domain::{
     },
 };
 use crate::query_execution::write_session::{ConnectorWriteSession, WriteBeginReceiving};
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorManagedPublicationShape, ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
+};
+use novarocks_connector_api::connector::{
+    AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorDocumentManagementAdmissionRequest,
+    ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration,
+    ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique,
+    ConnectorRequestContext, ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest,
+    ConnectorWriteIntent, ConnectorWriteTargetRef, DocumentIdentity, KeyedPublication,
+    KeyedPublicationIntent,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId,
+    ConnectorWriteFieldRequest, LakePublicationId,
+};
 use novarocks_mv::{
     aggregate_refresh::AggregateStateWrite,
     persistence::aggregate_state::{
@@ -52,18 +67,6 @@ use novarocks_mv::{
     publication::{
         MvRefreshPublicationBase, MvRefreshPublicationIntent, MvRefreshPublicationTechnique,
     },
-};
-use novarocks_spi::connector::write_stack::{
-    ConnectorManagedPublicationShape, ConnectorWriteBeginRequest, ConnectorWriteSessionFlavor,
-};
-use novarocks_spi::connector::{
-    AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorDocumentManagementAdmissionRequest,
-    ConnectorDocumentManagementOperation, ConnectorDocumentPublicationDeclaration, ConnectorError,
-    ConnectorErrorKind, ConnectorManagedPublicationEmptyInputDisposition,
-    ConnectorManagedPublicationTechnique, ConnectorMutationOperationId, ConnectorRequestContext,
-    ConnectorTableObjectId, ConnectorWriteAdmissionPurpose, ConnectorWriteFieldRequest,
-    ConnectorWriteInputRequest, ConnectorWriteIntent, ConnectorWriteTargetRef, DocumentIdentity,
-    KeyedPublication, KeyedPublicationIntent, LakePublicationId,
 };
 use novarocks_sql::planning::mv::first_refresh::{SqlMvFirstRefreshArtifact, SqlMvSnapshotPin};
 use std::{collections::BTreeMap, sync::Arc};
@@ -77,12 +80,11 @@ pub(crate) async fn capture_private_aggregate_state_input(
     context: &ConnectorRequestContext,
 ) -> Result<Arc<CapturedRefreshSources>, PreparationError> {
     use novarocks_catalog_types::naming::TableIdentity;
-    use novarocks_spi::connector::{
-        ConnectorReadSelector,
-        read_stack::{
-            ConnectorReadChangeWindow, ConnectorReadSourcePreparationRequest, SchemaTableName,
-        },
+    use novarocks_connector_api::connector::read_stack::{
+        ConnectorReadSourcePreparationRequest, SchemaTableName,
     };
+    use novarocks_connector_types::ConnectorReadChangeWindow;
+    use novarocks_connector_types::ConnectorReadSelector;
 
     let state = plan
         .state_target
@@ -168,7 +170,7 @@ pub struct PreparedPrivateAggregateRefresh {
     pub(crate) result_contract: RefreshPlanContract,
     pub(crate) source_objects:
         BTreeMap<novarocks_sql::compiler::SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
-    pub(crate) result_binding: novarocks_spi::connector::ConnectorProviderBindingKey,
+    pub(crate) result_binding: novarocks_connector_types::ConnectorProviderBindingKey,
     pub(super) repartition:
         Option<super::refresh_preparation::PreparedManagedRepartitionTransition>,
 }
@@ -176,7 +178,7 @@ pub struct PreparedPrivateAggregateRefresh {
 pub(crate) struct ReplacementStateBinding {
     pub(crate) created: super::create_publication::CreatedAggregateState,
     pub(crate) target: MvTargetBinding,
-    pub(crate) observation: novarocks_spi::connector::ConnectorAggregateStateObservation,
+    pub(crate) observation: novarocks_connector_api::connector::ConnectorAggregateStateObservation,
 }
 
 pub(crate) async fn observe_replacement_state(
@@ -216,7 +218,7 @@ pub(crate) async fn observe_replacement_state(
         )
         .await
         .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
-    if observation.head != novarocks_spi::connector::ConnectorAggregateStateHead::Empty {
+    if observation.head != novarocks_connector_api::connector::ConnectorAggregateStateHead::Empty {
         return Err(contract_error(
             "Replacement aggregate state was not observed empty",
         ));
@@ -484,7 +486,7 @@ impl PreparedAggregateStateWrite {
                     .ok_or_else(|| {
                         invalid("Incremental aggregate state has no source predecessor")
                     })?;
-                let Some(novarocks_spi::connector::ConnectorCanonicalReadPoint::Snapshot(Some(
+                let Some(novarocks_connector_types::ConnectorCanonicalReadPoint::Snapshot(Some(
                     from,
                 ))) = prior.semantic_revision.canonical_read_point()
                 else {
@@ -671,7 +673,7 @@ pub(crate) fn aggregate_publication_bases(
     contract: &RefreshPlanContract,
     objects: &BTreeMap<novarocks_sql::compiler::SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
 ) -> Result<Vec<MvRefreshPublicationBase>, String> {
-    use novarocks_spi::connector::ConnectorCanonicalReadPoint;
+    use novarocks_connector_types::ConnectorCanonicalReadPoint;
 
     let RefreshStateBaseline::SnapshotBacked {
         previous_sources, ..
@@ -737,7 +739,7 @@ pub(crate) fn prepare_aggregate_full_write(
             Some(fields) => fields,
             None => target.write_input_fields()?,
         },
-        novarocks_spi::connector::ConnectorProviderBindingKey {
+        novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: binding.descriptor().instance_id.clone(),
             incarnation: binding.incarnation(),
         },
@@ -765,7 +767,7 @@ pub(crate) fn prepare_aggregate_delta_write(
         attempt.staging_branch(),
         current_database.to_owned(),
         target.current_snapshot_id(),
-        novarocks_spi::connector::ConnectorProviderBindingKey {
+        novarocks_connector_types::ConnectorProviderBindingKey {
             instance_id: binding.descriptor().instance_id.clone(),
             incarnation: binding.incarnation(),
         },

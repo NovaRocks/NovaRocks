@@ -27,7 +27,7 @@ use novarocks_execution_types::{
     UpdateParticipation, operation::OperationResult,
 };
 use novarocks_proto::novarocks as proto;
-use novarocks_task_codec::{
+use novarocks_rpc_codec::{
     operation::{
         DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
         encode_participation_ack, encode_participation_admission_ticket_ack, encode_receipt,
@@ -492,8 +492,8 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
     fn release_reply_bound(
         &self,
         participation: ParticipationRef,
-    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
-        use novarocks_task_codec::operation::wire_size::{
+    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
+        use novarocks_rpc_codec::operation::wire_size::{
             release_ack_body_bound, release_operation_reply_bound,
         };
         let telemetry = match self.control.sealed_release_evidence(participation) {
@@ -957,8 +957,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         request: proto::FetchTaskDynamicFiltersRequest,
         deadline: Instant,
     ) -> Result<proto::FetchTaskDynamicFiltersResponse, Status> {
-        use novarocks_proto_codec::FieldPath;
-        let request = novarocks_task_codec::operation::decode_fetch_dynamic_filters(
+        use novarocks_rpc_codec::FieldPath;
+        let request = novarocks_rpc_codec::operation::decode_fetch_dynamic_filters(
             &request,
             TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
                 .expect("fresh UUIDv7 is a valid TaskOperationId"),
@@ -995,12 +995,12 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                 }
                 // Codec getters run on this original RPC thread, outside the
                 // Participation/Task/store locks. `original` retains the same R pin.
-                let domain = novarocks_task_codec::domain::encode_task_dynamic_filter_domain(
+                let domain = novarocks_rpc_codec::domain::encode_task_dynamic_filter_domain(
                     selected, payload,
                 )
                 .map_err(|error| Status::internal(error.to_string()))?;
                 Ok(proto::FetchTaskDynamicFiltersResponse {
-                    identity: Some(novarocks_task_codec::identity::encode_task_identity(
+                    identity: Some(novarocks_rpc_codec::identity::encode_task_identity(
                         request.identity(),
                     )),
                     version: selected.get(),
@@ -1026,8 +1026,8 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
         request: proto::GetFinalTaskInfoRequest,
         deadline: Instant,
     ) -> Result<proto::GetFinalTaskInfoResponse, Status> {
-        use novarocks_proto_codec::FieldPath;
-        let request = novarocks_task_codec::operation::decode_get_final_task_info(
+        use novarocks_rpc_codec::FieldPath;
+        let request = novarocks_rpc_codec::operation::decode_get_final_task_info(
             &request,
             TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
                 .expect("fresh UUIDv7 is a valid TaskOperationId"),
@@ -1054,17 +1054,17 @@ impl crate::task_protocol::TaskExecutionIngress for WorkerNodeTaskIngress {
                     ));
                 }
                 proto::get_final_task_info_response::Result::Info(
-                    novarocks_task_codec::status::encode_final_task_info(info),
+                    novarocks_rpc_codec::status::encode_final_task_info(info),
                 )
             }
             WorkerParticipationReplyBody::Verdict(WorkerRequestResult::Outcome(outcome)) => {
                 proto::get_final_task_info_response::Result::Unavailable(
-                    novarocks_task_codec::operation::encode_operation_outcome(*outcome),
+                    novarocks_rpc_codec::operation::encode_operation_outcome(*outcome),
                 )
             }
             WorkerParticipationReplyBody::Domain(refusal) => {
                 proto::get_final_task_info_response::Result::Unavailable(
-                    novarocks_task_codec::operation::encode_operation_outcome(
+                    novarocks_rpc_codec::operation::encode_operation_outcome(
                         refusal.outcome.outcome(),
                     ),
                 )
@@ -1096,7 +1096,7 @@ fn encode_task_domain(
         WorkerParticipationReplyBody::TaskDomain { outcome, receipts } => {
             let accepted_domains = receipts
                 .iter()
-                .map(novarocks_task_codec::operation::encode_task_domain_receipt)
+                .map(novarocks_rpc_codec::operation::encode_task_domain_receipt)
                 .collect::<Option<Vec<_>>>()
                 .ok_or_else(|| {
                     Status::internal("the original Task domain receipt has no wire representation")
@@ -1105,7 +1105,7 @@ fn encode_task_domain(
                 operation,
                 *outcome,
                 Some(Ack::UpdateTask(proto::UpdateTaskAck {
-                    identity: Some(novarocks_task_codec::identity::encode_task_identity(task)),
+                    identity: Some(novarocks_rpc_codec::identity::encode_task_identity(task)),
                     accepted_domains,
                 })),
             ))

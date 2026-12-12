@@ -18,12 +18,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, ConnectorAggregateStateFieldReplacement,
     ConnectorAggregateStateLayoutDefinition, ConnectorDocumentPublicationDeclaration,
-    ConnectorError, ConnectorManagedPartitionSpecReplacement, ConnectorOperationControl,
+    ConnectorManagedPartitionSpecReplacement, ConnectorOperationControl,
     ConnectorPreparedAggregateStateLayout, ConnectorProcessLocalPayload, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorError;
 
 use super::domain::invalid;
 use super::repartition::{IcebergPreparedRepartition, prepare_managed_repartition};
@@ -32,7 +33,7 @@ use crate::iceberg::TableRequirement;
 use crate::iceberg::spec::{Schema, SchemaRef, TableMetadata};
 
 struct IcebergAggregateStateLayout {
-    original_root: Option<novarocks_spi::connector::DocumentIdentity>,
+    original_root: Option<novarocks_connector_api::connector::DocumentIdentity>,
     change: PreparedChange,
     schema: SchemaRef,
 }
@@ -85,7 +86,7 @@ fn prepare_layout<'a>(
     ) -> Result<(PreparedChange, TableMetadata), ConnectorError>,
     fields: impl Iterator<
         Item = (
-            &'a novarocks_spi::connector::ConnectorColumnDefinition,
+            &'a novarocks_connector_types::ConnectorColumnDefinition,
             &'a novarocks_scalar_types::ValueTypeRef,
         ),
     >,
@@ -204,7 +205,7 @@ fn validate_state_component_types<'a>(
     metadata: &TableMetadata,
     declarations: impl Iterator<
         Item = (
-            &'a novarocks_spi::connector::ConnectorColumnDefinition,
+            &'a novarocks_connector_types::ConnectorColumnDefinition,
             &'a novarocks_scalar_types::ValueTypeRef,
         ),
     >,
@@ -286,13 +287,13 @@ pub(super) fn admit(
 fn validate_original(
     metadata: &TableMetadata,
     requirements: &[TableRequirement],
-    root: Option<novarocks_spi::connector::DocumentIdentity>,
+    root: Option<novarocks_connector_api::connector::DocumentIdentity>,
 ) -> Result<crate::document_storage::keyed::view::KeyedProperties, ConnectorError> {
     for requirement in requirements {
         requirement.check(Some(metadata)).map_err(|error| {
             if matches!(requirement, TableRequirement::RefSnapshotIdMatch { .. }) {
                 ConnectorError::from_domain(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                     crate::commit::commit_failure::validation_failure(
                         crate::commit::model::CommitOperation::RefreshMaterializedView,
                         crate::commit::model::AGGREGATE_STATE_MAIN_ADVANCED,

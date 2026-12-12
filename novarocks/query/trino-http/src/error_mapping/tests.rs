@@ -1736,9 +1736,11 @@ fn execution_control_heavy_safe_detail_stays_complete_when_it_fits_wire_bound() 
 
 #[test]
 fn originating_connector_mutation_cause_reaches_the_service_mapping_with_its_effect() {
+    use novarocks_connector_api::connector::{
+        ConnectorMutationFailure, ConnectorMutationFailureKind,
+    };
     use novarocks_failure_types::SharedFailureCause;
     use novarocks_query::api::StatementExternalEffectDisposition;
-    use novarocks_spi::connector::{ConnectorMutationFailure, ConnectorMutationFailureKind};
     for (kind, message, expected) in [
         (
             ConnectorMutationFailureKind::AlreadyExists,
@@ -1981,10 +1983,10 @@ fn ddl_property_mapping_keeps_the_old_analyzer_owner_and_never_classifies_error_
 
 #[test]
 fn table_property_descriptor_with_original_cause_and_late_effect_maps_to_eighteen() {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, InvalidTableProperty};
     use novarocks_query::{
         api::StatementExternalEffectDisposition, sql::property_admit::DdlPropertyScope,
     };
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, InvalidTableProperty};
     let original = ConnectorError::new(
         ConnectorErrorKind::InvalidRequest,
         "actual property producer detail",

@@ -47,11 +47,12 @@ use crate::read_model::{
     IcebergDataFileMetadata, IcebergReadFile, IcebergReadSnapshot, iceberg_partition_key,
 };
 use crate::scan_model::IcebergColumnStats;
-use novarocks_spi::connector::read_stack::TupleDomain;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMetadataBacking, ConnectorOperationControl,
-    ConnectorOwnedMetadata, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
+use novarocks_connector_api::connector::{
+    ConnectorMetadataBacking, ConnectorOperationControl, ConnectorOwnedMetadata,
+    ConnectorPayloadRetentionGuard, ConnectorRequestContext,
 };
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::num::NonZeroU64;
 
 use crate::typed_read::IcebergColumnHandle;
@@ -195,7 +196,7 @@ pub async fn build_read_snapshot_at(
 pub(crate) async fn build_read_snapshot_at_with_control(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
     let domain = read_domain_at(table, snapshot_id)?;
     build_read_snapshot_in_domain(table, domain, control).await
@@ -234,7 +235,7 @@ fn read_domain_at(table: &Table, snapshot_id: i64) -> Result<Arc<ReadDomain>, Co
 pub(crate) async fn validate_mv_content_target_snapshot(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<(), ConnectorError> {
     let metadata = table.metadata();
     let snapshot = metadata
@@ -502,7 +503,7 @@ impl PreparedReadManifestList {
 pub(crate) async fn build_read_snapshot_in_domain(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
     build_read_snapshot_with_prepared_list(table, domain, control, None).await
 }
@@ -510,7 +511,7 @@ pub(crate) async fn build_read_snapshot_in_domain(
 pub(crate) async fn build_read_snapshot_with_prepared_list(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
     prepared: Option<&PreparedReadManifestList>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
     build_read_snapshot_with_purpose(table, domain, control, prepared, ReadPurpose::Ordinary).await
@@ -669,7 +670,7 @@ async fn build_read_snapshot_with_purpose(
 pub(crate) async fn build_rewrite_read_snapshot_at(
     table: &Table,
     snapshot_id: i64,
-    control: &dyn novarocks_spi::connector::ConnectorOperationControl,
+    control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
 ) -> Result<(IcebergReadSnapshot, rewrite_entries::RewriteEntries), ConnectorError> {
     let metadata = table.metadata();
     let snapshot = metadata
@@ -707,7 +708,7 @@ pub(crate) async fn build_rewrite_read_snapshot_at(
 pub(crate) async fn build_scoped_read_files_at_with_control(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<Vec<ScopedReadFile>, String> {
     let metadata = table.metadata();
     let snapshot = metadata
@@ -725,8 +726,8 @@ pub(crate) async fn build_scoped_read_files_at_with_control(
 pub(crate) async fn make_scoped_read_snapshot(
     table: Table,
     snapshot_id: i64,
-    context: novarocks_spi::connector::ConnectorRequestContext,
-    original: novarocks_spi::connector::ConnectorOriginalResultScope,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
+    original: novarocks_connector_api::connector::ConnectorOriginalResultScope,
     kind: crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotReadKind,
     io: Arc<crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotIoGate>,
 ) -> Result<
@@ -815,7 +816,7 @@ pub(crate) async fn make_scoped_read_snapshot(
 async fn observe_read_files<P: ObservedDataFileProjection>(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
     capture: Option<&CaptureScope<'_>>,
 ) -> Result<Vec<P::File>, ReadFailure> {
     observe_read_files_original::<P>(
@@ -864,7 +865,7 @@ enum ReadPurpose<'a> {
 async fn observe_read_files_original<P: ObservedDataFileProjection>(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
     capture: Option<&CaptureScope<'_>>,
     io: Option<&crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotIoGate>,
     mut referenced_specs: Option<&mut crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ReferencedSpecInventory>,
@@ -961,8 +962,8 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
     if let Some(inventory) = referenced_specs.as_deref_mut() {
         let gate = io.ok_or_else(|| {
             ReadFailure::Original(
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                     "prepared spec inventory requires the original snapshot gate",
                 )
                 .into(),
@@ -991,8 +992,8 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
         if let Some(previous) = seen_manifests.get(&key) {
             if previous.0 != manifest_file {
                 return Err(ReadFailure::Original(
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::CorruptData,
                         CONFLICTING_MANIFEST_REFERENCE,
                     )
                     .into(),
@@ -1946,7 +1947,7 @@ fn read_snapshot_error(message: impl Into<String>) -> ConnectorError {
 }
 
 fn check_read_control(
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<(), ReadFailure> {
     if let Some(control) = control {
         control
@@ -1978,12 +1979,12 @@ mod tests {
 
     #[test]
     fn read_control_keeps_original_typed_fact_instead_of_semantic_text() {
+        use novarocks_connector_api::connector::{
+            ConnectorOperationControl, ConnectorScopedBeginCause,
+        };
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
         use novarocks_scalar_types::CompileControlError;
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorErrorKind, ConnectorOperationControl,
-            ConnectorScopedBeginCause,
-        };
         #[derive(Debug)]
         struct CallerData;
         impl std::fmt::Display for CallerData {
@@ -2265,9 +2266,8 @@ mod tests {
         use crate::typed_read::{
             IcebergColumnHandle, IcebergTableHandle, IcebergTableHandleParams,
         };
-        use novarocks_spi::connector::read_stack::{
-            ConnectorValue, Constraint, Domain, SchemaTableName, TupleDomain,
-        };
+        use novarocks_connector_api::connector::read_stack::SchemaTableName;
+        use novarocks_connector_types::{ConnectorValue, Constraint, Domain, TupleDomain};
         let metadata = evolved.metadata();
         let schema = metadata.current_schema();
         let default = metadata.default_partition_spec_id();
@@ -2481,9 +2481,9 @@ mod tests {
     #[tokio::test]
     async fn original_delete_probe_and_matching_read_share_one_manifest_list() {
         use crate::typed_read::table_handle::OriginalDeleteFilter;
-        use novarocks_spi::connector::{
-            ConnectorStopOwner, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        use novarocks_connector_api::connector::ConnectorStopOwner;
+        use novarocks_connector_types::{
+            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         };
 
         let (table, _) = descriptor_context_table().await;
@@ -2715,9 +2715,10 @@ mod tests {
             IcebergPlannedDataFile, IcebergSplitSource, IcebergSplitSourceOptions,
         };
         use crate::typed_read::table_handle::{IcebergTableHandle, IcebergTableHandleParams};
-        use novarocks_spi::connector::read_stack::{
-            ConnectorSplitSource, DynamicFilterSnapshot, SchemaTableName, TupleDomain,
+        use novarocks_connector_api::connector::read_stack::{
+            ConnectorSplitSource, DynamicFilterSnapshot, SchemaTableName,
         };
+        use novarocks_connector_types::TupleDomain;
         let mut params = IcebergTableHandleParams {
             schema_table_name: SchemaTableName::try_new("db", "t").unwrap(),
             snapshot_id: Some(78),
@@ -3177,15 +3178,15 @@ mod tests {
         }
     }
     fn assert_descriptor_conflict(error: ReadFailure) {
-        let ReadFailure::Original(novarocks_spi::connector::ConnectorScopedBeginCause::Provider(
-            error,
-        )) = error
+        let ReadFailure::Original(
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(error),
+        ) = error
         else {
             panic!("descriptor conflict lost its typed Provider cause");
         };
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
         assert_eq!(error.message(), CONFLICTING_MANIFEST_REFERENCE);
     }

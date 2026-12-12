@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
     LocalCompileOptions, compile_fragment, validate_fragment_providers,
@@ -928,6 +928,7 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
         Some(Box::new(ResultSinkFactory::new(output.clone()))),
         None,
         &fixture.runtime,
+        crate::exec::pipeline::driver_step::WorkPages::ENGINE,
     )
     .expect("compiled result sink");
     run(&fixture, &last, sink, final_bindings, FINAL_FINST);

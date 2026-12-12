@@ -19,7 +19,7 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
 };
 use uuid::Uuid;
@@ -55,9 +55,9 @@ pub struct CatalogRuntimeObservation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogConfigurationObservation {
     pub runtime: CatalogRuntimeObservation,
-    pub control_runtime_id: novarocks_spi::connector::ConnectorControlRuntimeId,
+    pub control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     pub configuration: Arc<crate::CatalogLogicalConfig>,
-    pub session_defaults: Arc<novarocks_spi::connector::ConnectorSessionDefaults>,
+    pub session_defaults: Arc<novarocks_connector_api::connector::ConnectorSessionDefaults>,
     /// The locally installed provider binding verified in this observation.
     pub binding_key: ConnectorProviderBindingKey,
 }
@@ -212,7 +212,7 @@ impl novarocks_failure_types::FailureProjection for CatalogApplicationError {
 /// These pure checks are reused before process admission and by the domain
 /// mutation author, so source mode or malformed properties cannot hide them.
 pub fn validate_catalog_create_name(
-    instance: &novarocks_spi::connector::ConnectorInstanceId,
+    instance: &novarocks_connector_types::ConnectorInstanceId,
 ) -> Result<(), CatalogApplicationError> {
     if instance
         .as_str()
@@ -226,7 +226,7 @@ pub fn validate_catalog_create_name(
     Ok(())
 }
 pub fn validate_catalog_drop_name(
-    instance: &novarocks_spi::connector::ConnectorInstanceId,
+    instance: &novarocks_connector_types::ConnectorInstanceId,
 ) -> Result<(), CatalogApplicationError> {
     if instance
         .as_str()
@@ -538,7 +538,10 @@ pub trait CatalogApplicationPort: Send + Sync {
     /// unsupported rather than inventing an empty, healthy catalog set.
     fn catalog_activity_sources(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::CatalogActivitySource>, CatalogApplicationError> {
+    ) -> Result<
+        Vec<novarocks_connector_api::connector::CatalogActivitySource>,
+        CatalogApplicationError,
+    > {
         Err(CatalogApplicationError::new(
             CatalogApplicationErrorKind::Unavailable,
             "Catalog activity observation is unavailable",

@@ -309,7 +309,7 @@ fn occurrence_shared_sparse_if_definition_keeps_value_truth_domains_and_ignores_
                 NodeKind::ChangeEventExpand {
                     events: Box::from([novarocks_physical_plan::ChangeEventSpec {
                         predicate: Some(predicate),
-                        effect: novarocks_connector_contract::ConnectorRowMutationEffect::Insert,
+                        effect: novarocks_connector_types::ConnectorRowMutationEffect::Insert,
                         assignments: Box::from([novarocks_physical_plan::ChangeAssignment::exact(
                             value,
                             Some(assignment),

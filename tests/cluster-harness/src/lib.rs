@@ -1333,9 +1333,9 @@ fn decode_observed_failure_fact(
                 "observed failure fact exceeds its finite vocabulary bound"
             );
             let fact = novarocks_proto::novarocks::FailureFact::decode(bytes)?;
-            novarocks_task_codec::status::decode_failure_fact(
+            novarocks_rpc_codec::status::decode_failure_fact(
                 &fact,
-                novarocks_proto_codec::FieldPath::root("observed_failure_fact"),
+                novarocks_rpc_codec::FieldPath::root("observed_failure_fact"),
             )
             .map_err(Into::into)
         })
@@ -1344,8 +1344,8 @@ fn decode_observed_failure_fact(
 fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecycleFailureSite> {
     use novarocks_execution_types::TaskFailurePhase;
     use novarocks_proto::novarocks as pb;
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_task_codec::identity::{decode_participation_ref, decode_task_identity};
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::identity::{decode_participation_ref, decode_task_identity};
     use prost::Message;
     let path = FieldPath::root("observed_failure_site");
     let bytes = |field: &str| -> Result<Vec<u8>> {
@@ -7628,7 +7628,7 @@ mod tests {
         });
         let mut value = lifecycle_debug_json("11:12:13");
         value["failure_fact"] = serde_json::json!(
-            novarocks_task_codec::status::encode_failure_fact(fact).encode_to_vec()
+            novarocks_rpc_codec::status::encode_failure_fact(fact).encode_to_vec()
         );
         value["failure_detail"] = serde_json::json!("original bounded author detail");
         value["failure_site"] = serde_json::json!({"kind":"coordinator"});

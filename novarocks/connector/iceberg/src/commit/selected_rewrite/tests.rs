@@ -33,7 +33,7 @@ impl Writer {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let token = OperationToken::from_write(
-            novarocks_spi::connector::ConnectorWriteOperationId::from_bytes([19; 16]),
+            novarocks_connector_types::ConnectorWriteOperationId::from_bytes([19; 16]),
         );
         let handle = tokio::runtime::Handle::current();
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -488,7 +488,7 @@ async fn statistics_metadata_change_has_no_ref_assertion_and_matches_standard_up
         vec![],
         RequestShape::MetadataOnly,
     );
-    let draft = novarocks_spi::connector::StatisticsArtifactDraft::try_new(
+    let draft = novarocks_connector_api::connector::StatisticsArtifactDraft::try_new(
         vec![1],
         "test-statistics",
         bytes::Bytes::from_static(b"body"),

@@ -112,7 +112,8 @@ fn runtime_config_and_functions(
             driver_time_slice:
                 novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1 << 20,
-            exchange_max_transmit_batched_bytes: 1 << 20,
+            partitioning_buffer_bytes:
+                novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
             operator_buffer_chunks: 1,
             local_exchange_buffer_mem_limit_per_driver: 1 << 20,
             local_exchange_max_buffered_rows: 4096,
@@ -361,10 +362,13 @@ pub(super) fn program_for_arguments(
 ) -> Arc<LocalProgram> {
     let functions = functions_for_names(names);
     let bytes = source_for_arguments(name, types, &functions);
-    let providers = novarocks_connector_contract::PureProviderProgramCatalog::<
-        std::convert::Infallible,
-    >::try_new(&[], vec![], &Control)
-    .unwrap();
+    let providers =
+        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
+            &[],
+            vec![],
+            &Control,
+        )
+        .unwrap();
     let interpreter = CompiledPackageInterpreter::new(
         FragmentDecodeResourceModel::try_new(&Control).unwrap(),
         decode_limits(),

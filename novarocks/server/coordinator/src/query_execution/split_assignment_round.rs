@@ -25,9 +25,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::SplitSourceProfile;
+use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+use novarocks_connector_types::ConnectorError;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
@@ -91,7 +91,8 @@ pub(crate) struct RoundSplitSourceRecipe {
     fragment_id: FragmentId,
     plan_node_id: i32,
     /// The provider columns this scan reads, in the order it produces them.
-    assignments: Vec<novarocks_spi::connector::read_stack::runtime::ConnectorReadAssignment>,
+    assignments:
+        Vec<novarocks_connector_api::connector::read_stack::runtime::ConnectorReadAssignment>,
     /// Which runtime filter constrains which provider column.
     ///
     /// Held as resolved pairs rather than as named bindings to be matched
@@ -100,9 +101,9 @@ pub(crate) struct RoundSplitSourceRecipe {
     /// for a rename to go wrong.
     dynamic_filters: Vec<(
         u32,
-        novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
+        novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
     )>,
-    constraint: novarocks_spi::connector::read_stack::ConnectorReadConstraint,
+    constraint: novarocks_connector_api::connector::read_stack::ConnectorReadConstraint,
     enumeration_coverage: bool,
     #[cfg(novarocks_dev_controls)]
     early_close: Option<crate::query_execution::split_assignment::ContentTargetEarlyClose>,
@@ -122,9 +123,10 @@ impl RoundSplitSourceRecipe {
             access,
             assignments: Vec::new(),
             dynamic_filters: Vec::new(),
-            constraint: novarocks_spi::connector::read_stack::ConnectorReadConstraint::of_summary(
-                novarocks_spi::connector::read_stack::TupleDomain::all(),
-            ),
+            constraint:
+                novarocks_connector_api::connector::read_stack::ConnectorReadConstraint::of_summary(
+                    novarocks_connector_types::TupleDomain::all(),
+                ),
             enumeration_coverage: false,
             #[cfg(novarocks_dev_controls)]
             early_close: None,
@@ -189,11 +191,13 @@ impl RoundSplitSourceRecipe {
         self.access.access().requires_metadata_split_preparation()
     }
 
-    pub(crate) fn planning_pin(&self) -> &novarocks_spi::connector::ConnectorControlPlanningPin {
+    pub(crate) fn planning_pin(
+        &self,
+    ) -> &novarocks_connector_api::connector::ConnectorControlPlanningPin {
         self.access.planning_pin()
     }
 
-    pub(crate) fn generation(&self) -> &novarocks_spi::connector::read_stack::ConnectorReadBinding {
+    pub(crate) fn generation(&self) -> &novarocks_connector_types::ConnectorReadBinding {
         self.access.access().frozen().binding()
     }
 }
@@ -202,10 +206,10 @@ impl RoundSplitSourceRecipe {
 pub(crate) struct OpenedRoundSplitSource {
     scan: ScanNodeKey,
     source: Option<SupervisedSplitSource>,
-    encoder: Option<Arc<dyn novarocks_spi::connector::ConnectorReadWireEncoder>>,
+    encoder: Option<Arc<dyn novarocks_connector_api::connector::ConnectorReadWireEncoder>>,
     feedback_bindings: Vec<(
         u32,
-        novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
+        novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
     )>,
     backing: Option<ConnectorBlockingIoBacking>,
 }
@@ -252,35 +256,44 @@ impl Drop for OpenedRoundSplitSource {
 impl RoundSplitSourceRecipe {
     pub(crate) fn begin_access(
         &self,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<novarocks_spi::connector::ConnectorReadAttemptCapabilitiesFuture, ConnectorError>
-    {
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorReadAttemptCapabilitiesFuture,
+        ConnectorError,
+    > {
         let request = crate::connector::context_for_planning_pin_typed(
             self.access.planning_pin(),
             context.clone(),
         )?;
         Ok(self.access.access().for_attempt(
-            novarocks_spi::connector::ConnectorAttemptContext::from_admitted_request(request),
+            novarocks_connector_api::connector::ConnectorAttemptContext::from_admitted_request(
+                request,
+            ),
             self.access.planning_pin().clone(),
         ))
     }
     pub(crate) fn begin_split_open(
         &self,
-        session: &novarocks_spi::connector::read_stack::ConnectorSession,
-        capabilities: &novarocks_spi::connector::ConnectorReadAttemptCapabilities,
-        preparation: Option<novarocks_spi::connector::read_stack::ConnectorReadSplitPreparation>,
-        original_owner: &mut Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
-    ) -> novarocks_spi::connector::read_stack::ConnectorReadSplitOpenFuture {
-        let request = novarocks_spi::connector::read_stack::ConnectorReadSplitOpenRequest::new(
-            session.clone(),
-            capabilities.frozen().clone(),
-            self.assignments.clone(),
-            self.dynamic_filters
-                .iter()
-                .map(|(_, column)| column.clone())
-                .collect(),
-            self.constraint.clone(),
-        );
+        session: &novarocks_connector_api::connector::read_stack::ConnectorSession,
+        capabilities: &novarocks_connector_api::connector::ConnectorReadAttemptCapabilities,
+        preparation: Option<
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation,
+        >,
+        original_owner: &mut Option<
+            novarocks_connector_api::connector::ConnectorProcessLocalPayload,
+        >,
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture {
+        let request =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenRequest::new(
+                session.clone(),
+                capabilities.frozen().clone(),
+                self.assignments.clone(),
+                self.dynamic_filters
+                    .iter()
+                    .map(|(_, column)| column.clone())
+                    .collect(),
+                self.constraint.clone(),
+            );
         let request = if self.enumeration_coverage {
             request.with_enumeration_coverage()
         } else {
@@ -294,8 +307,8 @@ impl RoundSplitSourceRecipe {
     }
     pub(crate) fn finish_open(
         self,
-        raw: Box<dyn novarocks_spi::connector::read_stack::ConnectorReadSplitSource>,
-        capabilities: novarocks_spi::connector::ConnectorReadAttemptCapabilities,
+        raw: Box<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource>,
+        capabilities: novarocks_connector_api::connector::ConnectorReadAttemptCapabilities,
         responsibility: ConnectorBlockingIoResponsibility,
     ) -> OpenedRoundSplitSource {
         let backing = responsibility.retain_backing();
@@ -1447,12 +1460,12 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_spi::connector::ConnectorError;
-    use novarocks_spi::connector::read_stack::{
+    use novarocks_connector_api::connector::read_stack::{
         ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorReadSplitSource,
         ConnectorSplitBatch,
     };
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_execution_types::{AttemptId, QueryId};
 
     use super::*;
 
@@ -1535,37 +1548,37 @@ mod tests {
 
     struct CleanupTestEncoder;
 
-    impl novarocks_spi::connector::ConnectorReadWireEncoder for CleanupTestEncoder {
+    impl novarocks_connector_api::connector::ConnectorReadWireEncoder for CleanupTestEncoder {
         fn owner(&self) -> &str {
             "split-cleanup-test"
         }
 
         fn encode_relation_payload(
             &self,
-            _relation: &novarocks_spi::connector::read_stack::ConnectorReadRelation,
+            _relation: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
         ) -> Result<
-            novarocks_spi::connector::ConnectorReadRelationPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorReadRelationPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("cleanup test must not encode a relation")
         }
 
         fn encode_column_payload(
             &self,
-            _column: &novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
+            _column: &novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
         ) -> Result<
-            novarocks_spi::connector::ConnectorEncodedPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorEncodedPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("cleanup test must not encode a column")
         }
 
         fn encode_transaction_payload(
             &self,
-            _transaction: &novarocks_spi::connector::read_stack::ConnectorReadTransactionHandle,
+            _transaction: &novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
         ) -> Result<
-            novarocks_spi::connector::ConnectorEncodedPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorEncodedPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("cleanup test must not encode a transaction")
         }
@@ -1574,8 +1587,8 @@ mod tests {
             &self,
             _split: &ConnectorReadSplit,
         ) -> Result<
-            novarocks_spi::connector::ConnectorReadSplitPayload,
-            novarocks_spi::connector::ConnectorCodecError,
+            novarocks_connector_types::ConnectorReadSplitPayload,
+            novarocks_connector_types::ConnectorCodecError,
         > {
             unreachable!("cleanup test must not encode a split")
         }
@@ -1596,7 +1609,7 @@ mod tests {
         ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
             self.enumerations.fetch_add(1, Ordering::SeqCst);
             Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                 "BackendLost is only opaque provider text, not process evidence",
             ))
         }
@@ -1612,7 +1625,7 @@ mod tests {
             }
             if self.fail_close {
                 return Err(ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                    novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                     "original provider close diagnostics must remain private",
                 ));
             }
@@ -1883,7 +1896,7 @@ mod tests {
 
     #[test]
     fn acknowledged_zero_splits_with_skipped_manifests_cannot_prove_inventory() {
-        use novarocks_spi::connector::read_stack::SplitPruningLedger;
+        use novarocks_connector_api::connector::read_stack::SplitPruningLedger;
 
         let execution =
             QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap();
@@ -1984,7 +1997,7 @@ mod tests {
 
     #[test]
     fn one_provider_unit_is_delivered_once_and_all_three_tasks_receive_eos() {
-        use novarocks_spi::connector as spi;
+        use novarocks_connector_api::connector as spi;
         use spi::ConnectorReadWireEncoder;
         use spi::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
         use spi::read_stack::{ColumnHandle, ConnectorSplit};
@@ -2001,8 +2014,8 @@ mod tests {
             }
         }
         struct Provider {
-            descriptor: spi::ConnectorInstanceDescriptor,
-            catalog: spi::CatalogHandle,
+            descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+            catalog: novarocks_connector_types::CatalogHandle,
         }
         impl ProviderReadRuntime for Provider {
             type Table = ();
@@ -2010,10 +2023,10 @@ mod tests {
             type Column = Column;
             type Transaction = ();
             type Split = Unit;
-            fn descriptor(&self) -> &spi::ConnectorInstanceDescriptor {
+            fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
                 &self.descriptor
             }
-            fn catalog_handle(&self) -> &spi::CatalogHandle {
+            fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
                 &self.catalog
             }
             fn transaction(&self) -> Self::Transaction {}
@@ -2045,7 +2058,7 @@ mod tests {
             }
         }
         struct Encoder {
-            payload: spi::ConnectorEncodedPayload,
+            payload: novarocks_connector_types::ConnectorEncodedPayload,
         }
         impl ConnectorReadWireEncoder for Encoder {
             fn owner(&self) -> &str {
@@ -2054,42 +2067,59 @@ mod tests {
             fn encode_relation_payload(
                 &self,
                 value: &spi::read_stack::ConnectorReadRelation,
-            ) -> Result<spi::ConnectorReadRelationPayload, spi::ConnectorCodecError> {
+            ) -> Result<
+                novarocks_connector_types::ConnectorReadRelationPayload,
+                novarocks_connector_types::ConnectorCodecError,
+            > {
                 CleanupTestEncoder.encode_relation_payload(value)
             }
             fn encode_column_payload(
                 &self,
                 value: &spi::read_stack::ConnectorReadColumnHandle,
-            ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+            ) -> Result<
+                novarocks_connector_types::ConnectorEncodedPayload,
+                novarocks_connector_types::ConnectorCodecError,
+            > {
                 CleanupTestEncoder.encode_column_payload(value)
             }
             fn encode_transaction_payload(
                 &self,
                 value: &spi::read_stack::ConnectorReadTransactionHandle,
-            ) -> Result<spi::ConnectorEncodedPayload, spi::ConnectorCodecError> {
+            ) -> Result<
+                novarocks_connector_types::ConnectorEncodedPayload,
+                novarocks_connector_types::ConnectorCodecError,
+            > {
                 CleanupTestEncoder.encode_transaction_payload(value)
             }
             fn encode_split_payload(
                 &self,
                 _: &ConnectorReadSplit,
-            ) -> Result<spi::ConnectorReadSplitPayload, spi::ConnectorCodecError> {
-                Ok(spi::ConnectorReadSplitPayload::new(
-                    spi::ConnectorReadSplitCategory::SystemRelation,
+            ) -> Result<
+                novarocks_connector_types::ConnectorReadSplitPayload,
+                novarocks_connector_types::ConnectorCodecError,
+            > {
+                Ok(novarocks_connector_types::ConnectorReadSplitPayload::new(
+                    novarocks_connector_types::ConnectorReadSplitCategory::SystemRelation,
                     self.payload.clone(),
                 ))
             }
         }
-        let instance = spi::ConnectorInstanceId::parse("single.unit").unwrap();
-        let descriptor = spi::ConnectorInstanceDescriptor {
-            provider_id: spi::ConnectorProviderId::parse("single-unit-test").unwrap(),
+        let instance =
+            novarocks_connector_types::ConnectorInstanceId::parse("single.unit").unwrap();
+        let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
+            provider_id: novarocks_connector_types::ConnectorProviderId::parse("single-unit-test")
+                .unwrap(),
             instance_id: instance.clone(),
         };
-        let catalog = spi::CatalogHandle::new(instance, spi::CatalogVersion::from_bytes([11; 32]));
-        let payload = spi::ConnectorEncodedPayload::new(
-            spi::ConnectorEnvelopeHeader::new(
+        let catalog = novarocks_connector_types::CatalogHandle::new(
+            instance,
+            novarocks_connector_types::CatalogVersion::from_bytes([11; 32]),
+        );
+        let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
+            novarocks_connector_types::ConnectorEnvelopeHeader::new(
                 descriptor.provider_id.clone(),
                 catalog.clone(),
-                spi::ConnectorCodecCategory::ReadSplit,
+                novarocks_connector_types::ConnectorCodecCategory::ReadSplit,
             ),
             vec![42u8].into(),
         );
@@ -2377,7 +2407,7 @@ mod tests {
             .expect("original typed close error");
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted
+            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
         );
         assert_eq!(
             error.message(),
@@ -2401,8 +2431,8 @@ mod tests {
     #[test]
     fn typed_close_cause_survives_its_real_source_drop_panic() {
         use crate::task_execution::blocking_io::tests::{admitted, until};
+        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_execution_types::failure::{FailureFact, FailureProjection};
-        use novarocks_spi::connector::ConnectorErrorKind;
         use std::sync::atomic::AtomicUsize;
 
         #[derive(Debug)]
@@ -2936,7 +2966,7 @@ mod tests {
             self.inner.close()?;
             if self.fail {
                 Err(ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                    novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                     "private provider diagnostics are not safe detail",
                 ))
             } else {
@@ -3159,7 +3189,7 @@ mod tests {
             );
             if provider_error {
                 let original = ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                    novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                     "diagnostic",
                 );
                 assert_eq!(input.fact(), original.failure_fact());

@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::plan::FragmentParts;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, WriteTargetOrdinal,
 };

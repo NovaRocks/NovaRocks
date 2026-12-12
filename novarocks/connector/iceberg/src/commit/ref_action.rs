@@ -68,16 +68,15 @@ pub enum RefAction {
 /// Lower a provider-independent reference action into the Iceberg commit
 /// primitive after validating the pinned table metadata.
 pub fn lower_ref_action(
-    action: novarocks_spi::connector::ConnectorRefAction,
+    action: novarocks_connector_api::connector::ConnectorRefAction,
     metadata: &crate::iceberg::spec::TableMetadata,
     namespace: &str,
     table: &str,
     catalog: &str,
-) -> Result<RefActionPlan, novarocks_spi::connector::ConnectorError> {
-    use novarocks_spi::connector::{
-        ConnectorError, ConnectorErrorKind, ConnectorRefAction, ConnectorRefKind,
-        CreateOrReplacePolicy, DropPolicy,
-    };
+) -> Result<RefActionPlan, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_api::connector::ConnectorRefAction;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
 
     fn assert_kind(
         metadata: &crate::iceberg::spec::TableMetadata,
@@ -212,10 +211,10 @@ impl RefActionPlan {
         loaded: &crate::iceberg::table::Table,
     ) -> Result<
         crate::commit::staging::PreparedChange,
-        novarocks_spi::connector::ConnectorMutationFailure,
+        novarocks_connector_api::connector::ConnectorMutationFailure,
     > {
         use crate::commit::staging::PreparedChange;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind as Kind,
         };
         let invalid =
@@ -572,7 +571,7 @@ mod tests {
         .expect("preparation must refuse");
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorMutationFailureKind::InvalidRequest
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest
         );
         assert!(error.message().contains("table UUID"));
         assert!(!loaded.metadata().refs().contains_key("dev"));
@@ -621,7 +620,7 @@ mod tests {
                     .err()
                     .expect("preparation must refuse")
                     .kind(),
-                novarocks_spi::connector::ConnectorMutationFailureKind::AlreadyExists
+                novarocks_connector_api::connector::ConnectorMutationFailureKind::AlreadyExists
             );
             assert!(
                 plan(action(false, true))

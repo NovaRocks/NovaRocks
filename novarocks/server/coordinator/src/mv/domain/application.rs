@@ -19,10 +19,10 @@
 
 use std::{fmt, sync::Arc};
 
+use novarocks_connector_types::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv::repository::InitialMvRefreshConfiguration;
-use novarocks_spi::connector::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
 use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,7 +171,7 @@ impl MvApplicationError {
     /// disposition or compilation authority from it.
     pub fn from_connector(
         kind: MvApplicationErrorKind,
-        error: novarocks_spi::connector::ConnectorError,
+        error: novarocks_connector_types::ConnectorError,
     ) -> Self {
         let message = error.to_string();
         let original = std::error::Error::source(&error)
@@ -399,8 +399,8 @@ mod compile_error_tests {
 
     #[test]
     fn connector_projection_keeps_original_shared_cause_and_caller_kind() {
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
             novarocks_workload_control::WorkError::Capacity("refresh pin source refusal"),
@@ -434,7 +434,7 @@ mod compile_error_tests {
 
     #[test]
     fn plain_connector_is_captured_once_as_the_actual_error() {
-        use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+        use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let error =
             ConnectorError::new(ConnectorErrorKind::Unavailable, "refresh provider offline");
         assert!(std::error::Error::source(&error).is_none());

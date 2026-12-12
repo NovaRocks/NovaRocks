@@ -43,7 +43,7 @@ use novarocks_execution_types::{AdmissionEpochCapability, ParticipationRef, Task
 use novarocks_query::api::{PlanSeal, WorkerProcessObservationPort};
 use novarocks_query::coordination::ReplacementWorkerAdmissionEvidence;
 use novarocks_result_types::PerKind;
-use novarocks_task_codec::TransportBudget;
+use novarocks_rpc_codec::TransportBudget;
 use std::{
     collections::{BTreeMap, BTreeSet},
     num::{NonZeroU64, NonZeroUsize},

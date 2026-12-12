@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use novarocks_spi::connector::NetworkServiceOrigin;
+use novarocks_resource_api::NetworkServiceOrigin;
 use url::Url;
 
 pub const REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY: &str =

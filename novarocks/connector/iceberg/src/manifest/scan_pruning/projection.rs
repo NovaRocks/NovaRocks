@@ -18,7 +18,7 @@
 use std::cmp::Ordering;
 
 use arrow::datatypes::Date32Type;
-use novarocks_spi::connector::read_stack::{Bound, ConnectorValue, Range};
+use novarocks_connector_types::{Bound, ConnectorValue, Range};
 
 use crate::iceberg::expr::PredicateOperator;
 use crate::iceberg::spec::{Datum, FieldSummary, PrimitiveLiteral, PrimitiveType, Transform};

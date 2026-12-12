@@ -24,19 +24,17 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use novarocks_spi::connector::write_stack::{
-    ConnectorMutationContributionGroup, WriteTargetOrdinal,
-};
-use novarocks_spi::connector::{
-    ConnectorMutationRouteInput, ConnectorRowMutationEffect, ConnectorWriteRouteId,
-};
+use novarocks_connector_api::connector::ConnectorMutationRouteInput;
+use novarocks_connector_api::connector::write_stack::ConnectorMutationContributionGroup;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
 use crate::analysis::OutputColumn;
 
 use super::contract::SqlWritePlanInput;
 
 #[cfg(test)]
-use novarocks_spi::connector::ConnectorWriteFieldToken;
+use novarocks_connector_types::ConnectorWriteFieldToken;
 
 /// One provider-signed route projected into a SQL router. The route id is
 /// opaque; its effect set and token-to-output-ordinal mapping are the only
@@ -52,7 +50,8 @@ pub(crate) struct ChangeStreamWriteLayoutRoute {
     /// ordinal. SQL never recovers that mapping from an internal column name.
     pub(crate) input_ordinals: Vec<ConnectorMutationRouteInput>,
     /// Independent provider colocation requirements and layout preferences.
-    pub(crate) requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements,
+    pub(crate) requirements:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub(crate) sink: SqlWritePlanInput,
 }
@@ -75,7 +74,8 @@ pub(crate) struct ChangeStreamWriteRouteSpec {
     pub(crate) input_ordinals: Vec<ConnectorMutationRouteInput>,
     /// Requirements refer directly to exact input tokens, retaining field
     /// occurrences even when multiple fields read the same producer ordinal.
-    pub(crate) requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements,
+    pub(crate) requirements:
+        novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
 
     pub(crate) sink: SqlWritePlanInput,
 }
@@ -354,10 +354,10 @@ fn validate_route_inputs(bindings: &[ConnectorMutationRouteInput]) -> Result<(),
 }
 
 fn validate_requirement_tokens(
-    requirements: &novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements,
+    requirements: &novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements,
     inputs: &[ConnectorMutationRouteInput],
 ) -> Result<(), String> {
-    use novarocks_spi::connector::write_stack::{
+    use novarocks_connector_api::connector::write_stack::{
         ConnectorWriteColocation, ConnectorWriteLayoutPreference,
     };
     requirements.validate().map_err(|error| error.to_string())?;
@@ -455,9 +455,9 @@ mod tests {
         effects: Vec<ConnectorRowMutationEffect>,
     ) -> ChangeStreamWriteLayoutRoute {
         ChangeStreamWriteLayoutRoute {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::None,
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
             route_id: ConnectorWriteRouteId::from_bytes([byte; 32]),
             write_target_ordinal: ordinal(write_target_ordinal),
@@ -579,7 +579,7 @@ mod tests {
     fn bind_layout_rejects_foreign_partition_token() {
         let mut route = route(1, vec![ConnectorRowMutationEffect::Delete]);
         route.requirements.colocation =
-            novarocks_spi::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
                 ConnectorWriteFieldToken::from_bytes([9; 32]),
             ]);
         let error = bind_change_stream_write_layout(ChangeStreamWriteLayoutRequest {
@@ -692,7 +692,9 @@ mod tests {
             ConnectorMutationRouteInput::new(second, 0),
         ];
         repeated.requirements.colocation =
-            novarocks_spi::connector::write_stack::ConnectorWriteColocation::ByKey(vec![second]);
+            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+                second,
+            ]);
 
         let dag = bind_change_stream_write_layout(ChangeStreamWriteLayoutRequest {
             producer_output_columns: &output_columns(),
@@ -704,7 +706,9 @@ mod tests {
         assert_eq!(route_output_ordinals(&dag.routes[0]), vec![0, 0]);
         assert_eq!(
             dag.routes[0].requirements.colocation,
-            novarocks_spi::connector::write_stack::ConnectorWriteColocation::ByKey(vec![second])
+            novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![
+                second
+            ])
         );
         assert_eq!(dag.routes[0].input_ordinals[1].token(), second);
     }

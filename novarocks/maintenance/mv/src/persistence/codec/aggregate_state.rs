@@ -6,11 +6,11 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use novarocks_functions::AggregateStateFormatIdentity;
-use novarocks_spi::connector::{
-    ConnectorMutationOperationId, DocumentIdentity, IcebergSourcePrimitive, IcebergSourceTypeNode,
-    ProviderSourceType, is_aggregate_state_table_name,
+use novarocks_connector_api::connector::{DocumentIdentity, is_aggregate_state_table_name};
+use novarocks_connector_types::{
+    ConnectorMutationOperationId, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
 };
+use novarocks_functions::AggregateStateFormatIdentity;
 use prost::Message;
 use uuid::Uuid;
 

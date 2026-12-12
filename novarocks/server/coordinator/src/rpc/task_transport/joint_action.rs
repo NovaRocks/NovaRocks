@@ -258,7 +258,7 @@ fn make_quote(
         .map_err(|_| WorkError::ArithmeticOverflow)?
         .size();
     let response_max = budget.message_limits().response_max_bytes(control);
-    let plan = novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+    let plan = novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
         items,
         response_max,
     )
@@ -281,7 +281,7 @@ pub(crate) fn original_run_encoding(
     operations: &[OperationIntent],
     budget: TransportBudget,
 ) -> Result<novarocks_native_adapter::rpc_codec::UnaryEncodingPlan, WorkError> {
-    use novarocks_task_codec::operation::wire_size as size;
+    use novarocks_rpc_codec::operation::wire_size as size;
     let mut bytes = 0usize;
     for operation in operations {
         let item = operation

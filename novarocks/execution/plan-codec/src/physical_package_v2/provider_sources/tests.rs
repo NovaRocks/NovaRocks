@@ -47,7 +47,7 @@ use crate::physical_writer_recipe_v2::{
     self, WriterRecipeEncodeContext, WriterRecipeProjectionLimits,
 };
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_connector_contract as c;
+use novarocks_connector_types as c;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::*;

@@ -41,6 +41,13 @@ use arrow::array::{
     TimestampNanosecondArray, UInt64Array,
 };
 use arrow::datatypes::{Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::DynamicFilter;
+use novarocks_connector_api::connector::read_stack::{
+    BoundsMatch, ColumnValueBounds, ConnectorPreparationControl, ConnectorPreparationProgress,
+    ConnectorSplit, ConnectorTurn, PageSourceFileMetrics, PageSourceMetrics, SourcePage,
+};
+use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, TupleDomain};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 use novarocks_fs::{
     FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
     FileReaderOptions, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
@@ -48,13 +55,6 @@ use novarocks_fs::{
     ParquetStatisticsValue, PhysicalPruning, PreparedFileInput, ReaderSizing, ScanPredicate,
     ScanPredicateDomain, ScanPredicateSource, inspect_parquet_metadata, plan_parquet_input_ranges,
 };
-use novarocks_spi::connector::read_stack::DynamicFilter;
-use novarocks_spi::connector::read_stack::{
-    Bound, BoundsMatch, ColumnValueBounds, ConnectorPreparationControl,
-    ConnectorPreparationProgress, ConnectorSplit, ConnectorTurn, ConnectorValue,
-    ConnectorValueType, Domain, PageSourceFileMetrics, PageSourceMetrics, SourcePage, TupleDomain,
-};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::file_reader::map_file_error;
@@ -83,7 +83,7 @@ mod stream;
 pub use stream::{
     IcebergParquetPageStream, IcebergPartitionOnlyPageStream, create_iceberg_page_stream,
 };
-pub(crate) use stream::{MaterializedPageStream, MaterializedPages, SplitOperations};
+pub(crate) use stream::{MaterializedPageStream, MaterializedPages};
 
 pub(super) type IcebergDynamicFilter = dyn DynamicFilter<IcebergColumnHandle>;
 
@@ -940,7 +940,8 @@ pub(super) struct TableChangesPageSourceRequest<'a> {
 pub(super) fn create_table_changes_page_stream(
     request: TableChangesPageSourceRequest<'_>,
     turn: &ConnectorTurn,
-) -> Result<novarocks_spi::connector::read_stack::OwnedConnectorPageStream, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::read_stack::OwnedConnectorPageStream, ConnectorError>
+{
     let split = request.split;
     if request.handle.read_identity() != split.read_identity() {
         return Err(invalid(
@@ -995,7 +996,7 @@ pub(super) fn create_table_changes_page_stream(
             parquet_policy: request.parquet_policy,
             scheduled_split_sequence_id: request.scheduled_split_sequence_id,
             dynamic_filter: Arc::new(
-                novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+                novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
                     Default::default(),
                 ),
             ),
@@ -1666,7 +1667,7 @@ impl IcebergPartitionOnlyPageSource {
             return Ok(None);
         }
         let remaining = self.total_rows - self.emitted_rows;
-        use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+        use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
         use novarocks_value_arrays::measure::{OutputColumn, OutputRows};
         let rows = remaining.min(u64::from(ENGINE_OUTPUT_POLICY.max_rows.get())) as usize;
         let columns = self
@@ -1878,7 +1879,7 @@ pub struct IcebergParquetPageSource {
     /// Monotonic total including the currently open reader.
     file_metrics: novarocks_fs::FileMetricsSnapshot,
     completed_positions: u64,
-    first_file_batch: Option<novarocks_spi::connector::read_stack::FileReaderFirstBatch>,
+    first_file_batch: Option<novarocks_connector_api::connector::read_stack::FileReaderFirstBatch>,
     read_time_nanos: u64,
     retained_bytes: u64,
     finished: bool,
@@ -2527,13 +2528,14 @@ impl IcebergParquetPageSource {
                     && let Some(reader_batch_rows) = reader_batch_rows
                     && batch.batch.num_rows() > 0
                 {
-                    self.first_file_batch =
-                        Some(novarocks_spi::connector::read_stack::FileReaderFirstBatch {
+                    self.first_file_batch = Some(
+                        novarocks_connector_api::connector::read_stack::FileReaderFirstBatch {
                             max_read_rows: self.budget.max_read_rows.get(),
                             max_read_bytes: self.budget.max_read_bytes,
                             reader_batch_rows,
                             decoded_rows: batch.batch.num_rows(),
-                        });
+                        },
+                    );
                 }
                 return Ok(Some(batch));
             }

@@ -274,7 +274,7 @@ async fn sdk_file_nested_binary_and_timestamptz_bind_to_sql_carriers() {
 async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage() {
     use crate::schema_mapping::nominal_declaration;
     use arrow::array::{FixedSizeBinaryArray, Int32Array};
-    use novarocks_spi::connector::{ConnectorColumnDefinition, ConnectorDataType as D};
+    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType as D};
     let column = |name: &str, data_type| ConnectorColumnDefinition {
         name: name.into(),
         data_type,
@@ -445,11 +445,12 @@ async fn recursive_nominal_largeint_sdk_file_preserves_nested_values_and_storage
     assert!(actual.is_null(2));
     let mut request = |_: std::alloc::Layout| Ok(());
     let mut work = |_: usize| Ok(());
-    let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut request,
-        &mut work,
-    );
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
     let exact =
         crate::schema_mapping::catalog_value::table(&metadata, table_schema, &[], &mut creation)
             .unwrap();

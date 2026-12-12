@@ -19,11 +19,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorDocumentDiscoveryCompleteness, ConnectorDocumentDiscoveryIncompleteReason,
     ConnectorDocumentDiscoveryItem, ConnectorDocumentDiscoveryPage,
-    ConnectorDocumentDiscoveryRequest, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
+    ConnectorDocumentDiscoveryRequest,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorTableIdentity};
 
 use super::create::IcebergDocumentStorage;
 
@@ -363,9 +364,12 @@ fn exhausted(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorDocumentDiscoveryBudget, ConnectorInstanceId,
-        ConnectorProviderBindingKey, ConnectorRequestContext, ProviderBindingEpoch,
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentDiscoveryBudget, ConnectorRequestContext,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ProviderBindingEpoch,
     };
 
     use super::*;
@@ -383,7 +387,7 @@ mod tests {
             ConnectorDocumentDiscoveryBudget::try_new(max_items).unwrap(),
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 max_handle_bytes,
                 max_handle_bytes.max(1024),
             )

@@ -16,13 +16,13 @@
 // under the License.
 
 use super::*;
-use novarocks_spi::connector::ConnectorProviderBindingKey;
+use novarocks_connector_types::ConnectorProviderBindingKey;
 
 impl IcebergTypedBoundary {
     pub(super) fn prepare_row_mutation_current(
         &self,
         name: &SchemaTableName,
-        source: &novarocks_spi::connector::ConnectorRowMutationCurrent,
+        source: &novarocks_connector_api::connector::ConnectorRowMutationCurrent,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
         let owner = ConnectorProviderBindingKey {
             instance_id: self.descriptor.instance_id.clone(),

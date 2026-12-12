@@ -20,7 +20,7 @@ use novarocks_value_arrays::measure::{OutputColumn, OutputRows};
 
 #[test]
 fn all_output_columns_share_one_complete_prefix_and_a_wide_row_can_progress() {
-    use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+    use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
     let runtime = tokio_runtime();
     let context = read_context(&runtime);
     let target = ENGINE_OUTPUT_POLICY.soft_target_new_column_bytes as usize;

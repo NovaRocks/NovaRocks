@@ -30,7 +30,7 @@
 
 use std::fmt;
 
-use novarocks_spi::connector::ConnectorTableIdentity;
+use novarocks_connector_types::ConnectorTableIdentity;
 
 use super::{DeploymentOwner, ProcessIncarnation, ReadmissionChallenge};
 

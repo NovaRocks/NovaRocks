@@ -24,16 +24,16 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use novarocks_proto_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
-use novarocks_spi::connector::read_stack::adapter::ProviderReadSplitSource;
-use novarocks_spi::connector::read_stack::{
-    ConnectorReadChangeWindow, ConnectorReadSplitPreparation, ConnectorSplitBatch,
-    DynamicFilterSnapshot, SplitSourceProfile,
+use novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitSource;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadSplitPreparation, ConnectorSplitBatch, DynamicFilterSnapshot, SplitSourceProfile,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorPayloadRetentionGuard,
-    ConnectorRequestContext,
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorReadChangeWindow;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
 
 use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure;
 use crate::delete_semantics::TypedPartition;

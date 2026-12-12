@@ -20,16 +20,20 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_spi::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadRelation, ConnectorReadSplit, ConnectorReadSplitFacts,
     ConnectorReadTransactionHandle,
 };
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
-    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
-    ConnectorFieldPath, ConnectorReadRelationPayload, ConnectorReadSplitCategory,
-    ConnectorReadSplitPayload, ConnectorReadWireDecoder, ConnectorReadWireEncoder,
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorReadWireDecoder, ConnectorReadWireEncoder,
+};
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorFieldPath,
+    ConnectorReadRelationPayload, ConnectorReadSplitCategory, ConnectorReadSplitPayload,
 };
 
 use crate::provider_types::{IcebergReadTypes, IcebergReadView};
@@ -126,7 +130,7 @@ where
             MAX_PRIVATE_RETAINED_BYTES,
             MAX_PRIVATE_READ_BYTES,
             1_000_000,
-            novarocks_spi::connector::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+            novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         )
         .expect("Iceberg read decode limits are finite and non-zero")
     }

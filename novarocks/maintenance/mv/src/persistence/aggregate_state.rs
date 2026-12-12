@@ -8,16 +8,22 @@
 use std::collections::BTreeMap;
 
 use bytes::Bytes;
+pub(crate) use novarocks_connector_api::connector::AGGREGATE_STATE_LAYOUT_NAME as LAYOUT_NAME;
+pub use novarocks_connector_api::connector::{
+    AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_RECORD_NAME,
+};
+use novarocks_connector_api::connector::{
+    ConnectorDocumentVersion, ConnectorSnapshotRecord, DocumentIdentity, KeyedDocumentView,
+    KeyedPublication,
+};
+use novarocks_connector_types::ConnectorDocumentFormat;
+use novarocks_connector_types::{
+    ConnectorMutationOperationId, ConnectorTableIdentity, ConnectorTableObjectId,
+    ProviderSourceType,
+};
 pub use novarocks_functions::AggregateMaintenanceEncoding as AggregateStateEncoding;
 use novarocks_functions::{AggregateStateFormatIdentity, PersistentAggregateContract};
 use novarocks_scalar_types::{FunctionValueType, PartitionHashAlgorithm};
-pub(crate) use novarocks_spi::connector::AGGREGATE_STATE_LAYOUT_NAME as LAYOUT_NAME;
-pub use novarocks_spi::connector::{AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_RECORD_NAME};
-use novarocks_spi::connector::{
-    ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMutationOperationId,
-    ConnectorSnapshotRecord, ConnectorTableIdentity, ConnectorTableObjectId, DocumentIdentity,
-    KeyedDocumentView, KeyedPublication, ProviderSourceType,
-};
 use uuid::Uuid;
 
 use super::codec::{

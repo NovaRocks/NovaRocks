@@ -179,14 +179,14 @@ fn decimal_and_timestamp_bounds_preserve_their_source_domains() {
     );
     assert_eq!(
         summary::column_type(&Type::Primitive(PrimitiveType::Timestamptz)),
-        novarocks_spi::connector::StatisticsSummaryColumnType::Timestamp {
+        novarocks_connector_types::StatisticsSummaryColumnType::Timestamp {
             precision: 6,
             with_time_zone: true
         }
     );
     assert_eq!(
         summary::column_type(&Type::Primitive(PrimitiveType::Fixed(7))),
-        novarocks_spi::connector::StatisticsSummaryColumnType::FixedBinary { width: 7 }
+        novarocks_connector_types::StatisticsSummaryColumnType::FixedBinary { width: 7 }
     );
 }
 #[test]

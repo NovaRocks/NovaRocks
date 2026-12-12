@@ -18,6 +18,14 @@
 use std::sync::Arc;
 
 use arrow::datatypes::DataType;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName,
+};
+use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderId,
+};
 use novarocks_fs::{
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner, TokioRefreshExecutor,
 };
@@ -33,14 +41,6 @@ use novarocks_iceberg::typed_read::{
     IcebergTableHandleParams,
 };
 use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
-use novarocks_spi::connector::read_stack::{
-    ConnectorReadMetadata, ConnectorReadSchemaCreation, ConnectorSession, SchemaTableName,
-    TupleDomain,
-};
-use novarocks_spi::connector::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ProviderBindingEpoch,
-};
 
 mod absorption;
 mod deployment_config_redaction;
@@ -77,7 +77,7 @@ fn fixed_and_uuid_keep_distinct_public_read_types_and_source_identity() {
             instance_id: instance_id.clone(),
             provider_id: ConnectorProviderId::parse(novarocks_iceberg::PROVIDER_ID).unwrap(),
         },
-        ProviderBindingEpoch::new(),
+        novarocks_connector_types::testkit::provider_binding_epoch(),
         CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
         HiveTransactionHandle::new(true, [2; 16]),
         Arc::new(context),

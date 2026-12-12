@@ -592,6 +592,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
 
 #[test]
 fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
+    use crate::exec::pipeline::driver_step::ConnectorTurnControl;
     use arrow::array::{Array, DictionaryArray, StringViewArray};
     use arrow::datatypes::{DataType, Field, Int32Type};
     use futures::StreamExt;
@@ -600,7 +601,6 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     };
     use novarocks_local_program::SlotId;
     use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
-    use novarocks_spi::connector::read_stack::ConnectorTurnControl;
 
     use crate::connector::SourcePageConverter;
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};

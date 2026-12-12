@@ -25,7 +25,7 @@
 //!
 //! Everything here speaks only three vocabularies:
 //!
-//! * frozen `novarocks_spi::connector` facts,
+//! * frozen `novarocks_connector_api::connector` facts,
 //! * Arrow schema types,
 //! * this module's own private serde payload structs.
 //!
@@ -54,18 +54,20 @@ use std::sync::{Arc, Mutex};
 
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
+    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorExecutionDistribution,
+    ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest, ConnectorReadPurpose,
+    ConnectorRequestContext, ConnectorScan, ConnectorScanPlanning, ConnectorSplitPlanningMetrics,
+    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorTableMetadata,
+    ConnectorTableRequest,
+};
+use novarocks_connector_types::{
     CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogHandle, CatalogProperties, CatalogVersion,
-    ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorError, ConnectorErrorKind,
-    ConnectorExecutionDistribution, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorListTablesRequest, ConnectorMetadata, ConnectorNamespaceRequest,
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorPredicateDisposition, ConnectorPredicateDispositionKind, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadPurpose,
-    ConnectorRequestContext, ConnectorScan, ConnectorScanHandle, ConnectorScanPlanning,
-    ConnectorScanSelection, ConnectorSplit, ConnectorSplitPlanningMetrics,
-    ConnectorSplitPlanningRequest, ConnectorSplitPlanningResult, ConnectorStaticComparisonOp,
-    ConnectorStaticPredicate, ConnectorStaticPredicateKind, ConnectorTableHandle,
-    ConnectorTableMetadata, ConnectorTableRequest, ProviderBindingEpoch,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScanHandle, ConnectorScanSelection,
+    ConnectorSplit, ConnectorStaticComparisonOp, ConnectorStaticPredicate,
+    ConnectorStaticPredicateKind, ConnectorTableHandle, ProviderBindingEpoch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -703,17 +705,19 @@ impl ConnectorMetadata for Fixture {
     fn list_tables(
         &self,
         _: ConnectorListTablesRequest,
-    ) -> Result<Vec<novarocks_spi::connector::ConnectorTableIdentity>, ConnectorError> {
+    ) -> Result<Vec<novarocks_connector_types::ConnectorTableIdentity>, ConnectorError> {
         Err(unsupported_metadata())
     }
 
     fn load_table(
         &self,
         request: ConnectorTableRequest,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         if request.table.instance_id != self.instance_id {
             return Err(ConnectorError::new(
@@ -732,30 +736,30 @@ impl ConnectorMetadata for Fixture {
             explicit_files: None,
         };
         crate::connector::schema_creation::declared_test_metadata_with_creation(
-            novarocks_spi::connector::ConnectorTableMetadataHeader {
+            novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: request.table.clone(),
-                planning_facts: novarocks_spi::connector::ConnectorTablePlanningFacts::try_new(
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::try_new(
                     &fixture_read_schema_for_table(table),
                     (0..fixture_read_value_types_for_table(table).len())
                         .map(|ordinal| {
-                            novarocks_spi::connector::ConnectorTableColumnPlanningFact::new(
+                            novarocks_connector_types::ConnectorTableColumnPlanningFact::new(
                                 ordinal as u32,
                                 if table == FIXTURE_HIDDEN_KEY_TABLE && ordinal == 2 {
-                                    novarocks_spi::connector::ConnectorTableColumnVisibility::Hidden
+                                    novarocks_connector_types::ConnectorTableColumnVisibility::Hidden
                                 } else {
-                                    novarocks_spi::connector::ConnectorTableColumnVisibility::Sql
+                                    novarocks_connector_types::ConnectorTableColumnVisibility::Sql
                                 },
-                                novarocks_spi::connector::ConnectorTableColumnSemanticKind::None,
-                                novarocks_spi::connector::ConnectorTableColumnRole::Ordinary,
+                                novarocks_connector_types::ConnectorTableColumnSemanticKind::None,
+                                novarocks_connector_types::ConnectorTableColumnRole::Ordinary,
                             )
                         })
                         .collect(),
                     vec![],
                     vec![],
                     vec![],
-                    &request.context,
+                    request.context.max_total_payload_bytes(),
                 )?,
-                definition_facts: novarocks_spi::connector::ConnectorTableDefinitionFacts::empty(),
+                definition_facts: novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
                 table: ConnectorTableHandle::try_new(
@@ -798,7 +802,9 @@ impl ConnectorExecutionDistribution for FixtureDistribution {
                 "read fixture observed caller cancellation",
             ));
         }
-        ConnectorProviderBinding::iceberg(
+        ConnectorProviderBinding::try_new(
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+                .expect("valid static provider identity"),
             self.descriptor.instance_id.as_str(),
             self.incarnation.to_bytes(),
             "fixture",
@@ -858,6 +864,7 @@ pub fn planned_files_fixture_binding_for_provider(
     ConnectorControlBinding::try_new(
         descriptor.clone(),
         incarnation,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         read.clone(),
         read,
         Arc::new(FixtureDistribution {
@@ -953,10 +960,12 @@ pub fn planned_split_required_physical_columns_for_test(
 mod tests {
     use std::num::NonZeroUsize;
 
-    use novarocks_spi::connector::{
-        ConnectorBatchBudget, ConnectorControlPlanningPin, ConnectorReadSelector,
-        ConnectorScalarType, ConnectorScalarValue, ConnectorStaticPredicateColumn,
-        ConnectorStaticPredicateId, ConnectorTableIdentity, ConnectorTableResolution,
+    use novarocks_connector_api::connector::{
+        ConnectorBatchBudget, ConnectorControlPlanningPin, ConnectorTableResolution,
+    };
+    use novarocks_connector_types::{
+        ConnectorReadSelector, ConnectorScalarType, ConnectorScalarValue,
+        ConnectorStaticPredicateColumn, ConnectorStaticPredicateId, ConnectorTableIdentity,
     };
 
     use super::*;
@@ -1407,7 +1416,7 @@ mod tests {
             None,
         );
         let controls = crate::connector::FixtureControlResolver::new(registry);
-        let lease = novarocks_spi::connector::ConnectorControlResolver::acquire_current(
+        let lease = novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
             &controls,
             &ConnectorInstanceId::parse(CATALOG).expect("instance ID"),
         )
@@ -1443,7 +1452,7 @@ mod tests {
             None,
         );
         let controls = crate::connector::FixtureControlResolver::new(registry);
-        let lease = novarocks_spi::connector::ConnectorControlResolver::acquire_current(
+        let lease = novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
             &controls,
             &ConnectorInstanceId::parse(CATALOG).expect("instance ID"),
         )
@@ -1463,7 +1472,7 @@ mod tests {
         let lease = lease(vec![FixtureScanFile::new("s3://fixture/a.parquet")]);
         let metadata = load(&lease, "orders");
         let live = crate::connector::test_request_context();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         stop.request_stop();
         let cancelled = ConnectorRequestContext::try_new(
             live.deadline(),

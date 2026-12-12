@@ -59,7 +59,7 @@ impl Drop for ActionLoan<'_> {
 impl MaintenanceActionState {
     pub(crate) fn publication_disposition(
         &self,
-    ) -> Option<novarocks_spi::connector::LakePublicationDisposition> {
+    ) -> Option<novarocks_connector_types::LakePublicationDisposition> {
         let loan = self.loan().ok()?;
         loan.body.as_ref()?.call.as_ref()?.publication_disposition()
     }
@@ -85,7 +85,7 @@ impl MaintenanceActionState {
             .as_ref()
             .is_some_and(|call| {
                 call.cleanup_responsibility()
-                    == novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained
+                    == novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
             }))
     }
     /// Closed moves only. The caller installs the receiving Box in the same

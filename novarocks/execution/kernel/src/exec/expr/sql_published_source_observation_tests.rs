@@ -3,13 +3,13 @@
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
-use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-use novarocks_spi::connector::{
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
 };
+use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
+use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, RootDistributionRequirement, SessionOptimizerSettings,

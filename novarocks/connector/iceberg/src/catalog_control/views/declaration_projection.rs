@@ -23,14 +23,13 @@ use crate::iceberg::spec::{
     ListType, MapType, NestedField, PrimitiveType, Schema, StructType, Type,
 };
 use arrow::datatypes::{DataType, Field, TimeUnit};
-use novarocks_connector_contract::PureProviderCompileError;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
+use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition};
 use novarocks_scalar_types::{
     CharacterKind, FunctionValueType, TemporalPrecision, TemporalType, ValueField, ValueKind,
     ValueLayout, ValueLogicalType, ValueTypeRef,
-};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorViewColumn, ConnectorViewDefinition,
-    read_stack::ConnectorReadSchemaCreation,
 };
 use std::sync::Arc;
 

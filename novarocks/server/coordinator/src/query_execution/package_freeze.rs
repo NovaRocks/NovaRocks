@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_contract::ConnectorWriteRecipeDraft;
+use novarocks_connector_types::ConnectorWriteRecipeDraft;
 #[cfg(test)]
 use novarocks_physical_plan::FragmentPackageAdmission;
 use novarocks_physical_plan::{

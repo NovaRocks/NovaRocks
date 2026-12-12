@@ -613,9 +613,9 @@ mod tests {
     #[test]
     fn coordinator_registry_renders_dml_publication_collectors() {
         dml_publication::observe_terminal(
-            novarocks_spi::connector::LakePublicationFamily::Ctas,
+            novarocks_connector_types::LakePublicationFamily::Ctas,
             crate::dml::attempt::DmlPublicationPhase::DispatchPossible,
-            novarocks_spi::connector::LakePublicationDisposition::KnownCommitted,
+            novarocks_connector_types::LakePublicationDisposition::KnownCommitted,
             crate::dml::attempt::DmlPublicationFinalization::Failed,
         );
 

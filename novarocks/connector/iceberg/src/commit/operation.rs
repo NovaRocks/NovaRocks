@@ -31,8 +31,8 @@ use crate::iceberg::spec::TableMetadata;
 use crate::iceberg::{Error, ErrorKind, Result};
 use crate::resources::IcebergCatalogRuntime;
 use futures::StreamExt;
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use novarocks_fs::{FileCancellation, FileIdentity, FileReadRange};
-use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::RegisteredNewFiles;
@@ -88,7 +88,7 @@ struct OperationState {
     object_ordinal: AtomicU64,
     // The original payload pin follows retained journal/artifact backing; the
     // process cache keeps only a value pin, never an admission port/WorkOwner.
-    _payload: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+    _payload: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 
 struct RowDeltaValidation {
@@ -104,9 +104,9 @@ struct OperationArtifacts {
     stage_ids: BTreeMap<usize, i64>,
     statistics_registration: Option<(
         AttemptToken,
-        novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     )>,
-    statistics_copy: Option<novarocks_spi::connector::ConnectorPayloadRetentionGuard>,
+    statistics_copy: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
     new_files: BTreeMap<usize, StageNewFiles>,
     cleanup_withheld: Option<String>,
 }
@@ -114,14 +114,14 @@ struct OperationArtifacts {
 fn internal(message: impl Into<String>) -> Error {
     let message = message.into();
     Error::new(ErrorKind::Unexpected, message.clone()).with_source(
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             message,
         ),
     )
 }
 
-fn statistics_read_failure(error: novarocks_spi::connector::ConnectorError) -> Error {
+fn statistics_read_failure(error: novarocks_connector_types::ConnectorError) -> Error {
     Error::new(
         ErrorKind::Unexpected,
         "Iceberg statistics source range read failed",
@@ -149,7 +149,7 @@ fn invalid(message: impl Into<String>) -> Error {
 
 pub(crate) fn stopped_error(error: novarocks_fs::FileError) -> Error {
     Error::new(ErrorKind::Unexpected, "Iceberg commit operation stopped")
-        .with_source(novarocks_spi::connector::ConnectorError::from(error))
+        .with_source(novarocks_connector_types::ConnectorError::from(error))
 }
 
 impl IcebergCommitOperation {
@@ -454,8 +454,8 @@ impl IcebergCommitOperation {
             .ok_or_else(|| {
                 let message = "Iceberg statistics artifact path is not representable";
                 Error::new(ErrorKind::Unexpected, message).with_source(
-                    novarocks_spi::connector::ConnectorError::new(
-                        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                         message,
                     ),
                 )
@@ -520,7 +520,7 @@ impl IcebergCommitOperation {
         &self,
         basis: super::model::StatisticsReuseBasis,
         output: super::model::ReusableStatisticsFile,
-        backing: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        backing: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Result<()> {
         let previous = {
             let mut artifacts = self
@@ -544,7 +544,7 @@ impl IcebergCommitOperation {
     pub(crate) fn retain_statistics_registration(
         &self,
         attempt: AttemptToken,
-        backing: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+        backing: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Result<()> {
         let mut artifacts = self
             .inner

@@ -17,7 +17,7 @@
 
 //! Inputs and their derived overrides share one session owner.
 use super::*;
-use novarocks_spi::connector::ConnectorProviderBindingKey;
+use novarocks_connector_types::ConnectorProviderBindingKey;
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionPropertyInputs {
@@ -147,16 +147,16 @@ impl SessionPropertyInputs {
     pub fn connector_catalog_overrides(
         &self,
         catalog: &str,
-        runtime: novarocks_spi::connector::ConnectorControlRuntimeId,
-    ) -> novarocks_spi::connector::read_stack::ConnectorCatalogSession {
+        runtime: novarocks_connector_types::ConnectorControlRuntimeId,
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorCatalogSession {
         self.project_connector_overrides(catalog, |identity| identity.control_runtime_id == runtime)
     }
 
     pub fn connector_catalog_overrides_for_binding(
         &self,
         binding: &ConnectorProviderBindingKey,
-        runtime: novarocks_spi::connector::ConnectorControlRuntimeId,
-    ) -> novarocks_spi::connector::read_stack::ConnectorCatalogSession {
+        runtime: novarocks_connector_types::ConnectorControlRuntimeId,
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorCatalogSession {
         self.project_connector_overrides(binding.instance_id(), |identity| {
             &identity.binding_key == binding && identity.control_runtime_id == runtime
         })
@@ -166,8 +166,8 @@ impl SessionPropertyInputs {
         &self,
         catalog: &str,
         matches: impl Fn(&CatalogPropertyIdentity) -> bool,
-    ) -> novarocks_spi::connector::read_stack::ConnectorCatalogSession {
-        use novarocks_spi::connector::read_stack::SessionPropertyValue as ConnectorValue;
+    ) -> novarocks_connector_api::connector::read_stack::ConnectorCatalogSession {
+        use novarocks_connector_api::connector::read_stack::SessionPropertyValue as ConnectorValue;
         self.catalogs
             .get(catalog)
             .into_iter()

@@ -34,7 +34,7 @@ use crate::{
     creation::FragmentCreationError,
     lowering::FragmentCompileError,
 };
-use novarocks_connector_contract::ConnectorReadProgramRecipe;
+use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr, FilterLateApplyGranularity,
     FilterMembershipSchema, FilterMembershipSchemaError, FilterNullSemantics, FilterProducerKind,

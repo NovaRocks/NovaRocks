@@ -29,7 +29,7 @@ use super::scan_lowering_tests::{
 use super::*;
 use crate::test_units::PureUnitFixture;
 use arrow_schema::DataType;
-use novarocks_connector_contract::*;
+use novarocks_connector_types::*;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, LegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
 };

@@ -36,11 +36,13 @@ use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, StringAr
 use arrow::datatypes::Schema;
 #[cfg(test)]
 use arrow::datatypes::{DataType, Field, Fields};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorPayloadRetentionGuard, ConnectorReadSelector, StatisticsArtifactDraft,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft,
+};
+use novarocks_connector_api::connector::{
     StatisticsArtifactIdentity, StatisticsRequiredAggregation,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorReadSelector};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
@@ -48,14 +50,14 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 /// their concrete source; local contract diagnostics have no invented fact.
 #[derive(Debug)]
 pub enum StatisticsDecodeFailure {
-    Connector(novarocks_spi::connector::ConnectorError),
+    Connector(novarocks_connector_types::ConnectorError),
     // Includes the codec author's cumulative body and row budget refusals.
     Record(novarocks_native_adapter::root_statistics_codec::StatisticsCodecError),
     Framing(novarocks_native_adapter::root_record_assembly::RootRecordFramingError),
     Contract(String),
 }
-impl From<novarocks_spi::connector::ConnectorError> for StatisticsDecodeFailure {
-    fn from(error: novarocks_spi::connector::ConnectorError) -> Self {
+impl From<novarocks_connector_types::ConnectorError> for StatisticsDecodeFailure {
+    fn from(error: novarocks_connector_types::ConnectorError) -> Self {
         Self::Connector(error)
     }
 }
@@ -136,14 +138,14 @@ fn artifact_properties_type() -> DataType {
 /// Move-only execution contract retained by the FE coordinator until Root EOF
 /// and every required execution terminal have both been observed.
 pub struct StatisticsCollectionProgram {
-    table: novarocks_spi::connector::ConnectorTableHandle,
+    table: novarocks_connector_types::ConnectorTableHandle,
     read_version_ordinal: i64,
     required: Vec<StatisticsRequiredAggregation>,
 }
 
 impl StatisticsCollectionProgram {
     pub fn try_new(
-        table: novarocks_spi::connector::ConnectorTableHandle,
+        table: novarocks_connector_types::ConnectorTableHandle,
         read_version_ordinal: Option<i64>,
         required: Vec<StatisticsRequiredAggregation>,
     ) -> Result<Self, DistributedQueryError> {
@@ -184,7 +186,7 @@ impl StatisticsCollectionProgram {
         })
     }
 
-    pub fn table(&self) -> &novarocks_spi::connector::ConnectorTableHandle {
+    pub fn table(&self) -> &novarocks_connector_types::ConnectorTableHandle {
         &self.table
     }
 
@@ -196,7 +198,7 @@ impl StatisticsCollectionProgram {
         &self.required
     }
 
-    pub fn scan_columns(&self) -> Vec<novarocks_spi::connector::StatisticsScanColumn> {
+    pub fn scan_columns(&self) -> Vec<novarocks_connector_types::StatisticsScanColumn> {
         let mut columns = self
             .required
             .iter()
@@ -583,8 +585,8 @@ impl StatisticsRootResultDecoder {
             .transpose()
             .map_err(|error| {
                 StatisticsDecodeFailure::Connector(
-                    novarocks_spi::connector::ConnectorError::from_domain(
-                        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                    novarocks_connector_types::ConnectorError::from_domain(
+                        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                         error,
                     ),
                 )
@@ -613,8 +615,8 @@ impl StatisticsRootResultDecoder {
             ),
             None if explicit_local => assembly.push(body, consume),
             None => {
-                let error = novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                let error = novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                     "statistics Root assembly requires its original byte-budget author",
                 );
                 Err(RootRecordAssemblyError::Sink(
@@ -738,9 +740,9 @@ mod tests {
     use arrow::array::{ArrayRef, BinaryArray, Int32Builder, ListBuilder, StringArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use arrow::record_batch::RecordBatch;
+    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
     use novarocks_execution::exec::chunk::Chunk;
     use novarocks_local_program::SlotId;
-    use novarocks_spi::connector::StatisticsArtifactIdentity;
 
     use super::{StatisticsDecodeFailure, StatisticsRootResultDecoder};
 
@@ -752,9 +754,9 @@ mod tests {
     fn collection_requirement(
         value_type: novarocks_scalar_types::FunctionValueType,
         field_id: i32,
-    ) -> novarocks_spi::connector::StatisticsRequiredAggregation {
-        novarocks_spi::connector::StatisticsRequiredAggregation::try_new(
-            novarocks_spi::connector::StatisticsScanColumn::try_new(0, "v", value_type)
+    ) -> novarocks_connector_api::connector::StatisticsRequiredAggregation {
+        novarocks_connector_api::connector::StatisticsRequiredAggregation::try_new(
+            novarocks_connector_types::StatisticsScanColumn::try_new(0, "v", value_type)
                 .expect("checked scan column"),
             "$test_stat",
             identity(field_id, "test/blob"),
@@ -763,10 +765,10 @@ mod tests {
     }
 
     fn collection_program(
-        required: Vec<novarocks_spi::connector::StatisticsRequiredAggregation>,
+        required: Vec<novarocks_connector_api::connector::StatisticsRequiredAggregation>,
     ) -> Result<super::StatisticsCollectionProgram, super::DistributedQueryError> {
         use bytes::Bytes;
-        use novarocks_spi::connector::{ConnectorInstanceId, ConnectorTableHandle};
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
 
         super::StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
@@ -989,7 +991,7 @@ mod tests {
         };
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::InvalidRequest
+            novarocks_connector_types::ConnectorErrorKind::InvalidRequest
         );
         assert_eq!(decoder.relay_assembly.retained_bytes(), 0);
         assert!(decoder.observed.is_empty());
@@ -1258,8 +1260,8 @@ mod tests {
 
     #[test]
     fn arrow_identity_failure_retains_the_original_connector_source() {
+        use novarocks_connector_types::ConnectorError;
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        use novarocks_spi::connector::ConnectorError;
         let expected = StatisticsArtifactIdentity::try_new(vec![-1], "theta-v1").unwrap_err();
         let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "theta-v1")]);
         let source = original_statistics_source(

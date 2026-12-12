@@ -114,7 +114,7 @@ impl MaterializedDeleteStep {
         source: Arc<TableMetadata>,
         snapshot_id: i64,
         io: &dyn ArtifactWriter,
-        request: &novarocks_spi::connector::ConnectorRequestContext,
+        request: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Vec<FrozenEntry>> {
         let observed = self
             .observed

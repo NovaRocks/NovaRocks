@@ -413,11 +413,9 @@ impl BoundChunkReader {
                     .partial_prefetch_copy_bytes
                     .fetch_add(partial_copy_bytes as u64, Ordering::Relaxed);
                 let result = request.result_ready().await;
-                let drained = request.drained().await;
                 return match result {
                     Err(error) => Err(error),
                     Ok(bytes) => {
-                        drained?;
                         if fetched_bytes != 0 {
                             metrics.read_requests.fetch_add(1, Ordering::Relaxed);
                         }

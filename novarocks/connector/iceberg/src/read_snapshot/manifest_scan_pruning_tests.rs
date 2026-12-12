@@ -63,7 +63,7 @@ impl Drop for MetadataProbeReceipt {
     }
 }
 
-impl novarocks_spi::connector::ConnectorIoAdmissionPort for MetadataProbePort {
+impl novarocks_connector_api::connector::ConnectorIoAdmissionPort for MetadataProbePort {
     fn poll_metadata_backing_ready(
         &self,
         _cx: &mut std::task::Context<'_>,
@@ -86,14 +86,14 @@ impl novarocks_spi::connector::ConnectorIoAdmissionPort for MetadataProbePort {
     fn request_owned(
         &self,
         _: NonZeroU64,
-    ) -> Result<novarocks_spi::connector::ConnectorIoRequest, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::ConnectorIoRequest, ConnectorError> {
         panic!("decoded scan backing must not enter the responsibility queue")
     }
 
     fn request(
         &self,
-        _: novarocks_spi::connector::SharedDependency,
-    ) -> Result<novarocks_spi::connector::ConnectorIoRequest, ConnectorError> {
+        _: novarocks_resource_api::SharedDependency,
+    ) -> Result<novarocks_connector_api::connector::ConnectorIoRequest, ConnectorError> {
         panic!("the local test FileIO has no separate dependency")
     }
 
@@ -106,7 +106,7 @@ impl novarocks_spi::connector::ConnectorIoAdmissionPort for MetadataProbePort {
 
 #[tokio::test]
 async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use std::time::{Duration, Instant};
 
     let table = scan_pruning_table(2).await;
@@ -125,8 +125,8 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap()
     .with_io_admission(port.clone());
@@ -173,7 +173,7 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
 
 #[tokio::test]
 async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_backing() {
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use std::time::{Duration, Instant};
 
     let partition = pruning_partition("wanted");
@@ -218,8 +218,8 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap()
     .with_io_admission(port.clone());
@@ -283,7 +283,7 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
 }
 
 pub(crate) fn pruning_predicate(table: &Table) -> TupleDomain<IcebergColumnHandle> {
-    use novarocks_spi::connector::read_stack::{ConnectorValue, Domain};
+    use novarocks_connector_types::{ConnectorValue, Domain};
     let schema = table.metadata().current_schema();
     let region = IcebergColumnHandle::base_column_of(schema, 2).unwrap();
     TupleDomain::with_column_domains(BTreeMap::from([(
@@ -444,7 +444,7 @@ async fn scan_candidates_validate_delete_conflicts_even_without_candidate_data()
 
 #[tokio::test]
 async fn scan_candidates_yield_and_then_observe_the_original_stop() {
-    use novarocks_spi::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
     use std::task::Poll;
     use std::time::{Duration, Instant};
 
@@ -458,8 +458,8 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     let mut natural = Box::pin(scan_candidates(

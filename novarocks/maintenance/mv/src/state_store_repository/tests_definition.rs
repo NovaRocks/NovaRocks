@@ -21,7 +21,7 @@ use crate::persistence::test_support::KeyedProjectionFixture;
 use crate::product::MvTarget;
 use crate::repository::MvRepositoryErrorKind;
 use bytes::Bytes;
-use novarocks_spi::connector::ConnectorTableObjectId;
+use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore, Value};
 use novarocks_state_store_runtime::StateStoreRunPolicy;
 use novarocks_state_store_testkit::testing::InMemoryStateStore;

@@ -19,13 +19,13 @@ use std::collections::BTreeSet;
 use std::mem::size_of;
 
 use bytes::Bytes;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSplitFacts, ConnectorSplit, ConnectorTableHandle, SchemaTableName,
 };
-use novarocks_spi::connector::{
-    ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext, ConnectorFieldPath,
-    ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+use novarocks_connector_api::connector::{
+    ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
 };
+use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind, ConnectorFieldPath};
 use prost::Message;
 
 use crate::domain::{
@@ -1132,12 +1132,12 @@ mod compile_control_tests {
     use super::*;
     use std::sync::Mutex;
 
-    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_spi::connector::read_stack::SplitWeight;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::read_stack::SplitWeight;
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
         ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
     };
+    use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
     #[derive(Default)]
     struct Control {

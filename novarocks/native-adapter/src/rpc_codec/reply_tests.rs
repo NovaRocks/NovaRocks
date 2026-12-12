@@ -54,8 +54,8 @@ async fn decode_through_original_codec(
         response_max_bytes: 0,
         operations: vec![wire::TaskOperation::default(); original_count],
     };
-    let maximum = novarocks_task_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes;
-    let reply = novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+    let maximum = novarocks_rpc_codec::TransportMessageLimits::DEFAULT.ordinary_response_max_bytes;
+    let reply = novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
         original_count,
         maximum,
     )
@@ -80,7 +80,7 @@ async fn decode_through_original_codec(
 
 #[tokio::test]
 async fn original_request_bounds_apply_reply_before_prost_expands_receipts() {
-    let maximum = novarocks_task_codec::TransportBudget::DEFAULT.max_batch_items();
+    let maximum = novarocks_rpc_codec::TransportBudget::DEFAULT.max_batch_items();
     let allowed = wire::ApplyTaskOperationsResponse {
         receipts: vec![wire::TaskOperationReceipt::default(); maximum],
     };
@@ -113,7 +113,7 @@ async fn original_request_bounds_nested_ack_and_release_telemetry() {
     let domain_ack = Ack::CreateTask(wire::CreateTaskAck {
         accepted_domains: vec![
             wire::TaskDomainReceipt::default();
-            novarocks_task_codec::domain::MAX_DOMAIN_UPDATES + 1
+            novarocks_rpc_codec::domain::MAX_DOMAIN_UPDATES + 1
         ],
         ..Default::default()
     });
@@ -121,7 +121,7 @@ async fn original_request_bounds_nested_ack_and_release_telemetry() {
         runtime_filter: Some(wire::QueryTerminalProfileContributionTelemetry {
             telemetry: Some(wire::query_terminal_profile_contribution_telemetry::Telemetry::Available(wire::QueryTerminalProfileContributionV1 {
                 version: 1,
-                channels: vec![wire::QueryTerminalRuntimeFilterChannelV1::default(); novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES + 1],
+                channels: vec![wire::QueryTerminalRuntimeFilterChannelV1::default(); novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES + 1],
                 ..Default::default()
             }))
         }),

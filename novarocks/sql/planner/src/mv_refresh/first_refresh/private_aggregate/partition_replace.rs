@@ -25,11 +25,11 @@ use crate::{
         payload::PlanValuesNode,
     },
 };
-use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, OperatorFunction};
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
-    read_stack::ConnectorExactSourcePartitionSlice,
+    ConnectorExactSourcePartitionSlice,
 };
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, OperatorFunction};
 
 pub(crate) struct PartitionReplacement {
     pub(in crate::mv_refresh::first_refresh) sources:

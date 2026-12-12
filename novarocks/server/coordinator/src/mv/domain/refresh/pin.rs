@@ -37,9 +37,9 @@
 use std::collections::HashSet;
 
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 #[cfg(test)]
 use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
-use novarocks_spi::connector::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
 use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
 
 /// One persisted D relation occurrence and the exact provider facts captured
@@ -505,7 +505,7 @@ fn test_occurrence(
         ConnectorTableObjectId::try_new(bytes::Bytes::copy_from_slice(object_id))
             .expect("test object ID is bounded"),
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                 .expect("test provider ID"),
             &ConnectorTableObjectId::try_new(bytes::Bytes::copy_from_slice(object_id))
                 .expect("test object ID is bounded"),

@@ -359,6 +359,11 @@ impl ExchangeSenderGroup {
             entry.sender.snapshot().status != ExchangeStreamSenderStatus::AwaitingTaskStop
         })
     }
+    pub(crate) fn is_withdrawn(&self, stream: ExchangeStreamIdentity) -> bool {
+        self.entry(stream).is_ok_and(|entry| {
+            entry.sender.snapshot().status == ExchangeStreamSenderStatus::Withdrawn
+        })
+    }
     pub(crate) fn has_end(&self, stream: ExchangeStreamIdentity) -> bool {
         self.entry(stream)
             .is_ok_and(|entry| entry.sender.snapshot().retention.end_sequence.is_some())
@@ -464,6 +469,7 @@ impl ExchangeSenderGroup {
             ExchangeUnitSenderError::Stopped,
         ))
     }
+    #[cfg(test)]
     pub(crate) fn retained_payload_bytes(&self) -> u128 {
         self.entries()
             .iter()

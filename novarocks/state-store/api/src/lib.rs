@@ -54,7 +54,7 @@ pub use execution::{
 pub use limits::{
     DEFAULT_TRANSACTION_DEADLINE, MAX_PAGE_SIZE, StateStoreCapacity, StateStoreLimits,
 };
-pub use novarocks_resource_contract::SharedDependency;
+pub use novarocks_resource_api::SharedDependency;
 pub use provider::{
     StateStoreOpenRequest, StateStoreProviderDescriptor, StateStoreProviderFactory,
     StateStoreProviderId, StateStoreProviderIdError, StateStoreProviderInstance,

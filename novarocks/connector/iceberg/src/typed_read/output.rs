@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_connector_api::connector::read_stack::SourcePage;
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::FileReadContext;
-use novarocks_spi::connector::read_stack::SourcePage;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ENGINE_OUTPUT_POLICY, ScanOutputPolicy,
-};
 use novarocks_value_arrays::{
     ByteLayout, ValueError, ValueFailure, ValueViolation,
     access::ByteSource,
@@ -214,7 +213,7 @@ pub(super) struct OutputCursor {
     policy: ScanOutputPolicy,
     source_array_bytes: u64,
     temporal: Option<TemporalOutput>,
-    page_resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+    page_resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
 }
 
 struct TemporalOutput {
@@ -275,7 +274,7 @@ impl OutputCursor {
 
     pub(super) fn with_page_resources(
         mut self,
-        resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
+        resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
         source_array_bytes: u64,
     ) -> Self {
         self.page_resources = resources;
@@ -332,7 +331,7 @@ impl OutputCursor {
             .page_resources
             .as_ref()
             .map(|resources| {
-                use novarocks_spi::connector::ConnectorResourceClass;
+                use novarocks_connector_api::connector::ConnectorResourceClass;
                 // Arrow can retain the input buffer in a slice. Include the
                 // decoded prefix's actual backing and wrapper size along with
                 // the output planner's estimate before copying or aliasing it.
@@ -348,7 +347,7 @@ impl OutputCursor {
             .flatten();
         let mut observed_bytes = self.source_array_bytes;
         let mut allocate = |layout, allocate: &mut dyn FnMut() -> bool| match &context.range {
-            Some(range) => range.operations().run_work_allocation(layout, allocate),
+            Some(range) => range.delivery().run_allocation(layout, allocate),
             None => {
                 allocate();
                 Ok(())

@@ -539,9 +539,9 @@ fn assert_signed_state_output(
 
 #[test]
 fn private_aggregate_partition_rebuild_signs_only_the_proved_identity_scope() {
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
-        read_stack::{ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice},
+        ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
     };
     use std::sync::Arc;
 
@@ -715,7 +715,7 @@ fn check_private_append_sketch(sql: &str) {
     use super::super::{
         SqlMvPrivateAggregateSourceWindow, analyze_private_aggregate_state_append_only_sketch,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight,
         ConnectorChangeWindowPartitionImpact, ConnectorChangeWindowVolume,
     };

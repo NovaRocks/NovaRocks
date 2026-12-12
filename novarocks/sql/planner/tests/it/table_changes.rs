@@ -18,8 +18,8 @@
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
 use novarocks_scalar_types::FunctionValueType;
-use novarocks_spi::connector::{ConnectorProviderBinding, ConnectorProviderId};
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::{
     analyze_error::AnalyzeErrorKind,

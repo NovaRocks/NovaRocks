@@ -354,7 +354,7 @@ pub(crate) fn prepare_compiled_program_pipeline_execution_with_profiler_and_sche
         exchange_finst_id,
         profiler,
         pipeline_dop,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
+        novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
         runtime_state,
         event_sink,
         schema_preparation,
@@ -382,7 +382,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
     exchange_finst_id: Option<(i64, i64)>,
     profiler: Option<Profiler>,
     pipeline_dop: i32,
-    output_policy: novarocks_spi::connector::ScanOutputPolicy,
+    output_policy: novarocks_connector_api::connector::ScanOutputPolicy,
     runtime_state: Arc<RuntimeState>,
     event_sink: Arc<dyn TaskEventSink>,
     schema_preparation: Option<
@@ -688,7 +688,8 @@ pub fn run_compiled_write_layout_component_for_test(
     program: Arc<novarocks_local_program::LocalProgram>,
     evaluate: impl Fn(
         &arrow::record_batch::RecordBatch,
-    ) -> Result<arrow::array::Int64Array, novarocks_spi::connector::ConnectorError>
+    )
+        -> Result<arrow::array::Int64Array, novarocks_connector_types::ConnectorError>
     + Send
     + Sync
     + 'static,
@@ -702,19 +703,19 @@ pub fn run_compiled_write_layout_component_for_test(
     use novarocks_cluster_types::UniqueId;
 
     struct Evaluator<F>(F);
-    impl<F> novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator for Evaluator<F>
+    impl<F> novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator for Evaluator<F>
     where
         F: Fn(
                 &arrow::record_batch::RecordBatch,
             )
-                -> Result<arrow::array::Int64Array, novarocks_spi::connector::ConnectorError>
+                -> Result<arrow::array::Int64Array, novarocks_connector_types::ConnectorError>
             + Send
             + Sync,
     {
         fn partition_keys(
             &self,
             input: &arrow::record_batch::RecordBatch,
-        ) -> Result<arrow::array::Int64Array, novarocks_spi::connector::ConnectorError> {
+        ) -> Result<arrow::array::Int64Array, novarocks_connector_types::ConnectorError> {
             (self.0)(input)
         }
     }
@@ -797,7 +798,7 @@ fn run_compiled_component_with_writers(
         None,
         None,
         dop,
-        novarocks_spi::connector::ENGINE_OUTPUT_POLICY,
+        novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
         state,
         Arc::new(crate::runtime::task::io::NoopTaskEventSink),
         None,
@@ -857,7 +858,8 @@ mod tests {
                         driver_time_slice:
                             crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                         exchange_send_buffer_bytes: 1024,
-                        exchange_max_transmit_batched_bytes: 1024,
+                        partitioning_buffer_bytes:
+                            crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                         operator_buffer_chunks: 1,
                         local_exchange_buffer_mem_limit_per_driver: 1024,
                         local_exchange_max_buffered_rows: 1024,
@@ -1424,7 +1426,7 @@ mod tests {
     impl crate::exec::node::scan::ScanStreamSource for ScanHolderStreamSource {
         fn claim(
             &self,
-            _: novarocks_spi::connector::read_stack::ConnectorTurn,
+            _: novarocks_connector_api::connector::read_stack::ConnectorTurn,
             _: Option<crate::runtime::profile::RuntimeProfile>,
             _: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
         ) -> ExecutionResult<crate::exec::node::scan::ScanOutputStream> {

@@ -21,7 +21,7 @@ use arrow::{
     array::{Array, Int64Array},
     datatypes::DataType,
 };
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_execution::{
     exec::pipeline::executor::run_compiled_component_for_test,
     runtime::{
@@ -210,7 +210,7 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
                 driver_time_slice:
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
-                exchange_max_transmit_batched_bytes: 1024,
+                partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1024,
                 local_exchange_max_buffered_rows: 1024,

@@ -17,12 +17,14 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use novarocks_scalar_types::ValueTypeRef;
-use novarocks_spi::connector::{
-    ConnectorAggregateStateLayoutDefinition, ConnectorColumnDefinition, ConnectorError,
-    ConnectorMvStorageResetBase, ConnectorMvStorageResetDefinition, ConnectorOperationControl,
-    ConnectorPreparedMvStorageReset, ConnectorProcessLocalPayload, ConnectorRequestContext,
+use novarocks_connector_api::connector::{
+    ConnectorAggregateStateLayoutDefinition, ConnectorMvStorageResetBase,
+    ConnectorMvStorageResetDefinition, ConnectorOperationControl, ConnectorPreparedMvStorageReset,
+    ConnectorProcessLocalPayload, ConnectorRequestContext,
 };
+use novarocks_connector_types::ConnectorColumnDefinition;
+use novarocks_connector_types::ConnectorError;
+use novarocks_scalar_types::ValueTypeRef;
 
 use crate::commit::staging::PreparedChange;
 use crate::iceberg::spec::{
@@ -78,7 +80,7 @@ pub(crate) fn prepare_mv_storage_reset(
     definition: &ConnectorMvStorageResetDefinition,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorPreparedMvStorageReset, ConnectorError> {
-    use novarocks_spi::connector::MV_RESULT_DOCUMENT_OWNER;
+    use novarocks_connector_api::connector::MV_RESULT_DOCUMENT_OWNER;
 
     let object = base
         .admission
@@ -136,7 +138,7 @@ pub(crate) fn prepare_mv_storage_reset(
         replacement_properties = Some(facts.raw_properties);
         facts.partitioning
     } else {
-        use novarocks_spi::connector::{ConnectorErrorKind, DdlPropertyValue};
+        use novarocks_connector_types::{ConnectorErrorKind, DdlPropertyValue};
         if metadata.format_version() != FormatVersion::V3 {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -233,7 +235,7 @@ pub(crate) fn prepare_mv_storage_reset(
     let fields = prepared_document_field_bindings(&prospective, context)?;
     ConnectorPreparedMvStorageReset::try_new(
         base.clone(),
-        novarocks_spi::connector::ConnectorMvStorageResetSchema {
+        novarocks_connector_api::connector::ConnectorMvStorageResetSchema {
             schema_version: crate::storage_inspector::exact_schema_version(
                 prospective.current_schema_id(),
             ),
@@ -259,12 +261,12 @@ pub(crate) fn prepare_mv_storage_reset(
 
 pub(crate) fn validate_mv_storage_properties(
     metadata: &TableMetadata,
-    table: &novarocks_spi::connector::ConnectorTableIdentity,
+    table: &novarocks_connector_types::ConnectorTableIdentity,
     columns: &[ConnectorColumnDefinition],
     output_types: &[ValueTypeRef],
     context: &ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
-    use novarocks_spi::connector::DdlPropertyValue;
+    use novarocks_connector_types::DdlPropertyValue;
     let control = context.original_operation_control();
     validate_staged_columns(table, columns)?;
     let schema = replace_schema(metadata, columns, Some(output_types), false, &control)?;
@@ -295,7 +297,7 @@ pub(crate) fn validate_mv_storage_properties(
 }
 
 fn incompatible_mv_property(property: &str, error: ConnectorError) -> ConnectorError {
-    use novarocks_spi::connector::{ConnectorErrorKind, InvalidTableProperty};
+    use novarocks_connector_types::{ConnectorErrorKind, InvalidTableProperty};
     if error.kind() != ConnectorErrorKind::InvalidRequest {
         return error;
     }

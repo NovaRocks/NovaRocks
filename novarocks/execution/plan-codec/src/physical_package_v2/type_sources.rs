@@ -24,7 +24,7 @@ use crate::physical_type_v2::WriterTypeRootRole;
 #[cfg(test)]
 use arrow::datatypes::DataType;
 use arrow::datatypes::Field;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorWriteFieldBinding, ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
 };
 use novarocks_function_types::json_path::JsonPathSourceFact;
@@ -810,7 +810,7 @@ pub(crate) fn visit_package_type_sources_admitted_in<'source, E: From<CompileCon
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_contract as c;
+    use novarocks_connector_types as c;
     use novarocks_scalar_types::{CompilePhase, PureCompileControl};
     use std::{collections::HashMap, sync::Mutex};
 

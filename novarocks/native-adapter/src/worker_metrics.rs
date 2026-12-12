@@ -1982,7 +1982,7 @@ mod tests {
                     driver_threads: 1,
                     driver_time_slice: novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 4096,
-                    exchange_max_transmit_batched_bytes: 4096,
+                    partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 4096,
                     local_exchange_max_buffered_rows: 32,

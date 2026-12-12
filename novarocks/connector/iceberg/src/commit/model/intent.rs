@@ -20,7 +20,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_spi::connector::read_stack::ConnectorMvTargetPartitionSelection;
+use novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection;
 
 use super::{
     AddedContent, CommitProtocol, Dependency, FrozenEntry, OperationToken, RequestShape, invalid,

@@ -25,7 +25,7 @@ use bytes::Bytes;
 use futures::{Stream, TryStreamExt};
 use http::{Request, Response};
 use http_body::{Frame, SizeHint};
-use novarocks_spi::connector::read_stack::ConnectorWorkObservation;
+use novarocks_connector_api::connector::read_stack::ConnectorWorkObservation;
 use opendal::raw::{parse_content_encoding, parse_content_length};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport};
 

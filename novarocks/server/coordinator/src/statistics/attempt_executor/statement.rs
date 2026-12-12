@@ -137,7 +137,7 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
     ) -> Result<Box<dyn GovernedStatementAction>, StatisticsApplicationError> {
         let fail = |e: WorkError| {
             StatisticsApplicationError::from_connector_error(
-                novarocks_spi::connector::ConnectorError::compile_interruption(
+                novarocks_connector_types::ConnectorError::compile_interruption(
                     novarocks_scalar_types::CompileControlError::Source(
                         novarocks_failure_types::SharedFailureCause::new(e),
                     ),
@@ -180,7 +180,10 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
             context: context.clone().with_io_admission(io.clone()),
             planning,
             statistics_session,
-            publication_id: novarocks_spi::connector::LakePublicationId::new_v7(),
+            publication_id: novarocks_connector_types::LakePublicationId::try_from_uuid(
+                uuid::Uuid::now_v7(),
+            )
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID"),
         });
         Ok(Box::new(StatementStatisticsAction {
             origin,
@@ -206,7 +209,7 @@ struct StatementInput {
     context: ConnectorRequestContext,
     planning: ConnectorControlPlanningPin,
     statistics_session: ConnectorStatisticsSession,
-    publication_id: novarocks_spi::connector::LakePublicationId,
+    publication_id: novarocks_connector_types::LakePublicationId,
 }
 // Design: ADR-0232 (docs/adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
 struct StatementStatisticsAction {

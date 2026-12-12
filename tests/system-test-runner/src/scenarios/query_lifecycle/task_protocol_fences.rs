@@ -151,7 +151,7 @@ impl Scenario for CreateRejectedAfterApply {
 /// What survives as a distinct fence is the identity half. `TaskIdentity` is
 /// indivisible, and an answer that names another task is refused rather than
 /// adopted --- by `decode_create_task_ack` against the request's own identity
-/// (`novarocks/proto-codec/src/task_execution/operation.rs`) and again by
+/// (`novarocks/rpc/codec/src/task_execution/operation.rs`) and again by
 /// `TaskIdentity::verify_matches` in `RemoteTask::on_create_ack`. So the
 /// forgery is the acknowledgement's task id, and the direction of the
 /// substitution flips with it: the corrupted value is now in the answer rather

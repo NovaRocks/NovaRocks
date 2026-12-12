@@ -20,7 +20,7 @@ use novarocks_expression_types::ExprKind;
 use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal};
 use arrow_schema::DataType;
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
     InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,

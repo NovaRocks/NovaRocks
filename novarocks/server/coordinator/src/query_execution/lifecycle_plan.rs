@@ -22,18 +22,21 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::query_execution::contract::{
     DistributedQueryError, DistributedQueryErrorKind, ResolvedQueryOptions,
 };
-use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_proto_codec::catalog::CatalogSet;
-use novarocks_proto_codec::lifecycle::{QueryExecutionId, QueryOptions as ProtocolQueryOptions};
-use novarocks_query::api::LiveWorkerTarget;
-use novarocks_spi::connector::{
-    CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
-    CatalogStorageAccessDomainInput, ConnectorControlPlanningPin, ConnectorError,
-    ConnectorErrorKind, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
-    CredentialConsumerRole, CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
+    CredentialLeaseDescriptor, CredentialLeaseId, CredentialLeaseProvider,
     CredentialLeaseSecretEnvelope, ResolvedVendedS3Access, StorageAccessRequest,
-    StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution, VendedS3SeedMaterial,
+    VendedS3CredentialLeaseContribution, VendedS3SeedMaterial,
 };
+use novarocks_connector_types::{
+    CatalogCredentialMode, CatalogCredentialPurpose, CatalogNonSecretProperty, CatalogProperties,
+    CatalogStorageAccessDomainInput, ConnectorError, ConnectorErrorKind, CredentialConsumerRole,
+    StorageCredentialScopePrefix,
+};
+use novarocks_execution::runtime::query_options::QueryOptions;
+use novarocks_query::api::LiveWorkerTarget;
+use novarocks_rpc_codec::catalog::CatalogSet;
+use novarocks_rpc_codec::lifecycle::{QueryExecutionId, QueryOptions as ProtocolQueryOptions};
 use sha2::{Digest, Sha256};
 
 const ATTEMPT_CREDENTIAL_LEASE_ID_DOMAIN: &[u8] = b"novarocks.attempt-credential-lease-id.v1";
@@ -152,7 +155,7 @@ pub(crate) struct AttemptCredentialLeaseCollector {
 
 struct AttemptCredentialLeaseCollectorState {
     scopes: BTreeSet<(
-        novarocks_spi::connector::CatalogHandle,
+        novarocks_connector_types::CatalogHandle,
         StorageCredentialScopePrefix,
     )>,
     leases: Vec<QueryCredentialLease>,
@@ -459,7 +462,7 @@ impl ConnectorVendedCredentialLeaseSink for AttemptCredentialLeaseCollector {
 
 fn credential_lease_id(
     execution_id: QueryExecutionId,
-    owner: &novarocks_spi::connector::CatalogHandle,
+    owner: &novarocks_connector_types::CatalogHandle,
     prefix: &StorageCredentialScopePrefix,
 ) -> Result<CredentialLeaseId, ConnectorError> {
     let mut digest = Sha256::new();
@@ -491,13 +494,13 @@ fn contract_error(message: impl Into<String>) -> DistributedQueryError {
 pub(crate) struct QueryCredentialLease {
     descriptor: CredentialLeaseDescriptor,
     envelope: CredentialLeaseSecretEnvelope,
-    seed_grant: novarocks_spi::connector::VendedS3SeedGrantId,
+    seed_grant: novarocks_connector_types::VendedS3SeedGrantId,
     /// How this consumer renews.
     ///
     /// The coordinator is a consumer of this material too, and its own storage
     /// authority acquires through this. It is the only refresh path left: the
     /// rotation this used to sit beside is gone (CAD-1 C14).
-    provider: Option<novarocks_spi::connector::VendedS3InProcessAcquisition>,
+    provider: Option<novarocks_connector_api::connector::VendedS3InProcessAcquisition>,
 }
 
 impl QueryCredentialLease {
@@ -515,7 +518,9 @@ impl QueryCredentialLease {
             envelope,
             // One admitted seed envelope authorizes this exact grant instance.
             // Resolver calls copy the identity; they never mint another grant.
-            seed_grant: novarocks_spi::connector::VendedS3SeedGrantId::new(),
+            seed_grant: novarocks_connector_types::VendedS3SeedGrantId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             provider: None,
         })
     }
@@ -523,7 +528,7 @@ impl QueryCredentialLease {
     /// Retain the provider capability this lease's rotation adapter wraps.
     pub(crate) fn with_provider(
         mut self,
-        provider: Option<novarocks_spi::connector::VendedS3InProcessAcquisition>,
+        provider: Option<novarocks_connector_api::connector::VendedS3InProcessAcquisition>,
     ) -> Self {
         self.provider = provider;
         self
@@ -539,7 +544,7 @@ impl QueryCredentialLease {
 
     pub(crate) fn provider(
         &self,
-    ) -> Option<&novarocks_spi::connector::VendedS3InProcessAcquisition> {
+    ) -> Option<&novarocks_connector_api::connector::VendedS3InProcessAcquisition> {
         self.provider.as_ref()
     }
 }
@@ -686,7 +691,7 @@ impl SelectedTerminalScope {
 }
 
 struct IndexedTerminalScope {
-    owner: novarocks_spi::connector::CatalogHandle,
+    owner: novarocks_connector_types::CatalogHandle,
     original: SelectedTerminalScope,
 }
 #[derive(Default)]
@@ -1162,18 +1167,21 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::{AttemptCredentialLeaseCollector, QueryCatalogPin};
-    use novarocks_execution_types::QueryId;
-    use novarocks_proto_codec::catalog::CatalogSet;
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
-    use novarocks_secret::SecretValue;
-    use novarocks_spi::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogVersion, ConnectorControlPlanningPin, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
-        ConnectorVendedS3CredentialLeaseRefresher, CredentialConsumerRole, StorageAccessRequest,
-        StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
-        VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
+    use novarocks_connector_api::connector::{
+        ConnectorControlPlanningPin, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
+        ConnectorVendedS3CredentialLeaseRefresher, StorageAccessRequest,
+        VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
+        VendedS3CredentialLeaseRefresh,
     };
+    use novarocks_connector_types::{
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+        CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        CredentialConsumerRole, StorageCredentialScopePrefix,
+    };
+    use novarocks_execution_types::QueryId;
+    use novarocks_rpc_codec::catalog::CatalogSet;
+    use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
+    use novarocks_secret::SecretValue;
 
     fn execution_id() -> QueryExecutionId {
         QueryExecutionId::new(
@@ -1299,8 +1307,8 @@ mod tests {
     impl ConnectorVendedS3CredentialLeaseRefresher for ProviderLocalRefresher {
         fn refresh_vended_s3_credentials(
             &self,
-            _policy: novarocks_spi::connector::VendedS3CredentialRefreshCallPolicy,
-        ) -> Result<VendedS3CredentialLeaseRefresh, novarocks_spi::connector::ConnectorError>
+            _policy: novarocks_connector_api::connector::VendedS3CredentialRefreshCallPolicy,
+        ) -> Result<VendedS3CredentialLeaseRefresh, novarocks_connector_types::ConnectorError>
         {
             panic!("the capability is not invoked by this collection test")
         }
@@ -1319,8 +1327,8 @@ mod tests {
     impl ConnectorVendedS3CredentialLeaseRefresher for DropTrackedRefresher {
         fn refresh_vended_s3_credentials(
             &self,
-            _policy: novarocks_spi::connector::VendedS3CredentialRefreshCallPolicy,
-        ) -> Result<VendedS3CredentialLeaseRefresh, novarocks_spi::connector::ConnectorError>
+            _policy: novarocks_connector_api::connector::VendedS3CredentialRefreshCallPolicy,
+        ) -> Result<VendedS3CredentialLeaseRefresh, novarocks_connector_types::ConnectorError>
         {
             panic!("the drop-tracked refresher is never invoked")
         }
@@ -1335,19 +1343,20 @@ mod tests {
             let properties = vended_catalog_properties();
             let provider: Arc<dyn ConnectorVendedS3CredentialLeaseRefresher> =
                 Arc::new(ProviderLocalRefresher);
-            let path = novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
-                routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
-                    "https://catalog.example/credentials",
-                    [],
-                )
-                .unwrap(),
-                table: novarocks_spi::connector::CredentialTableIdentity::try_new(
-                    vec![std::sync::Arc::from("sales")],
-                    std::sync::Arc::from("orders"),
-                    std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
-                )
-                .unwrap(),
-            };
+            let path =
+                novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
+                    routing: novarocks_connector_api::connector::CredentialRoutingContext::try_new(
+                        "https://catalog.example/credentials",
+                        [],
+                    )
+                    .unwrap(),
+                    table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
+                        vec![std::sync::Arc::from("sales")],
+                        std::sync::Arc::from("orders"),
+                        std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
+                    )
+                    .unwrap(),
+                };
             // A fresh, broader grant must not replace this exact expired
             // selection. Both enter through the real contribution receiver.
             collector
@@ -1371,7 +1380,7 @@ mod tests {
             )
             .unwrap()
             .with_refresher(
-                novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Arc::clone(&provider),
             )
             .unwrap();
@@ -1770,7 +1779,7 @@ mod tests {
         let refresher_dropped = Arc::new(AtomicBool::new(false));
         let contribution = vended_contribution("accepted-before-cancel")
             .with_refresher(
-                novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Arc::new(DropTrackedRefresher {
                     dropped: Arc::clone(&refresher_dropped),
                 }),
@@ -1803,7 +1812,7 @@ mod tests {
         let properties = vended_catalog_properties();
         let contribution = vended_contribution("load-table")
             .with_refresher(
-                novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
+                novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                 Arc::new(ProviderLocalRefresher),
             )
             .expect("provider-local refresher");
@@ -1838,7 +1847,7 @@ mod tests {
             .drain_credential_leases()
             .expect("one-way lifecycle handoff");
         assert!(
-            novarocks_spi::connector::ConnectorStorageResolver::resolve_vended_s3(
+            novarocks_connector_api::connector::ConnectorStorageResolver::resolve_vended_s3(
                 collector.as_ref(),
                 &request,
             )
@@ -1864,8 +1873,8 @@ mod tests {
                 &properties,
                 vended_contribution("pre-seal-failure"),
             )?;
-            Err::<(), _>(novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+            Err::<(), _>(novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::Unavailable,
                 "injected preparation failure after the original contribution",
             ))
         })();
@@ -1934,7 +1943,7 @@ mod tests {
                 &properties,
                 vended_contribution("same-original")
                     .with_refresher(
-                        novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
+                        novarocks_connector_types::testkit::credential_acquisition_owner_id(),
                         Arc::new(DropTrackedRefresher {
                             dropped: Arc::clone(&dropped),
                         }),

@@ -20,7 +20,7 @@ use std::io;
 use std::sync::{Mutex, MutexGuard};
 
 use novarocks_execution_types::result_support::ResultSupportGeometry;
-use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::RpcMethod;
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 

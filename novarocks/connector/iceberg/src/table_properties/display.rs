@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-    DdlPropertyType, DdlPropertyValue,
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, DdlPropertyType, DdlPropertyValue,
 };
 
 use crate::iceberg::spec::{

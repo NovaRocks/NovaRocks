@@ -45,9 +45,9 @@ use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, LaunchProfile, TestClusterOwner,
 };
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultRead};
-use novarocks_proto_codec::FieldPath;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
-use novarocks_task_codec::root_result::{decode_read, encode_read};
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::root_result::transport::{decode_read, encode_read};
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
 use std::{

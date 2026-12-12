@@ -18,10 +18,12 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-    ConnectorDocumentStorageManagement, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor, ProviderBindingEpoch,
+    ConnectorDocumentStorageManagement,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch,
 };
 use serde::{Deserialize, Serialize};
 
@@ -131,7 +133,7 @@ impl ConnectorDocumentStorageManagement for IcebergDocumentStorage {
 }
 
 pub(crate) fn validate_management_admission(
-    admission: &novarocks_spi::connector::ConnectorDocumentManagementAdmission,
+    admission: &novarocks_connector_api::connector::ConnectorDocumentManagementAdmission,
 ) -> Result<(), ConnectorError> {
     let token: AdmissionTokenV1 =
         serde_json::from_slice(admission.provider_token()).map_err(|error| {
@@ -145,7 +147,7 @@ pub(crate) fn validate_management_admission(
 
 fn validate_admission_token(
     token: &AdmissionTokenV1,
-    admission: &novarocks_spi::connector::ConnectorDocumentManagementAdmission,
+    admission: &novarocks_connector_api::connector::ConnectorDocumentManagementAdmission,
 ) -> Result<(), ConnectorError> {
     let operation = match admission.operation() {
         ConnectorDocumentManagementOperation::Create => "create",
@@ -180,12 +182,14 @@ fn internal(message: impl Into<String>) -> ConnectorError {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_spi::connector::{
-        CatalogHandle, CatalogVersion, ConnectorDocumentManagementAdmissionRequest,
-        ConnectorDocumentStorageManagement, ConnectorInstanceId, ConnectorMutationOperationId,
-        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorRequestContext,
-        ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentStorageManagement,
+        ConnectorRequestContext,
+    };
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
+        ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
 
     use super::super::admission_support::{AdmissionCatalogSpy, AdmissionFileIoSpy};
@@ -268,7 +272,7 @@ mod tests {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),
         };
-        let epoch = ProviderBindingEpoch::new();
+        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
         let storage = IcebergDocumentStorage::new(descriptor.clone(), epoch, runtime);
         let owner = ConnectorProviderBindingKey {
             instance_id: descriptor.instance_id.clone(),
@@ -286,7 +290,7 @@ mod tests {
         let context = || {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
-                novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             )
@@ -310,7 +314,7 @@ mod tests {
             let request = ConnectorDocumentManagementAdmissionRequest::try_new(
                 owner.clone(),
                 catalog_handle.clone(),
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 target.clone(),
                 object_id,
                 operation,

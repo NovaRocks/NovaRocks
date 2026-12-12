@@ -17,16 +17,20 @@
 
 //! Pure validation and canonicalization of an Iceberg read recipe.
 
-use novarocks_connector_contract::{
-    ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts,
-    ConnectorReadRecipeSplitKind, ConnectorReadRelationRecipeCompiler as RecipeCompiler,
-    ConnectorReadRelationRecipeDraft, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
+use novarocks_connector_api::ConnectorReadRelationRecipeCompiler as RecipeCompiler;
+use novarocks_connector_api::connector::ConnectorDecodeContext;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorReadSplitFacts, HostAddress, SplitWeight,
 };
-use novarocks_spi::connector::read_stack::{ConnectorReadSplitFacts, HostAddress, SplitWeight};
-use novarocks_spi::connector::{
-    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeContext,
-    ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
+use novarocks_connector_types::{
+    ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
+    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
     ConnectorReadRelationPayload,
+};
+use novarocks_connector_types::{
+    ConnectorReadBinding, ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts,
+    ConnectorReadRecipeSplitKind, ConnectorReadRelationRecipeDraft,
+    MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
 };
 
 use crate::PROVIDER_ID;
@@ -175,7 +179,7 @@ fn decode_with_binding<T>(
         MAX_PRIVATE_RETAINED_BYTES,
         MAX_PRIVATE_READ_BYTES,
         1_000_000,
-        novarocks_spi::connector::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+        novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
     )
     .expect("Iceberg recipe decode limits are finite");
     let mut ledger = ConnectorDecodeLedger::new(limits);
@@ -218,9 +222,9 @@ fn spi_facts(
 }
 
 fn recipe_kind(
-    category: novarocks_spi::connector::ConnectorReadSplitCategory,
+    category: novarocks_connector_types::ConnectorReadSplitCategory,
 ) -> ConnectorReadRecipeSplitKind {
-    use novarocks_spi::connector::ConnectorReadSplitCategory as Category;
+    use novarocks_connector_types::ConnectorReadSplitCategory as Category;
     match category {
         Category::Data => ConnectorReadRecipeSplitKind::Data,
         Category::TableChanges => ConnectorReadRecipeSplitKind::TableChanges,
@@ -252,10 +256,10 @@ fn inconsistent(path: ConnectorFieldPath, detail: impl AsRef<str>) -> ConnectorC
 #[cfg(test)]
 mod tests {
     use bytes::Bytes;
-    use novarocks_connector_contract::{
+    use novarocks_connector_api::ConnectorReadRelationRecipe;
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
         ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-        ConnectorReadRelationRecipe,
     };
 
     use super::*;
@@ -265,7 +269,7 @@ mod tests {
         IcebergColumnHandleParams, IcebergRuntimeRelation, IcebergSystemTableReference,
         IcebergSystemTableReferenceParams, IcebergSystemTableType,
     };
-    use novarocks_spi::connector::read_stack::SchemaTableName;
+    use novarocks_connector_api::connector::read_stack::SchemaTableName;
 
     #[test]
     fn malformed_private_table_cannot_become_a_recipe() {

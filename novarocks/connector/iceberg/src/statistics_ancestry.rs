@@ -186,8 +186,8 @@ pub(crate) fn resolve_summary_ndv_from_metadata(
     metadata: &TableMetadata,
     current_snapshot_id: i64,
     field_ids: &BTreeSet<i32>,
-    mut active: impl FnMut() -> Result<(), novarocks_spi::connector::ConnectorError>,
-) -> Result<HashMap<i32, u64>, novarocks_spi::connector::ConnectorError> {
+    mut active: impl FnMut() -> Result<(), novarocks_connector_types::ConnectorError>,
+) -> Result<HashMap<i32, u64>, novarocks_connector_types::ConnectorError> {
     let Some(statistics) =
         first_registered_statistics(metadata, Some(current_snapshot_id), &mut active)?
     else {
@@ -210,16 +210,16 @@ pub(crate) fn resolve_summary_ndv_from_metadata(
             continue;
         };
         if !seen.insert(*field_id) {
-            return Err(novarocks_spi::connector::ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+            return Err(novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::CorruptData,
                 format!("statistics metadata contains duplicate Theta blobs for field {field_id}"),
             ));
         }
         resolved.insert(
             *field_id,
             crate::stats_loader::parse_ndv_property(rendered).map_err(|error| {
-                novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::CorruptData,
+                novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::CorruptData,
                     error,
                 )
             })?,
@@ -313,7 +313,7 @@ mod tests {
         let artifacts = fields
             .iter()
             .map(|(field_id, distinct)| {
-                novarocks_spi::connector::StatisticsArtifactDraft::try_new(
+                novarocks_connector_api::connector::StatisticsArtifactDraft::try_new(
                     vec![*field_id],
                     crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1,
                     bytes::Bytes::from_static(&[1, 3, 3, 0, 0, 0x1e, 0, 0]),
@@ -534,14 +534,14 @@ mod tests {
             resolve_summary_ndv_from_metadata(&invalid, 1, &BTreeSet::from([7]), || Ok(()))
                 .unwrap_err()
                 .kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
     }
     #[test]
     fn summary_ancestry_preserves_original_cancellation() {
         let metadata = chain(70, Vec::new());
-        let original = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Interrupted,
+        let original = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Interrupted,
             "original summary cancelled",
         );
         let mut checks = 0;

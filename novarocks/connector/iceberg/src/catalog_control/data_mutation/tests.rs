@@ -19,11 +19,14 @@ use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest,
-    ConnectorDataMutationReconcileRequest, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMetadata, ConnectorProviderId, ConnectorRequestContext, ConnectorTableHandle,
-    ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution, ProviderBindingEpoch,
+    ConnectorDataMutationReconcileRequest, ConnectorMetadata, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{
+    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle,
+    ConnectorTableIdentity, ProviderBindingEpoch,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -251,7 +254,7 @@ fn fake_source_metadata() -> TableMetadata {
 fn test_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
     )
@@ -261,7 +264,7 @@ fn test_context() -> ConnectorRequestContext {
 pub(super) fn table_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         64 * 1024,
         256 * 1024,
     )
@@ -431,14 +434,14 @@ fn exact_runtime_truncate_commits_and_replays_without_a_catalog_registry() {
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: table_context(),
             },
-            &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+            &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 &mut |_| Ok(()),
                 &mut |_| Ok(()),
             ),
         )
         .expect("load table");
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let planning = ConnectorDataMutationPlanningRequest::try_new(
         operation_id,
         adapter.binding_key().clone(),
@@ -480,7 +483,7 @@ fn missing_planned_truncate_target_preserves_operation_specific_failure() {
                     resolution: ConnectorTableResolution::StrictBaseTable,
                     context: context.clone(),
                 },
-                &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+                &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                     novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                     &mut |_| Ok(()),
                     &mut |_| Ok(()),
@@ -495,7 +498,7 @@ fn missing_planned_truncate_target_preserves_operation_specific_failure() {
         let plan = adapter
             .plan_mutation(
                 ConnectorDataMutationPlanningRequest::try_new(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     adapter.binding_key().clone(),
                     operation,
                     context,
@@ -583,7 +586,7 @@ fn mutation_recovery_rejects_changed_source_sequence_and_nested_unknown_fields()
         .plan_mutation(truncate_request(
             key,
             instance,
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "main",
         ))
         .unwrap();
@@ -864,7 +867,8 @@ fn unknown_outcome_reconciliation_uses_a_fresh_owner_after_client_cancellation()
             "main",
         ))
         .expect("plan");
-    let original_cancellation = Arc::new(novarocks_spi::connector::ConnectorStopOwner::new());
+    let original_cancellation =
+        Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
     let original_context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         original_cancellation.view(),
@@ -1048,20 +1052,20 @@ fn admission_runtime(
 fn admission_context(catalog_type: &str) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_spi::connector::ConnectorStopOwner::new().view(),
+        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         1024,
         4096,
     )
     .expect("context")
     .with_initiation(if catalog_type == "hive" {
-        novarocks_spi::connector::ConnectorRequestInitiation::Statement
+        novarocks_connector_api::connector::ConnectorRequestInitiation::Statement
     } else {
-        novarocks_spi::connector::ConnectorRequestInitiation::Background
+        novarocks_connector_api::connector::ConnectorRequestInitiation::Background
     })
 }
 
 fn admission_table(
-    instance: novarocks_spi::connector::ConnectorInstanceId,
+    instance: novarocks_connector_types::ConnectorInstanceId,
 ) -> ConnectorTableHandle {
     ConnectorTableHandle::try_new(instance, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
 }
@@ -1110,7 +1114,7 @@ fn planning_refuses_hms_before_backend_io() {
         ),
     ] {
         let request = ConnectorDataMutationPlanningRequest::try_new(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             adapter.key.clone(),
             operation,
             admission_context("hive"),
@@ -1186,7 +1190,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
         ));
         let adapter = IcebergDataMutationAdapter::try_new(provider).unwrap();
         let request = ConnectorDataMutationPlanningRequest::try_new(
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             adapter.key.clone(),
             ConnectorDataMutationOperation::register_existing_files(
                 admission_table(adapter.key.instance_id.clone()),
@@ -1194,8 +1198,9 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
                 None,
                 ConnectorAddFilesRecursion::Fail,
             ),
-            admission_context("rest")
-                .with_initiation(novarocks_spi::connector::ConnectorRequestInitiation::Statement),
+            admission_context("rest").with_initiation(
+                novarocks_connector_api::connector::ConnectorRequestInitiation::Statement,
+            ),
         )
         .unwrap();
         let error = adapter.plan_mutation(request).unwrap_err();
@@ -1208,7 +1213,7 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
 #[test]
 fn main_truncate_and_full_branch_delete_have_distinct_replay_keys() {
     let (adapter, key, instance_id) = test_adapter(Arc::new(FakeBackend::new()));
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let legacy = truncate_request(key.clone(), instance_id.clone(), operation_id, "main");
     let handle =
         ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"table")).expect("handle");

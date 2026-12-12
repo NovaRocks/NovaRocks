@@ -17,7 +17,7 @@
 
 //! Fragment wrapper for occurrence declarations authored by the Expression testkit.
 use super::{FixtureControl, options, package_admission};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::testkit::ClaimAuthor as Author;
 use novarocks_expression::testkit::{
     add_call, declare_call_controls, finish_unit, register_call_requests,

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 
 use crate::catalog::error::{CatalogOutcome, CatalogUnsupported};
 use crate::catalog::{CatalogNamespaceName, CatalogTableName, CatalogTablePage, NovaRocksCatalog};
@@ -54,7 +54,7 @@ impl AdmissionCatalogSpy {
 impl NovaRocksCatalog for AdmissionCatalogSpy {
     fn bind_publication_generation(
         &self,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.inner.bind_publication_generation(generation)
     }
@@ -65,8 +65,8 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
         &self,
         request: crate::catalog::catalog_request::FrozenCatalogPublication,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-        preparation: novarocks_spi::connector::ConnectorRequestContext,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: crate::catalog::catalog_request::CatalogResponseDocument,
         read_binding: crate::access_binding::IcebergReadBinding,
     ) -> crate::catalog::publication_dispatch::PreparationResult<
@@ -88,8 +88,8 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
         operation: crate::catalog::admission::CatalogOperation,
         staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_spi::connector::ProviderBindingEpoch,
-        preparation: novarocks_spi::connector::ConnectorRequestContext,
+        generation: novarocks_connector_types::ProviderBindingEpoch,
+        preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> crate::catalog::publication_dispatch::PreparationResult<
         crate::catalog::publication_dispatch::PreparedPublication,
     > {
@@ -121,7 +121,7 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
     }
     async fn list_namespaces(
         &self,
-        _bound: novarocks_spi::connector::ConnectorListingPageSize,
+        _bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.read()
     }
@@ -136,7 +136,7 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
     async fn list_tables(
         &self,
         _namespace: CatalogNamespaceName,
-        _bound: novarocks_spi::connector::ConnectorListingPageSize,
+        _bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.read()
     }
@@ -168,7 +168,7 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
     async fn list_views(
         &self,
         _namespace: CatalogNamespaceName,
-        _bound: novarocks_spi::connector::ConnectorListingPageSize,
+        _bound: novarocks_connector_api::connector::ConnectorListingPageSize,
     ) -> Result<Vec<String>, ConnectorError> {
         self.read()
     }

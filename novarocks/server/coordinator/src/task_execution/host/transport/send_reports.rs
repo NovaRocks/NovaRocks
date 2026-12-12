@@ -894,13 +894,13 @@ mod tests {
             input::{AckPayload as PassiveAck, OperationReplyResult},
             publication::RuntimeFilterDiagnostic,
         };
+        use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
         use novarocks_execution_types::{
             OperationOutcome, ParticipationReceipt, ParticipationState, ReleaseOutcome,
             operation::OperationResult,
         };
         use novarocks_proto::novarocks::QueryTerminalProfileContributionTelemetry as RawTelemetry;
-        use novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
-        use novarocks_spi::connector::read_stack::SplitSourceProfile;
+        use novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
         use std::sync::OnceLock;
 
         #[derive(Debug)]

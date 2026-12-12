@@ -18,6 +18,9 @@
 //! Freeze the exact ContentLocate window and validate its one marker effect.
 
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
+use novarocks_connector_api::connector::{
+    ConnectorMarkerKey, ConnectorMarkerValue, ConnectorSnapshotRecord, KeyedDocumentView,
+};
 use novarocks_mv::{
     persistence::{
         codec::{Marker, PendingEvidence, PendingVerificationRequirement, SourceVersionWindow},
@@ -27,9 +30,6 @@ use novarocks_mv::{
         resolution::ApplicablePublication,
     },
     product::MvRefreshAttemptIdentity,
-};
-use novarocks_spi::connector::{
-    ConnectorMarkerKey, ConnectorMarkerValue, ConnectorSnapshotRecord, KeyedDocumentView,
 };
 use std::sync::Arc;
 

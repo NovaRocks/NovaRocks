@@ -58,7 +58,7 @@ pub(crate) struct BoundSend {
     pub(crate) ledger: RuntimeLedger,
     pub(crate) scope: ScopeHandle,
     pub(crate) layout: RpcTransportCapacity,
-    pub(crate) transport: novarocks_task_codec::TransportBudget,
+    pub(crate) transport: novarocks_rpc_codec::TransportBudget,
     pub(crate) queue: QueueCustody,
     pub(crate) resolved: ResolvedBatch,
     pub(crate) authority: RpcAsyncActionAuthority,
@@ -81,7 +81,7 @@ struct Captures {
     operations: Vec<crate::task_execution::intent::OperationIntent>,
     keys: Arc<[super::queue_input::SendKey]>,
     queue: QueueCustody,
-    transport: novarocks_task_codec::TransportBudget,
+    transport: novarocks_rpc_codec::TransportBudget,
     client: Client,
     reports: SendReports,
     clock: Arc<dyn MonotonicClock>,
@@ -235,7 +235,7 @@ async fn encode_and_send(
             Ok(operation) => {
                 operations.push((
                     intent.method()
-                        == novarocks_proto_codec::rpc::RpcMethod::ApplyTaskControlOperations,
+                        == novarocks_rpc_codec::rpc::RpcMethod::ApplyTaskControlOperations,
                     operation,
                 ));
                 pending.push(item);
@@ -324,7 +324,7 @@ async fn encode_and_send(
         wire::EncodedMethodRequest::Control(value) => value.operations.len(),
     };
     let reply_plan =
-        novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+        novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
             original_count,
             response_max,
         )
@@ -358,7 +358,7 @@ struct PreparationInput {
     backend: novarocks_cluster_types::WorkerProcessId,
     lane: TransportCapacityLane,
     encoding_bytes: usize,
-    method: novarocks_proto_codec::rpc::RpcMethod,
+    method: novarocks_rpc_codec::rpc::RpcMethod,
     client: Client,
     apply: ApplySendPort,
     inputs: Vec<super::queue_input::SendInputLoan>,

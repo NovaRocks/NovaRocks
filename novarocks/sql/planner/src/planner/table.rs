@@ -192,7 +192,7 @@ impl SqlUkFkTableFacts {
     /// connector table handle to recover these values.
     pub(crate) fn from_connector_planning_facts(
         schema: &Schema,
-        facts: &novarocks_spi::connector::ConnectorTablePlanningFacts,
+        facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
     ) -> Self {
         let column_name = |ordinal: u32| {
             schema
@@ -324,7 +324,7 @@ pub struct SqlScanSource {
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
-    pub(crate) retired_read_fields: Vec<novarocks_spi::connector::ConnectorRetiredReadField>,
+    pub(crate) retired_read_fields: Vec<novarocks_connector_types::ConnectorRetiredReadField>,
 }
 
 impl SqlScanSource {
@@ -610,7 +610,7 @@ impl TableCompletionRetainedBytes {
             let ordinals = &view.storage_ordinals;
             self.add_allocation::<usize>(ordinals.len());
         }
-        self.add_allocation::<novarocks_spi::connector::ConnectorRetiredReadField>(
+        self.add_allocation::<novarocks_connector_types::ConnectorRetiredReadField>(
             source.retired_read_fields.capacity(),
         );
         for field in &source.retired_read_fields {
@@ -831,10 +831,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field};
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorStopOwner,
-        ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
-        ConnectorTableUniqueConstraint,
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+        ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
     };
 
     use super::*;
@@ -979,7 +979,7 @@ mod tests {
                 vec![Arc::from("id")],
             )],
             vec![],
-            &context,
+            context.max_total_payload_bytes(),
         )
         .expect("valid typed planning facts");
         SqlUkFkTableFacts::from_connector_planning_facts(&schema, &facts)

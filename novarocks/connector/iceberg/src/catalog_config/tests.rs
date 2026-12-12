@@ -20,7 +20,7 @@ use crate::commit::data_writer::{
     PARQUET_ROW_GROUP_SIZE_BYTES_PROPERTY, TARGET_FILE_SIZE_BYTES_PROPERTY,
 };
 use crate::commit::write_stack::control::freeze_writer_output;
-use novarocks_spi::connector::ConnectorErrorKind;
+use novarocks_connector_types::ConnectorErrorKind;
 
 #[test]
 fn rest_view_capability_properties_use_strict_boolean_parsing() {
@@ -466,7 +466,7 @@ fn rest_definition_properties_are_admissible_catalog_properties() {
         "header.authorization",
         "rest.auth.type",
     ] {
-        novarocks_spi::connector::CatalogProperty::new(key, "x-region").expect(key);
+        novarocks_connector_types::CatalogProperty::new(key, "x-region").expect(key);
     }
 }
 

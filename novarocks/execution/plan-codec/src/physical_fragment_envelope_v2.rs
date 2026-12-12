@@ -21,7 +21,7 @@
 
 use crate::physical_change_event_v2::{decode_mutation_effect, encode_mutation_effect};
 use crate::physical_node_v2::*;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorRowMutationEffect, ConnectorWriteFieldToken, ConnectorWriteRouteId, WriteTargetOrdinal,
 };
 use novarocks_physical_plan as p;
@@ -858,7 +858,7 @@ fn emit_encode(
         p::FragmentSink::Result => Kind::Result(Empty {}),
         p::FragmentSink::RootResult(contract) => {
             w.flush()?;
-            let value = novarocks_proto_codec::root_result::encode_root_contract(contract);
+            let value = novarocks_rpc_codec::root_result::encode_root_contract(contract);
             w.flush()?;
             Kind::RootResult(value)
         }
@@ -936,10 +936,10 @@ fn emit_decode(
             }
             let columns = required(columns, "root result node is absent", w)?;
             w.flush()?;
-            let value = novarocks_proto_codec::root_result::decode_semantic_root_contract(
+            let value = novarocks_rpc_codec::root_result::decode_semantic_root_contract(
                 contract,
                 columns,
-                novarocks_proto_codec::FieldPath::root("fragment.sink.root_result"),
+                novarocks_rpc_codec::FieldPath::root("fragment.sink.root_result"),
             )
             .map_err(Error::Root)?;
             w.flush()?;

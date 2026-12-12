@@ -21,12 +21,13 @@
 //! protobuf representation.  The codec is the only place that converts them
 //! to or from the central closed wire family.
 
-use novarocks_spi::connector::read_stack::adapter::ProviderReadRuntime;
-use novarocks_spi::connector::read_stack::{
-    ConnectorMergeTableHandle as _, ConnectorReadRelationKind, ConnectorSession, ConnectorSplit,
-    ConnectorTableHandle as _, HostAddress, SchemaTableName, SessionPropertyValue, SplitWeight,
+use novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime;
+use novarocks_connector_api::connector::read_stack::{
+    ConnectorMergeTableHandle as _, ConnectorSession, ConnectorSplit, ConnectorTableHandle as _,
+    HostAddress, SchemaTableName, SessionPropertyValue, SplitWeight,
 };
-use novarocks_spi::connector::{
+use novarocks_connector_types::ConnectorReadRelationKind;
+use novarocks_connector_types::{
     CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
 };
 
@@ -322,7 +323,7 @@ impl ConnectorSplit for IcebergReadSplit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_spi::connector::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
 
     #[test]
     fn execution_runtime_retains_the_full_catalog_version() {

@@ -25,12 +25,12 @@
 use std::fmt;
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{
     FailureClass, FailureFact, FailureProjection, connector_reason::ICEBERG_TABLE_ALREADY_EXISTS,
-};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ExternalMutationEffect,
 };
 use reqwest::header::HeaderName;
 use uuid::Uuid;

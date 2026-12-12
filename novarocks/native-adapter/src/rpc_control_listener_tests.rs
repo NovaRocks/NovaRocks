@@ -23,7 +23,7 @@ use super::*;
 use bytes::Bytes;
 use hyper::http::Request;
 use novarocks_proto::{catalog, filter, novarocks as proto};
-use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_rpc_trust::RpcTrust;
 use std::future::Future;
 use std::io;

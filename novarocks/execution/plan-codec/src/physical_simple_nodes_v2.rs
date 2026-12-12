@@ -29,7 +29,7 @@ use crate::{
     physical_properties_v2 as properties,
     physical_value_v2::EncodedValues,
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorMutationContributionGroupId, ConnectorWriteRouteId, WriteTargetOrdinal,
 };
 use novarocks_physical_plan as p;

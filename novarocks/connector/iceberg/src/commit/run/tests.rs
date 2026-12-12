@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorDocumentVersion, ConnectorSnapshotRecord, KeyedPublication, KeyedPublicationIntent,
 };
+use novarocks_connector_types::ConnectorDocumentFormat;
 
 struct PreparedKeyed {
     declaration: ConnectorDocumentPublicationDeclaration,
@@ -145,14 +146,14 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
         )
         .unwrap(),
     );
-    let descriptor = novarocks_spi::connector::ConnectorInstanceDescriptor {
-        provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+    let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
+        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
     };
-    let incarnation = novarocks_spi::connector::ProviderBindingEpoch::from_bytes([6; 16]);
-    let catalog_handle = novarocks_spi::connector::CatalogHandle::new(
+    let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([6; 16]);
+    let catalog_handle = novarocks_connector_types::CatalogHandle::new(
         descriptor.instance_id.clone(),
-        novarocks_spi::connector::CatalogVersion::from_bytes([17; 32]),
+        novarocks_connector_types::CatalogVersion::from_bytes([17; 32]),
     );
     let table = crate::catalog::admission_test_support::create_static_fixture_table(
         &runtime,
@@ -186,14 +187,14 @@ async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
 
 async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     use crate::document_storage::keyed::{keys, record};
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_LAYOUT_NAME,
         AGGREGATE_STATE_RECORD_NAME, ConnectorAggregateStateFieldReplacement,
         ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
-        ConnectorAggregateStateLayoutDefinition, ConnectorColumnDefinition, ConnectorDataType,
-        KeyedDocumentObservationRequest, aggregate_state_create_documents,
-        aggregate_state_table_name,
+        ConnectorAggregateStateLayoutDefinition, KeyedDocumentObservationRequest,
+        aggregate_state_create_documents, aggregate_state_table_name,
     };
+    use novarocks_connector_types::{ConnectorColumnDefinition, ConnectorDataType};
     use novarocks_scalar_types::FunctionValueType;
 
     let storage =
@@ -201,7 +202,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     let planning = document_control_planning_pin(fixture);
     let lease = planning.derive_document_storage_lease().unwrap();
     let name = aggregate_state_table_name(ConnectorMutationOperationId::from_bytes(
-        LakePublicationId::new_v7().to_bytes(),
+        novarocks_connector_types::testkit::lake_publication_id().to_bytes(),
     ));
     let schema = Schema::builder()
         .with_fields([
@@ -256,7 +257,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     .await;
     let object = crate::document_storage::observation::table_object_id(table.metadata()).unwrap();
     let declaration = |parent, root| {
-        let publication_id = LakePublicationId::new_v7();
+        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let admission = lease
             .admit_management(
                 ConnectorDocumentManagementAdmissionRequest::try_new(
@@ -694,7 +695,7 @@ async fn verify_compacted_layout_retention(
     fixture: &Fixture,
     planning: &ConnectorControlPlanningPin,
     storage: &ConnectorTableObjectId,
-    request: novarocks_spi::connector::KeyedDocumentObservationRequest,
+    request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     before: &Table,
     t5: i64,
     l1: &ConnectorDocumentVersion,
@@ -712,13 +713,13 @@ async fn verify_compacted_layout_retention(
     };
     use crate::commit::staging::{StagingBase, StagingEngine};
     use crate::iceberg::spec::{ManifestContentType, ManifestStatus, Operation};
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER as OWNER, AGGREGATE_STATE_RECORD_NAME,
         ConnectorAggregateStateHead, ConnectorAggregateStateHistory,
-        ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving, ConnectorErrorKind,
-        ConnectorTableObjectBindingFailure, KeyedDocumentReadError, KeyedExpiry, KeyedMutation,
-        KeyedMutationIntent,
+        ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
+        KeyedDocumentReadError, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
     };
+    use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableObjectBindingFailure};
 
     let lease = planning.derive_document_storage_lease().unwrap();
     let runtime = fixture.provider.runtime();
@@ -977,7 +978,9 @@ async fn verify_compacted_layout_retention(
             snapshot_ids: vec![t5, t6],
         }],
         artifacts: AttemptArtifacts::empty(AttemptToken::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             0,
         )),
     })
@@ -1015,7 +1018,7 @@ async fn verify_compacted_layout_retention(
     );
     assert_eq!(expired.snapshots[0].parent, Some(t6));
     assert!(expired.current.versions.contains_key(&l1.identity()));
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let context = context();
     let admission = lease
         .admit_management(
@@ -1169,7 +1172,7 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
     let uuid = metadata.uuid().to_string();
     let base_snapshot_id = metadata.current_snapshot_id();
     let object = ConnectorTableObjectId::try_new(Bytes::copy_from_slice(uuid.as_bytes())).unwrap();
-    let publication_id = LakePublicationId::new_v7();
+    let publication_id = novarocks_connector_types::testkit::lake_publication_id();
     let admission = document_storage_lease(fixture)
         .admit_management(
             ConnectorDocumentManagementAdmissionRequest::try_new(
@@ -1330,7 +1333,7 @@ fn keyed_begin(prepared: &PreparedKeyed) -> ConnectorWriteBeginRequest {
 
 fn empty_keyed_finish<'a>(
     control: &dyn ConnectorWriteControl,
-    plan: &'a novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    plan: &'a novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     prepared: &PreparedKeyed,
 ) -> ConnectorWriteFinishRequest<'a> {
     if prepared.declaration.technique() != ConnectorManagedPublicationTechnique::MetadataOnly {
@@ -1365,7 +1368,7 @@ fn expected_record_digest(records: &BTreeMap<String, String>) -> [u8; 32] {
 
 fn assert_keyed_evidence(
     fixture: &Fixture,
-    plan: &novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    plan: &novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     prepared: &PreparedKeyed,
 ) -> serde_json::Value {
     let evidence = iceberg_handle(fixture, plan).recovery_evidence().unwrap();
@@ -1664,7 +1667,7 @@ async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_origin
 // then hand its original creation receipt to the publication owner.
 async fn keyed_data_finish<'a>(
     fixture: &Fixture,
-    plan: &'a novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    plan: &'a novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     prepared: &PreparedKeyed,
 ) -> (ConnectorWriteFinishRequest<'a>, String) {
     let (request, path, _) = keyed_data_finish_observed(fixture, plan, prepared).await;
@@ -1673,7 +1676,7 @@ async fn keyed_data_finish<'a>(
 
 async fn keyed_data_finish_observed<'a>(
     fixture: &Fixture,
-    plan: &'a novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    plan: &'a novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     prepared: &PreparedKeyed,
 ) -> (
     ConnectorWriteFinishRequest<'a>,
@@ -1696,7 +1699,7 @@ async fn keyed_data_finish_observed<'a>(
 
 async fn receive_one_writer_row(
     fixture: &Fixture,
-    plan: &novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    plan: &novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     receive_writer_row(
         fixture,
@@ -1708,12 +1711,12 @@ async fn receive_one_writer_row(
 
 async fn receive_writer_row(
     fixture: &Fixture,
-    plan: &novarocks_spi::connector::write_stack::session::ConnectorWriteSessionPlan,
+    plan: &novarocks_connector_api::connector::write_stack::session::ConnectorWriteSessionPlan,
     columns: Vec<arrow::array::ArrayRef>,
 ) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
     use crate::commit::write_stack::execution::IcebergWriteStackExecution;
     use crate::commit::write_stack::test_support::{received_write_proof, write_query_identity};
-    use novarocks_spi::connector::write_stack::{
+    use novarocks_connector_api::connector::write_stack::{
         ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterPhysicalContext,
     };
 
@@ -1822,7 +1825,7 @@ async fn compact_row_delta_publishes_equality_files_with_inherited_sequence() {
             target_ref: ConnectorWriteTargetRef::main(),
             intent: ConnectorWriteIntent::RowDelta,
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
-            input: novarocks_spi::connector::ConnectorWriteInputRequest::EqualityDelete {
+            input: novarocks_connector_api::connector::ConnectorWriteInputRequest::EqualityDelete {
                 equality_fields: vec![
                     ConnectorWriteFieldRequest::try_new_typed(
                         Field::new("id", DataType::Int64, false),
@@ -2059,7 +2062,7 @@ async fn keyed_full_refresh_conflict_with_zero_retries_cleans_owned_files() {
     };
     assert_eq!(
         failure.kind(),
-        novarocks_spi::connector::ConnectorMutationFailureKind::Conflict
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Conflict
     );
     assert_eq!(failure.failure_fact().reason(), COMMIT_TRANSACTION_CONFLICT);
     assert_eq!(fixture.catalog.commits().len(), 1);

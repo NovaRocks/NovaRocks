@@ -56,7 +56,7 @@ use crate::commit::operation::{IcebergCommitOperation, OperationLimits};
 use crate::commit::staging::StagingBase;
 use crate::commit::staging::{PreparedChange, Preparer, StagedView};
 use async_trait::async_trait;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     KeyedFullRefreshMarkers, read_stack::ConnectorMvTargetPartitionSelection,
 };
 #[cfg(test)]
@@ -66,8 +66,8 @@ fn admitted_publication_root(
     metadata: &TableMetadata,
     properties: &crate::document_storage::keyed::view::KeyedProperties,
     owner: &str,
-    binding: novarocks_spi::connector::DocumentIdentity,
-) -> Result<Option<novarocks_spi::connector::DocumentIdentity>, ConnectorError> {
+    binding: novarocks_connector_api::connector::DocumentIdentity,
+) -> Result<Option<novarocks_connector_api::connector::DocumentIdentity>, ConnectorError> {
     use crate::document_storage::{
         keyed::view::{parse_snapshot_records, reference_closure},
         observation::keyed_read_error,
@@ -357,7 +357,7 @@ struct WriteRecipe<'a> {
     summary: BTreeMap<String, String>,
     prefix: PreparedChange,
     output_facts: crate::write_codec::IcebergWrittenOutputFacts,
-    keyed_documents: Option<novarocks_spi::connector::KeyedPublication>,
+    keyed_documents: Option<novarocks_connector_api::connector::KeyedPublication>,
     full_refresh_markers: Option<KeyedFullRefreshMarkers>,
     partition_replace: Option<Arc<ConnectorMvTargetPartitionSelection>>,
     partition_removal_proof: Option<crate::commit::filter_delete::PartitionRemovalProof>,
@@ -394,7 +394,7 @@ impl<'a> WriteRecipe<'a> {
 
     fn freeze(
         handle: &'a IcebergWriteCommitSession,
-        documents: Option<&novarocks_spi::connector::KeyedPublicationIntent>,
+        documents: Option<&novarocks_connector_api::connector::KeyedPublicationIntent>,
         context: &ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
         use crate::commit::model::Dependency;
@@ -519,7 +519,7 @@ impl<'a> WriteRecipe<'a> {
                     .collect();
                 let mut slots = BTreeMap::new();
                 if let Some(storage) = declaration.aggregate_state_storage() {
-                    use novarocks_spi::connector::{
+                    use novarocks_connector_api::connector::{
                         AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT,
                         ConnectorSlotName,
                     };
@@ -560,10 +560,10 @@ impl<'a> WriteRecipe<'a> {
                     roots.insert(owner.to_owned(), root);
                     if declaration.aggregate_state_storage().is_none()
                         && (context.initiation()
-                            == novarocks_spi::connector::ConnectorRequestInitiation::Background
+                            == novarocks_connector_api::connector::ConnectorRequestInitiation::Background
                             || handle.repartition().is_some())
                     {
-                        let name = novarocks_spi::connector::ConnectorSlotName::try_new(
+                        let name = novarocks_connector_api::connector::ConnectorSlotName::try_new(
                             owner,
                             "configuration",
                         )?;
@@ -801,7 +801,7 @@ impl crate::commit::dependency::RemovedDataFiles for materialized::MaterializedD
 }
 
 struct KeyedPublicationPreparer {
-    documents: novarocks_spi::connector::KeyedPublication,
+    documents: novarocks_connector_api::connector::KeyedPublication,
     full_refresh: bool,
     full_refresh_markers: Option<KeyedFullRefreshMarkers>,
 }
@@ -908,7 +908,7 @@ impl Preparer for FullRefreshDelete<'_> {
 
 pub(crate) struct WriteStatisticsPreparer {
     pub(crate) op_kind: CommitOpKind,
-    pub(crate) drafts: Vec<novarocks_spi::connector::StatisticsArtifactDraft>,
+    pub(crate) drafts: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
 }
 
 #[async_trait]
@@ -964,7 +964,7 @@ pub(super) enum WritePublicationVerdict {
         effect: ExternalMutationEffect,
         receipt: ConnectorWriteReceipt,
         finalization: ExternalMutationFinalization,
-        cleanup: novarocks_spi::connector::write_stack::ConnectorWriteCleanupState,
+        cleanup: novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState,
     },
     KnownUncommitted {
         failure: ConnectorMutationFailure,
@@ -988,7 +988,7 @@ impl WritePublicationVerdict {
                 receipt,
                 finalization,
                 cleanup:
-                    novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Observed(
+                    novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Observed(
                         cleanup,
                     ),
             },
@@ -1002,16 +1002,16 @@ impl WritePublicationVerdict {
     }
     pub(super) fn into_completion(
         self,
-    ) -> novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion {
+    ) -> novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion {
         match self {
             Self::KnownCommitted { effect, receipt, finalization, cleanup } => {
-                let mut canonical = novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::from_committed_frontier(effect, receipt, finalization);
-                let novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup: original, .. } = &mut canonical else { unreachable!() };
+                let mut canonical = novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::from_committed_frontier(effect, receipt, finalization);
+                let novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { cleanup: original, .. } = &mut canonical else { unreachable!() };
                 *original = cleanup;
                 canonical
             },
-            Self::KnownUncommitted { failure, cleanup } => novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { failure, cleanup },
-            Self::CommitUnknown { failure, evidence } => novarocks_spi::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown {
+            Self::KnownUncommitted { failure, cleanup } => novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownUncommitted { failure, cleanup },
+            Self::CommitUnknown { failure, evidence } => novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown {
                 failure, evidence, keyed_observation: None,
             },
         }
@@ -1043,7 +1043,7 @@ impl IcebergWriteSessionControl {
         &self,
         handle: &'a IcebergWriteCommitSession,
         received: &mut IcebergReceiving,
-        documents: Option<&novarocks_spi::connector::KeyedPublicationIntent>,
+        documents: Option<&novarocks_connector_api::connector::KeyedPublicationIntent>,
         context: &ConnectorRequestContext,
     ) -> Result<ReceivedOperation<'a>, ConnectorError> {
         let (operation, journal) =
@@ -1142,7 +1142,7 @@ impl IcebergWriteSessionControl {
         &self,
         handle: &IcebergWriteCommitSession,
         prepared: ReceivedOperation<'_>,
-        statistics: Vec<novarocks_spi::connector::StatisticsArtifactDraft>,
+        statistics: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
         publishes_documents: bool,
         context: &ConnectorRequestContext,
     ) -> WritePublicationDispatch {
@@ -1390,7 +1390,7 @@ impl IcebergWriteSessionControl {
                     receipt,
                     finalization,
                     cleanup:
-                        novarocks_spi::connector::write_stack::ConnectorWriteCleanupState::Pending,
+                        novarocks_connector_api::connector::write_stack::ConnectorWriteCleanupState::Pending,
                 },
                 crate::commit::attempt::observation::RetainedPublicationProjection::Settled(
                     outcome,
@@ -1822,7 +1822,8 @@ mod recovery_tests {
     use super::*;
     use crate::commit::model::{ArtifactKind, Dependency};
     use crate::iceberg::spec::FormatVersion;
-    use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderId, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -2057,7 +2058,7 @@ mod recovery_tests {
         let checked = publisher.checked.lock().unwrap().clone().unwrap();
         assert!(
             checked.provider_payload().len()
-                <= novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
         );
         let payload: RecoveryPayload = serde_json::from_slice(checked.provider_payload()).unwrap();
         payload.validate_facts(&fixture.template).unwrap();
@@ -2120,7 +2121,7 @@ mod recovery_tests {
             );
             assert!(
                 evidence.provider_payload().len()
-                    <= novarocks_spi::connector::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
+                    <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
             );
             let records = fixture.operation.artifacts().unwrap();
             assert_eq!(records.len(), count + 4);
@@ -2254,10 +2255,11 @@ mod keyed_preparation_tests {
     use crate::iceberg::TableUpdate;
     use crate::iceberg::spec::FormatVersion;
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorDocumentFormat, ConnectorDocumentVersion, ConnectorMarkerKey,
-        ConnectorMarkerValue, ConnectorSnapshotRecord, KeyedPublication,
+    use novarocks_connector_api::connector::{
+        ConnectorDocumentVersion, ConnectorMarkerKey, ConnectorMarkerValue,
+        ConnectorSnapshotRecord, KeyedPublication,
     };
+    use novarocks_connector_types::ConnectorDocumentFormat;
     use std::collections::{BTreeSet, HashMap};
 
     fn document(name: &str, bytes: usize) -> ConnectorDocumentVersion {

@@ -25,7 +25,7 @@ use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use novarocks_spi::connector::StorageAccessDomainId;
+use novarocks_connector_types::StorageAccessDomainId;
 
 use crate::FileIdentity;
 
@@ -1072,7 +1072,7 @@ pub fn get_block_cache() -> Option<Arc<BlockCache>> {
 #[cfg(test)]
 mod tests {
     use crate::FileIdentity;
-    use novarocks_spi::connector::StorageAccessDomainId;
+    use novarocks_connector_types::StorageAccessDomainId;
 
     use super::CacheKey;
 

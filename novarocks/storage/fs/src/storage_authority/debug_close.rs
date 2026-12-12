@@ -21,11 +21,11 @@ use super::{
     AcquisitionFailure, AuthorityCapabilityPath, AuthorityShared, StorageAuthority,
     StorageAuthorityId,
 };
-use novarocks_failpoint::scope::{ControlCancellation, GrantHandle, ProcessBinding};
-use novarocks_spi::connector::{
-    ConnectorInstanceId, CredentialRenewalPath, StaticCredentialReference,
-    StorageCredentialScopePrefix,
+use novarocks_connector_api::connector::CredentialRenewalPath;
+use novarocks_connector_types::{
+    ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix,
 };
+use novarocks_failpoint::scope::{ControlCancellation, GrantHandle, ProcessBinding};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;
@@ -471,10 +471,14 @@ fn identity_record(id: &StorageAuthorityId, key: &str) -> String {
         AuthorityCapabilityPath::CredentialsEndpoint { .. } => "credentials-endpoint",
         AuthorityCapabilityPath::LoadTableDelegation { .. } => "load-table-delegation",
         AuthorityCapabilityPath::DeploymentRestRoute(
-            novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint { .. },
+            novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
+                ..
+            },
         ) => "deployment-credentials-endpoint",
         AuthorityCapabilityPath::DeploymentRestRoute(
-            novarocks_spi::connector::CredentialRenewalPath::LoadTableDelegation { .. },
+            novarocks_connector_api::connector::CredentialRenewalPath::LoadTableDelegation {
+                ..
+            },
         ) => "deployment-load-table-delegation",
         AuthorityCapabilityPath::InProcessProvider(_) => "in-process-provider",
         AuthorityCapabilityPath::SeededWithoutRenewal { .. } => "seeded-without-renewal",

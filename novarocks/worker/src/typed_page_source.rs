@@ -17,10 +17,10 @@
 
 //! Evidence markers and file metrics of the page streams a typed scan reads.
 
+use novarocks_connector_api::connector::read_stack::PageSourceFileMetrics;
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::connector::ScheduledSplitFacts;
 use novarocks_execution::runtime::profile::{ProfileUnit, RuntimeProfile};
-use novarocks_spi::connector::read_stack::PageSourceFileMetrics;
 
 #[cfg(novarocks_dev_controls)]
 use crate::read_attempt::ReceivedReadSplit;
@@ -110,7 +110,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 /// Project the scan's actual storage byte events also counted by its Task.
 pub(super) fn flush_task_scan_read_bytes(
     profile: Option<&RuntimeProfile>,
-    counter: Option<&novarocks_spi::connector::ConnectorIoBytes>,
+    counter: Option<&novarocks_connector_api::connector::ConnectorIoBytes>,
     last: &mut u64,
 ) {
     let (Some(profile), Some(total)) = (profile, counter.and_then(|counter| counter.snapshot()))

@@ -20,7 +20,7 @@ use super::*;
 use crate::tests::unit_fixture::DefinitionFixture;
 use crate::*;
 use arrow_schema::DataType;
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
     ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
@@ -217,8 +217,8 @@ fn public_read(
     fragment: &Fragment,
     scan_id: NodeId,
     scan: FrozenConnectorScan,
-) -> Result<FrozenConnectorRead, novarocks_connector_contract::ConnectorError> {
-    use novarocks_connector_contract::*;
+) -> Result<FrozenConnectorRead, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_types::*;
     let NodeKind::Scan {
         relation,
         provider_outputs,

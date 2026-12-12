@@ -22,7 +22,7 @@ use arrow_schema::{
     DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DECIMAL256_MAX_PRECISION, DECIMAL256_MAX_SCALE,
     DataType, Field, TimeUnit,
 };
-use novarocks_connector_contract::ConnectorEncodedPayload;
+use novarocks_connector_types::ConnectorEncodedPayload;
 use novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
 use novarocks_scalar_types::{
     ArrowTypeProfile, CompileCheckpoints, CompileControlError, ValueTypeError, ValueTypeVisit,

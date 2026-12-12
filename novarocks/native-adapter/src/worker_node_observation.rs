@@ -24,8 +24,8 @@ use crate::{
     worker_node_projection::encode_frame,
 };
 use novarocks_proto::novarocks as proto;
-use novarocks_proto_codec::FieldPath;
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, decode_revision_status_subscription,
     encode_revision_status_event,

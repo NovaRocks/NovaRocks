@@ -41,9 +41,9 @@ use arrow::{
     array::{Array, Int8Array},
     datatypes::DataType,
 };
+use novarocks_connector_types::ConnectorRowMutationEffect as Effect;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{LogicalChangeCounts, StaticRouterRoute};
-use novarocks_spi::connector::ConnectorRowMutationEffect as Effect;
 use std::sync::Arc;
 
 pub(crate) struct CompiledChangeRouterFactory {

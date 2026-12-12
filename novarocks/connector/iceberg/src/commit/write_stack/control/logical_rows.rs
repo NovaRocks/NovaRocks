@@ -19,7 +19,7 @@
 //! Physical snapshot totals and writer input counts cannot establish this fact.
 
 use super::*;
-use novarocks_spi::connector::write_stack::ConnectorWriteRowChange;
+use novarocks_connector_api::connector::write_stack::ConnectorWriteRowChange;
 
 pub(super) fn project(
     handle: &IcebergWriteCommitSession,

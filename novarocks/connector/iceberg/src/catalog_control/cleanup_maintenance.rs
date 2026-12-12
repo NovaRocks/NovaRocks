@@ -19,9 +19,9 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorCleanupMaintenance, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorProviderBindingKey,
+use novarocks_connector_api::connector::ConnectorCleanupMaintenance;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
 };
 
 use crate::metadata_context::IcebergMetadataContext;
@@ -40,7 +40,7 @@ impl IcebergCleanupMaintenanceAdapter {
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
             descriptor: ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")?,
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")?,
                 instance_id: key.instance_id.clone(),
             },
             key,
@@ -60,16 +60,16 @@ impl ConnectorCleanupMaintenance for IcebergCleanupMaintenanceAdapter {
 
     fn begin_async_in(
         &self,
-        start: &mut Option<novarocks_spi::connector::ConnectorCleanupAsyncStart>,
-        metadata: Arc<dyn novarocks_spi::connector::ConnectorMetadata>,
-        cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
-        target: &mut Option<novarocks_spi::connector::ConnectorCleanupAsyncExecution>,
+        start: &mut Option<novarocks_connector_api::connector::ConnectorCleanupAsyncStart>,
+        metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadata>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        target: &mut Option<novarocks_connector_api::connector::ConnectorCleanupAsyncExecution>,
     ) -> Result<(), ConnectorError> {
         async_original::install_in(self, start, metadata, cpu, target)
     }
     fn initial_dependencies(
         &self,
-    ) -> Result<Vec<novarocks_spi::connector::SharedDependency>, ConnectorError> {
+    ) -> Result<Vec<novarocks_resource_api::SharedDependency>, ConnectorError> {
         self.runtime.metadata_action_initial_dependencies()
     }
 

@@ -32,7 +32,8 @@ fn a_cooperating_stream_is_runnable_then_resumes_without_losing_chunks() {
     let cooperating = scan_stream_pending_count(ScanStreamPending::Cooperate);
     let waiting = scan_stream_pending_count(ScanStreamPending::Wait);
 
-    host.begin(Instant::now());
+    let started_at = Instant::now();
+    host.begin_slice(started_at, Duration::ZERO);
     let first = scan.drive_for_test(&state).unwrap();
     assert!(first.output.is_none());
     assert!(matches!(first.next, NextStep::Runnable));
@@ -40,7 +41,7 @@ fn a_cooperating_stream_is_runnable_then_resumes_without_losing_chunks() {
     assert_eq!(control.polls.load(Ordering::Acquire), 1);
     assert!(scan_stream_pending_count(ScanStreamPending::Cooperate) > cooperating);
 
-    host.begin(Instant::now() + Duration::from_secs(3600));
+    host.begin_slice(started_at, Duration::from_secs(3600));
     for value in [21, 34] {
         let step = scan.drive_for_test(&state).unwrap();
         assert!(matches!(step.next, NextStep::Runnable));
@@ -72,7 +73,6 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
         task_context::TaskContext,
     };
     use crate::runtime::task::ExecutionFailure;
-    use novarocks_spi::connector::read_stack::ConnectorOperationExit;
     use std::sync::mpsc;
 
     let Pipeline {
@@ -85,12 +85,10 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     control.requires_close_body.store(true, Ordering::Release);
     control.push(one_row(89));
     let (stop_sent, stop_received) = mpsc::channel();
-    let ticket = control
-        .operations
-        .admit(Arc::new(move || {
-            let _ = stop_sent.send(());
-        }))
-        .unwrap();
+    let release_close = control.exit.hold();
+    *control.termination_check.lock().unwrap() = Some(Box::new(move || {
+        let _ = stop_sent.send(());
+    }));
 
     // Run the original source until its first cooperative checkpoint. A zero
     // slice keeps the acquired Provider chunk unpublished at that checkpoint.
@@ -121,7 +119,7 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     let stopped_while_operation_live = completion.stopped_fact().is_some();
     let closed_while_operation_live = control.close_finished.load(Ordering::Acquire);
 
-    ticket.end(ConnectorOperationExit::Exited);
+    release_close.request_stop();
     let shutdown = executor.shutdown();
 
     assert!(submitted);
@@ -133,7 +131,7 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     shutdown.unwrap();
     assert!(completion.stopped_fact().is_some());
     assert!(control.close_finished.load(Ordering::Acquire));
-    assert!(control.operations.is_exited());
+    assert!(control.exit.is_exited());
     assert_eq!(source.claims.load(Ordering::Acquire), 1);
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     assert_eq!(control.polls.load(Ordering::Acquire), polls_at_cancel);

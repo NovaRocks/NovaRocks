@@ -282,16 +282,16 @@ pub async fn current_equality_delete_column_names(table: &Table) -> Result<Vec<S
 
 pub(crate) async fn current_equality_delete_column_names_with_control(
     table: &Table,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
-) -> Result<Vec<String>, novarocks_spi::connector::ConnectorError> {
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+) -> Result<Vec<String>, novarocks_connector_types::ConnectorError> {
     let unavailable = |message| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unavailable,
             message,
         )
         .with_retryable_before_progress()
     };
-    let check_active = || -> Result<(), novarocks_spi::connector::ConnectorError> {
+    let check_active = || -> Result<(), novarocks_connector_types::ConnectorError> {
         if let Some(control) = control {
             control.check_active()?;
         }
@@ -494,8 +494,8 @@ impl FrozenReadFileWithStats {
 pub(crate) async fn extract_data_files_with_stats_at_with_control(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
-) -> Result<Vec<DataFileWithStats>, novarocks_spi::connector::ConnectorError> {
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
     extract_data_files_with_stats_at_projected(table, snapshot_id, control, &[], |stats, _, _| {
         stats
     })
@@ -505,9 +505,9 @@ pub(crate) async fn extract_data_files_with_stats_at_with_control(
 pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
     table: &Table,
     snapshot_id: i64,
-    control: &dyn novarocks_spi::connector::ConnectorOperationControl,
+    control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
     average_size_columns: &[&str],
-) -> Result<Vec<DataFileWithStats>, novarocks_spi::connector::ConnectorError> {
+) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
     extract_data_files_with_stats_at_projected(
         table,
         snapshot_id,
@@ -524,14 +524,14 @@ pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
 pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
     average_size_columns: &[&str],
     project: impl FnMut(
         DataFileWithStats,
         std::sync::Arc<crate::read_model::IcebergDataFileMetadata>,
         crate::delete_semantics::LoadView,
     ) -> O,
-) -> Result<Vec<O>, novarocks_spi::connector::ConnectorError> {
+) -> Result<Vec<O>, novarocks_connector_types::ConnectorError> {
     let read_snapshot = if average_size_columns.is_empty() {
         crate::read_snapshot::build_read_snapshot_at_with_control(table, snapshot_id, control)
             .await?
@@ -552,8 +552,8 @@ pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
         project,
     )
     .map_err(|message| {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unavailable,
             message,
         )
         .with_retryable_before_progress()
@@ -566,7 +566,7 @@ pub(crate) fn finish_data_files_with_stats_from_original_files<O>(
     metadata: &crate::iceberg::spec::TableMetadata,
     snapshot_id: i64,
     files: Vec<crate::read_model::IcebergReadFile>,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
     mut project: impl FnMut(
         DataFileWithStats,
         std::sync::Arc<crate::read_model::IcebergDataFileMetadata>,
@@ -637,7 +637,7 @@ pub(crate) async fn extract_scoped_data_files_with_stats_at(
 pub(crate) async fn extract_scoped_data_files_with_stats_at_with_control(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<Vec<DataFileWithStats>, String> {
     let metadata = table.metadata();
     let snapshot_schema = metadata
@@ -692,7 +692,7 @@ pub(crate) async fn extract_scoped_data_files_with_stats_at_with_control(
 /// Original-window scoped capture keeps all outputs under one neutral owner.
 pub(crate) struct CheckedDataFiles {
     pub files: Vec<FrozenReadFileWithStats>,
-    pub _retention_guard: novarocks_spi::connector::ConnectorPayloadRetentionGuard,
+    pub _retention_guard: novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
 }
 
 /// Pure checked projection of the same original raw files. The caller retains
@@ -701,7 +701,7 @@ pub(crate) fn finish_checked_data_files_from_original_files(
     metadata: &crate::iceberg::spec::TableMetadata,
     snapshot_id: i64,
     captured: Vec<crate::read_model::IcebergReadFile>,
-    scope: &novarocks_spi::connector::ConnectorOriginalResultScope,
+    scope: &novarocks_connector_api::connector::ConnectorOriginalResultScope,
     capture: &crate::read_snapshot::scoped_capture::CaptureScope<'_>,
 ) -> Result<CheckedDataFiles, crate::read_snapshot::scoped_capture::ReadFailure> {
     use crate::read_snapshot::scoped_capture::ReadFailure;
@@ -766,8 +766,8 @@ pub async fn extract_data_files_with_stats(
 
 pub(crate) async fn extract_data_files_with_stats_with_control(
     table: &Table,
-    control: Option<&dyn novarocks_spi::connector::ConnectorOperationControl>,
-) -> Result<Vec<DataFileWithStats>, novarocks_spi::connector::ConnectorError> {
+    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
     if let Some(control) = control {
         control.check_active()?;
     }

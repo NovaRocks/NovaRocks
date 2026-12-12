@@ -19,8 +19,8 @@ use super::*;
 use crate::query_execution::connector_domain::PlanNodeAssignmentState;
 use crate::query_execution::split_assignment::TaskUpdateTransportErrorKind;
 use crate::wake::CountingWake;
+use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
-use novarocks_spi::connector::ConnectorReadWireEncoder;
 
 /// A split source is never enumerated by these tests, so only the encoder
 /// methods a terminal marker reaches may be reachable.
@@ -33,40 +33,40 @@ impl ConnectorReadWireEncoder for TerminalOnlyEncoder {
 
     fn encode_relation_payload(
         &self,
-        _relation: &novarocks_spi::connector::read_stack::ConnectorReadRelation,
+        _relation: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
     ) -> Result<
-        novarocks_spi::connector::ConnectorReadRelationPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorReadRelationPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!("split delivery tests never encode a relation")
     }
 
     fn encode_column_payload(
         &self,
-        _column: &novarocks_spi::connector::read_stack::ConnectorReadColumnHandle,
+        _column: &novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
     ) -> Result<
-        novarocks_spi::connector::ConnectorEncodedPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!("split delivery tests never encode a column")
     }
 
     fn encode_transaction_payload(
         &self,
-        _transaction: &novarocks_spi::connector::read_stack::ConnectorReadTransactionHandle,
+        _transaction: &novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
     ) -> Result<
-        novarocks_spi::connector::ConnectorEncodedPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorEncodedPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!("split delivery tests never encode a transaction")
     }
 
     fn encode_split_payload(
         &self,
-        _split: &novarocks_spi::connector::read_stack::ConnectorReadSplit,
+        _split: &novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
     ) -> Result<
-        novarocks_spi::connector::ConnectorReadSplitPayload,
-        novarocks_spi::connector::ConnectorCodecError,
+        novarocks_connector_types::ConnectorReadSplitPayload,
+        novarocks_connector_types::ConnectorCodecError,
     > {
         unreachable!("split delivery tests never enumerate a split")
     }

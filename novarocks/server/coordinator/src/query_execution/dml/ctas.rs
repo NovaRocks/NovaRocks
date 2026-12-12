@@ -26,24 +26,25 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use novarocks_spi::connector::{
-    ConnectorColumnDefinition, ConnectorControlPlanningPin, ConnectorMutationFailure,
-    ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
-    ConnectorStagedCreatePublicationAdjudicationOutcome,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMutationFailure, ConnectorStagedCreatePrepareOutcome,
+    ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublicationAdjudicationOutcome,
     ConnectorStagedCreatePublicationAdjudicationRequest, ConnectorStagedCreatePublishOutcome,
     ConnectorStagedCreatePublishRequest, ConnectorStagedCreateSession,
     ConnectorStagedCtasProperties, ConnectorStagedTableHandle, ConnectorStagedWritePlanningRequest,
-    ConnectorStagedWriteProof, ConnectorTableIdentity, ConnectorWrite,
-    ConnectorWriteAdmissionPurpose, ConnectorWriteInputRequest, ConnectorWriteIntent, CreatePolicy,
-    ExternalMutationEvidence, ExternalMutationFinalization, LakePublicationId,
+    ConnectorStagedWriteProof, ConnectorWrite, ConnectorWriteAdmissionPurpose,
+    ConnectorWriteInputRequest, ConnectorWriteIntent, ExternalMutationEvidence,
+    ExternalMutationFinalization,
 };
+use novarocks_connector_types::{ConnectorColumnDefinition, CreatePolicy};
+use novarocks_connector_types::{ConnectorTableIdentity, LakePublicationId};
 use novarocks_user_error::UserError;
 
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
-use novarocks_proto_codec::lifecycle::QueryOptions;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
 use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql_parser::ast::Query;
 use novarocks_sql_parser::printer;
@@ -96,7 +97,10 @@ impl CtasTargetBinding {
     pub(crate) fn governed_io_profile(
         &self,
         kernel: &DmlExecutionKernel,
-    ) -> Result<novarocks_spi::connector::ConnectorMetadataMaintenanceIoProfile, CtasFailure> {
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
+        CtasFailure,
+    > {
         let stack = crate::connector::write_target::derive_write_stack_lease(
             kernel.typed_connector_control(),
             &self.planning,
@@ -338,7 +342,7 @@ pub enum StandardCtasStageOutcome {
         target: PreparedStandardCtasTarget,
     },
     AppliedButUnusable {
-        receipt: novarocks_spi::connector::ConnectorStagedCreateReceipt,
+        receipt: novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
         finalization: ExternalMutationFinalization,
     },
     KnownUncommitted {
@@ -409,7 +413,7 @@ pub struct CtasDescriptionInput<'a> {
     pub(crate) statement: novarocks_sql_parser::ast::TrinoCreateTableAsSelect,
     pub(crate) request: novarocks_query::admitted_query_context::RequestContext,
     pub(crate) command: novarocks_query::api::CommandContext,
-    pub(crate) connector: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) connector: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) source: Arc<str>,
     pub(crate) control: novarocks_sql::compiler::SqlCompileControl,
     pub(crate) parameters: Arc<novarocks_sql::compiler::SqlPreparedParameters>,
@@ -527,9 +531,9 @@ struct CoreStandardCtasTargetPreflight {
     /// Retained so the write session opens on the *same* control generation
     /// that staged the target. Re-acquiring the current one at write time could
     /// hand the session a runtime that never saw the staged create.
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     write: ConnectorWrite,
-    target_catalog_properties: novarocks_spi::connector::CatalogProperties,
+    target_catalog_properties: novarocks_connector_types::CatalogProperties,
 }
 
 impl CtasPreparedTargetPreflight for CoreStandardCtasTargetPreflight {
@@ -544,7 +548,7 @@ struct CorePreparedStandardCtasSource {
     command: CtasCommand,
     target: crate::catalog_application::resolver::TargetBackend,
     query_options: Option<QueryOptions>,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     source_columns: Vec<novarocks_sql::planning::dml::DmlSourceColumn>,
     output_columns: Vec<ConnectorColumnDefinition>,
     target_session: Arc<Mutex<Option<Arc<CoreStandardCtasTargetSession>>>>,
@@ -564,13 +568,13 @@ impl CtasPreparedSource for CorePreparedStandardCtasSource {
 struct CoreStandardCtasTargetSession {
     staged_session: ConnectorStagedCreateSession,
     write: ConnectorWrite,
-    planning_pin: novarocks_spi::connector::ConnectorControlPlanningPin,
+    planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     target: crate::catalog_application::resolver::TargetBackend,
     handle: ConnectorStagedTableHandle,
-    stage_receipt: novarocks_spi::connector::ConnectorStagedCreateReceipt,
+    stage_receipt: novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
     stage_finalization: ExternalMutationFinalization,
     publication_id: LakePublicationId,
-    context: Mutex<novarocks_spi::connector::ConnectorRequestContext>,
+    context: Mutex<novarocks_connector_api::connector::ConnectorRequestContext>,
     write_plan_started: AtomicBool,
     write_unknown_latched: AtomicBool,
     publish_started: AtomicBool,
@@ -615,12 +619,12 @@ impl CoreStandardCtasTargetSession {
             ));
         }
         Ok(ConnectorStagedCreatePublishRequest {
-            operation_id: novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+            operation_id: novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                 publication_id.to_bytes(),
             ),
             handle: self.handle.clone(),
             write,
-            payload: novarocks_spi::connector::ConnectorStagedCreatePublicationPayload::Ordinary,
+            payload: novarocks_connector_api::connector::ConnectorStagedCreatePublicationPayload::Ordinary,
             context: self
                 .context
                 .lock()
@@ -646,18 +650,18 @@ trait CtasWriteTarget: Send + Sync {
     fn bind_write(
         &self,
         write: ConnectorStagedWriteProof,
-        terminal_context: novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError>;
+        terminal_context: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), novarocks_connector_types::ConnectorError>;
 
-    fn mark_write_unknown(&self) -> Result<(), novarocks_spi::connector::ConnectorError>;
+    fn mark_write_unknown(&self) -> Result<(), novarocks_connector_types::ConnectorError>;
 }
 
 impl CtasWriteTarget for CoreStandardCtasTargetSession {
     fn bind_write(
         &self,
         write: ConnectorStagedWriteProof,
-        terminal_context: novarocks_spi::connector::ConnectorRequestContext,
-    ) -> Result<(), novarocks_spi::connector::ConnectorError> {
+        terminal_context: novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), novarocks_connector_types::ConnectorError> {
         self.staged_session.bind_write(self.handle.clone(), write)?;
         *self
             .context
@@ -666,7 +670,7 @@ impl CtasWriteTarget for CoreStandardCtasTargetSession {
         Ok(())
     }
 
-    fn mark_write_unknown(&self) -> Result<(), novarocks_spi::connector::ConnectorError> {
+    fn mark_write_unknown(&self) -> Result<(), novarocks_connector_types::ConnectorError> {
         self.write_unknown_latched.store(true, Ordering::Release);
         self.staged_session.mark_write_unknown(&self.handle)
     }
@@ -740,28 +744,28 @@ impl CtasSourceExecutionGate {
 )]
 pub(crate) fn mutation_failure(failure: ConnectorMutationFailure) -> CtasFailure {
     let kind = match failure.kind() {
-        novarocks_spi::connector::ConnectorMutationFailureKind::InvalidRequest => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest => {
             CtasFailureKind::InvalidRequest
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::NotFound => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::NotFound => {
             CtasFailureKind::NotFound
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::AlreadyExists => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::AlreadyExists => {
             CtasFailureKind::AlreadyExists
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::Conflict => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Conflict => {
             CtasFailureKind::Conflict
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported => {
             CtasFailureKind::Unsupported
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::Cancelled => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Cancelled => {
             CtasFailureKind::Cancelled
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::DeadlineExceeded => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded => {
             CtasFailureKind::DeadlineExceeded
         }
-        novarocks_spi::connector::ConnectorMutationFailureKind::Unavailable => {
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable => {
             CtasFailureKind::Unavailable
         }
         _ => CtasFailureKind::Internal,
@@ -781,7 +785,7 @@ pub(crate) fn mutation_failure(failure: ConnectorMutationFailure) -> CtasFailure
 }
 
 fn connector_original_cause(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
 ) -> novarocks_failure_types::SharedFailureCause {
     use novarocks_failure_types::SharedFailureCause;
     if let Some(original) = std::error::Error::source(&error)
@@ -803,8 +807,8 @@ fn target_failure(
         }
     }
 }
-fn connector_failure(error: novarocks_spi::connector::ConnectorError) -> CtasFailure {
-    use novarocks_spi::connector::ConnectorErrorKind;
+fn connector_failure(error: novarocks_connector_types::ConnectorError) -> CtasFailure {
+    use novarocks_connector_types::ConnectorErrorKind;
     let kind = match error.kind() {
         ConnectorErrorKind::Interrupted => CtasFailureKind::Internal,
         ConnectorErrorKind::InvalidRequest => CtasFailureKind::InvalidRequest,
@@ -968,7 +972,7 @@ impl CtasEngine for DmlExecutionKernel {
             });
         }
         let staged = &source.preflight.staged_session;
-        let operation_id = novarocks_spi::connector::ConnectorMutationOperationId::from_bytes(
+        let operation_id = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
             publication_id.to_bytes(),
         );
         let table = ConnectorTableIdentity {
@@ -1048,7 +1052,7 @@ async fn plan_query_for_ctas_source_async(
     current_database: &str,
     query: &Query,
     execution: &QueryExecutionContext,
-    connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
 ) -> Result<PlannedCtasSourceQuery, CtasFailure> {
     let table_bindings = Arc::new(
@@ -1149,7 +1153,7 @@ async fn prepare_planned_ctas_connector_write_async(
     target: &CoreStandardCtasTargetSession,
     execution: &QueryExecutionContext,
     query_options: Option<QueryOptions>,
-    _connector_context: &novarocks_spi::connector::ConnectorRequestContext,
+    _connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
 ) -> Result<
@@ -1275,7 +1279,7 @@ impl CoreStandardCtasTargetSession {
         &self,
         host: &novarocks_catalog::ConnectorControlHost,
         source_columns: &[novarocks_sql::planning::dml::DmlSourceColumn],
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
         receiving: &crate::query_execution::write_session::WriteBeginReceiving,
     ) -> Result<Arc<crate::query_execution::write_session::ConnectorWriteSession>, CtasFailure>
     {
@@ -1308,10 +1312,10 @@ impl CoreStandardCtasTargetSession {
         let stack =
             crate::connector::write_target::derive_write_stack_lease(host, &self.planning_pin)
                 .map_err(internal_failure)?;
-        let request = novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest {
+        let request = novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest {
             catalog_session: Default::default(),
             table: Arc::from(format!("{}.{}", self.target.namespace, self.target.table).as_str()),
-            target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::main(),
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::main(),
             intent: ConnectorWriteIntent::Append,
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input: ConnectorWriteInputRequest::Data {
@@ -1330,7 +1334,7 @@ impl CoreStandardCtasTargetSession {
             },
             base: None,
             flavor:
-                novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::StagedCreate(
+                novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::StagedCreate(
                     binding.table().clone(),
                 ),
             context: binding.context().clone(),
@@ -1360,7 +1364,7 @@ impl DmlExecutionKernel {
             current_database,
         )
         .map_err(target_failure)?;
-        let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(&target.catalog)
+        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
             .map_err(|error| connector_failure(error.into()))?;
         let planning = self
             .connector_control()
@@ -1401,7 +1405,7 @@ impl DmlExecutionKernel {
                     instance_id: binding.descriptor().instance_id.as_str().to_string(),
                     control_runtime_id: staged_session.control_runtime_id().to_bytes(),
                     capability_version:
-                        novarocks_spi::connector::CONNECTOR_STAGED_CREATE_CONTRACT_VERSION,
+                        novarocks_connector_api::connector::CONNECTOR_STAGED_CREATE_CONTRACT_VERSION,
                     target_namespace: target.namespace.clone(),
                     target_table: target.table.clone(),
                 },
@@ -1420,7 +1424,7 @@ impl DmlExecutionKernel {
         &self,
         preflight: &dyn CtasPreparedTargetPreflight,
         request: PrepareCtasSourceRequest,
-        connector_context: novarocks_spi::connector::ConnectorRequestContext,
+        connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
         provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     ) -> Result<PreparedCtasSource, CtasFailure> {
         let preflight = downcast_standard_preflight(preflight)?;
@@ -1696,7 +1700,7 @@ impl DmlExecutionKernel {
             .adjudicate_publication_async(
                 ConnectorStagedCreatePublicationAdjudicationRequest {
                     target_operation_id:
-                        novarocks_spi::connector::ConnectorStagedCreateOperationId::from_bytes(
+                        novarocks_connector_api::connector::ConnectorStagedCreateOperationId::from_bytes(
                             target.publication_id.to_bytes(),
                         ),
                     evidence,
@@ -1724,7 +1728,7 @@ pub(crate) struct GovernedCtasSourceInput {
     pub(crate) kernel: DmlExecutionKernel,
     pub(crate) preflight: Arc<dyn CtasPreparedTargetPreflight>,
     pub(crate) request: PrepareCtasSourceRequest,
-    pub(crate) context: novarocks_spi::connector::ConnectorRequestContext,
+    pub(crate) context: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) provider:
         Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
 }
@@ -1839,8 +1843,8 @@ impl PreparedGovernedCtasWrite {
     pub(crate) fn bind_needed_sealed_write(
         &self,
         ready: &crate::query_execution::internal_consumer::write::ReadyWriteComputation,
-        needed: Arc<novarocks_spi::connector::write_stack::ConnectorWriteNeededReady>,
-        terminal_context: novarocks_spi::connector::ConnectorRequestContext,
+        needed: Arc<novarocks_connector_api::connector::write_stack::ConnectorWriteNeededReady>,
+        terminal_context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> StandardCtasWriteOutcome {
         if !Arc::ptr_eq(&self.session, &ready.session)
             || !ready.accepted.belongs_to(self.session.as_ref())
@@ -1932,7 +1936,7 @@ mod tests {
         assert!(failure.user_error(None).is_none());
     }
 
-    use novarocks_spi::connector::ConnectorError;
+    use novarocks_connector_types::ConnectorError;
 
     use super::*;
 
@@ -1947,7 +1951,7 @@ mod tests {
         fn bind_write(
             &self,
             write: ConnectorStagedWriteProof,
-            _terminal_context: novarocks_spi::connector::ConnectorRequestContext,
+            _terminal_context: novarocks_connector_api::connector::ConnectorRequestContext,
         ) -> Result<(), ConnectorError> {
             self.bound
                 .lock()
@@ -2173,42 +2177,42 @@ mod typed_compile_source_tests {
 
 pub(crate) struct GovernedCtasControlReceiving {
     pub(crate) publication_original:
-        novarocks_spi::connector::ConnectorStagedCreatePublicationReceiving,
+        novarocks_connector_api::connector::ConnectorStagedCreatePublicationReceiving,
     publication_execution:
-        Mutex<Option<novarocks_spi::connector::ConnectorStagedCreatePublication>>,
+        Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>>,
     publication_context_received: AtomicBool,
     publication_factory_refused: AtomicBool,
     pub(crate) stage: Mutex<
         Option<
-            Result<ConnectorStagedCreatePrepareOutcome, novarocks_spi::connector::ConnectorError>,
+            Result<ConnectorStagedCreatePrepareOutcome, novarocks_connector_types::ConnectorError>,
         >,
     >,
     pub(crate) publication: Mutex<
         Option<
-            Result<ConnectorStagedCreatePublishOutcome, novarocks_spi::connector::ConnectorError>,
+            Result<ConnectorStagedCreatePublishOutcome, novarocks_connector_types::ConnectorError>,
         >,
     >,
     pub(crate) adjudication: Mutex<
         Option<
             Result<
                 ConnectorStagedCreatePublicationAdjudicationOutcome,
-                novarocks_spi::connector::ConnectorError,
+                novarocks_connector_types::ConnectorError,
             >,
         >,
     >,
     pub(crate) target_abort: Mutex<
         Option<
             Result<
-                novarocks_spi::connector::ConnectorStagedCreateAbortOutcome,
-                novarocks_spi::connector::ConnectorError,
+                novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome,
+                novarocks_connector_types::ConnectorError,
             >,
         >,
     >,
     pub(crate) target_cleanup: Mutex<
         Option<
             Result<
-                novarocks_spi::connector::ConnectorMetadataCleanupResponsibility,
-                novarocks_spi::connector::ConnectorError,
+                novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
+                novarocks_connector_types::ConnectorError,
             >,
         >,
     >,
@@ -2216,12 +2220,14 @@ pub(crate) struct GovernedCtasControlReceiving {
 // The caller Source owns this facade at all times; no F becomes its sole
 // owner and no Provider poll/Drop runs while the receiving mutex is held.
 struct CtasPublicationLoan<'a> {
-    slot: &'a Mutex<Option<novarocks_spi::connector::ConnectorStagedCreatePublication>>,
-    execution: Option<novarocks_spi::connector::ConnectorStagedCreatePublication>,
+    slot: &'a Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>>,
+    execution: Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>,
 }
 impl<'a> CtasPublicationLoan<'a> {
     fn take(
-        slot: &'a Mutex<Option<novarocks_spi::connector::ConnectorStagedCreatePublication>>,
+        slot: &'a Mutex<
+            Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>,
+        >,
     ) -> Self {
         let execution = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
         assert!(execution.is_some(), "one CTAS publication borrower");
@@ -2314,12 +2320,12 @@ impl GovernedCtasControlReceiving {
         }
         if let Some(needed) = self.publication_original.observation().needed_committed() {
             return std::task::Poll::Ready(Ok(match needed.effect {
-                novarocks_spi::connector::ExternalMutationEffect::Applied => {
+                novarocks_connector_api::connector::ExternalMutationEffect::Applied => {
                     StandardCtasPublishOutcome::Applied {
                         finalization: needed.finalization,
                     }
                 }
-                novarocks_spi::connector::ExternalMutationEffect::NoOp => {
+                novarocks_connector_api::connector::ExternalMutationEffect::NoOp => {
                     StandardCtasPublishOutcome::NoOp {
                         finalization: needed.finalization,
                     }
@@ -2427,7 +2433,7 @@ impl PreparedStandardCtasTarget {
         &self,
     ) -> Result<
         (
-            novarocks_spi::connector::ConnectorStagedCreateReceipt,
+            novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
             ExternalMutationFinalization,
         ),
         CtasFailure,
@@ -2474,11 +2480,12 @@ impl CtasFailure {
 /// verdict does not authorize publication, replay, adjudication or cleanup.
 pub(crate) fn observed_governed_ctas_publication(
     action: &dyn CtasPreparedCatalogAction,
-    raw: &Result<ConnectorStagedCreatePublishOutcome, novarocks_spi::connector::ConnectorError>,
-) -> novarocks_spi::connector::LakePublicationDisposition {
-    use novarocks_spi::connector::{
-        ConnectorStagedCreateReceiptPhase, ExternalMutationEffect, LakePublicationDisposition as D,
+    raw: &Result<ConnectorStagedCreatePublishOutcome, novarocks_connector_types::ConnectorError>,
+) -> novarocks_connector_types::LakePublicationDisposition {
+    use novarocks_connector_api::connector::{
+        ConnectorStagedCreateReceiptPhase, ExternalMutationEffect,
     };
+    use novarocks_connector_types::LakePublicationDisposition as D;
     let Ok(action) = downcast_catalog_action(action) else {
         return D::CommitUnknown;
     };
@@ -2509,7 +2516,8 @@ pub(crate) fn observed_governed_ctas_publication(
 
 pub(crate) fn governed_ctas_target_cleanup_responsibility(
     target: &dyn CtasPreparedTarget,
-) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, CtasFailure> {
+) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, CtasFailure>
+{
     let target = downcast_standard_target(target)?;
     target
         .staged_session
@@ -2519,7 +2527,8 @@ pub(crate) fn governed_ctas_target_cleanup_responsibility(
 pub(crate) async fn settle_governed_ctas_target_cleanup(
     target: Arc<dyn CtasPreparedTarget>,
     receiving: Arc<GovernedCtasControlReceiving>,
-) -> Result<novarocks_spi::connector::ConnectorMetadataCleanupResponsibility, CtasFailure> {
+) -> Result<novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility, CtasFailure>
+{
     let target = downcast_standard_target(target.as_ref())?;
     let context = target
         .context
@@ -2550,7 +2559,7 @@ pub(crate) async fn abort_governed_ctas_target(
     target: Arc<dyn CtasPreparedTarget>,
     receiving: Arc<GovernedCtasControlReceiving>,
     write: Option<ConnectorStagedWriteProof>,
-) -> Result<novarocks_spi::connector::ConnectorStagedCreateAbortOutcome, CtasFailure> {
+) -> Result<novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome, CtasFailure> {
     let target = downcast_standard_target(target.as_ref())?;
     if target.write_unknown_latched.load(Ordering::Acquire)
         || (write.is_none() && target.publish_started.load(Ordering::Acquire))
@@ -2567,7 +2576,7 @@ pub(crate) async fn abort_governed_ctas_target(
     target
         .staged_session
         .abort_async(
-            novarocks_spi::connector::ConnectorStagedCreateAbortRequest {
+            novarocks_connector_api::connector::ConnectorStagedCreateAbortRequest {
                 operation_id: target.handle.operation_id(),
                 handle: target.handle.clone(),
                 write,
@@ -2587,20 +2596,20 @@ pub(crate) fn observed_governed_ctas_adjudication(
     evidence: &ExternalMutationEvidence,
     raw: &Result<
         ConnectorStagedCreatePublicationAdjudicationOutcome,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     >,
-) -> novarocks_spi::connector::LakePublicationDisposition {
+) -> novarocks_connector_types::LakePublicationDisposition {
     let Ok(action) = downcast_catalog_action(action) else {
-        return novarocks_spi::connector::LakePublicationDisposition::CommitUnknown;
+        return novarocks_connector_types::LakePublicationDisposition::CommitUnknown;
     };
     let CoreCtasCatalogActionKind::StandardPublish { target, request } = &action.kind else {
-        return novarocks_spi::connector::LakePublicationDisposition::CommitUnknown;
+        return novarocks_connector_types::LakePublicationDisposition::CommitUnknown;
     };
     if request.handle.owner() != target.staged_session.owner()
         || request.handle.digest() != target.handle.digest()
         || request.operation_id.to_bytes() != target.publication_id.to_bytes()
     {
-        return novarocks_spi::connector::LakePublicationDisposition::CommitUnknown;
+        return novarocks_connector_types::LakePublicationDisposition::CommitUnknown;
     }
     observed_ctas_adjudication_for_request(
         request,
@@ -2611,16 +2620,15 @@ pub(crate) fn observed_governed_ctas_adjudication(
 }
 fn observed_ctas_adjudication_for_request(
     request: &ConnectorStagedCreatePublishRequest,
-    descriptor: &novarocks_spi::connector::ConnectorInstanceDescriptor,
+    descriptor: &novarocks_connector_types::ConnectorInstanceDescriptor,
     evidence: &ExternalMutationEvidence,
     raw: &Result<
         ConnectorStagedCreatePublicationAdjudicationOutcome,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     >,
-) -> novarocks_spi::connector::LakePublicationDisposition {
-    use novarocks_spi::connector::{
-        ConnectorStagedCreateReceiptPhase, LakePublicationDisposition as D,
-    };
+) -> novarocks_connector_types::LakePublicationDisposition {
+    use novarocks_connector_api::connector::ConnectorStagedCreateReceiptPhase;
+    use novarocks_connector_types::LakePublicationDisposition as D;
     let owner = request.handle.owner();
     if evidence.descriptor() != descriptor
         || descriptor.instance_id != owner.instance_id
@@ -2638,8 +2646,8 @@ fn observed_ctas_adjudication_for_request(
                 && receipt.phase() == ConnectorStagedCreateReceiptPhase::Published
                 && matches!(
                     receipt.effect(),
-                    novarocks_spi::connector::ExternalMutationEffect::Applied
-                        | novarocks_spi::connector::ExternalMutationEffect::NoOp
+                    novarocks_connector_api::connector::ExternalMutationEffect::Applied
+                        | novarocks_connector_api::connector::ExternalMutationEffect::NoOp
                 ) =>
         {
             D::KnownCommitted
@@ -2651,11 +2659,14 @@ fn observed_ctas_adjudication_for_request(
 #[cfg(test)]
 mod governed_adjudication_observation_tests {
     use super::*;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
+        ConnectorStagedCreateReceipt, ConnectorStagedCreateReceiptPhase as Phase,
+        ExternalMutationEffect,
+    };
+    use novarocks_connector_types::{
         ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorStagedCreateReceipt,
-        ConnectorStagedCreateReceiptPhase as Phase, ExternalMutationEffect,
-        LakePublicationDisposition as Disposition, ProviderBindingEpoch,
+        ConnectorProviderBindingKey, ConnectorProviderId,
+        LakePublicationDisposition as Disposition,
     };
     fn request() -> (
         ConnectorInstanceDescriptor,
@@ -2666,12 +2677,12 @@ mod governed_adjudication_observation_tests {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
             instance_id: ConnectorInstanceId::parse("ctas-observation").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::new();
+        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
         let owner = ConnectorProviderBindingKey {
             instance_id: descriptor.instance_id.clone(),
             incarnation,
         };
-        let operation = novarocks_spi::connector::ConnectorMutationOperationId::new();
+        let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let handle = ConnectorStagedTableHandle::try_new(
             owner,
             operation,
@@ -2679,18 +2690,18 @@ mod governed_adjudication_observation_tests {
         )
         .unwrap();
         let write = ConnectorStagedWriteProof::try_new(
-            novarocks_spi::connector::ConnectorWriteReceipt::try_new(bytes::Bytes::from_static(
-                b"original-seal",
-            ))
+            novarocks_connector_api::connector::ConnectorWriteReceipt::try_new(
+                bytes::Bytes::from_static(b"original-seal"),
+            )
             .unwrap(),
             7,
         )
         .unwrap();
-        let context = novarocks_spi::connector::ConnectorRequestContext::try_new(
+        let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
-            novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
         .unwrap();
         let evidence = ExternalMutationEvidence::try_new(
@@ -2709,7 +2720,7 @@ mod governed_adjudication_observation_tests {
                 handle,
                 write,
                 payload:
-                    novarocks_spi::connector::ConnectorStagedCreatePublicationPayload::Ordinary,
+                    novarocks_connector_api::connector::ConnectorStagedCreatePublicationPayload::Ordinary,
                 context,
             },
             evidence,
@@ -2718,7 +2729,7 @@ mod governed_adjudication_observation_tests {
     fn raw(
         request: &ConnectorStagedCreatePublishRequest,
         owner: ConnectorProviderBindingKey,
-        operation: novarocks_spi::connector::ConnectorMutationOperationId,
+        operation: novarocks_connector_types::ConnectorMutationOperationId,
         phase: Phase,
     ) -> Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError> {
         let _ = request;
@@ -2752,7 +2763,7 @@ mod governed_adjudication_observation_tests {
         let foreign_operation = raw(
             &request,
             request.handle.owner().clone(),
-            novarocks_spi::connector::ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             Phase::Published,
         );
         assert_eq!(
@@ -2766,7 +2777,7 @@ mod governed_adjudication_observation_tests {
         );
         let foreign_owner = ConnectorProviderBindingKey {
             instance_id: request.handle.owner().instance_id.clone(),
-            incarnation: ProviderBindingEpoch::new(),
+            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
         };
         let foreign = raw(
             &request,
@@ -2833,8 +2844,8 @@ mod governed_original_projection_tests {
 
     #[test]
     fn ordinary_connector_unsupported_retains_its_actual_source_and_fact() {
-        let original = novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unsupported,
+        let original = novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unsupported,
             "actual provider refusal",
         );
         let fact = original.failure_fact();
@@ -2847,7 +2858,7 @@ mod governed_original_projection_tests {
             application
                 .failure_cause()
                 .unwrap()
-                .downcast_ref::<novarocks_spi::connector::ConnectorError>(),
+                .downcast_ref::<novarocks_connector_types::ConnectorError>(),
             Some(&original)
         );
         assert_eq!(fact.class(), FailureClass::Unsupported);
@@ -2856,17 +2867,17 @@ mod governed_original_projection_tests {
 
     #[test]
     fn unknown_publication_keeps_original_failure_through_actual_outcome_mapping() {
-        use novarocks_spi::connector::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
-            ConnectorProviderId, ProviderBindingEpoch,
+        use novarocks_connector_types::{
+            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
+            ProviderBindingEpoch,
         };
         let source = SharedFailureCause::new(
             novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
                 "original publication source".into(),
             ),
         );
-        let connector = novarocks_spi::connector::ConnectorError::from_domain_static(
-            novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+        let connector = novarocks_connector_types::ConnectorError::from_domain_static(
+            novarocks_connector_types::ConnectorErrorKind::Unavailable,
             source,
             "original catalog source",
         );
@@ -2882,7 +2893,7 @@ mod governed_original_projection_tests {
                 instance_id: ConnectorInstanceId::parse("ctas-original").unwrap(),
             },
             ProviderBindingEpoch::from_bytes([3; 16]),
-            ConnectorMutationOperationId::new(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "staged-create-publish",
             bytes::Bytes::from_static(b"opaque"),
         )

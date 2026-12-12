@@ -30,7 +30,7 @@ use crate::{
     physical_type_v2::{self, OriginalValueTypeSourceIndex},
     physical_value_v2::EncodedValues,
 };
-use novarocks_connector_contract::ConnectorRowMutationEffect;
+use novarocks_connector_types::ConnectorRowMutationEffect;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};

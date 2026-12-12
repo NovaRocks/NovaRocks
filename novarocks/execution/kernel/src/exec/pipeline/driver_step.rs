@@ -22,13 +22,17 @@ use crate::runtime::{
     runtime_state::RuntimeErrorState,
     task::{ExecutionFailure, ExecutionResult, OperatorFailureSite, PipelineOperation},
 };
-use novarocks_functions::KernelFailure;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ENGINE_OUTPUT_POLICY, ScanOutputPolicy,
-    read_stack::{ConnectorTurn, ConnectorTurnControl, ConnectorTurnObservation},
+    read_stack::{ConnectorTurn, ConnectorTurnPort},
 };
+use novarocks_functions::KernelFailure;
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use crate::runtime::node_memory::{FundingOperation, FundingRequest};
@@ -89,6 +93,79 @@ impl StepWork {
         let taken = self.remaining(limit).min(requested);
         self.visited += taken;
         taken
+    }
+}
+
+/// Host-owned time limit and cooperation counter for one driver's streams.
+struct ConnectorTurnState {
+    epoch: Instant,
+    turn_end_nanos: AtomicU64,
+    yields: AtomicU64,
+}
+
+impl ConnectorTurnState {
+    fn elapsed_nanos(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+impl ConnectorTurnPort for ConnectorTurnState {
+    fn is_elapsed(&self) -> bool {
+        self.elapsed_nanos(Instant::now()) >= self.turn_end_nanos.load(Ordering::Acquire)
+    }
+
+    fn try_yield(&self, already_elapsed: bool) -> bool {
+        if already_elapsed || self.is_elapsed() {
+            self.yields.fetch_add(1, Ordering::AcqRel);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+// Design: ADR-0313 (docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)
+/// The host's unique authority to start a turn for a set of connector streams.
+pub struct ConnectorTurnControl(Arc<ConnectorTurnState>);
+
+impl ConnectorTurnControl {
+    pub fn new() -> (Self, ConnectorTurn) {
+        let state = Arc::new(ConnectorTurnState {
+            epoch: Instant::now(),
+            turn_end_nanos: AtomicU64::new(u64::MAX),
+            yields: AtomicU64::new(0),
+        });
+        (Self(Arc::clone(&state)), ConnectorTurn::new(state))
+    }
+
+    /// Set the end time used by an independently driven test stream.
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn begin(&mut self, turn_end: Instant) {
+        self.0
+            .turn_end_nanos
+            .store(self.0.elapsed_nanos(turn_end), Ordering::Release);
+    }
+
+    /// Freeze a duration without overflowing the host clock's Instant range.
+    pub fn begin_slice(&mut self, started_at: Instant, slice: Duration) {
+        let end = started_at
+            .checked_add(slice)
+            .map_or(u64::MAX, |end| self.0.elapsed_nanos(end));
+        self.0.turn_end_nanos.store(end, Ordering::Release);
+    }
+
+    pub fn observation(&self) -> ConnectorTurnObservation {
+        ConnectorTurnObservation(Arc::clone(&self.0))
+    }
+}
+
+/// Host-side observation used to distinguish a CPU yield from an I/O wait.
+#[derive(Clone)]
+pub struct ConnectorTurnObservation(Arc<ConnectorTurnState>);
+
+impl ConnectorTurnObservation {
+    pub fn yields(&self) -> u64 {
+        self.0.yields.load(Ordering::Acquire)
     }
 }
 

@@ -33,6 +33,10 @@ use crate::query_execution::{
     maintenance::io_admission::MetadataIoAdmission,
     write_session::{ConnectorWriteSession, WriteBeginReceiving},
 };
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
+};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -40,10 +44,6 @@ use novarocks_query::{
         GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
         StatementActionValue,
     },
-};
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
-    ConnectorWriteOperationId,
 };
 use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
@@ -828,11 +828,13 @@ pub(crate) fn prepare(
         Arc::clone(&session_receiving),
         Arc::clone(input.context.execution().session_property_inputs()),
     );
-    let publication_id = novarocks_spi::connector::LakePublicationId::new_v7();
+    let publication_id =
+        novarocks_connector_types::LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
+            .expect("a freshly generated UUIDv7 is a valid lake publication ID");
     let attempt = DmlPublicationAttempt::new(
         publication_id,
-        novarocks_spi::connector::LakePublicationFamily::DataMutation,
-        novarocks_spi::connector::LakePublicationTarget::try_new(
+        novarocks_connector_types::LakePublicationFamily::DataMutation,
+        novarocks_connector_types::LakePublicationTarget::try_new(
             target.catalog.clone(),
             target.namespace.clone(),
             Some(target.table.clone()),

@@ -22,6 +22,7 @@ pub const DEFAULT_DRIVER_TIME_SLICE: Duration = Duration::from_millis(10);
 
 pub const DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES: usize = 32 * 1024 * 1024;
 pub const DEFAULT_EXCHANGE_SEND_BUFFER_BYTES: usize = 32 * 1024 * 1024;
+pub const DEFAULT_PARTITIONING_BUFFER_BYTES: usize = 32 * 1024 * 1024;
 
 /// Frozen process-local settings used to construct one execution runtime.
 ///
@@ -32,7 +33,8 @@ pub struct ExecutionRuntimeConfig {
     pub driver_threads: usize,
     pub driver_time_slice: Duration,
     pub exchange_send_buffer_bytes: usize,
-    pub exchange_max_transmit_batched_bytes: usize,
+    /// Soft buffer budget apportioned among the destinations of an output.
+    pub partitioning_buffer_bytes: usize,
     pub operator_buffer_chunks: usize,
     pub local_exchange_buffer_mem_limit_per_driver: usize,
     pub local_exchange_max_buffered_rows: i64,
@@ -50,10 +52,7 @@ impl ExecutionRuntimeConfig {
                 "exchange_send_buffer_bytes",
                 self.exchange_send_buffer_bytes,
             ),
-            (
-                "exchange_max_transmit_batched_bytes",
-                self.exchange_max_transmit_batched_bytes,
-            ),
+            ("partitioning_buffer_bytes", self.partitioning_buffer_bytes),
             ("operator_buffer_chunks", self.operator_buffer_chunks),
             (
                 "local_exchange_buffer_mem_limit_per_driver",
@@ -436,7 +435,8 @@ fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig 
         driver_threads: 1,
         driver_time_slice,
         exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
-        exchange_max_transmit_batched_bytes: 1024,
+        partitioning_buffer_bytes:
+            crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
         operator_buffer_chunks: 1,
         local_exchange_buffer_mem_limit_per_driver: 1024,
         local_exchange_max_buffered_rows: 1024,
@@ -550,7 +550,8 @@ mod tests {
             driver_threads: 1,
             driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
-            exchange_max_transmit_batched_bytes: 1,
+            partitioning_buffer_bytes:
+                crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
             operator_buffer_chunks: 1,
             local_exchange_buffer_mem_limit_per_driver: 1,
             local_exchange_max_buffered_rows: 1,

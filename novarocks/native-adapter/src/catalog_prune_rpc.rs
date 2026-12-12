@@ -18,9 +18,9 @@
 
 use std::collections::BTreeSet;
 
+use novarocks_connector_types::CatalogHandle;
 use novarocks_proto::catalog;
-use novarocks_proto_codec::catalog::{PruneCatalogsRequest, PruneCatalogsResponse};
-use novarocks_spi::connector::CatalogHandle;
+use novarocks_rpc_codec::catalog::{PruneCatalogsRequest, PruneCatalogsResponse};
 use novarocks_worker::CatalogPruneResult;
 
 /// The BE-local catalog lease owner. It receives an already wire-valid,

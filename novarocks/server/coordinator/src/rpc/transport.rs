@@ -13,12 +13,12 @@ use novarocks_cluster_types::NodeVersion;
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution_types::WorkerProcessDescriptor as FrozenBackendDescriptor;
-use novarocks_proto_codec::catalog::{
+use novarocks_query::api::HeartbeatOutcome;
+use novarocks_rpc_codec::catalog::{
     PruneCatalogsOutcome, PruneCatalogsRequest, PruneCatalogsResponse,
 };
-use novarocks_proto_codec::membership::{WorkerProcessDescriptor, parse_reported_state};
-use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod, RpcTrafficClass};
-use novarocks_query::api::HeartbeatOutcome;
+use novarocks_rpc_codec::membership::{WorkerProcessDescriptor, parse_reported_state};
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod, RpcTrafficClass};
 use novarocks_rpc_trust::RpcClientAuthInterceptor;
 
 use super::data_runtime::{
@@ -250,12 +250,12 @@ pub(crate) struct Client {
 }
 
 pub(crate) fn method_message_limits(
-    limits: novarocks_task_codec::TransportMessageLimits,
+    limits: novarocks_rpc_codec::TransportMessageLimits,
     method: RpcMethod,
 ) -> (usize, usize) {
     let control = method.contract().traffic
         == RpcTrafficClass::Coordinator(
-            novarocks_proto_codec::rpc::CoordinatorRpcLane::LifecycleControl,
+            novarocks_rpc_codec::rpc::CoordinatorRpcLane::LifecycleControl,
         );
     (
         limits.request_max_bytes(control),
@@ -264,7 +264,7 @@ pub(crate) fn method_message_limits(
 }
 
 pub(crate) fn apply_response_limit(
-    limits: novarocks_task_codec::TransportMessageLimits,
+    limits: novarocks_rpc_codec::TransportMessageLimits,
     method: RpcMethod,
 ) -> std::num::NonZeroU64 {
     let (_, response_max_bytes) = method_message_limits(limits, method);
@@ -275,14 +275,14 @@ pub(crate) fn apply_response_limit(
 /// The method's repeated operation items share the request with the one
 /// advertised decoding limit. Queue prices remain per item.
 pub(crate) fn apply_operations_max_bytes(
-    limits: novarocks_task_codec::TransportMessageLimits,
+    limits: novarocks_rpc_codec::TransportMessageLimits,
     method: RpcMethod,
 ) -> Option<usize> {
     let (request_max, _) = method_message_limits(limits, method);
     request_max.checked_sub(
-        novarocks_task_codec::operation::wire_size::apply_response_limit_size(
-            apply_response_limit(limits, method),
-        ),
+        novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(apply_response_limit(
+            limits, method,
+        )),
     )
 }
 
@@ -368,8 +368,7 @@ impl Client {
             ));
         };
         let endpoint = self.endpoint_for(method)?.clone();
-        let registered = if lane == novarocks_proto_codec::rpc::CoordinatorRpcLane::LifecycleControl
-        {
+        let registered = if lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::LifecycleControl {
             self.data_runtime.registered_heartbeat_channel(&endpoint)
         } else {
             None
@@ -686,9 +685,9 @@ fn decode_heartbeat(
         .as_ref()
         .ok_or_else(|| "heartbeat response missing admission epoch capability".to_string())?;
     let admission_epoch_capability =
-        novarocks_task_codec::identity::decode_admission_epoch_capability(
+        novarocks_rpc_codec::identity::decode_admission_epoch_capability(
             capability,
-            novarocks_proto_codec::FieldPath::root("heartbeat_response")
+            novarocks_rpc_codec::FieldPath::root("heartbeat_response")
                 .field("admission_epoch_capability"),
         )
         .map_err(|error| error.to_string())?;
@@ -875,7 +874,7 @@ mod routing_tests {
     }
     #[tokio::test]
     async fn retired_heartbeat_channel_cannot_refill_a_pool_or_evict_its_successor() {
-        use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+        use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap();
         let old = HeartbeatChannelGeneration::new();
@@ -944,7 +943,7 @@ mod routing_tests {
 
     #[tokio::test]
     async fn expiry_retires_address_probes_without_replacing_an_acquired_exact_call() {
-        use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+        use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let endpoint = RpcEndpoint::from_host_port("127.0.0.1", 12345).unwrap();
         let process = novarocks_cluster_types::testkit::worker_process_id();
@@ -1178,7 +1177,7 @@ mod routing_tests {
 
     impl GatedResultLane {
         async fn with_three_accepted() -> Self {
-            use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+            use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
             assert_eq!(
                 novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
                     CoordinatorRpcLane::ResultData
@@ -1300,7 +1299,7 @@ mod routing_tests {
     async fn coordinator_lane_connection_count_equals_the_geometry() {
         use novarocks_native_adapter::rpc_lane::coordinator_lane_connections;
         use novarocks_native_adapter::rpc_transport_admission::TransportClass;
-        use novarocks_proto_codec::rpc::CoordinatorRpcLane;
+        use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
         let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let admission = runtime.transport_admission().clone();
         let peer = novarocks_cluster_types::testkit::worker_process_id();
@@ -1407,7 +1406,7 @@ mod routing_tests {
 
     #[tokio::test]
     async fn waiting_and_cancelled_dial_generations_cannot_reopen_a_retired_peer() {
-        use novarocks_proto_codec::rpc::CoordinatorRpcLane::Submission;
+        use novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission;
         use std::future::Future;
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         socket.set_nonblocking(true).unwrap();

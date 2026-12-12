@@ -22,7 +22,7 @@ use super::*;
 use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
-use novarocks_connector_contract::PureProviderProgramCatalog;
+use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_functions::{
     ConstantError, ConstantPool, EngineFunctionCatalogBuilder, FunctionId, FunctionKind,
     FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,

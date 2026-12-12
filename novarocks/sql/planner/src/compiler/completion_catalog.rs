@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use novarocks_catalog_types::naming::{
     TableIdentity, normalize_catalog_name, normalize_identifier, resolve_catalog_table_name,
 };
-use novarocks_spi::connector::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
 use novarocks_sql_parser::ast::{self, Visit};
 
 use super::completion::{

@@ -41,7 +41,7 @@ use novarocks_execution_types::{
     OperationEnvelope, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, TaskOperationId,
     UpdateTask,
 };
-use novarocks_resource_contract::ExistingOwnerRetentionPin;
+use novarocks_resource_api::ExistingOwnerRetentionPin;
 use std::{
     any::Any,
     collections::{BTreeMap, BTreeSet},
@@ -266,8 +266,8 @@ impl FrozenSendRequests {
     pub(crate) fn encoded_protobuf_bytes(
         &self,
         passive: &ProtocolIntent,
-    ) -> novarocks_task_codec::operation::wire_size::SizeResult {
-        use novarocks_task_codec::operation::wire_size as size;
+    ) -> novarocks_rpc_codec::operation::wire_size::SizeResult {
+        use novarocks_rpc_codec::operation::wire_size as size;
         let wrong = || size::WireSizeError::NotCodecProduced;
         if let ProtocolIntent::UpdateTask {
             envelope,
@@ -934,7 +934,7 @@ mod tests {
                 // lose its domain oneof wrapper in the final method request.
                 let mut batches = crate::rpc::task_transport::wire::encode_method_batches(
                     vec![(passive.requires_control_progress(), original.clone())],
-                    novarocks_task_codec::TransportBudget::DEFAULT,
+                    novarocks_rpc_codec::TransportBudget::DEFAULT,
                 )
                 .unwrap();
                 assert_eq!(batches.len(), 1);
@@ -951,7 +951,7 @@ mod tests {
                     }
                 };
                 let response_field =
-                    novarocks_task_codec::operation::wire_size::apply_response_limit_size(limit);
+                    novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(limit);
                 assert_eq!(
                     requests.encoded_protobuf_bytes(&passive).unwrap() + response_field,
                     actual
@@ -973,7 +973,7 @@ mod tests {
         use novarocks_execution_types::{PlanNodeId, SplitOffer};
         use novarocks_execution_types::{StageId, TaskId};
         use novarocks_proto::connector_read::SplitAssignment;
-        use novarocks_task_codec::domain::wire_split_assignment;
+        use novarocks_rpc_codec::domain::wire_split_assignment;
 
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();

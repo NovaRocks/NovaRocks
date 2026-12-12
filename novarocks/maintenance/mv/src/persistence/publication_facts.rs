@@ -25,11 +25,14 @@ use crate::persistence::exact_revision::{
     persist_exact_connector_revision, restore_exact_query_revision, restore_persisted_object,
 };
 use crate::persistence::identity::PublicationIdentity;
-use novarocks_scalar_types::CanonicalFactWriter;
-use novarocks_spi::connector::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorMvRefreshState,
-    ConnectorMvSourceName, ConnectorMvSourceState, ConnectorProviderId, LakePublicationId,
+use novarocks_connector_api::connector::{
+    ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState,
 };
+use novarocks_connector_types::{
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorProviderId,
+    LakePublicationId,
+};
+use novarocks_scalar_types::CanonicalFactWriter;
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
@@ -384,7 +387,7 @@ pub fn freeze_keyed_publication_document(
 mod tests {
     use super::*;
     use bytes::Bytes;
-    use novarocks_spi::connector::{ConnectorProviderId, ConnectorTableObjectId};
+    use novarocks_connector_types::{ConnectorProviderId, ConnectorTableObjectId};
     fn revision(object_value: u8, snapshot_id: i64) -> ConnectorExactSemanticRevision {
         let object = ConnectorTableObjectId::try_new(Bytes::from(
             Uuid::from_bytes([object_value; 16]).to_string(),
@@ -489,7 +492,7 @@ mod tests {
         let inputs = MvPublicationInputs::freeze(facts.binding(), &pinned_at_binding()).unwrap();
         let frozen = freeze_keyed_publication_document(
             facts.source_revision(),
-            LakePublicationId::try_from_uuid(uuid::Uuid::now_v7()).unwrap(),
+            novarocks_connector_types::testkit::lake_publication_id(),
             &inputs,
             rows,
             1_700_000_020_000,

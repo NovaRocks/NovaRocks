@@ -254,7 +254,9 @@ impl Fixture {
                         trc_controls.clone(),
                         host,
                         readiness.clone(),
-                        Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+                        Arc::new(
+                            novarocks_connector_api::connector::UnavailableMvStorageObservationPort,
+                        ),
                         entrance.clone(),
                         crate::application::test_constant_policy(),
                         Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -280,9 +282,9 @@ impl Fixture {
                     mode: crate::mv::domain::application::MvRefreshRequestMode::IncrementalAllowed,
                 },
                 level,
-                context: novarocks_spi::connector::ConnectorRequestContext::try_new(
+                context: novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(5),
-                    novarocks_spi::connector::ConnectorStopOwner::new().view(),
+                    novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                     4096,
                     64 * 1024,
                 )
@@ -458,10 +460,10 @@ async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() 
     assert_eq!(
         domain
             .original_failure()
-            .and_then(|cause| cause.downcast_ref::<novarocks_spi::connector::ConnectorError>())
+            .and_then(|cause| cause.downcast_ref::<novarocks_connector_types::ConnectorError>())
             .expect("the original catalog lookup failure remains typed")
             .kind(),
-        novarocks_spi::connector::ConnectorErrorKind::NotFound
+        novarocks_connector_types::ConnectorErrorKind::NotFound
     );
     assert_eq!(error, domain_error(domain.clone()));
     assert!(state.local_health().is_none());
@@ -488,8 +490,8 @@ fn explain_domain_projection_preserves_actual_connector_cause_and_missing_pure_i
     use novarocks_failure_types::FailureProjection;
     let domain = MvApplicationError::from_connector(
         MvApplicationErrorKind::Engine,
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
             "actual metadata admission refusal",
         ),
     );

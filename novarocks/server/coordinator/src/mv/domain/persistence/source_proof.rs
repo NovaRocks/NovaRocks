@@ -5,13 +5,13 @@
 
 use std::collections::BTreeMap;
 
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_mv::persistence::{
     codec::{
         BoundFieldUse, BoundQueryPathStep, BoundSourceTreeNode, BoundUseLocation, ViewBindingFacts,
     },
     identity::FieldIdentity,
 };
-use novarocks_spi::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_sql::planning::mv::{
     SqlMvFieldPath, SqlMvFieldSources, SqlMvFieldUse, SqlMvQueryPathStep, SqlMvUseLocation,
 };

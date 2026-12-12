@@ -27,15 +27,17 @@ use std::collections::BTreeMap;
 use std::collections::HashSet;
 
 #[cfg(test)]
-use novarocks_spi::connector::MvCreatedTargetObservation as SpiCreatedTargetObservation;
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind, ConnectorRequestContext,
-    ConnectorTableIdentity, ConnectorTableMetadata, ConnectorTableObjectId,
+use novarocks_connector_api::connector::MvCreatedTargetObservation as SpiCreatedTargetObservation;
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableMetadata,
     MvObservedPartitionSpec as SpiObservedPartitionSpec,
     MvObservedPartitionTransform as SpiObservedPartitionTransform,
     MvRefreshBaseObservation as SpiRefreshBaseObservation,
     MvRefreshTargetObservation as SpiRefreshTargetObservation,
     MvSchemaValidationObservation as SpiSchemaValidationObservation, MvStorageObservationPort,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 
 use novarocks_mv::persistence::schema::MvPartitionContract;
@@ -102,7 +104,7 @@ pub(crate) struct MvSourceSchemaObservation {
     object_id: ConnectorTableObjectId,
     schema_version: bytes::Bytes,
     fields: Vec<novarocks_mv::persistence::runtime_bindings::MvPhysicalFieldFacts>,
-    format_version: novarocks_spi::connector::MvSourceFormatVersion,
+    format_version: novarocks_connector_api::connector::MvSourceFormatVersion,
     selected_snapshot_id: Option<i64>,
     selected_snapshot_has_row_range: bool,
 }
@@ -121,7 +123,9 @@ impl MvSourceSchemaObservation {
     ) -> &[novarocks_mv::persistence::runtime_bindings::MvPhysicalFieldFacts] {
         &self.fields
     }
-    pub(crate) fn format_version(&self) -> novarocks_spi::connector::MvSourceFormatVersion {
+    pub(crate) fn format_version(
+        &self,
+    ) -> novarocks_connector_api::connector::MvSourceFormatVersion {
         self.format_version
     }
     pub(crate) fn selected_snapshot_id(&self) -> Option<i64> {
@@ -145,7 +149,7 @@ pub(crate) fn observe_source_schema(
 }
 
 pub(crate) fn source_schema_from_spi(
-    observation: novarocks_spi::connector::MvSourceSchemaObservation,
+    observation: novarocks_connector_api::connector::MvSourceSchemaObservation,
     context: &ConnectorRequestContext,
 ) -> Result<MvSourceSchemaObservation, ConnectorError> {
     use novarocks_mv::persistence::{
@@ -215,7 +219,7 @@ impl MvSchemaValidationObservation {
 pub(crate) struct MvObservedTargetField {
     pub field_id: i32,
     pub name: String,
-    pub source_type: novarocks_spi::connector::ProviderSourceType,
+    pub source_type: novarocks_connector_types::ProviderSourceType,
     pub nullable: bool,
 }
 
@@ -305,7 +309,7 @@ pub(crate) struct MvRefreshTargetObservation {
 /// compares it against the identity in its own refresh ledger.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvObservedRefreshMarker {
-    pub publication_id: novarocks_spi::connector::LakePublicationId,
+    pub publication_id: novarocks_connector_types::LakePublicationId,
 }
 
 impl MvRefreshTargetObservation {
@@ -606,7 +610,7 @@ fn refresh_target_from_spi(
 
 #[cfg(test)]
 fn observed_fields_from_spi(
-    fields: &[novarocks_spi::connector::MvObservedField],
+    fields: &[novarocks_connector_api::connector::MvObservedField],
 ) -> Vec<MvObservedTargetField> {
     fields
         .iter()
@@ -760,12 +764,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity,
-        ConnectorTableObjectId, MvCreatedTargetObservation as SpiCreatedTargetObservation,
+    use novarocks_connector_api::connector::{
+        ConnectorRequestContext, MvCreatedTargetObservation as SpiCreatedTargetObservation,
         MvObservedField as SpiObservedField, MvObservedPartitionField as SpiObservedPartitionField,
         MvObservedPartitionSpec as SpiObservedPartitionSpec,
         MvObservedPartitionTransform as SpiObservedPartitionTransform,
+    };
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
     };
 
     use super::{
@@ -801,7 +807,7 @@ mod tests {
     fn context(total_payload_bytes: usize) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1,
             total_payload_bytes,
         )
@@ -812,18 +818,18 @@ mod tests {
     fn source_projection_preserves_the_selected_snapshot_and_its_row_range_fact() {
         for has_row_range in [false, true] {
             let context = context(4096);
-            let field = novarocks_spi::connector::MvObservedSourceField::try_new(
+            let field = novarocks_connector_api::connector::MvObservedSourceField::try_new(
                 Bytes::from_static(b"field-id"),
                 "value".into(),
                 fixture_type("bigint"),
                 true,
             )
             .unwrap();
-            let source = novarocks_spi::connector::MvSourceSchemaObservation::try_new(
+            let source = novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 table(),
                 object_id(b"source-object"),
                 Bytes::from_static(b"source-schema"),
-                novarocks_spi::connector::MvSourceFormatVersion::V3,
+                novarocks_connector_api::connector::MvSourceFormatVersion::V3,
                 Some(42),
                 has_row_range,
                 vec![field],
@@ -835,7 +841,7 @@ mod tests {
             assert_eq!(projected.selected_snapshot_has_row_range(), has_row_range);
             assert_eq!(
                 projected.format_version(),
-                novarocks_spi::connector::MvSourceFormatVersion::V3
+                novarocks_connector_api::connector::MvSourceFormatVersion::V3
             );
             assert_eq!(projected.fields()[0].name, "value");
         }
@@ -863,7 +869,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
 
         let err = MvTargetCreationObservation::try_new(
@@ -885,13 +891,14 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
     }
 
     #[test]
     fn schema_validation_preserves_opaque_generation_and_physical_ordinals() {
-        use novarocks_spi::connector::{ConnectorCommittedVersion, MvObservedSourceField};
+        use novarocks_connector_api::connector::MvObservedSourceField;
+        use novarocks_connector_types::ConnectorCommittedVersion;
         let version =
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"metadata-current"), Some(11))
                 .unwrap();
@@ -990,7 +997,7 @@ mod tests {
 
         assert_eq!(
             error.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
     }
 
@@ -1004,7 +1011,7 @@ mod tests {
     fn refresh_target(
         current_snapshot_id: Option<i64>,
         refs: BTreeMap<String, i64>,
-    ) -> Result<MvRefreshTargetObservation, novarocks_spi::connector::ConnectorError> {
+    ) -> Result<MvRefreshTargetObservation, novarocks_connector_types::ConnectorError> {
         MvRefreshTargetObservation::try_new(
             table(),
             "uuid-1".to_string(),
@@ -1042,7 +1049,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             negative_snapshot.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
     }
 
@@ -1065,7 +1072,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
 
         let err = MvRefreshTargetObservation::try_new(
@@ -1083,26 +1090,26 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
 
         let err = refresh_target(Some(-5), BTreeMap::new()).unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
 
         let err =
             refresh_target(Some(7), BTreeMap::from([("staging".to_string(), -1)])).unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
 
         let err = refresh_target(Some(7), BTreeMap::from([(String::new(), 9)])).unwrap_err();
         assert_eq!(
             err.kind(),
-            novarocks_spi::connector::ConnectorErrorKind::CorruptData
+            novarocks_connector_types::ConnectorErrorKind::CorruptData
         );
     }
 

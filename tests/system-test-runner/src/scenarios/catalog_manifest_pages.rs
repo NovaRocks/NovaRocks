@@ -15,7 +15,7 @@ use novarocks_execution_types::{
     CatalogManifestProgress, CatalogManifestReader, CatalogManifestRoot, VerifiedCatalogManifest,
 };
 use novarocks_proto::{catalog, novarocks as proto};
-use novarocks_proto_codec::catalog_manifest::{
+use novarocks_rpc_codec::catalog_manifest::{
     CatalogManifestPageRequest, CatalogManifestPageResponse,
 };
 use novarocks_rpc_trust::RpcEndpointConnector;
@@ -275,7 +275,7 @@ pub(super) fn read_single_static_catalog(
     index: usize,
     process: WorkerProcessId,
     catalog: &str,
-) -> Result<novarocks_spi::connector::CatalogHandle> {
+) -> Result<novarocks_connector_types::CatalogHandle> {
     let deadline = context.deadline();
     let probe = ManifestProbe::new(context, index)?;
     let committed = probe.commitment(process, deadline)?;

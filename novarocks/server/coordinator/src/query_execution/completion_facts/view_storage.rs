@@ -13,7 +13,7 @@ use novarocks_mv::freshness::{
 
 use futures::future::BoxFuture;
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_spi::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationMissingKind, CatalogRelationNeed, CatalogRelationOutcome,
     SqlCapturedCatalogPreparation, SqlCompileError, quoted_metadata_catalogs,

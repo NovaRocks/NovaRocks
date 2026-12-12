@@ -63,8 +63,8 @@ impl OriginalQueuedInput {
     pub(crate) fn retain_payload(
         &self,
     ) -> Result<
-        novarocks_resource_contract::ExistingOwnerRetentionPin,
-        novarocks_resource_contract::RetentionPinError,
+        novarocks_resource_api::ExistingOwnerRetentionPin,
+        novarocks_resource_api::RetentionPinError,
     > {
         self.borrow().retain_payload()
     }

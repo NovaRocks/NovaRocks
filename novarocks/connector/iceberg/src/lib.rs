@@ -143,8 +143,8 @@ pub mod opendal {
 pub mod read_model;
 pub mod role_binding;
 
+pub use novarocks_connector_api;
 pub use novarocks_fs;
-pub use novarocks_spi;
 
 #[cfg(novarocks_dev_controls)]
 pub mod test_observation;

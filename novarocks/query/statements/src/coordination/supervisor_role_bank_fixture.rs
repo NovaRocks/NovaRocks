@@ -17,7 +17,7 @@
 
 // Included only inside the original supervisor unit-test module. This is an
 // explicit neutral test policy, never a complete production profile.
-use novarocks_resource_contract::SharedDependency;
+use novarocks_resource_api::SharedDependency;
 use novarocks_workload_control::joint_admission::{
     JointAdmissionHandle, JointProgress, JointProgressDriver, ResponsibilityConfig,
 };

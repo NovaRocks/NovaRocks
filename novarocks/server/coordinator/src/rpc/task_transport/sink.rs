@@ -357,10 +357,10 @@ impl TaskOperationSink for RpcTaskOperationSink {
         let sizing = (|| -> Result<(), novarocks_workload_control::WorkError> {
             use novarocks_workload_control::WorkError;
             let bytes = request.encoded_bytes().map_err(|error| match error {
-                novarocks_task_codec::operation::wire_size::WireSizeError::Overflow => {
+                novarocks_rpc_codec::operation::wire_size::WireSizeError::Overflow => {
                     WorkError::ArithmeticOverflow
                 }
-                novarocks_task_codec::operation::wire_size::WireSizeError::NotCodecProduced => {
+                novarocks_rpc_codec::operation::wire_size::WireSizeError::NotCodecProduced => {
                     WorkError::Conflict
                 }
             })?;
@@ -588,7 +588,7 @@ impl TaskOperationSink for RpcTaskOperationSink {
             physical: physical.call.take(),
             action_tail: Some(action_tail),
             reply_plan:
-                novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+                novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
                     items,
                     response_max,
                 )

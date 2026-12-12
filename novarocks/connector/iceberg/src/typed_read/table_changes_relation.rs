@@ -18,8 +18,9 @@
 //! Iceberg table_changes relation facts derived from one admitted table observation.
 
 use crate::iceberg::spec::{SnapshotRef, TableMetadata};
-use novarocks_spi::connector::ConnectorError;
-use novarocks_spi::connector::read_stack::{ConnectorReadChangeWindow, SchemaTableName};
+use novarocks_connector_api::connector::read_stack::SchemaTableName;
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::ConnectorReadChangeWindow;
 
 use super::column_handle::{corrupt, invalid, unsupported};
 use super::{
@@ -115,7 +116,7 @@ impl novarocks_failure_types::FailureProjection for InvalidWindow {
 
 fn invalid_window(message: impl Into<String>) -> ConnectorError {
     ConnectorError::from_domain(
-        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
         InvalidWindow(message.into()),
     )
     .with_public_failure_detail()

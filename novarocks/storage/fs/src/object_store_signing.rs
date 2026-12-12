@@ -339,7 +339,7 @@ impl ObjectStoreRequestSigner {
 
     async fn credential_in(
         &self,
-        request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+        request: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     ) -> opendal::Result<Cow<'_, ObjectStoreSecretMaterial>> {
         match &self.material {
             SigningMaterial::Static(value) => Ok(Cow::Borrowed(value)),
@@ -376,7 +376,7 @@ impl ObjectStoreRequestSigner {
         clear_signing_headers(request.headers_mut());
         let context = request
             .extensions()
-            .get::<novarocks_spi::connector::ConnectorRequestContext>();
+            .get::<novarocks_connector_api::connector::ConnectorRequestContext>();
         let credential = self.credential_in(context).await?;
         match &self.protocol {
             ProtocolSigner::S3(signer) => {
@@ -477,15 +477,15 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
             let selected = self.signer.selected_request(request.uri())?;
             let original = request
                 .extensions()
-                .get::<novarocks_spi::connector::ConnectorRequestContext>()
+                .get::<novarocks_connector_api::connector::ConnectorRequestContext>()
                 .cloned();
             let permit = match original.as_ref() {
                 Some(context) => {
                     let dependency =
-                        novarocks_spi::connector::NetworkServiceOrigin::from_selected_url(
+                        novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                             selected.service_base(),
                         )
-                        .map(novarocks_spi::connector::SharedDependency::Network)
+                        .map(novarocks_resource_api::SharedDependency::Network)
                         .map_err(|e| {
                             invalid("invalid selected object-store service origin").set_source(e)
                         })?;
@@ -724,12 +724,12 @@ impl Service for ObjectStorePresignService {
 /// extension belongs to this actual HTTP Request, not an authority lookup.
 pub(super) struct GovernedRequestTransport {
     inner: opendal::HttpTransporter,
-    request: novarocks_spi::connector::ConnectorRequestContext,
+    request: novarocks_connector_api::connector::ConnectorRequestContext,
 }
 impl GovernedRequestTransport {
     pub(super) fn new(
         inner: opendal::HttpTransporter,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Self {
         Self { inner, request }
     }
@@ -738,7 +738,7 @@ impl HttpTransport for GovernedRequestTransport {
     async fn fetch(&self, mut request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
         if request
             .extensions()
-            .get::<novarocks_spi::connector::ConnectorRequestContext>()
+            .get::<novarocks_connector_api::connector::ConnectorRequestContext>()
             .is_none()
         {
             request.extensions_mut().insert(self.request.clone());
@@ -748,7 +748,7 @@ impl HttpTransport for GovernedRequestTransport {
 }
 fn retain_response_phase(
     response: Response<HttpBody>,
-    phase: Option<novarocks_spi::connector::ConnectorIoPermit>,
+    phase: Option<novarocks_connector_api::connector::ConnectorIoPermit>,
 ) -> Response<HttpBody> {
     let Some(phase) = phase else {
         return response;
@@ -776,7 +776,7 @@ mod tests {
         AcquisitionFailure, AuthorityCapabilityPath, AuthorityMaterial, AuthorityMaterialSource,
         RefreshExecutor, RefreshPolicy, StorageAuthority, StorageAuthorityId,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix,
     };
     use opendal::{HttpTransporter, Operator};
@@ -852,7 +852,7 @@ mod tests {
     }
     fn static_material() -> ObjectStoreCredentialSource {
         ObjectStoreCredentialSource::Static {
-            reference: novarocks_spi::connector::StaticCredentialReference::try_new(
+            reference: novarocks_connector_types::StaticCredentialReference::try_new(
                 "signing-fixture",
                 "v1",
             )
@@ -990,7 +990,7 @@ mod tests {
     }
 
     fn node_local_authority(scope: &str) -> Arc<StorageAuthority> {
-        use novarocks_spi::connector::{CatalogCredentialPurpose, NodeLocalCredentialReference};
+        use novarocks_connector_types::{CatalogCredentialPurpose, NodeLocalCredentialReference};
         Arc::new(StorageAuthority::new(
             StorageAuthorityId::new(
                 authority_for_scope(scope).id().catalog().clone(),

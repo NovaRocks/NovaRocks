@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 pub const MAX_PAIMON_DECIMAL_PRECISION: u8 = 38;
 pub const MAX_PAIMON_TIMESTAMP_PRECISION: u8 = 6;

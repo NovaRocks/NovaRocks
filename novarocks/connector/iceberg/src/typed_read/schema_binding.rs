@@ -49,7 +49,7 @@ use arrow::array::{Array, ArrayRef, RecordBatch, StructArray, UInt64Array, make_
 use arrow::buffer::NullBuffer;
 use arrow::compute::{CastOptions, cast, cast_with_options};
 use arrow::datatypes::{DataType, Field, FieldRef, Schema as ArrowSchema, SchemaRef, TimeUnit};
-use novarocks_spi::connector::ConnectorError;
+use novarocks_connector_types::ConnectorError;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use crate::default_value::{

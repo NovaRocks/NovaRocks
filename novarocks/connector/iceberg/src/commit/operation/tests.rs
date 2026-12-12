@@ -18,11 +18,11 @@
 use super::super::model::ArtifactWriteState;
 use super::*;
 use bytes::Bytes;
-use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
     MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
+use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
 fn operation(
     location: &str,
@@ -72,7 +72,7 @@ async fn stage_ids_are_operation_owned_and_distinct_and_the_loop_is_single_use()
     let error = operation.enter_commit_loop().unwrap_err();
     assert_eq!(
         super::super::attempt::before_dispatch_failure(&error).kind(),
-        novarocks_spi::connector::ConnectorMutationFailureKind::Internal
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::Internal
     );
 }
 
@@ -485,7 +485,9 @@ async fn cleanup_deletes_concurrently_inside_its_original_io_window() {
     let runtime = tokio::runtime::Handle::current();
     let stop = ConnectorStopOwner::new();
     let operation = IcebergCommitOperation::new(
-        OperationToken::from_write(ConnectorWriteOperationId::new()),
+        OperationToken::from_write(
+            novarocks_connector_types::testkit::connector_write_operation_id(),
+        ),
         "s3://bucket/table",
         delete_test_binding(address, 15000),
         ConnectorRequestContext::try_new(

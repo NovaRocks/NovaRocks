@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorRequestContext, ConnectorStopView, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopView};
+use novarocks_connector_types::{
+    ConnectorError, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
 use std::time::{Duration, Instant};
 
 /// One process-local deadline shared by all tasks of the Participation.
-pub use novarocks_spi::connector::ConnectorDeadline as InstalledQueryDeadline;
+pub use novarocks_connector_api::connector::ConnectorDeadline as InstalledQueryDeadline;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryOptions {
@@ -129,7 +129,7 @@ impl QueryOptions {
                 MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             ),
             None => Err(ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "configured query run time has no installed deadline",
             )),
         }

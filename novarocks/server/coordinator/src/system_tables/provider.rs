@@ -21,12 +21,13 @@ use super::construction::RowStage;
 mod metadata_provider;
 use super::source::{StatementSystemTableSource, SystemValueRef};
 use async_trait::async_trait;
+use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_mv::freshness::mv_publication_freshness;
 use novarocks_query::system_tables::{
     SystemTableError, SystemTableProvider, SystemTableRegistry, SystemTableRequest,
     SystemTableSnapshot,
 };
-use novarocks_spi::connector::{ConnectorErrorKind, ConnectorOperationControl};
 use novarocks_sql::system_table::SystemTableBinding;
 use std::sync::Arc;
 
@@ -87,7 +88,7 @@ fn manageability_parts(
 }
 fn signed_fact(value: u64, fact: &str) -> Result<i64, SystemTableError> {
     i64::try_from(value).map_err(|_| {
-        novarocks_spi::connector::ConnectorError::new(
+        novarocks_connector_types::ConnectorError::new(
             ConnectorErrorKind::CorruptData,
             format!("materialized-view {fact} exceeds signed SQL width"),
         )

@@ -184,21 +184,22 @@ pub(super) async fn cancel_original_authorized_handoff(
         .iter()
         .flat_map(|request| &request.operations)
         .map(|wire| {
-            novarocks_task_codec::operation::decode_operation(
+            novarocks_rpc_codec::operation::decode_operation(
                 wire,
-                novarocks_proto_codec::FieldPath::root("original_authorized_cancel"),
+                novarocks_rpc_codec::FieldPath::root("original_authorized_cancel"),
+                std::time::Instant::now(),
             )
         })
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert!(decoded.iter().any(|operation| matches!(operation,
-        novarocks_task_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(ticket)
+        novarocks_rpc_codec::operation::DecodedOperation::AcquireParticipationAdmissionTicket(ticket)
             if ticket.participation() == held.participation)));
     assert!(!decoded.iter().any(|operation| matches!(
         operation,
-        novarocks_task_codec::operation::DecodedOperation::UpdateParticipation(
-            novarocks_task_codec::operation::DecodedUpdateParticipation::Establish(_)
-        ) | novarocks_task_codec::operation::DecodedOperation::CreateTask(_)
+        novarocks_rpc_codec::operation::DecodedOperation::UpdateParticipation(
+            novarocks_rpc_codec::operation::DecodedUpdateParticipation::Establish(_)
+        ) | novarocks_rpc_codec::operation::DecodedOperation::CreateTask(_)
     )));
     // No-RPC above is tied to the original positive Withdrawn winner and
     // actual complete settlement/Join; it is not itself a remote-close proof.

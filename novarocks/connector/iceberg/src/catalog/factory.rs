@@ -64,7 +64,7 @@ impl NovaRocksCatalogFactory {
                     .as_deref()
                     .ok_or_else(|| "HMS generation has no selected address".to_owned())?;
                 let selected =
-                    novarocks_spi::connector::SelectedThriftServiceOrigin::from_selected_address(
+                    novarocks_resource_api::SelectedThriftServiceOrigin::from_selected_address(
                         selected,
                     )
                     .map_err(|e| e.to_string())?
@@ -103,8 +103,8 @@ mod tests {
     use crate::catalog::{CatalogCreateIntent, CatalogNamespaceName, CatalogTableName};
     use crate::iceberg::TableCreation;
     use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
+    use novarocks_connector_types::ConnectorErrorKind;
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-    use novarocks_spi::connector::ConnectorErrorKind;
 
     /// Build a catalog for a test the way production does.
     ///
@@ -151,8 +151,7 @@ mod tests {
         namespace: &str,
         name: &str,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
-        use novarocks_spi::connector::*;
-        let operation_id = ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = owner
             .freeze_create_publication(
                 super::super::catalog_request::CatalogCreatePublicationRequest {
@@ -169,7 +168,7 @@ mod tests {
     async fn namespace_fixture(
         owner: Arc<dyn NovaRocksCatalog>,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
-        let operation_id = novarocks_spi::connector::ConnectorMutationOperationId::new();
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
         let request = super::super::catalog_request::CatalogPublicationRequest::CreateNamespace {
             namespace: CatalogNamespaceName::new("db"),
             properties: Default::default(),
@@ -183,9 +182,9 @@ mod tests {
     async fn publish_fixture(
         owner: Arc<dyn NovaRocksCatalog>,
         request: super::super::catalog_request::FrozenCatalogPublication,
-        operation_id: novarocks_spi::connector::ConnectorMutationOperationId,
+        operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     ) -> CatalogOutcome<super::super::transaction::CommitProof> {
-        use novarocks_spi::connector::*;
+        use novarocks_connector_api::connector::*;
         let runtime = tokio::runtime::Handle::current();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
@@ -206,7 +205,7 @@ mod tests {
             owner,
             request,
             operation_id,
-            ProviderBindingEpoch::from_bytes([77; 16]),
+            novarocks_connector_types::ProviderBindingEpoch::from_bytes([77; 16]),
             context,
             binding,
         )
@@ -314,7 +313,7 @@ mod tests {
         let collision = create_fixture(Arc::clone(&catalog), "db", "t").await;
         assert!(
             matches!(collision,CatalogOutcome::KnownUncommitted{ref failure}
-            if failure.kind()==novarocks_spi::connector::ConnectorMutationFailureKind::AlreadyExists),
+            if failure.kind()==novarocks_connector_api::connector::ConnectorMutationFailureKind::AlreadyExists),
             "{collision:?}"
         );
         let after = catalog
@@ -526,7 +525,7 @@ mod tests {
                 (
                     "rest",
                     CatalogOutcome::KnownCommitted {
-                        effect: novarocks_spi::connector::ExternalMutationEffect::NoOp,
+                        effect: novarocks_connector_api::connector::ExternalMutationEffect::NoOp,
                         receipt,
                         ..
                     },
@@ -617,7 +616,7 @@ mod tests {
             .expect("HMS has no publication freezer");
         assert_eq!(
             refused.0.kind(),
-            novarocks_spi::connector::ConnectorMutationFailureKind::Unsupported
+            novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported
         );
         assert_eq!(
             endpoint.accept().unwrap_err().kind(),

@@ -22,11 +22,11 @@ use std::time::Duration;
 
 use arrow::array::{BinaryArray, ListArray, StringArray};
 use arrow::datatypes::DataType;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::write_stack::{
     ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
     ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::*;
 use crate::exec::operators::table_writer::tests::target;
@@ -169,7 +169,7 @@ fn compiled_outer_root_prepare_preserves_first_tracker_refusal_without_publishin
 fn root_artifact_rebinds_reused_nested_arrays_to_root_layout_fields() {
     use arrow::array::{Int32Array, MapArray, StructArray};
     use arrow::buffer::OffsetBuffer;
-    use novarocks_spi::connector::write_stack::root_write_result_schema;
+    use novarocks_connector_api::connector::write_stack::root_write_result_schema;
     let root = RootWriteResultRelationSchema::fixed();
     let root_schema = Arc::clone(root.chunk_schema());
     // An upstream layout with equal types but independently owned fields.
@@ -657,7 +657,8 @@ fn composite_runtime_state(
                 driver_threads: 1,
                 driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
-                exchange_max_transmit_batched_bytes: 1024,
+                partitioning_buffer_bytes:
+                    crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                 operator_buffer_chunks: 1,
                 local_exchange_buffer_mem_limit_per_driver: 1024,
                 local_exchange_max_buffered_rows: 1024,
@@ -2732,11 +2733,17 @@ mod compiled_fixture {
     use super::*;
     use crate::exec::operators::table_writer::tests::adapter;
     use arrow::array::{MapArray, StructArray};
-    use novarocks_connector_contract::{
+    use novarocks_connector_api::connector::write_stack::{
+        root_write_result_schema, writer_output_schema,
+    };
+    use novarocks_connector_api::{
+        ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+        PureProviderProgramDefinition,
+    };
+    use novarocks_connector_types::{
         ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
-        PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+        ConnectorWriteRecipeDraft, PureProviderCompileError,
     };
     use novarocks_expression_types::RootScope;
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
@@ -2767,7 +2774,6 @@ mod compiled_fixture {
         CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
         SemanticParameters,
     };
-    use novarocks_spi::connector::write_stack::{root_write_result_schema, writer_output_schema};
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
     const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
@@ -3977,10 +3983,10 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
     use crate::exec::pipeline::driver_step::{DriverTurn, WorkPages};
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use novarocks_result_types::{
         DeleteVerificationCounts, LogicalChangeCounts, PerKind, SummaryKind, SummaryValue,
     };
-    use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
     use std::num::{NonZeroU32, NonZeroU64};
 
     let pages = WorkPages::new(ScanOutputPolicy {

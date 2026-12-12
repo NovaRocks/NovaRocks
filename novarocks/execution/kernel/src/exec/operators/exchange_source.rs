@@ -23,10 +23,10 @@ use crate::runtime::task::ExecutionResult;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
 use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
-use novarocks_spi::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 
 use crate::exec::chunk::{
     Chunk,
@@ -500,7 +500,7 @@ impl SourceKernel for ExchangeSourceOperator {
                 };
                 let selection = OutputBatchRows::ContiguousOrFlush(pending.next_row..pending.rows);
                 let control = ctx.kernel_control();
-                let accepted = self.builder.append_with_memory(
+                let accepted = self.builder.append_for_receiver(
                     &mut pending.chunk,
                     selection,
                     factory.as_ref(),
@@ -688,7 +688,7 @@ impl ExchangeSourceOperator {
             });
         let chunk = self
             .builder
-            .flush(factory, &ctx.kernel_control(), self.memory.as_ref())?
+            .flush_for_receiver(factory, &ctx.kernel_control(), self.memory.as_ref())?
             .expect("only a nonempty prefix can flush");
         if self.builder.is_empty() && self.pending.is_none() {
             self.position_source = None;

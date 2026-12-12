@@ -1764,7 +1764,7 @@ fn owned_consumer_computation() -> (
     crate::admitted_query_context::QueryResultCapacityBinding,
 ) {
     use crate::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_resource_contract::SharedDependency;
+    use novarocks_resource_api::SharedDependency;
     use novarocks_workload_control::joint_admission::{
         JointLane, JointResource, JointResources, ResponsibilityConfig, RetainedPayloadGrant,
     };

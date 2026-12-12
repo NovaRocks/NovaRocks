@@ -20,8 +20,9 @@ use novarocks_catalog::{
     CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind, CatalogCreateCommand,
     CatalogDropCommand, CatalogRuntimeObservation,
 };
+use novarocks_connector_api::connector::ConnectorStopOwner;
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_mv::state_store_repository::StateStoreMvRepository;
-use novarocks_spi::connector::{ConnectorInstanceId, ConnectorStopOwner};
 use novarocks_sql::compiler::CatalogLookupTarget;
 use novarocks_state_store::{
     AttemptSupervisor, Direction, Key, KeyRange, RangePage, RangeRequest, ReadTransaction,
@@ -406,7 +407,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             trc_controls.clone(),
             Arc::new(UnifiedStatisticsResolver::default()),
             inventory.candidate_reader(),
-            Arc::new(novarocks_spi::connector::UnavailableMvStorageObservationPort),
+            Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
             dispatcher.executor(),
             blocking.clone(),
             Arc::new(novarocks_query::view::QueryViewService::new()),
@@ -425,8 +426,8 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(

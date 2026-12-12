@@ -19,8 +19,8 @@
 //! No clock, I/O, opaque getter or captured application owner enters this port.
 
 use novarocks_proto::novarocks as proto;
-use novarocks_task_codec::operation::wire_size::revision_quiesce_fact_size_bound;
-use novarocks_task_codec::operation::{
+use novarocks_rpc_codec::operation::wire_size::revision_quiesce_fact_size_bound;
+use novarocks_rpc_codec::operation::{
     CoveredCatchUpComplete, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     RPC_GRPC_DECODED_MESSAGE_MAX_BYTES, encode_revision_status_event,
 };

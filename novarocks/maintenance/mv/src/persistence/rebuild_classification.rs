@@ -11,7 +11,7 @@ use super::codec::{
 };
 use super::identity::DocumentRevision;
 use super::keyed_documents::MvKeyedVersions;
-use novarocks_spi::connector::ConnectorMarkerKey;
+use novarocks_connector_api::connector::ConnectorMarkerKey;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RebuildEvidence {

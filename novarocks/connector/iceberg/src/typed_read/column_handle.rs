@@ -32,11 +32,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::wire::dto;
-use novarocks_proto_codec::connector_read::MAX_JSON_BYTES;
-use novarocks_spi::connector::read_stack::{
-    Bound, ColumnHandle, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
+use novarocks_connector_api::connector::read_stack::ColumnHandle;
+use novarocks_connector_types::{
+    Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
 };
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_rpc_codec::connector_read::MAX_JSON_BYTES;
 
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 
@@ -784,7 +785,7 @@ fn encode_value_type(value_type: ConnectorValueType) -> dto::ValueType {
     if let ConnectorValueType::Temporal(declaration) = value_type {
         return dto::ValueType {
             kind: dto::ValueTypeKind::Temporal as i32,
-            temporal: Some(novarocks_proto_codec::temporal_type::encode(declaration)),
+            temporal: Some(novarocks_rpc_codec::temporal_type::encode(declaration)),
             ..Default::default()
         };
     }
@@ -891,7 +892,7 @@ fn decode_value_type(raw: &dto::ValueType) -> Result<ConnectorValueType, Connect
                 .temporal
                 .as_ref()
                 .ok_or_else(|| invalid("missing Iceberg temporal declaration"))?;
-            novarocks_proto_codec::temporal_type::decode(temporal)
+            novarocks_rpc_codec::temporal_type::decode(temporal)
                 .map(ConnectorValueType::Temporal)
                 .map_err(invalid)
         }
@@ -956,7 +957,7 @@ fn encode_value(value: &ConnectorValue) -> dto::Value {
         ConnectorValue::TimestampNanos(value) => dto::value::Value::TimestampNanos(*value),
         ConnectorValue::TimestampTzNanos(value) => dto::value::Value::TimestampTzNanos(*value),
         ConnectorValue::Temporal { data_type, value } => dto::value::Value::Temporal(
-            novarocks_proto_codec::connector_read::encode_temporal_value(*data_type, *value),
+            novarocks_rpc_codec::connector_read::encode_temporal_value(*data_type, *value),
         ),
         ConnectorValue::Varchar(value) => dto::value::Value::Varchar(value.to_string()),
         ConnectorValue::Varbinary(value) => dto::value::Value::Varbinary(value.to_vec()),
@@ -1008,7 +1009,7 @@ fn decode_value(
         dto::value::Value::TimestampTzNanos(value) => ConnectorValue::TimestampTzNanos(*value),
         dto::value::Value::Temporal(value) => {
             let (data_type, value) =
-                novarocks_proto_codec::connector_read::decode_temporal_value(value)
+                novarocks_rpc_codec::connector_read::decode_temporal_value(value)
                     .map_err(invalid)?;
             ConnectorValue::Temporal { data_type, value }
         }
@@ -1112,7 +1113,7 @@ fn decode_bound(raw: &dto::Bound, value_type: ConnectorValueType) -> Result<Boun
 fn decode_bound_value(
     raw: &dto::Bound,
     value_type: ConnectorValueType,
-) -> Result<novarocks_spi::connector::read_stack::ConnectorValue, ConnectorError> {
+) -> Result<novarocks_connector_types::ConnectorValue, ConnectorError> {
     let value = raw
         .value
         .as_ref()
@@ -1124,7 +1125,7 @@ fn decode_bound_value(
 pub(super) mod tests {
     use std::sync::Arc as StdArc;
 
-    use novarocks_spi::connector::read_stack::ConnectorValue;
+    use novarocks_connector_types::ConnectorValue;
 
     use crate::iceberg::spec::{ListType, MapType, NestedField, PrimitiveType, Schema, StructType};
 
@@ -1320,10 +1321,12 @@ pub(super) mod tests {
     #[test]
     fn private_column_codec_admits_logical_depth_with_envelope_position() {
         use crate::wire::read::IcebergReadWireCodec;
-        use novarocks_spi::connector::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeContext,
-            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader,
-            ConnectorInstanceId, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+        use novarocks_connector_api::connector::{
+            ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
+        };
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
+            ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
             ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         };
         let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;

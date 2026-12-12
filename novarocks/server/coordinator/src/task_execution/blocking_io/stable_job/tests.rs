@@ -16,9 +16,11 @@
 // under the License.
 
 use super::*;
-use novarocks_spi::connector::read_stack::adapter::{ProviderReadRuntime, ReadRuntimeAdapter};
-use novarocks_spi::connector::read_stack::{ColumnHandle, ConnectorSplit};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::read_stack::adapter::{
+    ProviderReadRuntime, ReadRuntimeAdapter,
+};
+use novarocks_connector_api::connector::read_stack::{ColumnHandle, ConnectorSplit};
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorProviderId,
 };
@@ -420,8 +422,8 @@ impl std::fmt::Display for CloseCause {
 impl std::error::Error for CloseCause {}
 impl novarocks_execution_types::failure::FailureProjection for CloseCause {
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Unavailable,
             "fixture close fact",
         )
         .failure_fact()
@@ -437,26 +439,26 @@ struct TypedCloseSource {
     dropped: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
 }
-impl novarocks_spi::connector::read_stack::ConnectorReadSplitSource for TypedCloseSource {
+impl novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource for TypedCloseSource {
     fn next_batch(
         &mut self,
         _: usize,
-        _: &novarocks_spi::connector::read_stack::ConnectorReadDynamicFilterSnapshot,
+        _: &novarocks_connector_api::connector::read_stack::ConnectorReadDynamicFilterSnapshot,
     ) -> Result<
-        novarocks_spi::connector::read_stack::ConnectorSplitBatch<
-            novarocks_spi::connector::read_stack::ConnectorReadSplit,
+        novarocks_connector_api::connector::read_stack::ConnectorSplitBatch<
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplit,
         >,
-        novarocks_spi::connector::ConnectorError,
+        novarocks_connector_types::ConnectorError,
     > {
-        Ok(novarocks_spi::connector::read_stack::ConnectorSplitBatch::finished())
+        Ok(novarocks_connector_api::connector::read_stack::ConnectorSplitBatch::finished())
     }
     fn is_finished(&self) -> bool {
         false
     }
-    fn close(&mut self) -> Result<(), novarocks_spi::connector::ConnectorError> {
+    fn close(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
-        Err(novarocks_spi::connector::ConnectorError::from_domain(
-            novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+        Err(novarocks_connector_types::ConnectorError::from_domain(
+            novarocks_connector_types::ConnectorErrorKind::Unavailable,
             self.cause.take().expect("one original close cause"),
         ))
     }
@@ -500,7 +502,7 @@ async fn real_source_box_exits_on_original_worker_and_typed_close_header_survive
         .expect("same stable typed close error");
     assert_eq!(
         primary.kind(),
-        novarocks_spi::connector::ConnectorErrorKind::Unavailable
+        novarocks_connector_types::ConnectorErrorKind::Unavailable
     );
     assert_eq!(cause_drops.load(Ordering::Acquire), 0);
     drop(job);

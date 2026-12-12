@@ -1001,6 +1001,25 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
     );
     assert!(!caller.join("override").exists());
 
+    let partitioning_budget = "driver.max-page-partitioning-buffer-size";
+    let default_budget = property(partitioning_budget);
+    assert_eq!(default_budget["origin"], "default");
+    assert_eq!(default_budget["value"]["text"], "33554432");
+    std::fs::write(&config, format!("{properties}\n{partitioning_budget}=1B\n")).unwrap();
+    let preview = invoke(&[]);
+    assert!(preview.status.success(), "{preview:?}");
+    let report: serde_json::Value = serde_json::from_slice(&preview.stdout).unwrap();
+    let explicit_budget = report["roles"][0]["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["key"] == partitioning_budget)
+        .unwrap();
+    assert_eq!(explicit_budget["origin"], "explicit");
+    assert_eq!(explicit_budget["file"], "config.properties");
+    assert_eq!(explicit_budget["value"]["text"], "1");
+    std::fs::write(&config, &properties).unwrap();
+
     let invalid = invoke(&["-Dnode.id=bad value"]);
     assert_eq!(invalid.status.code(), Some(1));
     let report: serde_json::Value = serde_json::from_slice(&invalid.stdout).unwrap();

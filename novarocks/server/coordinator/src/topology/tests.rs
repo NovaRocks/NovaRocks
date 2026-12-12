@@ -429,7 +429,7 @@ fn draining_is_latched_and_admission_epoch_does_not_revise_placement() {
 
 #[test]
 fn same_process_changing_installation_id_is_a_descriptor_conflict() {
-    use novarocks_proto_codec::membership::WorkerProcessDescriptor as WireDescriptor;
+    use novarocks_rpc_codec::membership::WorkerProcessDescriptor as WireDescriptor;
 
     let service = ClusterWorkerService::new_transient_for_test(1);
     let original = descriptor(9010, 9011);
@@ -468,11 +468,11 @@ fn version_mismatch_is_visible_without_changing_the_placement_revision() {
         "another-release",
         "topology-test",
     );
-    let mut raw = novarocks_proto_codec::membership::WorkerProcessDescriptor::from_contract(p)
+    let mut raw = novarocks_rpc_codec::membership::WorkerProcessDescriptor::from_contract(p)
         .as_proto()
         .clone();
     raw.node_id = None;
-    let p = novarocks_proto_codec::membership::WorkerProcessDescriptor::decode_for_heartbeat(
+    let p = novarocks_rpc_codec::membership::WorkerProcessDescriptor::decode_for_heartbeat(
         &raw,
         &NodeVersion::try_new(VERSION).unwrap(),
         true,

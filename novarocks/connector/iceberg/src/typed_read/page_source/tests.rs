@@ -23,13 +23,15 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{StringArray, StringViewArray};
 use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
+use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestControl;
+use novarocks_connector_api::connector::read_stack::{
+    DynamicFilter, OwnedConnectorPageStream, SplitWeight,
+};
+use novarocks_connector_types::ConnectorErrorKind;
+use novarocks_connector_types::TupleDomain;
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
-};
-use novarocks_spi::connector::ConnectorErrorKind;
-use novarocks_spi::connector::read_stack::{
-    ConnectorTurnControl, DynamicFilter, OwnedConnectorPageStream, SplitWeight, TupleDomain,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -172,18 +174,15 @@ fn iceberg_schema() -> IcebergSchema {
 fn typed_bigint_lower_bound_becomes_a_physical_file_predicate() {
     let schema = iceberg_schema();
     let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id handle");
-    let range = novarocks_spi::connector::read_stack::Range::try_new(
+    let range = novarocks_connector_types::Range::try_new(
         ConnectorValueType::BigInt,
         Bound::Inclusive(ConnectorValue::BigInt(199_000)),
         Bound::Unbounded,
     )
     .expect("lower bound");
     let domain = Domain::new(
-        novarocks_spi::connector::read_stack::ValueSet::of_ranges(
-            ConnectorValueType::BigInt,
-            vec![range],
-        )
-        .expect("value set"),
+        novarocks_connector_types::ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range])
+            .expect("value set"),
         false,
     );
     let predicate = TupleDomain::with_column_domains([(column, domain)].into_iter().collect())
@@ -209,7 +208,7 @@ fn nullable_typed_domain_stays_residual() {
     let schema = iceberg_schema();
     let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id handle");
     let domain = Domain::new(
-        novarocks_spi::connector::read_stack::ValueSet::of_values(
+        novarocks_connector_types::ValueSet::of_values(
             ConnectorValueType::BigInt,
             vec![ConnectorValue::BigInt(7)],
         )
@@ -413,10 +412,11 @@ fn table_handle(schema: &IcebergSchema, partitioned: bool) -> IcebergTableHandle
         serde_json::to_string(&spec).expect("serialize partition spec"),
     );
     IcebergTableHandle::try_new(IcebergTableHandleParams {
-        schema_table_name: novarocks_spi::connector::read_stack::SchemaTableName::try_new(
-            "sales", "orders",
-        )
-        .expect("schema table name"),
+        schema_table_name:
+            novarocks_connector_api::connector::read_stack::SchemaTableName::try_new(
+                "sales", "orders",
+            )
+            .expect("schema table name"),
         snapshot_id: Some(11),
         read_domain: Some(crate::delete_semantics::test_read_domain(
             schema,
@@ -571,7 +571,7 @@ impl Harness {
             reader_options: FileReaderOptions::default(),
             scheduled_split_sequence_id: 0,
             dynamic_filter: Arc::new(
-                novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+                novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
                     std::collections::BTreeSet::new(),
                 ),
             ) as Arc<IcebergDynamicFilter>,
@@ -787,7 +787,7 @@ fn whole_file_split(harness: &Harness, groups: usize) -> IcebergSplit {
 fn a_pruned_row_group_is_named_by_its_split_sequence_and_ordinal() {
     let live = LiveDynamicFilter::new(
         Arc::new(
-            novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+            novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
                 std::collections::BTreeSet::new(),
             ),
         ) as Arc<IcebergDynamicFilter>,
@@ -881,11 +881,11 @@ fn a_prepared_successor_is_rechecked_against_a_late_filter() {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             Arc::clone(&harness.context.io_spawner),
-            harness._runtime.handle().clone(),
         )
         .bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+            Default::default(),
+            Default::default(),
         ),
     );
     let schema = iceberg_schema();
@@ -1393,13 +1393,13 @@ fn the_partition_only_fast_path_never_opens_the_data_file() {
 #[test]
 fn the_partition_only_fast_path_may_emit_zero_column_pages() {
     let mut harness = harness(1);
-    let bytes = novarocks_spi::connector::ConnectorIoBytes::default();
-    let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-    let request = novarocks_spi::connector::ConnectorRequestContext::try_new(
+    let bytes = novarocks_connector_api::connector::ConnectorIoBytes::default();
+    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let request = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .expect("request")
     .with_physical_read_bytes(bytes.child());
@@ -1684,7 +1684,7 @@ impl Harness {
 
 fn no_dynamic_filter() -> Arc<IcebergDynamicFilter> {
     Arc::new(
-        novarocks_spi::connector::read_stack::CompleteAllDynamicFilter::new(
+        novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
             std::collections::BTreeSet::new(),
         ),
     ) as Arc<IcebergDynamicFilter>
@@ -1705,7 +1705,7 @@ fn page_ids(page: SourcePage) -> Vec<i64> {
 fn drain_stream(
     harness: &Harness,
     stream: &mut OwnedConnectorPageStream,
-    host: &mut ConnectorTurnControl,
+    host: &mut ConnectorTurnTestControl,
 ) -> Vec<i64> {
     use futures::StreamExt;
     harness._runtime.block_on(async {
@@ -1891,7 +1891,7 @@ fn an_expired_turn_cooperates_while_a_split_filters_all_rows() {
 }
 
 #[test]
-fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
+fn closing_a_stream_leaves_its_held_read_to_the_range_service() {
     use futures::StreamExt;
 
     let mut harness = harness_of(write_large_data_file);
@@ -1901,19 +1901,17 @@ fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
         gate: Arc::clone(&gate),
         started: std::sync::atomic::AtomicUsize::new(0),
     });
-    let task_operations =
-        novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test();
     harness.context.range = Some(
         FileRangeService::new(
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(8).unwrap(),
             spawner.clone() as Arc<dyn FileIoSpawner>,
-            harness._runtime.handle().clone(),
         )
         .bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            task_operations.clone(),
+            Default::default(),
+            Default::default(),
         ),
     );
     let schema = iceberg_schema();
@@ -1943,32 +1941,28 @@ fn closing_a_stream_seals_its_split_alone_and_waits_for_its_held_read() {
         .await
         .expect("the first data read is in flight");
     });
-    assert!(task_operations.live_operations() > 0);
-
-    // Closed the way a driver closes it: inside the runtime's context.
-    let mut closed = {
+    let service = harness.context.range.as_ref().unwrap().service().clone();
+    let closed = {
         let _context = harness._runtime.enter();
         stream.close()
     };
     harness._runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .expect("split closed while its read remains held")
+            .expect("clean close");
+        let mut drain = Box::pin(service.drain());
         assert!(
-            tokio::time::timeout(Duration::from_millis(50), &mut closed)
-                .await
-                .is_err(),
-            "the split has not exited while its read is held"
+            futures::poll!(drain.as_mut()).is_pending(),
+            "the file future still owns its slot"
         );
+        assert!(!harness.context.cancellation.is_cancelled());
+        gate.add_permits(64);
+        tokio::time::timeout(Duration::from_secs(5), drain)
+            .await
+            .unwrap()
+            .unwrap();
     });
-    assert!(
-        !task_operations.is_sealed(),
-        "closing one split leaves its task source open"
-    );
-    gate.add_permits(64);
-    harness
-        ._runtime
-        .block_on(async { tokio::time::timeout(Duration::from_secs(5), closed).await })
-        .expect("the split exits once its read does")
-        .expect("a stopped read exits cleanly");
-    assert_eq!(task_operations.live_operations(), 0);
 }
 
 /// Routes a harness's data and delete reads through a range service whose
@@ -1981,11 +1975,11 @@ fn route_through(harness: &mut Harness, spawner: Arc<dyn FileIoSpawner>) {
             NonZeroUsize::new(2).unwrap(),
             NonZeroUsize::new(8).unwrap(),
             spawner,
-            harness._runtime.handle().clone(),
         )
         .bind(
             FileRangeScope::for_test(1, 0, 1, 2, 0, 3).unwrap(),
-            novarocks_spi::connector::read_stack::ConnectorSourceOperations::for_test(),
+            Default::default(),
+            Default::default(),
         ),
     );
     harness.delete_manager = Arc::new(DeleteManager::new(

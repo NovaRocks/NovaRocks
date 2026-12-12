@@ -17,11 +17,12 @@
 
 //! Domain preparation borrows the original control Body, never a replacement Root.
 use super::*;
+use novarocks_connector_api::connector::{
+    ConnectorControlResolver, ConnectorDocumentManagementOperation,
+};
+use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_mv::management::{
     EffectIdentity, EffectResponsibility, EffectScope, ManagementAdmissionError, ManagementRequest,
-};
-use novarocks_spi::connector::{
-    ConnectorControlResolver, ConnectorDocumentManagementOperation, ConnectorInstanceId,
 };
 
 impl ControlSource {
@@ -178,10 +179,9 @@ impl ControlSource {
             NamedViewStorage, observe_public_view, observe_public_view_storage,
         };
         use crate::mv::domain::lake_rebuild::current_from_storage_documents;
+        use novarocks_connector_types::ConnectorErrorKind;
+        use novarocks_connector_types::{ConnectorObjectKind, ConnectorViewIdentity};
         use novarocks_mv::management::PublicMvMutationKey;
-        use novarocks_spi::connector::{
-            ConnectorErrorKind, ConnectorObjectKind, ConnectorViewIdentity,
-        };
         let MvAlterAction::Storage { properties, .. } = &statement.action;
         if properties
             .iter()

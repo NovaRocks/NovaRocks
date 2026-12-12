@@ -163,7 +163,7 @@ pub(crate) fn public_bool(
     }
 }
 
-fn exchange_buffer_bytes(
+fn positive_buffer_bytes(
     input: &mut RoleDirectory,
     key: &str,
     default: usize,
@@ -218,15 +218,20 @@ pub(crate) fn apply_runtime_and_state(
     config: &mut NovaRocksConfig,
 ) -> Result<()> {
     let runtime = &mut config.runtime;
-    runtime.exchange_receive_window_bytes = exchange_buffer_bytes(
+    runtime.exchange_receive_window_bytes = positive_buffer_bytes(
         input,
         "exchange.max-buffer-size",
         runtime.exchange_receive_window_bytes,
     )?;
-    runtime.exchange_send_buffer_bytes = exchange_buffer_bytes(
+    runtime.exchange_send_buffer_bytes = positive_buffer_bytes(
         input,
         "sink.max-buffer-size",
         runtime.exchange_send_buffer_bytes,
+    )?;
+    runtime.partitioning_buffer_bytes = positive_buffer_bytes(
+        input,
+        "driver.max-page-partitioning-buffer-size",
+        runtime.partitioning_buffer_bytes,
     )?;
     macro_rules! settings {
         ($prefix:literal, $group:expr, $role:ident, { $($key:literal => $field:ident : $unit:literal),* $(,)? }) => {
@@ -285,7 +290,6 @@ pub(crate) fn apply_runtime_and_state(
     });
     settings!("novarocks.runtime.", runtime, Worker, {
         "exchange-transport-timeout-ms" => exchange_transport_timeout_ms: "Milliseconds",
-        "exchange-max-transmit-batched-bytes" => exchange_max_transmit_batched_bytes: "Bytes",
         "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
         "catalog-bind-failed-retention-ms" => catalog_bind_failed_retention_ms: "Milliseconds",
         "catalog-bind-transient-retry-cooldown-ms" => catalog_bind_transient_retry_cooldown_ms: "Milliseconds",

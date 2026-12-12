@@ -38,7 +38,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use super::table_finish_failure::{
     FinishArrowOperation, FinishContractSite, finish_arrow, finish_contract,
 };
-fn finish_connector(source: novarocks_spi::connector::ConnectorError) -> ExecutionFailure {
+fn finish_connector(source: novarocks_connector_types::ConnectorError) -> ExecutionFailure {
     crate::runtime::task::connector_failure::ConnectorCallFailure::new(
         crate::runtime::task::connector_failure::ConnectorOperation::ValidateWriteRelation,
         source,
@@ -61,12 +61,13 @@ use arrow::datatypes::DataType;
 use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 
-use novarocks_spi::connector::write_stack::{
-    RootRowKind, RootWriteResultRowShape, WriteRowCountAccumulator, WriteTargetOrdinal,
-    WriterRowKind, row_count_from_wire, row_count_to_wire, target_ordinal_from_wire,
-    target_ordinal_to_wire, validate_artifact_draft_nested_values, validate_root_write_result_row,
+use novarocks_connector_api::connector::write_stack::{
+    RootRowKind, RootWriteResultRowShape, WriteRowCountAccumulator, WriterRowKind,
+    row_count_from_wire, row_count_to_wire, target_ordinal_from_wire, target_ordinal_to_wire,
+    validate_artifact_draft_nested_values, validate_root_write_result_row,
     validate_writer_multiplex_row,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
 
 use crate::exec::chunk::Chunk;
 #[cfg(test)]
@@ -300,8 +301,10 @@ impl TableFinishOperatorFactory {
         root_schema: RootSchemaPreparation,
         binding: &TableFinishRuntimeBinding,
     ) -> ExecutionResult<Self> {
-        novarocks_spi::connector::write_stack::validate_query_target_ordinals(&expected_targets)
-            .map_err(finish_connector)?;
+        novarocks_connector_api::connector::write_stack::validate_query_target_ordinals(
+            &expected_targets,
+        )
+        .map_err(finish_connector)?;
         let name = if node_id >= 0 {
             format!("TABLE_FINISH (id={node_id})")
         } else {
@@ -378,7 +381,7 @@ impl TableFinishOperatorFactory {
                 .writer_schema
                 .slots()
                 .iter()
-                .skip(novarocks_spi::connector::write_stack::WRITE_RELATION_COLUMN_COUNT)
+                .skip(novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT)
                 .map(|slot| {
                     self.coverage
                         .calls
@@ -1196,7 +1199,7 @@ pub(crate) fn root_artifact_chunk_with_construction(
                 )?,
                 RootArtifactStep::Columns => owner.request(
                     Layout::array::<ArrayRef>(
-                        novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_COLUMN_COUNT,
+                        novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_COLUMN_COUNT,
                     )
                     .map_err(|_| KernelFailure::ResourceExhausted)?,
                 )?,

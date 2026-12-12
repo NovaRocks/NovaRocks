@@ -18,7 +18,7 @@
 //! Canonical receipt cells embedded in the original Apply reservation backing.
 use super::*;
 use crate::task_execution::intent::{AckPayload, OperationAcknowledgement};
-use novarocks_proto_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
+use novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
 use novarocks_workload_control::joint_admission::{
     JointClaim, JointGrantedClaims, JointLocalGrant, JointLocalOffer, RpcAsyncActionAdmission,
     RpcAsyncActionGrant, RpcDispatchFrozen, RpcReplyGrant,
@@ -244,15 +244,15 @@ impl OriginalReplyPublisher {
     pub(crate) fn protocol_tail(
         &self,
     ) -> Result<
-        novarocks_resource_contract::ExistingOwnerRetentionPin,
-        novarocks_resource_contract::RetentionPinError,
+        novarocks_resource_api::ExistingOwnerRetentionPin,
+        novarocks_resource_api::RetentionPinError,
     > {
         self.backing
             .action
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
-            .ok_or(novarocks_resource_contract::RetentionPinError::Released)?
+            .ok_or(novarocks_resource_api::RetentionPinError::Released)?
             .retain_protocol_tail()
     }
     pub(crate) fn canonicalize(

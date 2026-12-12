@@ -16,7 +16,7 @@ mod tests {
     use novarocks_execution::runtime::runtime_state::RuntimeState;
     use novarocks_execution_types::QueryId;
     use novarocks_memory::{LocalMemoryManager, MemoryScope};
-    use novarocks_proto_codec::lifecycle::{AttemptId, QueryExecutionId};
+    use novarocks_rpc_codec::lifecycle::{AttemptId, QueryExecutionId};
     use std::sync::Arc;
 
     fn execution(query: QueryId, attempt: u64) -> QueryExecutionId {
@@ -54,7 +54,8 @@ mod tests {
             driver_time_slice:
                 novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
             exchange_send_buffer_bytes: 1,
-            exchange_max_transmit_batched_bytes: 1,
+            partitioning_buffer_bytes:
+                novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
             operator_buffer_chunks: 1,
             local_exchange_buffer_mem_limit_per_driver: 1,
             local_exchange_max_buffered_rows: -1,

@@ -63,7 +63,7 @@ fn committed_expiry_keeps_cleanup_failure_and_replays_without_republishing() {
     let first = executor.block_on(execution.wait()).unwrap();
     assert_eq!(
         execution.cleanup_responsibility(),
-        novarocks_spi::connector::ConnectorMetadataCleanupResponsibility::Retained
+        novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
     );
     let ExternalMutationOutcome::KnownCommitted {
         effect: ExternalMutationEffect::Applied,
@@ -418,7 +418,9 @@ fn gc_disabled_real_lease_refuses_before_dispatch_and_preserves_shared_source_ro
             .unwrap();
         let preparation = context();
         let operation = IcebergCommitOperation::new(
-            OperationToken::from_mutation(ConnectorMutationOperationId::new()),
+            OperationToken::from_mutation(
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            ),
             copy.metadata().location(),
             base.runtime.resources().planning_binding().clone(),
             preparation.clone(),
@@ -571,7 +573,7 @@ fn gc_disabled_real_lease_refuses_before_dispatch_and_preserves_shared_source_ro
         .block_on(
             lease.plan_maintenance(
                 ConnectorMetadataMaintenancePlanningRequest::try_new(
-                    ConnectorMutationOperationId::new(),
+                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
                     key.clone(),
                     ConnectorMetadataMaintenanceOperation::expire_table_versions(
                         handle,
@@ -729,10 +731,8 @@ fn explicit_expiry_request(
     key: &ConnectorProviderBindingKey,
     clean_expired_metadata: bool,
 ) -> ConnectorMetadataMaintenancePlanningRequest {
-    use novarocks_spi::connector::{
-        ConnectorExpireSnapshotsExecute, ConnectorMaintenanceDuration,
-        ConnectorMaintenanceRetention,
-    };
+    use novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute;
+    use novarocks_connector_types::{ConnectorMaintenanceDuration, ConnectorMaintenanceRetention};
     let legacy = local_planning_request(key, true);
     ConnectorMetadataMaintenancePlanningRequest::try_new(
         legacy.operation_id(),
@@ -763,7 +763,9 @@ async fn publish_expiry_fixture_updates(
     let table =
         crate::catalog::admission_test_support::load_static_fixture_table(&catalog.runtime, ident)
             .await;
-    let operation = OperationToken::from_mutation(ConnectorMutationOperationId::new());
+    let operation = OperationToken::from_mutation(
+        novarocks_connector_types::testkit::connector_mutation_operation_id(),
+    );
     let preparation = context();
     let frozen = crate::commit::staging::freeze_existing_change(
         ident.clone(),

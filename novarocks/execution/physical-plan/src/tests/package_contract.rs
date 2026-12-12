@@ -20,7 +20,7 @@ use crate::tests::unit_fixture::DefinitionFixture;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     ConnectorReadRelationRecipeDraft, ConnectorValueType, FrozenConnectorRead, FrozenConnectorScan,
     ScanColumnId, StaticScanAssignment, TupleDomain,
 };
@@ -98,7 +98,7 @@ fn extract(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ProviderReadOccurrenceId, FrozenConnectorRead>,
     parameters: &SemanticParameters,
-    writes: &BTreeMap<WriteTargetOrdinal, novarocks_connector_contract::ConnectorWriteRecipeDraft>,
+    writes: &BTreeMap<WriteTargetOrdinal, novarocks_connector_types::ConnectorWriteRecipeDraft>,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
     let plan = fixture_plan_parameters(plan, parameters.clone());
     extract_fragment_packages(
@@ -746,8 +746,8 @@ fn public_read(
     fragment: &Fragment,
     scan_id: NodeId,
     scan: FrozenConnectorScan,
-) -> Result<FrozenConnectorRead, novarocks_connector_contract::ConnectorError> {
-    use novarocks_connector_contract::*;
+) -> Result<FrozenConnectorRead, novarocks_connector_types::ConnectorError> {
+    use novarocks_connector_types::*;
     let NodeKind::Scan {
         relation,
         provider_outputs,
@@ -871,7 +871,7 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
 #[test]
 fn explicit_empty_pruning_table_keeps_actual_scan_and_provider_domains() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_connector_contract::{ConnectorValue, Domain};
+    use novarocks_connector_types::{ConnectorValue, Domain};
     let binding = connector_binding();
     let column = ProviderColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
@@ -972,7 +972,7 @@ fn package_refuses_missing_or_wrong_scan_node_facts() {
 #[test]
 fn package_refuses_complete_public_source_drift() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_connector_contract::*;
+    use novarocks_connector_types::*;
     let binding = connector_binding();
     let column = ProviderColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 7),
@@ -1295,7 +1295,7 @@ fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
             TupleDomain::all(),
             TupleDomain::all(),
             None,
-            vec![novarocks_connector_contract::StaticScanDynamicFilter::new(
+            vec![novarocks_connector_types::StaticScanDynamicFilter::new(
                 101,
                 Arc::from(variable),
             )],
@@ -2096,7 +2096,7 @@ fn package_cannot_carry_whole_plan_display_annotations() {
 #[test]
 fn writer_package_requires_the_exact_public_input_recipe() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
         ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
     };
@@ -2192,7 +2192,7 @@ fn writer_package_requires_the_exact_public_input_recipe() {
 #[test]
 fn writer_package_separates_declared_value_binding_from_provider_dictionary_facts() {
     let mut fixture_constants = crate::tests::constant_fixture::ConstantFixture::new();
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteInputShape,
         ConnectorWriteRecipeDraft,
     };

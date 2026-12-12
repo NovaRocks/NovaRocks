@@ -27,7 +27,7 @@ mod rolling;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorPayloadByteBudget, ConnectorWriteFragmentWireDecoder,
     ConnectorWriteFragmentWireEncoder,
 };

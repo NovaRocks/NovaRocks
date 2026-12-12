@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{WorkRequest, WorkScope, WorkloadConfig, WorkloadControl};
-use novarocks_resource_contract::{NetworkServiceOrigin, SharedDependency};
+use novarocks_resource_api::{NetworkServiceOrigin, SharedDependency};
 use std::{
     future::Future,
     pin::Pin,

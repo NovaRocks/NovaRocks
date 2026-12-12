@@ -24,7 +24,7 @@ use crate::physical_provider_binding_v2::{
     ProviderBindingCodecError, ProviderBindingSource, decode_joint_provider_bindings_in,
     encode_joint_provider_bindings_in,
 };
-use novarocks_connector_contract::ConnectorWriteBinding;
+use novarocks_connector_types::ConnectorWriteBinding;
 
 fn run_read(
     c: &Control,

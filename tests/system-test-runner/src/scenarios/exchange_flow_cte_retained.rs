@@ -24,20 +24,26 @@ use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation}
 use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
 use novarocks_failpoint::observation_marker::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_QUERY_MEMORY_REFUSED,
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_MEMORY_RELEASED, TASK_PREPARED_DOP,
 };
-use novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
 
 const REQUIRED_BACKENDS: usize = 3;
 
 const RETAINED_TABLE: &str = "retained_rows";
 const PARTITIONS_PER_INSERT: i64 = 72;
+// The authenticated fault actor owns 16 MiB and can hold both the old and
+// new request buffers during growth. Each wide seed insert supplies about
+// 6 MiB of rows before partitioning, even if one output takes all of them.
+const WIDE_PROBE_SEED_PARTITIONS_PER_INSERT: i64 = 18;
 const PARTITION_ROWS: i64 = 64;
 const PAYLOAD_PREFIX: i64 = 512;
 const PIPELINE_DOP: i32 = 2;
-const TRANSMIT_BATCH_BYTES: u64 = 256;
+// A 64-row split supplies roughly 21 BIGINT keys (168 bytes) per
+// destination; at three destinations the byte target is 85 bytes.
+const PARTITIONING_BUFFER_BYTES: u64 = 256;
 const TRANSPORT_TIMEOUT_MS: u64 = 10_000;
 const LIMIT_PROBE_PREFIX: i64 = 4608;
 const NARROW_PROBE_WINDOW_BYTES: u64 = 1024;
@@ -160,10 +166,8 @@ impl Scenario for RetainedCase {
 
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config(self.case.receive_window_bytes())?;
-        // The exact narrow probe started with a 421-byte Unit. Its complete
-        // held streams carried 6,800 bytes for Progress and 20,528 for Cancel.
-        // An 8 KiB output threshold leaves room for the short held stream and
-        // bounds the retained reader's intake during the longer hold.
+        // An 8 KiB output threshold leaves room for the short held stream
+        // and bounds the retained reader's intake during the longer hold.
         // QueryLimit's wider probe needs enough pending bytes to keep its
         // receivers fed while build completes. A held stream still fills
         // the probe threshold while build has its own output buffer.
@@ -173,8 +177,8 @@ impl Scenario for RetainedCase {
             "sink.max-buffer-size",
             format!("{}B", self.case.send_buffer_bytes()),
         );
-        // Dispatch narrow units before the producer reaches End. The signed
-        // in-flight Unit must survive the actor's shorter five-second hold.
+        // The signed in-flight Unit must survive the actor's shorter
+        // five-second hold.
         config.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Sidecar,
@@ -183,9 +187,9 @@ impl Scenario for RetainedCase {
         );
         config.config_overlay.set(
             RoleTarget::AllBe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.exchange-max-transmit-batched-bytes",
-            TRANSMIT_BATCH_BYTES.to_string(),
+            RoleFile::Config,
+            "driver.max-page-partitioning-buffer-size",
+            format!("{PARTITIONING_BUFFER_BYTES}B"),
         );
         for index in 0..3 {
             let log_dir = work_log_dir(root, index);
@@ -444,15 +448,15 @@ fn seed_retained_table(
         "CREATE TABLE {table} (k BIGINT NOT NULL, payload VARCHAR NOT NULL, probe_payload VARCHAR NOT NULL, p BIGINT NOT NULL) \
          WITH (partitioning = ARRAY['p'])"
     ))?;
-    for partition in (0..case.partition_count()).step_by(PARTITIONS_PER_INSERT as usize) {
+    let (partitions_per_insert, probe_width) = if matches!(case, Case::QueryLimit) {
+        (WIDE_PROBE_SEED_PARTITIONS_PER_INSERT, LIMIT_PROBE_PREFIX)
+    } else {
+        (PARTITIONS_PER_INSERT, 1)
+    };
+    for partition in (0..case.partition_count()).step_by(partitions_per_insert as usize) {
         let first = partition * PARTITION_ROWS + 1;
         let last =
-            ((partition + PARTITIONS_PER_INSERT).min(case.partition_count())) * PARTITION_ROWS;
-        let probe_width = if matches!(case, Case::QueryLimit) {
-            LIMIT_PROBE_PREFIX
-        } else {
-            1
-        };
+            ((partition + partitions_per_insert).min(case.partition_count())) * PARTITION_ROWS;
         control.execute(format!(
             "INSERT INTO {table} \
              SELECT sequential_number, rpad('z', {PAYLOAD_PREFIX}, 'z') || CAST(sequential_number AS VARCHAR), \

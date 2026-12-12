@@ -35,7 +35,7 @@
 
 use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, RecordBatch, StringArray};
 use arrow::datatypes::{DataType, Field};
-use novarocks_spi::connector::{
+use novarocks_connector_types::{
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
 

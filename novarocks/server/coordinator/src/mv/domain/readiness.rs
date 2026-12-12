@@ -213,7 +213,7 @@ impl MvReadinessExecution {
     pub(crate) async fn observe_named_current_and_install(
         &self,
         observed: super::lake_rebuild::NamedCurrent,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<
         novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
         MvProjectionError,
@@ -286,8 +286,8 @@ impl MvReadinessExecution {
     pub(crate) async fn retire_storage_projection(
         &self,
         operation: Uuid,
-        storage: &novarocks_spi::connector::ConnectorTableIdentity,
-        object: &novarocks_spi::connector::ConnectorTableObjectId,
+        storage: &novarocks_connector_types::ConnectorTableIdentity,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
         public_view_uuid: Option<[u8; 16]>,
     ) -> Result<(), MvProjectionError> {
         self.service
@@ -357,7 +357,7 @@ impl MvCandidateReader {
 
 /// Project only the concrete Connector author; never classify a display string.
 pub(crate) fn connector_failure_cause(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
 ) -> novarocks_failure_types::SharedFailureCause {
     use novarocks_failure_types::SharedFailureCause;
     if let Some(cause) = std::error::Error::source(&error)
@@ -369,7 +369,7 @@ pub(crate) fn connector_failure_cause(
 }
 
 pub(crate) fn connector_application_error(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
 ) -> novarocks_query::session_error::QueryServiceError {
     novarocks_query::session_error::QueryServiceError::from_failure_cause(connector_failure_cause(
         error,
@@ -383,10 +383,12 @@ pub(crate) fn document_application_error(
     match error {
         MvDocumentError::Connector(error)
         | MvDocumentError::KeyedStorage(
-            novarocks_spi::connector::KeyedDocumentReadError::Invalid(error),
+            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
         ) => connector_application_error(error),
         MvDocumentError::KeyedStorage(
-            legacy @ novarocks_spi::connector::KeyedDocumentReadError::LegacyFormat { .. },
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+                ..
+            },
         ) => novarocks_query::session_error::QueryServiceError::from_failure_cause(
             novarocks_failure_types::SharedFailureCause::new(legacy),
         ),
@@ -489,9 +491,10 @@ mod controlled_wipe_tests {
 #[cfg(test)]
 mod guard_original_projection_tests {
     use super::*;
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_failure_types::FailureProjection;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, KeyedDocumentReadError};
 
     #[test]
     fn keyed_invalid_and_mva_projection_keep_the_same_original_cause() {
@@ -704,7 +707,7 @@ mod original_request_tests {
         let connector_control = novarocks_catalog::ConnectorControlHost::new();
         let bindings =
             crate::catalog_application::query_bindings::QueryTableBindingStore::try_new().unwrap();
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let connector_request = crate::connector::connector_request_context(stop.view()).unwrap();
         let fact = crate::mv::domain::rewrite_prep::freeze_materialized_view_fact_with_ports_async(
             &need,

@@ -16,15 +16,18 @@
 // under the License.
 
 use crate::connector::schema_creation::CoordinatorSchemaLoad;
-use novarocks_proto_codec::lifecycle::QueryOptions;
+use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::column_value_type::ColumnValueType;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorReadReferenceFacts,
+use novarocks_connector_api::connector::{
     ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorStopOwner,
-    ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::ConnectorReadReferenceFacts;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
 };
 
 struct QueryStopRelay {
@@ -63,21 +66,21 @@ pub(crate) fn query_connector_request_context_on_runtime(
     ConnectorRequestContext::try_new(
         deadline,
         stop.view(),
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .map(|request| request.with_stop_lifetime(Arc::new(QueryStopRelay { relay })))
     .map_err(|error| error.to_string())
 }
 
 pub fn connector_request_context(
-    stop: novarocks_spi::connector::ConnectorStopView,
+    stop: novarocks_connector_api::connector::ConnectorStopView,
 ) -> Result<ConnectorRequestContext, String> {
     ConnectorRequestContext::try_new(
         ungoverned_connector_deadline(),
         stop,
-        novarocks_spi::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_spi::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     )
     .map_err(|error| error.to_string())
 }
@@ -333,9 +336,9 @@ mod request_context_tests {
 }
 
 fn metadata_binding(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     catalog: &str,
-) -> Result<novarocks_spi::connector::ConnectorControlPlanningPin, String> {
+) -> Result<novarocks_connector_api::connector::ConnectorControlPlanningPin, String> {
     metadata_binding_typed(controls, catalog).map_err(|error| error.to_string())
 }
 
@@ -343,9 +346,9 @@ fn metadata_binding(
 /// category. Refresh scheduling uses this to distinguish a temporary catalog
 /// outage from a definition that cannot be refreshed.
 pub(crate) fn metadata_binding_typed(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     catalog: &str,
-) -> Result<novarocks_spi::connector::ConnectorControlPlanningPin, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorControlPlanningPin, ConnectorError> {
     let instance_id = ConnectorInstanceId::parse(catalog).map_err(|error| {
         ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
     })?;
@@ -354,7 +357,7 @@ pub(crate) fn metadata_binding_typed(
 
 /// Await namespace existence using the same exact planning generation.
 pub(crate) async fn metadata_namespace_exists_async(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     context: ConnectorRequestContext,
     catalog: &str,
     namespace: &str,
@@ -365,13 +368,15 @@ pub(crate) async fn metadata_namespace_exists_async(
     let exists = binding
         .binding()
         .metadata()
-        .namespace_exists_async(novarocks_spi::connector::ConnectorNamespaceRequest {
-            namespace: novarocks_spi::connector::ConnectorNamespaceIdentity {
-                instance_id,
-                namespace: Arc::from(namespace),
+        .namespace_exists_async(
+            novarocks_connector_api::connector::ConnectorNamespaceRequest {
+                namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
+                    instance_id,
+                    namespace: Arc::from(namespace),
+                },
+                context: context.clone(),
             },
-            context: context.clone(),
-        })
+        )
         .await?;
     validate_request_context_typed(&context)?;
     Ok(exists)
@@ -382,7 +387,7 @@ pub(crate) async fn metadata_namespace_exists_async(
 /// a table must use this adapter; callers may not recreate an unbound context
 /// after query admission.
 pub(crate) fn context_for_planning_pin(
-    binding: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    binding: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorRequestContext, String> {
     context_for_planning_pin_typed(binding, context).map_err(|error| error.to_string())
@@ -391,7 +396,7 @@ pub(crate) fn context_for_planning_pin(
 /// Attaches attempt-scoped credential collection while preserving connector
 /// error classification for lifecycle callers.
 pub(crate) fn context_for_planning_pin_typed(
-    binding: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    binding: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorRequestContext, ConnectorError> {
     if context.vended_credential_lease_sink().is_some() {
@@ -409,7 +414,7 @@ pub(crate) fn context_for_planning_pin_typed(
 
 /// Read immutable branch/tag/snapshot facts using the original planning pin.
 pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
-    binding: novarocks_spi::connector::ConnectorControlPlanningPin,
+    binding: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
     namespace: &str,
     table: &str,
@@ -437,12 +442,12 @@ pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
 /// a composition-injected application port.  They must not decode the opaque
 /// table handle or reopen the current connector generation themselves.
 pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
-    binding: &novarocks_spi::connector::ConnectorControlPlanningPin,
+    binding: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
     namespace: &str,
     table: &str,
     resolution: ConnectorTableResolution,
-) -> Result<novarocks_spi::connector::ConnectorTableMetadata, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorTableMetadata, ConnectorError> {
     let instance_id = binding.binding().descriptor().instance_id.clone();
     let context = context_for_planning_pin_typed(binding, context)?;
     binding
@@ -460,9 +465,9 @@ pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
 }
 
 pub(crate) fn sql_columns_from_connector_metadata(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
 ) -> Result<Vec<novarocks_catalog_types::schema::ColumnDef>, String> {
-    use novarocks_spi::connector::ConnectorTableColumnVisibility;
+    use novarocks_connector_types::ConnectorTableColumnVisibility;
     metadata
         .schema()
         .fields()
@@ -499,7 +504,7 @@ pub(crate) fn sql_columns_from_connector_metadata(
 /// The same marker distinguishes an unpartitioned Current table (`Some([])`)
 /// from a Historical read projection (`None`).
 pub(crate) fn require_current_write_authority(
-    planning_facts: &novarocks_spi::connector::ConnectorTablePlanningFacts,
+    planning_facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
 ) -> Result<(), String> {
     if planning_facts.partition_source_column_ordinals().is_none() {
         return Err("historical snapshot metadata has no current write authority".to_string());
@@ -510,9 +515,9 @@ pub(crate) fn require_current_write_authority(
 /// Borrow the complete current Provider declaration. The original Field
 /// attributes stay with W; absence explicitly uses the complete read binding.
 pub(crate) fn connector_write_input(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ordinal: usize,
-) -> Result<novarocks_spi::connector::ConnectorWriteFieldRequest, String> {
+) -> Result<novarocks_connector_types::ConnectorWriteFieldRequest, String> {
     require_current_write_authority(&metadata.planning_facts)?;
     if let Some(input) = metadata
         .planning_facts
@@ -531,7 +536,7 @@ pub(crate) fn connector_write_input(
         .execution_schema()
         .binding(ordinal)
         .ok_or_else(|| "connector write input has no complete source declaration".to_owned())?;
-    novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+    novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
         field.as_ref().clone(),
         value.clone(),
     )
@@ -542,7 +547,7 @@ pub(crate) fn connector_write_input(
 /// A physical target override changes representation and preserves every
 /// semantic child; it cannot infer or erase a domain from format annotations.
 pub(crate) fn connector_write_column(
-    metadata: &novarocks_spi::connector::ConnectorTableMetadata,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     ordinal: usize,
     write_default: Option<novarocks_catalog_types::schema::ColumnDefault>,
 ) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
@@ -583,11 +588,11 @@ pub(crate) fn connector_write_column(
 pub(crate) fn sql_column_from_connector_binding(
     name: &str,
     binding: &novarocks_scalar_types::FunctionValueType,
-    planning_facts: &novarocks_spi::connector::ConnectorTablePlanningFacts,
+    planning_facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
     ordinal: usize,
 ) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
+    use novarocks_connector_types::ConnectorTableColumnSemanticKind;
     use novarocks_scalar_types::ValueLogicalType;
-    use novarocks_spi::connector::ConnectorTableColumnSemanticKind;
     let declared = match planning_facts
         .column_facts()
         .get(ordinal)
@@ -619,7 +624,7 @@ pub(crate) fn sql_column_from_connector_binding(
 /// empty facts, and the column then behaves exactly as it did before defaults
 /// were expressible.
 pub fn connector_write_default_at(
-    planning_facts: &novarocks_spi::connector::ConnectorTablePlanningFacts,
+    planning_facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
     ordinal: usize,
 ) -> Option<novarocks_catalog_types::schema::ColumnDefault> {
     planning_facts
@@ -635,10 +640,10 @@ pub fn connector_write_default_at(
 /// types only because the SPI dependency ceiling admits no application value
 /// crate.
 pub fn connector_default_to_column_default(
-    value: &novarocks_spi::connector::ConnectorColumnDefault,
+    value: &novarocks_connector_types::ConnectorColumnDefault,
 ) -> novarocks_catalog_types::schema::ColumnDefault {
     use novarocks_catalog_types::schema::ColumnDefault;
-    use novarocks_spi::connector::ConnectorColumnDefault as Spi;
+    use novarocks_connector_types::ConnectorColumnDefault as Spi;
 
     match value {
         Spi::Null => ColumnDefault::Null,
@@ -715,9 +720,9 @@ pub fn connector_default_to_column_default(
 }
 
 pub fn acquire_metadata_planning_pin(
-    controls: &dyn novarocks_spi::connector::ConnectorControlResolver,
+    controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     catalog: &str,
-) -> Result<novarocks_spi::connector::ConnectorControlPlanningPin, String> {
+) -> Result<novarocks_connector_api::connector::ConnectorControlPlanningPin, String> {
     metadata_binding(controls, catalog)
 }
 
@@ -729,14 +734,18 @@ mod source_value_type_tests {
     };
     use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
     use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
-    use novarocks_scalar_types::{
-        FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
-        ValueTypeStorageLifetime as S,
+    use novarocks_connector_types::{
+        ConnectorColumnDefault, ConnectorInstanceId, ConnectorTableDefinitionFacts,
+        ConnectorTableHandle, ConnectorTableIdentity,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
         ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V,
         ConnectorTablePlanningFacts,
+    };
+    use novarocks_scalar_types::{
+        FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
+        ValueTypeStorageLifetime as S,
     };
     use novarocks_sql::column_value_type::ColumnValueType;
     use std::sync::Arc;
@@ -759,7 +768,7 @@ mod source_value_type_tests {
             vec![],
             vec![],
             vec![],
-            &test_request_context(),
+            test_request_context().max_total_payload_bytes(),
         )
         .unwrap()
     }
@@ -897,7 +906,10 @@ mod source_value_type_tests {
 
     #[test]
     fn historical_read_metadata_cannot_supply_write_columns_even_without_partitions() {
-        use novarocks_spi::connector::*;
+        use novarocks_connector_api::connector::*;
+        use novarocks_connector_types::{
+            ConnectorTableDefinitionFacts, ConnectorTableHandle, ConnectorWriteFieldRequest,
+        };
         let source = Arc::new(Schema::new(vec![Field::new(
             "payload",
             DataType::LargeBinary,
@@ -926,7 +938,7 @@ mod source_value_type_tests {
             vec![],
             vec![],
             vec![],
-            &test_request_context(),
+            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let historical = ConnectorTablePlanningFacts::try_new_snapshot_source(
@@ -934,7 +946,7 @@ mod source_value_type_tests {
             current.column_facts().to_vec(),
             vec![],
             vec![],
-            &test_request_context(),
+            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let instance = ConnectorInstanceId::parse("test").unwrap();
@@ -992,7 +1004,7 @@ mod source_value_type_tests {
 
     #[test]
     fn hidden_fields_leave_default_facts_at_their_original_schema_ordinals() {
-        use novarocks_spi::connector::*;
+        use novarocks_connector_api::connector::*;
         let source = Arc::new(Schema::new(vec![
             Field::new("left", DataType::Int64, false),
             Field::new("hidden", DataType::Int64, false),
@@ -1022,7 +1034,7 @@ mod source_value_type_tests {
             vec![],
             vec![],
             vec![],
-            &test_request_context(),
+            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let instance = ConnectorInstanceId::parse("test").unwrap();

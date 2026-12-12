@@ -25,6 +25,9 @@ use arrow::{
     },
     datatypes::Field,
 };
+use novarocks_connector_types::{
+    DdlPropertyDeclaration, DdlPropertyType as Type, DdlPropertyValue as Value,
+};
 use novarocks_constant_types::{ConstantPool, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
@@ -33,9 +36,6 @@ use novarocks_query::{
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
-};
-use novarocks_spi::connector::{
-    DdlPropertyDeclaration, DdlPropertyType as Type, DdlPropertyValue as Value,
 };
 use novarocks_sql::compiler::RequiredConstantTarget as Target;
 use novarocks_sql_parser::{SYNTHETIC, Span, ast::Expr, parser::parse_expression};
@@ -669,8 +669,8 @@ fn ddl_property_port_contract_and_original_failures_are_not_scope_data_errors() 
     assert_eq!(error.kind(), QueryServiceErrorKind::Internal);
     assert!(error.user_error().is_none());
     port.exhausted();
-    let cause = SharedFailureCause::new(novarocks_spi::connector::ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+    let cause = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
         "original property computation data failure",
     ));
     for original in [
@@ -818,7 +818,7 @@ impl DdlPropertyNamePolicy for NamePolicy {
 
 #[test]
 fn ddl_property_name_policy_does_not_preempt_an_earlier_original_port_failure() {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let first = parse_expression("first_value").unwrap();
     let later = parse_expression("later_value").unwrap();
     let original =
@@ -859,8 +859,8 @@ fn ddl_property_name_policy_does_not_preempt_an_earlier_original_port_failure() 
 
 #[test]
 fn ddl_property_name_policy_returns_the_original_recognized_capability_cause() {
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_failure_types::FailureProjection;
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
     let expression = parse_expression("not_computed").unwrap();
     let cause = SharedFailureCause::new(ConnectorError::new(
         ConnectorErrorKind::Unsupported,
@@ -1149,8 +1149,8 @@ fn evaluated_property_keeps_control_and_expression_failure_precedence() {
             Ok(())
         }
     }
-    let cause = SharedFailureCause::new(novarocks_spi::connector::ConnectorError::new(
-        novarocks_spi::connector::ConnectorErrorKind::ResourceExhausted,
+    let cause = SharedFailureCause::new(novarocks_connector_types::ConnectorError::new(
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
         "original property preparation control source",
     ));
     let control = StopCopy {
@@ -1662,11 +1662,11 @@ fn trino_branch_uses_the_authentic_bigint_expression_and_original_ref_command() 
 
 #[test]
 fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments() {
+    use novarocks_connector_types::ConnectorProviderId;
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, TableProcedureKind},
         trino_table_command::bind_trino_table_execute,
     };
-    use novarocks_spi::connector::ConnectorProviderId;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
@@ -1723,8 +1723,8 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
 
 #[test]
 fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
+    use novarocks_connector_types::ConnectorProviderId;
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
-    use novarocks_spi::connector::ConnectorProviderId;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();
@@ -1759,8 +1759,8 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
 
 #[test]
 fn add_files_enum_binding_preserves_trino_property_messages() {
+    use novarocks_connector_types::ConnectorProviderId;
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
-    use novarocks_spi::connector::ConnectorProviderId;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let provider = ConnectorProviderId::parse("iceberg").unwrap();

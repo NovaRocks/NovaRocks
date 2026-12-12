@@ -309,7 +309,7 @@ impl StatisticsBatchLayout {
             let top_offsets = count(rows)?.checked_mul(5)?;
             let map_offsets = count(self.entries)?.checked_mul(2)?;
             let validity = rows.div_ceil(8).checked_mul(
-                novarocks_spi::connector::write_stack::ROOT_WRITE_RESULT_COLUMN_COUNT - 1,
+                novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_COLUMN_COUNT - 1,
             )?;
             fixed_values
                 .checked_add(top_offsets)?

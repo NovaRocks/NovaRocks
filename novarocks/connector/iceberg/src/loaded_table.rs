@@ -23,13 +23,13 @@ use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
-    StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
+use novarocks_connector_api::connector::{
+    ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialLeaseContribution,
     VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
     VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
 
 const S3_ACCESS_KEY_ID: &str = "s3.access-key-id";
 const S3_SECRET_ACCESS_KEY: &str = "s3.secret-access-key";
@@ -151,7 +151,7 @@ impl IcebergLoadedTableMaterialization {
 
     pub(crate) fn credential_table_identity(
         &self,
-    ) -> Result<novarocks_spi::connector::CredentialTableIdentity, ConnectorError> {
+    ) -> Result<novarocks_connector_api::connector::CredentialTableIdentity, ConnectorError> {
         let identifier = match self {
             Self::Materialized(table) => table.identifier(),
             Self::DeferredRest(table) => table.identifier(),
@@ -500,7 +500,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestVendedS3LeaseRefre
     fn refresh_vended_s3_credentials_async<'a>(
         &'a self,
         policy: VendedS3CredentialRefreshCallPolicy,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<VendedS3CredentialLeaseRefresh, ConnectorError>>
     {
         Box::pin(async move {
@@ -582,7 +582,7 @@ impl ConnectorVendedS3CredentialLeaseRefresher for IcebergRestLoadTableVendedS3L
     fn refresh_vended_s3_credentials_async<'a>(
         &'a self,
         policy: VendedS3CredentialRefreshCallPolicy,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'a, Result<VendedS3CredentialLeaseRefresh, ConnectorError>>
     {
         Box::pin(async move {
@@ -1310,11 +1310,12 @@ mod tests {
         S3_SESSION_TOKEN, S3_SESSION_TOKEN_EXPIRES_AT_MS, parse_vended_s3_credentials_at,
         run_vended_renewal_with_policy, unavailable,
     };
-    use novarocks_spi::connector::ConnectorError;
-    use novarocks_spi::connector::{
-        ConnectorErrorKind, VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
+    use novarocks_connector_api::connector::{
+        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
         VendedS3CredentialRefreshDispatchGuard,
     };
+    use novarocks_connector_types::ConnectorError;
+    use novarocks_connector_types::ConnectorErrorKind;
 
     /// Drive the renewal policy loop with an upstream-client call, the way
     /// the loop's deadline and retry behavior is easiest to exercise: an
@@ -2133,10 +2134,10 @@ mod tests {
         use std::sync::Arc;
         use std::time::Duration;
 
-        use novarocks_spi::connector::{
-            ConnectorErrorKind, ConnectorVendedS3CredentialLeaseRefresher,
-            VendedS3CredentialRefreshCallPolicy,
+        use novarocks_connector_api::connector::{
+            ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy,
         };
+        use novarocks_connector_types::ConnectorErrorKind;
 
         use super::PermittedDispatch;
         use crate::loaded_table::{
@@ -2242,9 +2243,9 @@ mod tests {
             )
             .unwrap();
             let original_path =
-                novarocks_spi::connector::CredentialRenewalPath::CredentialsEndpoint {
+                novarocks_connector_api::connector::CredentialRenewalPath::CredentialsEndpoint {
                     routing: routed,
-                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                    table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                         vec![std::sync::Arc::from("sales")],
                         std::sync::Arc::from("orders"),
                         std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),

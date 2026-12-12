@@ -19,6 +19,16 @@
 use super::{RequestScopedMaintenanceEngine, io_admission::MetadataIoAdmission};
 use crate::query_execution::kernels::MaintenanceExecutionKernel;
 use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
+use novarocks_connector_api::connector::{
+    ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncStart,
+    ConnectorCleanupMaintenanceSession, ConnectorControlPlanningPin, ConnectorOriginalResultScope,
+    ConnectorRequestContext, ProviderMetadataCpuPort,
+};
+use novarocks_connector_types::ConnectorCleanupOperationId;
+use novarocks_connector_types::{
+    ConnectorError, ConnectorMaintenanceRetention, ConnectorTableObjectId,
+    LakePublicationDisposition,
+};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
@@ -29,13 +39,7 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_spi::connector::{
-    ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncStart,
-    ConnectorCleanupMaintenanceSession, ConnectorCleanupOperationId, ConnectorControlPlanningPin,
-    ConnectorError, ConnectorMaintenanceRetention, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ConnectorTableObjectId, LakePublicationDisposition,
-    ProviderMetadataCpuPort, SharedDependency,
-};
+use novarocks_resource_api::SharedDependency;
 use novarocks_table_maintenance::{
     MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget, ProcedureMetrics,
     product::{
@@ -610,7 +614,7 @@ async fn execute_cleanup(
         expected_object: guarded_object.take().ok_or_else(|| {
             TerminalError::pre_dispatch_failed("cleanup requires the original guarded table object")
         })?,
-        operation_id: ConnectorCleanupOperationId::new(),
+        operation_id: ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         older_than_ms: *older_than,
         retention: *retention,
         context: context.clone(),
@@ -700,8 +704,8 @@ mod tests {
 
     #[test]
     fn partial_cleanup_keeps_external_effect_with_the_original_failure() {
+        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_coordination_types::ExecutionEffect;
-        use novarocks_spi::connector::ConnectorErrorKind;
 
         let error = ConnectorError::new(ConnectorErrorKind::Cancelled, "original cleanup stopped");
         let terminal =

@@ -17,11 +17,12 @@
 
 //! Stable receiving for one original metadata capture Future and CPU Source.
 
-use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind, ConnectorProcessLocalPayload,
-    ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorProcessLocalPayload, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::api::StatementBackendHealthFailure;
 use std::{
     future::Future,
     pin::Pin,

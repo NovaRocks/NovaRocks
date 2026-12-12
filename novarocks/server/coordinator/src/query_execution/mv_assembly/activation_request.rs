@@ -48,8 +48,8 @@ use crate::{
         write_session::ConnectorWriteSession,
     },
 };
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_query::admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding};
-use novarocks_spi::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 
 /// The caller has already received these exact facts in its original Action.
 /// Moving this request preserves the same session and preparation receivers;
@@ -59,7 +59,7 @@ pub struct OriginalMvWritePreparationRequest {
     pub(crate) target: MvTargetBinding,
     pub(crate) planning: ConnectorControlPlanningPin,
     pub(crate) execution: QueryExecutionContext,
-    pub(crate) options: novarocks_proto_codec::lifecycle::QueryOptions,
+    pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
     pub(crate) context: ConnectorRequestContext,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) io: Arc<MvRefreshPreparationIo>,

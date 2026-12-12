@@ -21,11 +21,12 @@
 //! managed-publication intent. The exact connector generation owns physical
 //! writer registration, provenance encoding and commit/reconcile machinery.
 
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorManagedPublicationEmptyInputDisposition, ConnectorManagedPublicationTechnique,
-    ConnectorRequestContext, ConnectorWrite, ConnectorWriteInputRequest,
+use novarocks_connector_api::connector::{
+    ConnectorControlPlanningPin, ConnectorManagedPublicationEmptyInputDisposition,
+    ConnectorManagedPublicationTechnique, ConnectorRequestContext, ConnectorWrite,
+    ConnectorWriteInputRequest,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::column_value_type::ColumnValueType;
 
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
@@ -123,7 +124,7 @@ impl MvRefreshProviderActivation for IcebergMvRefreshProviderActivation {
     fn interpret_write_commit(
         &self,
         intent: MvRefreshPublicationIntent,
-        receipt: &novarocks_spi::connector::ConnectorWriteReceipt,
+        receipt: &novarocks_connector_api::connector::ConnectorWriteReceipt,
     ) -> Result<MvRefreshCommittedFacts, String> {
         MvRefreshCommittedFacts::from_write_receipt(intent, receipt)
     }
@@ -168,7 +169,10 @@ fn prepare_first_refresh_document_write_request(
     prepared: &PreparedMvFirstRefreshWrite,
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
-) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest, ConnectorError> {
+) -> Result<
+    novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
+    ConnectorError,
+> {
     if !exact_lease.matches_provider_binding_key(prepared.observed_binding()) {
         return Err(invalid_activation(
             "MV first-refresh write lease drifted from prepared binding".to_string(),
@@ -180,7 +184,7 @@ fn prepare_first_refresh_document_write_request(
         ));
     }
     let target = crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
             .expect("static Iceberg provider ID"),
         catalog: prepared.target_catalog().to_string(),
         namespace: prepared.target_namespace().to_string(),
@@ -190,7 +194,7 @@ fn prepare_first_refresh_document_write_request(
     // separately declares whether the commit replaces the preceding contents.
     let intent = match prepared.publication_intent().technique() {
         MvRefreshPublicationTechnique::Full | MvRefreshPublicationTechnique::Incremental => {
-            novarocks_spi::connector::ConnectorWriteIntent::Append
+            novarocks_connector_api::connector::ConnectorWriteIntent::Append
         }
         MvRefreshPublicationTechnique::MetadataOnly => {
             return Err(invalid_activation(
@@ -234,11 +238,11 @@ fn prepare_first_refresh_document_write_request(
             target_ref,
             intent,
             input,
-            novarocks_spi::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
+            novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
             Some(base),
-            novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
+            novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
                 declaration: Box::new(declaration),
-                shape: novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape::Data,
+                shape: novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape::Data,
             },
             connector_context,
         )
@@ -280,7 +284,10 @@ fn prepare_metadata_only_document_write_request(
     prepared: &PreparedMvMetadataOnlyWrite,
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
-) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest, ConnectorError> {
+) -> Result<
+    novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
+    ConnectorError,
+> {
     let publication = prepared.publication_intent();
     if !matches!(
         publication.technique(),
@@ -301,14 +308,14 @@ fn prepare_metadata_only_document_write_request(
         ));
     }
     let target = crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
             .expect("static Iceberg provider ID"),
         catalog: publication.target_catalog().to_string(),
         namespace: publication.target_namespace().to_string(),
         table: publication.target_name().to_string(),
     };
     let target_ref = "main";
-    let intent = novarocks_spi::connector::ConnectorWriteIntent::Append;
+    let intent = novarocks_connector_api::connector::ConnectorWriteIntent::Append;
     let input = ConnectorWriteInputRequest::Data {
         fields: prepared.write_input_fields().to_vec(),
     };
@@ -331,11 +338,11 @@ fn prepare_metadata_only_document_write_request(
             target_ref,
             intent,
             input,
-            novarocks_spi::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
+            novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
             Some(base),
-            novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
+            novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
                 declaration: Box::new(declaration),
-                shape: novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape::Data,
+                shape: novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape::Data,
             },
             connector_context,
         )
@@ -346,7 +353,7 @@ fn prepare_metadata_only_document_write_request(
 /// declares.
 ///
 pub(crate) fn target_file_metadata(
-    target: &novarocks_spi::connector::ConnectorTableMetadata,
+    target: &novarocks_connector_api::connector::ConnectorTableMetadata,
 ) -> Result<[novarocks_catalog_types::schema::ColumnDef; 2], String> {
     let execution = target.execution_schema();
     let fields = execution.schema().fields();
@@ -355,7 +362,7 @@ pub(crate) fn target_file_metadata(
         .checked_sub(2)
         .ok_or("MV target lost its file metadata declaration")?;
     let field = |ordinal: usize| {
-        use novarocks_spi::connector::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
+        use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
         let role = target
             .planning_facts
@@ -393,21 +400,21 @@ pub(crate) fn target_file_metadata(
 /// difference decides whether the single commit is a publication.
 pub(super) fn incremental_publication_write_input(
     mode: MvIncrementalWriteMode,
-    target_write_fields: &[novarocks_spi::connector::ConnectorWriteFieldRequest],
+    target_write_fields: &[novarocks_connector_types::ConnectorWriteFieldRequest],
 ) -> Result<
     (
-        novarocks_spi::connector::ConnectorWriteIntent,
+        novarocks_connector_api::connector::ConnectorWriteIntent,
         ConnectorWriteInputRequest,
-        novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape,
+        novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape,
     ),
     String,
 > {
+    use novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape;
+    use novarocks_connector_types::ConnectorWriteFieldRequest;
     use novarocks_execution::exec::row_position::{
         ICEBERG_FILE_PATH_COL, ICEBERG_LAST_UPDATED_SEQ_COL, ICEBERG_ROW_ID_COL,
         ICEBERG_ROW_POS_COL,
     };
-    use novarocks_spi::connector::ConnectorWriteFieldRequest;
-    use novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape;
 
     if target_write_fields.is_empty() {
         return Err("MV incremental write has no target write fields".to_string());
@@ -423,7 +430,7 @@ pub(super) fn incremental_publication_write_input(
     let mut data_fields = target_write_fields.to_vec();
     Ok(match mode {
         MvIncrementalWriteMode::FastAppend => (
-            novarocks_spi::connector::ConnectorWriteIntent::Append,
+            novarocks_connector_api::connector::ConnectorWriteIntent::Append,
             ConnectorWriteInputRequest::Data {
                 fields: data_fields,
             },
@@ -445,7 +452,7 @@ pub(super) fn incremental_publication_write_input(
                 true,
             )?);
             (
-                novarocks_spi::connector::ConnectorWriteIntent::RowDelta,
+                novarocks_connector_api::connector::ConnectorWriteIntent::RowDelta,
                 ConnectorWriteInputRequest::RowLineage {
                     data_fields,
                     row_identity_fields: vec![
@@ -491,10 +498,10 @@ pub(super) fn incremental_publication_write_input(
 /// reads back -- but no writer recipe, commit fragment, or backend sees it.
 pub(crate) async fn begin_incremental_connector_write_session_async_in(
     request: &MvIncrementalWriteRequest,
-    target_table: &novarocks_spi::connector::ConnectorTableHandle,
+    target_table: &novarocks_connector_types::ConnectorTableHandle,
     publication_intent: &MvRefreshPublicationIntent,
     mode: MvIncrementalWriteMode,
-    target_write_fields: &[novarocks_spi::connector::ConnectorWriteFieldRequest],
+    target_write_fields: &[novarocks_connector_types::ConnectorWriteFieldRequest],
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,
@@ -525,15 +532,18 @@ pub(crate) async fn begin_incremental_connector_write_session_async_in(
 
 fn prepare_incremental_document_write_request(
     request: &MvIncrementalWriteRequest,
-    target_table: &novarocks_spi::connector::ConnectorTableHandle,
+    target_table: &novarocks_connector_types::ConnectorTableHandle,
     publication_intent: &MvRefreshPublicationIntent,
     mode: MvIncrementalWriteMode,
-    target_write_fields: &[novarocks_spi::connector::ConnectorWriteFieldRequest],
+    target_write_fields: &[novarocks_connector_types::ConnectorWriteFieldRequest],
     connector_context: ConnectorRequestContext,
     exact_lease: &ConnectorWrite,
-) -> Result<novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest, ConnectorError> {
+) -> Result<
+    novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
+    ConnectorError,
+> {
     let target = crate::catalog_application::resolver::TargetBackend {
-        provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
             .expect("static Iceberg provider ID"),
         catalog: request.target_catalog.clone(),
         namespace: request.target_namespace.clone(),
@@ -562,9 +572,9 @@ fn prepare_incremental_document_write_request(
             "main",
             intent,
             input,
-            novarocks_spi::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
+            novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
             Some(base),
-            novarocks_spi::connector::write_stack::ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
+            novarocks_connector_api::connector::write_stack::ConnectorWriteSessionFlavor::ApplicationDocumentPublication {
                 declaration: Box::new(declaration),
                 shape,
             },
@@ -581,10 +591,10 @@ fn prepare_incremental_document_write_request(
 /// publication document bound before the commit, not here.
 pub(crate) fn document_publication_declaration(
     publication: &MvRefreshPublicationIntent,
-    expected_base: novarocks_spi::connector::ConnectorWriteBaseVersion,
+    expected_base: novarocks_connector_api::connector::ConnectorWriteBaseVersion,
     empty_input: ConnectorManagedPublicationEmptyInputDisposition,
 ) -> Result<
-    novarocks_spi::connector::document_storage::ConnectorDocumentPublicationDeclaration,
+    novarocks_connector_api::connector::document_storage::ConnectorDocumentPublicationDeclaration,
     String,
 > {
     let technique = match publication.technique() {
@@ -596,7 +606,7 @@ pub(crate) fn document_publication_declaration(
             ConnectorManagedPublicationTechnique::MetadataOnly
         }
     };
-    let declaration = novarocks_spi::connector::document_storage::ConnectorDocumentPublicationDeclaration::try_new_with_storage_projection(
+    let declaration = novarocks_connector_api::connector::document_storage::ConnectorDocumentPublicationDeclaration::try_new_with_storage_projection(
         publication.publication_id(),
         publication.admission().clone(),
         publication.target_object_id().clone(),
@@ -632,27 +642,29 @@ pub(crate) fn document_publication_declaration(
 /// onto. The declaration and the session must name the same one.
 pub(crate) fn publication_write_base(
     exact_lease: &ConnectorWrite,
-    table: &novarocks_spi::connector::ConnectorTableHandle,
+    table: &novarocks_connector_types::ConnectorTableHandle,
     target_ref: &str,
-    intent: novarocks_spi::connector::ConnectorWriteIntent,
+    intent: novarocks_connector_api::connector::ConnectorWriteIntent,
     input: ConnectorWriteInputRequest,
     connector_context: ConnectorRequestContext,
-) -> Result<novarocks_spi::connector::ConnectorWriteBaseVersion, ConnectorError> {
+) -> Result<novarocks_connector_api::connector::ConnectorWriteBaseVersion, ConnectorError> {
     let outcome =
-        exact_lease.prepare_write(novarocks_spi::connector::ConnectorWritePreparationRequest {
+        exact_lease.prepare_write(novarocks_connector_api::connector::ConnectorWritePreparationRequest {
             table: table.clone(),
-            target_ref: novarocks_spi::connector::ConnectorWriteTargetRef::parse(target_ref)?,
+            target_ref: novarocks_connector_api::connector::ConnectorWriteTargetRef::parse(target_ref)?,
             intent,
             purpose:
-                novarocks_spi::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
+                novarocks_connector_api::connector::ConnectorWriteAdmissionPurpose::MaterializedViewRefresh,
             input,
             context: connector_context,
         })?;
     match outcome {
-        novarocks_spi::connector::ConnectorWritePreparationOutcome::Prepared(preparation) => {
-            Ok(preparation.base_version().clone())
+        novarocks_connector_api::connector::ConnectorWritePreparationOutcome::Prepared(
+            preparation,
+        ) => Ok(preparation.base_version().clone()),
+        novarocks_connector_api::connector::ConnectorWritePreparationOutcome::Denied(error) => {
+            Err(error)
         }
-        novarocks_spi::connector::ConnectorWritePreparationOutcome::Denied(error) => Err(error),
     }
 }
 
@@ -661,7 +673,7 @@ fn invalid_activation(message: String) -> ConnectorError {
 }
 
 pub(super) async fn begin_pending_document_write_async_in(
-    request: novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
+    request: novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
     exact_lease: &ConnectorWrite,
     planning_pin: &ConnectorControlPlanningPin,
     typed_connector_control: &novarocks_catalog::ConnectorControlHost,
@@ -681,18 +693,18 @@ pub(super) async fn begin_pending_document_write_async_in(
 mod tests {
 
     use arrow::datatypes::{DataType, Field};
-    use novarocks_spi::connector::ConnectorWriteIntent;
-    use novarocks_spi::connector::write_stack::ConnectorManagedPublicationShape;
+    use novarocks_connector_api::connector::ConnectorWriteIntent;
+    use novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape;
 
     use super::{
         ConnectorWriteInputRequest, MvIncrementalWriteMode, incremental_publication_write_input,
     };
 
-    fn target_write_fields() -> Vec<novarocks_spi::connector::ConnectorWriteFieldRequest> {
+    fn target_write_fields() -> Vec<novarocks_connector_types::ConnectorWriteFieldRequest> {
         [("k1", DataType::Int64, false), ("v1", DataType::Utf8, true)]
             .into_iter()
             .map(|(name, data_type, nullable)| {
-                novarocks_spi::connector::ConnectorWriteFieldRequest::try_new_typed(
+                novarocks_connector_types::ConnectorWriteFieldRequest::try_new_typed(
                     Field::new(name, data_type.clone(), nullable),
                     novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
                 )
@@ -701,7 +713,9 @@ mod tests {
             .collect()
     }
 
-    fn field_names(fields: &[novarocks_spi::connector::ConnectorWriteFieldRequest]) -> Vec<String> {
+    fn field_names(
+        fields: &[novarocks_connector_types::ConnectorWriteFieldRequest],
+    ) -> Vec<String> {
         fields
             .iter()
             .map(|field| {
@@ -800,14 +814,16 @@ mod tests {
 
     #[test]
     fn publication_write_base_calls_the_exact_lease_once_and_preserves_original_refusal() {
-        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        use novarocks_spi::connector::{
-            ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
-            ConnectorRequestContext, ConnectorStopOwner, ConnectorTableHandle, ConnectorWrite,
+        use novarocks_connector_api::connector::{
+            ConnectorRequestContext, ConnectorStopOwner, ConnectorWrite,
             ConnectorWriteAdmissionPurpose, ConnectorWriteControl,
             ConnectorWritePreparationOutcome, ConnectorWritePreparationRequest,
-            ProviderBindingEpoch,
         };
+        use novarocks_connector_types::{
+            ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorProviderBindingKey,
+            ConnectorTableHandle, ProviderBindingEpoch,
+        };
+        use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use std::sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -869,7 +885,13 @@ mod tests {
                 request: Mutex::new(None),
                 failure: Mutex::new(Some(error)),
             });
-            let lease = ConnectorWrite::new(key.clone(), control.clone(), || {}).unwrap();
+            let lease = ConnectorWrite::new_with_control_runtime_id(
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
+                key.clone(),
+                control.clone(),
+                || {},
+            )
+            .unwrap();
             let table = ConnectorTableHandle::try_new(
                 key.instance_id.clone(),
                 bytes::Bytes::from_static(b"admitted-mv-table"),

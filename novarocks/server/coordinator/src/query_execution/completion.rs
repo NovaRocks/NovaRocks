@@ -24,10 +24,10 @@
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, AttemptTerminalCredentialResolver, QueryCredentialLeases,
 };
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorRequestScope};
 use novarocks_execution_types::QueryExecutionId;
 #[cfg(test)]
 use novarocks_execution_types::{AttemptId, QueryId};
-use novarocks_spi::connector::{ConnectorRequestContext, ConnectorRequestScope};
 use std::sync::Arc;
 
 /// FE-local identity for one distributed attempt.
@@ -113,13 +113,13 @@ impl QueryAttemptReservation {
 
     pub(crate) fn credential_lease_sink(
         &self,
-    ) -> Arc<dyn novarocks_spi::connector::ConnectorVendedCredentialLeaseSink> {
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorVendedCredentialLeaseSink> {
         self.credential_collector.sink()
     }
 
     pub(crate) fn credential_storage_resolver(
         &self,
-    ) -> Arc<dyn novarocks_spi::connector::ConnectorStorageResolver> {
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorStorageResolver> {
         self.credential_collector.storage_resolver()
     }
 
@@ -348,6 +348,11 @@ fn render_profile_result(
     }
     lines.extend(
         crate::query_execution::profile::format_join_key_work_from_profile_trees(
+            &fragment_profiles,
+        ),
+    );
+    lines.extend(
+        crate::query_execution::profile::format_exchange_output_from_profile_trees(
             &fragment_profiles,
         ),
     );

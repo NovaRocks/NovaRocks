@@ -21,13 +21,14 @@ use crate::query_execution::{
     completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
     provider_read_facts::FrozenProviderRead,
 };
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
+    SharedConnectorDistributedRewrite,
+};
+use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     preparation::{FinalPlanRuntimeAccess, ReadAccessSink},
-};
-use novarocks_spi::connector::{
-    ConnectorInstanceDescriptor, ConnectorRequestContext, ProviderBindingEpoch, RewriteCpuInput,
-    RewriteCpuPort, RewritePlanCpuSource, SharedConnectorDistributedRewrite,
 };
 use std::sync::Mutex;
 
@@ -39,20 +40,20 @@ type CompileResult<T> = Result<T, novarocks_sql::compiler::SqlCompileError>;
 )]
 enum OriginalInput {
     BeginRequest {
-        plan: Arc<novarocks_spi::connector::ConnectorDistributedRewritePlan>,
+        plan: Arc<novarocks_connector_api::connector::ConnectorDistributedRewritePlan>,
         rewrite: SharedConnectorDistributedRewrite,
-        table: novarocks_spi::connector::ConnectorTableIdentity,
+        table: novarocks_connector_types::ConnectorTableIdentity,
         context: ConnectorRequestContext,
-        capture: novarocks_spi::connector::ConnectorOriginalResultScope,
+        capture: novarocks_connector_api::connector::ConnectorOriginalResultScope,
     },
     Seal {
-        plan: Arc<novarocks_spi::connector::ConnectorDistributedRewritePlan>,
+        plan: Arc<novarocks_connector_api::connector::ConnectorDistributedRewritePlan>,
         rewrite: SharedConnectorDistributedRewrite,
         write: Option<Arc<crate::query_execution::write_session::ConnectorWriteSession>>,
     },
     Finalize {
         session: crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession,
-        receipt: novarocks_spi::connector::ConnectorWriteReceipt,
+        receipt: novarocks_connector_api::connector::ConnectorWriteReceipt,
     },
     Recipe {
         session: crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession,
@@ -77,11 +78,11 @@ enum OriginalInput {
 )]
 enum OriginalOutput {
     BeginRequest {
-        request: novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
-        properties: novarocks_spi::connector::CatalogProperties,
+        request: novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
+        properties: novarocks_connector_types::CatalogProperties,
     },
     Sealed(crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession),
-    Finalized(novarocks_spi::connector::ConnectorDistributedRewriteReceipt),
+    Finalized(novarocks_connector_api::connector::ConnectorDistributedRewriteReceipt),
     Recipe(RewriteCohortRecipe),
     Frozen(RewriteCohortPlanParts),
 }
@@ -117,11 +118,11 @@ impl Drop for CpuLoan<'_> {
 }
 impl RewriteCohortCpuOriginal {
     pub(crate) fn begin_request_original(
-        plan: Arc<novarocks_spi::connector::ConnectorDistributedRewritePlan>,
+        plan: Arc<novarocks_connector_api::connector::ConnectorDistributedRewritePlan>,
         rewrite: SharedConnectorDistributedRewrite,
-        table: novarocks_spi::connector::ConnectorTableIdentity,
+        table: novarocks_connector_types::ConnectorTableIdentity,
         context: ConnectorRequestContext,
-        capture: novarocks_spi::connector::ConnectorOriginalResultScope,
+        capture: novarocks_connector_api::connector::ConnectorOriginalResultScope,
     ) -> Arc<Self> {
         Arc::new(Self {
             descriptor: rewrite.descriptor().clone(),
@@ -142,8 +143,8 @@ impl RewriteCohortCpuOriginal {
     pub(crate) fn take_begin_request_in(
         &self,
         receiving: &mut Option<(
-            novarocks_spi::connector::write_stack::ConnectorWriteBeginRequest,
-            novarocks_spi::connector::CatalogProperties,
+            novarocks_connector_api::connector::write_stack::ConnectorWriteBeginRequest,
+            novarocks_connector_types::CatalogProperties,
         )>,
     ) -> CompileResult<()> {
         if receiving.is_some() {
@@ -168,7 +169,7 @@ impl RewriteCohortCpuOriginal {
         Ok(())
     }
     pub(crate) fn seal_original(
-        plan: Arc<novarocks_spi::connector::ConnectorDistributedRewritePlan>,
+        plan: Arc<novarocks_connector_api::connector::ConnectorDistributedRewritePlan>,
         rewrite: SharedConnectorDistributedRewrite,
         write: Option<Arc<crate::query_execution::write_session::ConnectorWriteSession>>,
     ) -> Arc<Self> {
@@ -188,7 +189,7 @@ impl RewriteCohortCpuOriginal {
     }
     pub(crate) fn finalize_original(
         session: crate::query_execution::distributed_rewrite::ConnectorDistributedRewriteSession,
-        receipt: novarocks_spi::connector::ConnectorWriteReceipt,
+        receipt: novarocks_connector_api::connector::ConnectorWriteReceipt,
     ) -> Arc<Self> {
         Arc::new(Self {
             descriptor: session.rewrite().descriptor().clone(),
@@ -225,7 +226,9 @@ impl RewriteCohortCpuOriginal {
     }
     pub(crate) fn take_receipt_in(
         &self,
-        receiving: &mut Option<novarocks_spi::connector::ConnectorDistributedRewriteReceipt>,
+        receiving: &mut Option<
+            novarocks_connector_api::connector::ConnectorDistributedRewriteReceipt,
+        >,
     ) -> CompileResult<()> {
         if receiving.is_some() {
             return Err("Rewrite receipt receiver is occupied".into());
@@ -246,7 +249,7 @@ impl RewriteCohortCpuOriginal {
     }
 }
 fn original_provider_error(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
 ) -> novarocks_sql::compiler::SqlCompileError {
     novarocks_sql::compiler::SqlCompileError::CompilationSource(
         novarocks_failure_types::SharedFailureCause::new(error),

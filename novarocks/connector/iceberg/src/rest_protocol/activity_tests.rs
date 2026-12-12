@@ -29,10 +29,10 @@ use crate::rest_protocol::http::RestHttpClient;
 use crate::rest_protocol::test_server::{
     Reply, Script, TestServer, oauth2_identity, wait_until_requests,
 };
-use novarocks_spi::connector::{
-    CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity, ConnectorInstanceId,
-    ConnectorProviderId,
+use novarocks_connector_api::connector::{
+    CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
 };
+use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
 
 #[derive(Clone, Copy, Debug)]
 enum Initializer {

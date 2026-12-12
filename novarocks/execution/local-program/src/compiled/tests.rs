@@ -21,7 +21,8 @@ use crate::SlotId;
 use crate::*;
 use arrow_array::{Int64Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
-use novarocks_connector_contract::*;
+use novarocks_connector_api::ConnectorWriteRecipeCompiler;
+use novarocks_connector_types::*;
 use novarocks_functions::FunctionValueType;
 use novarocks_scalar_types::CompilePhase;
 use std::{
@@ -783,6 +784,7 @@ fn stream_fixture(units: Vec<Arc<novarocks_expression::CompiledExprSet>>, split:
         vec![crate::test_support::root(0, 0)],
         vec![SlotId::new(1)],
         StaticStreamContract {
+            order: crate::ExchangeInputOrder::Unordered,
             role: ProgramOutputRole::Relational,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
             routing: if split {

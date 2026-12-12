@@ -28,10 +28,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_spi::connector::write_stack::{
-    ConnectorMutationContributionGroup, ConnectorWriteLayoutPreference, WriteTargetOrdinal,
+use novarocks_connector_api::connector::write_stack::{
+    ConnectorMutationContributionGroup, ConnectorWriteLayoutPreference,
 };
-use novarocks_spi::connector::{ConnectorEncodedPayload, ConnectorWriteFieldToken};
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorEncodedPayload, ConnectorWriteFieldToken};
 
 use crate::analysis::TypedExpr;
 use crate::binding::SqlTableBindingId;
@@ -293,7 +294,7 @@ mod tests {
     use crate::binding::SqlTableBindingScopeId;
 
     fn write_handle(byte: u8) -> ConnectorEncodedPayload {
-        use novarocks_spi::connector::{
+        use novarocks_connector_types::{
             CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
             ConnectorInstanceId, ConnectorProviderId,
         };

@@ -387,7 +387,7 @@ fn two_real_window_calls_cannot_share_a_relational_identity() {
 }
 
 fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, NodeId) {
-    use novarocks_connector_contract::{
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
         ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
         ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,

@@ -17,9 +17,8 @@
 
 //! Render catalog definition facts through the Trino syntax tree.
 
-use novarocks_spi::connector::{
-    ConnectorTableDefinitionType, ConnectorTableMetadata, DdlPropertyValue,
-};
+use novarocks_connector_api::connector::ConnectorTableMetadata;
+use novarocks_connector_types::{ConnectorTableDefinitionType, DdlPropertyValue};
 use novarocks_sql_parser::{
     SYNTHETIC,
     ast::{
@@ -195,11 +194,11 @@ mod tests {
     use super::build_iceberg_create_table_ddl;
     use arrow::datatypes::{DataType, Field, Schema};
     use bytes::Bytes;
-    use novarocks_spi::connector::{
-        ConnectorInstanceId, ConnectorRequestContext, ConnectorTableDefinitionColumn,
-        ConnectorTableDefinitionFacts, ConnectorTableDefinitionStructField,
-        ConnectorTableDefinitionType, ConnectorTableHandle, ConnectorTableIdentity,
-        ConnectorTableMetadata, ConnectorTablePlanningFacts,
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorTableMetadata};
+    use novarocks_connector_types::{
+        ConnectorInstanceId, ConnectorTableDefinitionColumn, ConnectorTableDefinitionFacts,
+        ConnectorTableDefinitionStructField, ConnectorTableDefinitionType, ConnectorTableHandle,
+        ConnectorTableIdentity, ConnectorTablePlanningFacts,
     };
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -207,7 +206,7 @@ mod tests {
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1_024,
             64 * 1_024,
         )
@@ -237,11 +236,11 @@ mod tests {
                 column_comment.map(Arc::from),
             )],
             table_comment.map(Arc::from),
-            &request_context(),
+            request_context().max_total_payload_bytes(),
         )
         .expect("definition facts");
         crate::connector::schema_creation::declared_test_metadata(
-            novarocks_spi::connector::ConnectorTableMetadataHeader {
+            novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
                     instance_id: instance_id.clone(),
                     namespace: Arc::from("ns"),
@@ -278,7 +277,7 @@ mod tests {
 
     #[test]
     fn renders_declared_properties_and_quoted_names_as_trino_ddl() {
-        use novarocks_spi::connector::DdlPropertyValue as Value;
+        use novarocks_connector_types::DdlPropertyValue as Value;
 
         let loaded = loaded_table(None, None, ConnectorTableDefinitionType::Int, true);
         let ddl = build_iceberg_create_table_ddl(

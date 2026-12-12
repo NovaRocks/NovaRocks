@@ -1558,14 +1558,14 @@ pub(crate) mod tests {
                 crate::compiler::mv_rewrite::SqlImvAggregateStateColumnContract {
                     column_name: "__agg_state_s".to_string(),
                     source_type: crate::compiler::mv_rewrite::test_iceberg_source_primitive(
-                        novarocks_spi::connector::IcebergSourcePrimitive::Binary,
+                        novarocks_connector_types::IcebergSourcePrimitive::Binary,
                     ),
                     role: crate::compiler::mv_rewrite::SqlImvAggregateStateRoleContract::Single,
                 },
                 crate::compiler::mv_rewrite::SqlImvAggregateStateColumnContract {
                     column_name: "__agg_state___ivm_row_count".to_string(),
                     source_type: crate::compiler::mv_rewrite::test_iceberg_source_primitive(
-                        novarocks_spi::connector::IcebergSourcePrimitive::Long,
+                        novarocks_connector_types::IcebergSourcePrimitive::Long,
                     ),
                     role: crate::compiler::mv_rewrite::SqlImvAggregateStateRoleContract::RetractionCount,
                 },

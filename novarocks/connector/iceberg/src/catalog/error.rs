@@ -36,10 +36,11 @@
 
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ExternalMutationEffect, ExternalMutationFinalization,
+use novarocks_connector_api::connector::{
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
+    ExternalMutationFinalization,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 /// A refusal proven to have produced no external side effect.
 ///

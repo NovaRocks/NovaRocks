@@ -18,7 +18,7 @@
 //! The `TableWriter` operator: one writer per pipeline driver.
 //!
 //! `activate` starts a task-local actor which opens the driver's own
-//! [`ConnectorBatchWriter`](novarocks_spi::connector::write_stack::ConnectorBatchWriter)
+//! [`ConnectorBatchWriter`](novarocks_connector_api::connector::write_stack::ConnectorBatchWriter)
 //! with a physical context that includes that driver's
 //! id. Nothing is shared between drivers: the append path takes no cross-driver
 //! lock, no driver counts the others, and a failing driver cooperatively aborts
@@ -44,7 +44,7 @@ fn writer_contract(detail: impl std::fmt::Display) -> ExecutionFailure {
     }
     .into()
 }
-fn writer_connector(source: novarocks_spi::connector::ConnectorError) -> ExecutionFailure {
+fn writer_connector(source: novarocks_connector_types::ConnectorError) -> ExecutionFailure {
     use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
     ConnectorCallFailure::new(ConnectorOperation::ValidateWriteRelation, source).into()
 }
@@ -110,13 +110,14 @@ use arrow::array::{
 };
 use arrow::record_batch::RecordBatch;
 
-use novarocks_functions::selected_copy::null_array_buffer_capacity;
-use novarocks_spi::connector::ConnectorRequestContext;
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_api::connector::write_stack::{
     ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle,
-    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriteTargetOrdinal,
-    WriterRowKind, row_count_to_wire, target_ordinal_to_wire,
+    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriterRowKind,
+    row_count_to_wire, target_ordinal_to_wire,
 };
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_functions::selected_copy::null_array_buffer_capacity;
 
 use crate::exec::chunk::{Chunk, record_batch_additional_bytes, record_batch_bytes};
 use crate::exec::node::table_write_relation::{
@@ -136,7 +137,7 @@ use crate::exec::pipeline::operator::{FinishWatch, InputEncodingPolicy, Operator
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::{
-    driver_step::DriverStep,
+    driver_step::{DriverStep, WorkPages},
     input::{PreparedInput, RawInput},
     shape::{ControlStep, HydrateInput, Transform, TransformKernel, child::ChildStep},
     step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason},
@@ -145,9 +146,6 @@ use crate::runtime::mem_tracker::{MemTracker, TrackedBytes};
 use crate::runtime::observable::ObserverSubscription;
 use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
-
-/// Default grouping target when no execution runtime supplies one.
-const DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 #[cfg(test)]
@@ -159,8 +157,8 @@ struct LocalPreparedWriterPartial {
 }
 /// The immutable per-node facts every driver copies when it opens its writer.
 struct TableWriterPlan {
-    resources: Option<novarocks_spi::connector::ConnectorExecutionResources>,
-    physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
+    resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
+    physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     position_shards: Option<Arc<crate::exec::node::table_writer::PositionShardWriterSources>>,
     handle: ConnectorWriterHandle,
     target: WriteTargetOrdinal,
@@ -171,6 +169,7 @@ struct TableWriterPlan {
     request_context: ConnectorRequestContext,
     fragment_encoder: Arc<dyn ConnectorCommitFragmentEncoder>,
     writer_multiplex_schema: WriterRelationPreparation,
+    target_multiplex_batch_bytes: usize,
     /// Each driver's partial aggregate over its projected pages, emitting one
     /// state row whose auxiliary channels the writer packs as sparse
     /// `AGGREGATE_PARTIAL` rows, through its genuine compiled prepared calls.
@@ -222,6 +221,7 @@ impl TableWriterOperatorFactory {
         writer_multiplex_schema: WriterMultiplexRelationTemplate,
         partial_aggregate_factory: Option<Arc<dyn OperatorFactory>>,
         binding: &TableWriterRuntimeBinding,
+        work_pages: WorkPages,
     ) -> ExecutionResult<Self> {
         if binding.execution.catalog_handle() != binding.handle.binding().catalog_handle() {
             return Err(writer_contract(
@@ -250,6 +250,10 @@ impl TableWriterOperatorFactory {
                 writer_multiplex_schema: WriterRelationPreparation::compiled(
                     writer_multiplex_schema,
                 ),
+                target_multiplex_batch_bytes: usize::try_from(
+                    work_pages.output_policy().soft_target_new_column_bytes,
+                )
+                .unwrap_or(usize::MAX),
                 partial_aggregate_factory,
                 #[cfg(test)]
                 local_partial_source: None,
@@ -266,13 +270,15 @@ impl TableWriterOperatorFactory {
         node: &tests::WriterFixture,
         state: &RuntimeState,
     ) -> ExecutionResult<Self> {
-        Self::for_test_fixture_with_projection_layout(node, state).map(|(factory, _)| factory)
+        Self::for_test_fixture_with_projection_layout(node, state, WorkPages::ENGINE)
+            .map(|(factory, _)| factory)
     }
 
     #[cfg(test)]
     fn for_test_fixture_with_projection_layout(
         node: &tests::WriterFixture,
         state: &RuntimeState,
+        work_pages: WorkPages,
     ) -> ExecutionResult<(Self, novarocks_local_program::StaticLayout)> {
         let (program, projection, _) = tests::compiled_projection(
             node.projection.ty.clone(),
@@ -289,6 +295,7 @@ impl TableWriterOperatorFactory {
             relation,
             None,
             &node.binding,
+            work_pages,
         )?;
         let novarocks_local_program::ProgramNodeKind::TableWriter { projection, .. } =
             program.graph().nodes()[program.graph().root().index()].kind()
@@ -319,12 +326,12 @@ impl TableWriterOperatorFactory {
         let physical_written_bytes = plan
             .physical_written_bytes
             .as_ref()
-            .map(novarocks_spi::connector::ConnectorIoBytes::child);
+            .map(novarocks_connector_api::connector::ConnectorIoBytes::child);
         let request = ConnectorOpenWriterRequest {
             resources: plan.resources.clone(),
             physical_written_bytes: physical_written_bytes
                 .as_ref()
-                .map(novarocks_spi::connector::ConnectorIoBytes::recorder),
+                .map(novarocks_connector_api::connector::ConnectorIoBytes::recorder),
             handle: plan.handle.clone(),
             target: plan.target,
             expected_schema: Arc::clone(&plan.expected_schema),
@@ -396,7 +403,7 @@ impl TableWriterOperatorFactory {
             partial_batches: 0,
             partial_channels: 0,
             sparse_partial_rows: 0,
-            target_multiplex_batch_bytes: DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES,
+            target_multiplex_batch_bytes: plan.target_multiplex_batch_bytes,
             readiness_observable,
             _writer_subscription: writer_subscription,
             input: None,
@@ -478,7 +485,7 @@ struct TableWriterOperator {
     writer_diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
     state: TableWriterState,
     physical_rows: u64,
-    physical_written_bytes: Option<novarocks_spi::connector::ConnectorIoBytes>,
+    physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     aggregate_output: Option<Chunk>,
     aggregate_output_row: usize,
     writer_completion: Option<WriterCompletion>,
@@ -509,7 +516,7 @@ fn encode_writer_completion(
     target: WriteTargetOrdinal,
     fragment_encoder: &dyn ConnectorCommitFragmentEncoder,
     accepted_rows: u64,
-    fragments: &[novarocks_spi::connector::write_stack::ConnectorCommitFragment],
+    fragments: &[novarocks_connector_api::connector::write_stack::ConnectorCommitFragment],
     tracker: Option<Arc<MemTracker>>,
 ) -> ExecutionResult<WriterCompletion> {
     let mut encoded = VecDeque::with_capacity(fragments.len());
@@ -665,11 +672,6 @@ impl OperatorLifecycle for TableWriterOperator {
             self.state = TableWriterState::Failed;
             return Err(error);
         }
-        self.target_multiplex_batch_bytes = state
-            .execution_runtime()
-            .map(|runtime| runtime.config().exchange_max_transmit_batched_bytes)
-            .unwrap_or(DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES)
-            .max(1);
         if let Some(partial) = self.partial_aggregate.as_mut()
             && let Err(error) = partial.bind_runtime_state(state)
         {
@@ -1445,7 +1447,7 @@ impl TableWriterOperator {
         if let Some(bytes) = self
             .physical_written_bytes
             .as_ref()
-            .and_then(novarocks_spi::connector::ConnectorIoBytes::snapshot)
+            .and_then(novarocks_connector_api::connector::ConnectorIoBytes::snapshot)
         {
             profiles.common.counter_set_bytes(
                 "ConnectorFileBytesWritten",
@@ -1537,7 +1539,7 @@ impl<'chunk> TableWriteRelationColumns<'chunk> {
     /// already proved the chunk is exactly its frozen relation, whose columns
     /// may be carried by any slots (a compiled program allocates its own).
     pub fn try_from_relation(chunk: &'chunk Chunk) -> ExecutionResult<Self> {
-        use novarocks_spi::connector::write_stack::{
+        use novarocks_connector_api::connector::write_stack::{
             WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX,
             WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX,
         };
@@ -1620,17 +1622,17 @@ pub(crate) mod tests {
 
     use arrow::array::Int32Array;
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_local_program::SlotId;
-    use novarocks_spi::connector::write_stack::{
+    use novarocks_connector_api::connector::write_stack::{
         ConnectorBatchWriter, ConnectorCommitFragment, ProviderWriteRuntime, WriteRuntimeAdapter,
         WriterAuxiliaryChannel, WriterMultiplexSchema,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorError, ConnectorErrorKind,
         ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorRequestContext, ConnectorStopOwner, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     };
+    use novarocks_local_program::SlotId;
     use tokio::sync::Notify;
 
     use super::*;
@@ -1673,11 +1675,14 @@ pub(crate) mod tests {
     }
 
     fn test_runtime_state_with_mem(mem_tracker: Option<Arc<MemTracker>>) -> RuntimeState {
-        test_runtime_state_with_packet_budget(DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES, mem_tracker)
+        test_runtime_state_with_partitioning_buffer(
+            crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
+            mem_tracker,
+        )
     }
 
-    fn test_runtime_state_with_packet_budget(
-        max_packet_bytes: usize,
+    fn test_runtime_state_with_partitioning_buffer(
+        partitioning_buffer_bytes: usize,
         mem_tracker: Option<Arc<MemTracker>>,
     ) -> RuntimeState {
         let runtime = Arc::new(
@@ -1686,7 +1691,7 @@ pub(crate) mod tests {
                     driver_threads: 1,
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
-                    exchange_max_transmit_batched_bytes: max_packet_bytes,
+                    partitioning_buffer_bytes,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1024,
                     local_exchange_max_buffered_rows: 1024,
@@ -2547,6 +2552,22 @@ pub(crate) mod tests {
         TableWriterOperatorFactory::for_test_fixture(node, state)
             .expect("actual compiled table writer factory")
     }
+    fn writer_factory_with_target(
+        node: &WriterFixture,
+        state: &RuntimeState,
+        target_bytes: u64,
+    ) -> TableWriterOperatorFactory {
+        let mut policy = WorkPages::ENGINE.output_policy();
+        policy.soft_target_new_column_bytes = target_bytes;
+        TableWriterOperatorFactory::for_test_fixture_with_projection_layout(
+            node,
+            state,
+            WorkPages::new(policy),
+        )
+        .expect("actual compiled table writer factory")
+        .0
+    }
+
     pub(crate) fn writer_fixture_with_count_partials(
         execution: Arc<dyn ConnectorWriteExecution>,
         count: usize,
@@ -2605,11 +2626,14 @@ pub(crate) mod tests {
         Arc<dyn WriterProjectionFactory>,
         novarocks_local_program::StaticLayout,
     ) {
-        use novarocks_connector_contract::{
+        use novarocks_connector_api::{
+            ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
+            PureProviderProgramDefinition,
+        };
+        use novarocks_connector_types::{
             ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
             ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-            ConnectorWriteRecipeCompiler, ConnectorWriteRecipeDraft, PureProviderCompileError,
-            PureProviderManifestEntry, PureProviderProgramCatalog, PureProviderProgramDefinition,
+            ConnectorWriteRecipeDraft, PureProviderCompileError,
         };
         use novarocks_expression_types::{ExprKind, RootScope};
         use novarocks_physical_plan::*;
@@ -2729,7 +2753,7 @@ pub(crate) mod tests {
                 Box::from([projected]),
             )
             .unwrap();
-        let fields = novarocks_spi::connector::write_stack::writer_output_schema()
+        let fields = novarocks_connector_api::connector::write_stack::writer_output_schema()
             .fields()
             .iter()
             .enumerate()
@@ -3342,8 +3366,12 @@ pub(crate) mod tests {
         .expect("projecting writer node");
         let state = test_runtime_state();
         let (factory, projection_layout) =
-            TableWriterOperatorFactory::for_test_fixture_with_projection_layout(&node, &state)
-                .unwrap();
+            TableWriterOperatorFactory::for_test_fixture_with_projection_layout(
+                &node,
+                &state,
+                WorkPages::ENGINE,
+            )
+            .unwrap();
         let mut operator = factory.create_operator(1, 0);
         let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
         operator
@@ -3700,7 +3728,7 @@ pub(crate) mod tests {
     }
 
     fn drive_large_partial(refuse: bool) {
-        const PACKET_BYTES: usize = 64 * 1024;
+        const WRITER_TARGET_BYTES: u64 = 64 * 1024;
 
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(0, 0));
@@ -3733,7 +3761,7 @@ pub(crate) mod tests {
             DataType::Binary,
             true,
         )]));
-        let value = vec![7u8; DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES];
+        let value = vec![7u8; 16 * 1024 * 1024];
         let batch = RecordBatch::try_new(
             Arc::clone(&schema),
             vec![Arc::new(BinaryArray::from(vec![Some(value.as_slice())]))],
@@ -3748,8 +3776,8 @@ pub(crate) mod tests {
         partial
             .try_transfer_to(&memory)
             .expect("charge source backing");
-        let state = test_runtime_state_with_packet_budget(PACKET_BYTES, Some(memory.clone()));
-        let factory = writer_factory(&node, &state);
+        let state = test_runtime_state_with_mem(Some(memory.clone()));
+        let factory = writer_factory_with_target(&node, &state, WRITER_TARGET_BYTES);
         let mut operator = factory.create_operator(1, 0);
         operator
             .kernel_for_test_mut()
@@ -3824,21 +3852,33 @@ pub(crate) mod tests {
 
     #[test]
     fn sparse_packer_splits_1024_typed_channels_across_multiple_batches() {
-        assert_sparse_packer_splits_1024_channels(20 * 1024, false);
+        let small = assert_sparse_packer_splits_1024_channels(20 * 1024, false, 96 * 1024, 8192);
+        let same_target =
+            assert_sparse_packer_splits_1024_channels(20 * 1024, false, 96 * 1024, 4 * 1024 * 1024);
+        let larger = assert_sparse_packer_splits_1024_channels(20 * 1024, false, 160 * 1024, 8192);
+        assert_eq!(
+            small, same_target,
+            "the partition buffer does not size writer output"
+        );
+        assert!(
+            larger < small,
+            "the larger Task policy packs more channels per output"
+        );
     }
 
     #[test]
     fn sparse_packer_splits_144_byte_channels_without_single_channel_exception() {
         // Exact retained n=16 Theta v3 states carry 16 + 8*16 = 144 bytes.
-        assert_sparse_packer_splits_1024_channels(144, true);
+        assert_sparse_packer_splits_1024_channels(144, true, 96 * 1024, 8192);
     }
 
     fn assert_sparse_packer_splits_1024_channels(
         value_bytes: usize,
         require_multiple_channels_per_batch: bool,
-    ) {
+        target_bytes: u64,
+        partitioning_buffer_bytes: usize,
+    ) -> usize {
         const CHANNELS: usize = 1_024;
-        const PACKET_BYTES: usize = 96 * 1024;
 
         let stats = Arc::new(WriteExecutionStats::default());
         let execution = Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(0, 0));
@@ -3891,8 +3931,8 @@ pub(crate) mod tests {
                 .expect("wide partial schema");
         let partial = Chunk::new_with_chunk_schema(batch, chunk_schema);
 
-        let state = test_runtime_state_with_packet_budget(PACKET_BYTES, None);
-        let factory = writer_factory(&node, &state);
+        let state = test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes, None);
+        let factory = writer_factory_with_target(&node, &state, target_bytes);
         let mut operator = factory.create_operator(1, 0);
         operator
             .kernel_for_test_mut()
@@ -3916,7 +3956,7 @@ pub(crate) mod tests {
         .expect("input reaches both children");
 
         let mut output_batches = 0usize;
-        let mut seen = vec![false; CHANNELS];
+        let mut next_channel = 0;
         let mut next = NextStep::Runnable;
         while !matches!(next, NextStep::NeedInput) {
             let step = operator.drive_for_test(&state).expect("sparse output step");
@@ -3928,7 +3968,7 @@ pub(crate) mod tests {
             output_batches += 1;
             assert_eq!(output.len(), 1);
             assert!(
-                output.logical_bytes() <= PACKET_BYTES,
+                output.logical_bytes() as u64 <= target_bytes,
                 "every sparse batch in this fixture fits the grouping target"
             );
             let prefix = TableWriteRelationColumns::try_from_relation(&output).expect("prefix");
@@ -3943,7 +3983,7 @@ pub(crate) mod tests {
                     .expect("sparse auxiliary channel");
                 if !array.is_null(0) {
                     populated += 1;
-                    assert!(!seen[index], "channel {index} was emitted twice");
+                    assert_eq!(index, next_channel, "writer changed the channel order");
                     let value = array
                         .as_any()
                         .downcast_ref::<BinaryArray>()
@@ -3957,7 +3997,7 @@ pub(crate) mod tests {
                             .all(|byte| *byte == u8::try_from(index % 251).expect("byte")),
                         "channel {index} changed its complete payload"
                     );
-                    seen[index] = true;
+                    next_channel += 1;
                 }
             }
             assert!(populated > 0 && populated < CHANNELS);
@@ -3975,13 +4015,14 @@ pub(crate) mod tests {
             output_batches
         );
         assert_eq!(operator.kernel_for_test().partial_channels, CHANNELS);
-        assert!(seen.into_iter().all(|channel| channel));
+        assert_eq!(next_channel, CHANNELS);
         assert!(matches!(next, NextStep::NeedInput));
         operator.cancel();
         assert!(poll_until(
             || exits_ready(&mut operator),
             Duration::from_secs(5)
         ));
+        output_batches
     }
 
     #[test]
@@ -4002,27 +4043,54 @@ pub(crate) mod tests {
 
     #[test]
     fn table_writer_emits_a_fragment_above_the_grouping_target_by_itself() {
-        let size = DEFAULT_WRITER_MULTIPLEX_TARGET_BYTES + 1;
-        let stats = Arc::new(WriteExecutionStats::default());
-        let execution =
-            Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(1, size));
-        let state = test_runtime_state();
-        let factory = writer_factory(&writer_fixture(execution), &state);
-        let mut operator = factory.create(1, 0);
-        bind(&mut operator, &state);
-        operator.finish_for_test(&state).expect("request finish");
-        let chunks = wait_for_output(&mut operator, &state).expect("writer output");
-        assert_eq!(chunks.iter().map(Chunk::len).collect::<Vec<_>>(), [1, 1]);
-        let columns = TableWriteRelationColumns::try_from_relation(&chunks[1]).expect("columns");
-        assert_eq!(columns.fragments.value(0).len(), size);
-        assert_eq!(stats.aborted.load(Ordering::Relaxed), 0);
+        let size = 64 * 1024 + 1;
+        for (target_bytes, partitioning_buffer_bytes, expected_batches) in [
+            (64 * 1024, 8192, &[1, 1, 1, 1][..]),
+            (64 * 1024, 4 * 1024 * 1024, &[1, 1, 1, 1][..]),
+            (256 * 1024, 8192, &[1, 3][..]),
+        ] {
+            let stats = Arc::new(WriteExecutionStats::default());
+            let execution =
+                Arc::new(TestWriteExecution::new(Arc::clone(&stats)).with_fragments(3, size));
+            let state =
+                test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes, None);
+            let factory =
+                writer_factory_with_target(&writer_fixture(execution), &state, target_bytes);
+            let mut operator = factory.create(1, 0);
+            bind(&mut operator, &state);
+            operator.finish_for_test(&state).expect("request finish");
+            let chunks = wait_for_output(&mut operator, &state).expect("writer output");
+            assert_eq!(
+                chunks.iter().map(Chunk::len).collect::<Vec<_>>(),
+                expected_batches
+            );
+            let mut ordinal = 0u8;
+            for chunk in &chunks[1..] {
+                let columns = TableWriteRelationColumns::try_from_relation(chunk).expect("columns");
+                for row in 0..chunk.len() {
+                    assert_eq!(
+                        columns.kinds.value(row),
+                        WriterRowKind::CommitFragment.to_wire()
+                    );
+                    assert_eq!(columns.ordinals.value(row), 0);
+                    assert_eq!(columns.fragments.value(row), vec![ordinal; size]);
+                    ordinal += 1;
+                }
+            }
+            assert_eq!(ordinal, 3);
+            assert_eq!(stats.aborted.load(Ordering::Relaxed), 0);
+            assert!(matches!(
+                operator.drive_for_test(&state).unwrap().next,
+                NextStep::Finished
+            ));
+        }
     }
 
     #[test]
     fn fragment_prefix_splits_at_the_binary_offset_and_refuses_an_unrepresentable_value() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
 
-        let schema = novarocks_spi::connector::write_stack::writer_output_schema();
+        let schema = novarocks_connector_api::connector::write_stack::writer_output_schema();
         let limit = i32::MAX as usize;
         let half = limit / 2;
         let lengths = [half, half, 2];
@@ -4097,7 +4165,7 @@ pub(crate) mod tests {
                 _request: ConnectorOpenWriterRequest,
             ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
                 Err(ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+                    novarocks_connector_types::ConnectorErrorKind::Unavailable,
                     "provider refused to open a writer",
                 ))
             }
@@ -4149,7 +4217,7 @@ pub(crate) mod tests {
 
             async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
                 Err(ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::Unavailable,
+                    novarocks_connector_types::ConnectorErrorKind::Unavailable,
                     "injected finish failure",
                 ))
             }
@@ -4699,6 +4767,7 @@ pub(crate) mod tests {
             TableWriterOperatorFactory::for_test_fixture_with_projection_layout(
                 &writer_fixture(execution),
                 &state,
+                WorkPages::ENGINE,
             )
             .unwrap();
         let mut operator = factory.create_operator(1, 0);

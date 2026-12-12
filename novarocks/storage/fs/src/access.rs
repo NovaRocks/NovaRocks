@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
+use novarocks_connector_api::connector::read_stack::ConnectorWorkObservation;
+use novarocks_connector_types::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_spi::connector::read_stack::ConnectorWorkObservation;
-use novarocks_spi::connector::{CatalogHandle, StaticCredentialReference, StorageAccessDomainId};
 use opendal::layers::{ConcurrentLimitLayer, RetryLayer, TimeoutLayer};
 use opendal::raw::{
     Layer, OpCopy, OpCreateDir, OpDelete, OpList, OpPresign, OpRead, OpRename, OpStat, OpWrite,
@@ -264,7 +264,7 @@ pub struct FsAccessHandle {
     authority: Option<String>,
     root: Option<String>,
     paths: Vec<ResolvedFsPath>,
-    physical_read_bytes: Option<novarocks_spi::connector::ConnectorIoBytesRecorder>,
+    physical_read_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytesRecorder>,
 }
 
 impl FsAccessHandle {
@@ -272,7 +272,7 @@ impl FsAccessHandle {
     /// authority identities remain the originals; no client/cache is minted.
     pub fn with_request_context(
         mut self,
-        request: novarocks_spi::connector::ConnectorRequestContext,
+        request: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Self {
         self = self.with_physical_read_bytes(request.physical_read_bytes());
         if request.io_admission().is_some() {
@@ -290,9 +290,10 @@ impl FsAccessHandle {
 
     pub fn with_physical_read_bytes(
         mut self,
-        bytes: Option<&novarocks_spi::connector::ConnectorIoBytes>,
+        bytes: Option<&novarocks_connector_api::connector::ConnectorIoBytes>,
     ) -> Self {
-        self.physical_read_bytes = bytes.map(novarocks_spi::connector::ConnectorIoBytes::recorder);
+        self.physical_read_bytes =
+            bytes.map(novarocks_connector_api::connector::ConnectorIoBytes::recorder);
         self
     }
 
@@ -1999,8 +2000,8 @@ impl FsAccessResolver {
         &self,
         location: &str,
         object_store: Option<&ObjectStoreEndpointConfig>,
-    ) -> FileResult<novarocks_spi::connector::SharedDependency> {
-        use novarocks_spi::connector::{HdfsServiceOrigin, NetworkServiceOrigin, SharedDependency};
+    ) -> FileResult<novarocks_resource_api::SharedDependency> {
+        use novarocks_resource_api::{HdfsServiceOrigin, NetworkServiceOrigin, SharedDependency};
         let selected = self.parse_location(location)?;
         match selected.scheme() {
             FsScheme::Local => Ok(SharedDependency::LocalHost),
@@ -2430,7 +2431,7 @@ struct AuthoritySigningSource {
 impl AuthoritySigningSource {
     async fn credential_for_request_in(
         &self,
-        request: Option<&novarocks_spi::connector::ConnectorRequestContext>,
+        request: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
     ) -> anyhow::Result<ObjectStoreSecretMaterial> {
         let now = Instant::now();
         let deadline = now.checked_add(self.budget).unwrap_or(now);
@@ -3291,7 +3292,7 @@ mod tests {
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use novarocks_spi::connector::{
+    use novarocks_connector_types::{
         CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageCredentialScopePrefix,
     };
 
@@ -3335,7 +3336,7 @@ mod tests {
             // Both Paimon Unsupported's to_string and the generic FileError ->
             // ConnectorError conversion now see only this bounded FileError.
             assert!(
-                novarocks_spi::connector::ConnectorError::from(&mapped)
+                novarocks_connector_types::ConnectorError::from(&mapped)
                     .message()
                     .len()
                     < 128
@@ -4424,14 +4425,14 @@ mod tests {
                 StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/sales/orders/")
                     .unwrap(),
                 AuthorityCapabilityPath::CredentialsEndpoint {
-                    table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                    table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                         vec![std::sync::Arc::from("sales")],
                         std::sync::Arc::from("orders"),
                         std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
                     )
                     .unwrap(),
                     principal: StaticCredentialReference::try_new("executor", "v1").unwrap(),
-                    routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
+                    routing: novarocks_connector_api::connector::CredentialRoutingContext::try_new(
                         "http://127.0.0.1:1/v1/credentials",
                         [],
                     )
@@ -4535,7 +4536,7 @@ mod tests {
 
     fn assert_authority_fact(error: &FileError, code: u16) {
         use novarocks_failure_types::{FailureClass, FailureEvidence, FailureProjection};
-        let fact = novarocks_spi::connector::ConnectorError::from(error).failure_fact();
+        let fact = novarocks_connector_types::ConnectorError::from(error).failure_fact();
         assert_eq!(fact.class(), FailureClass::Dependency);
         assert_eq!(fact.evidence(), FailureEvidence::Originating);
         assert_eq!((fact.reason().domain(), fact.reason().code()), (23, code));
@@ -4596,14 +4597,14 @@ mod tests {
             AuthorityCapabilityPath::SeededWithoutRenewal { grant: None }
         } else {
             AuthorityCapabilityPath::CredentialsEndpoint {
-                table: novarocks_spi::connector::CredentialTableIdentity::try_new(
+                table: novarocks_connector_api::connector::CredentialTableIdentity::try_new(
                     vec![std::sync::Arc::from("sales")],
                     std::sync::Arc::from("orders"),
                     std::sync::Arc::from("8f1d0c6e-0000-4000-8000-000000000001"),
                 )
                 .unwrap(),
                 principal: StaticCredentialReference::try_new("executor", "v1").unwrap(),
-                routing: novarocks_spi::connector::CredentialRoutingContext::try_new(
+                routing: novarocks_connector_api::connector::CredentialRoutingContext::try_new(
                     "http://127.0.0.1:1/v1/credentials",
                     [],
                 )
@@ -5098,7 +5099,7 @@ mod tests {
                 map_opendal_error("stat file", result.expect_err("S3 refused the request"));
             assert_eq!(mapped.kind(), kind);
             assert!(mapped.authority_cause().is_none());
-            let fact = novarocks_spi::connector::ConnectorError::from(&mapped).failure_fact();
+            let fact = novarocks_connector_types::ConnectorError::from(&mapped).failure_fact();
             assert_eq!((fact.reason().domain(), fact.reason().code()), (4, code));
             assert_eq!(authority.metrics().blocking_waits, 0);
         }

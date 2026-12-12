@@ -247,10 +247,10 @@ fn project(operator: &mut dyn Operator, state: &RuntimeState, input: Chunk) -> C
 
 #[test]
 fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
+    use crate::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_iceberg::typed_read::reader_test_fixture::{
         FIRST_VALUE, SECOND_VALUE, open_view_scan_with_batch_size,
     };
-    use novarocks_spi::connector::read_stack::ConnectorTurnControl;
 
     let program = adjacent_projects();
     let identity = QueryExecutionId::new(QueryId::new(23, 24), AttemptId::new(1).unwrap()).unwrap();

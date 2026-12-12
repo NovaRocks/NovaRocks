@@ -54,7 +54,7 @@ fn receive(admission: &mut JointAdmission) -> JointGrantedBatch {
 }
 fn fact(name: &str) -> SharedDependency {
     SharedDependency::Network(
-        novarocks_resource_contract::NetworkServiceOrigin::from_selected_url(
+        novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
             &url::Url::parse(&format!("https://{name}.example")).unwrap(),
         )
         .unwrap(),

@@ -54,7 +54,7 @@ pub struct CompiledWriterBindings {
     finishers: BTreeMap<ProgramNodeId, TableFinishRuntimeBinding>,
     layouts: BTreeMap<
         ProgramNodeId,
-        Arc<dyn novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator>,
+        Arc<dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator>,
     >,
     layout_destinations: Box<[usize]>,
 }
@@ -112,7 +112,9 @@ impl CompiledWriterBindings {
     pub fn bind_write_layout(
         &mut self,
         node: ProgramNodeId,
-        evaluator: Arc<dyn novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator>,
+        evaluator: Arc<
+            dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator,
+        >,
     ) -> crate::runtime::task::ExecutionResult<()> {
         if self.layouts.insert(node, evaluator).is_some() {
             return Err(crate::exec::fragment::error::program_binding_failure(
@@ -146,7 +148,9 @@ impl CompiledWriterBindings {
     pub(crate) fn bind_component_layout(
         &mut self,
         node: ProgramNodeId,
-        evaluator: Arc<dyn novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator>,
+        evaluator: Arc<
+            dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator,
+        >,
         assignment: &crate::runtime::task::instance::TaskSinkAssignment,
     ) -> crate::runtime::task::ExecutionResult<()> {
         self.bind_write_layout(node, evaluator)?;
@@ -159,7 +163,7 @@ impl CompiledWriterBindings {
         node: ProgramNodeId,
         branch: usize,
     ) -> Option<(
-        Arc<dyn novarocks_spi::connector::binding::ConnectorPartitionKeyEvaluator>,
+        Arc<dyn novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator>,
         usize,
     )> {
         Some((
@@ -174,7 +178,7 @@ impl CompiledWriterBindings {
 
     pub fn install_resources(
         &mut self,
-        resources: novarocks_spi::connector::ConnectorExecutionResources,
+        resources: novarocks_connector_api::connector::ConnectorExecutionResources,
     ) {
         for writer in self.writers.values_mut() {
             writer.resources = Some(resources.clone());
@@ -682,7 +686,7 @@ fn prepare_compiled_task_in(
         };
         let scan_bindings =
             materialize_compiled_scan_bindings(program, &submission.scans, instance)?;
-        let output_policy = novarocks_spi::connector::ENGINE_OUTPUT_POLICY;
+        let output_policy = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
         let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(
             Arc::clone(program),

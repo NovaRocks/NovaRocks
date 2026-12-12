@@ -21,8 +21,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use novarocks_spi::connector::ConnectorExecutionReadBinding;
-use novarocks_spi::connector::read_stack::ConnectorReadSplit;
+use novarocks_connector_api::connector::ConnectorExecutionReadBinding;
+use novarocks_connector_api::connector::read_stack::ConnectorReadSplit;
 
 /// A decoded split accepted for one worker attempt.
 ///

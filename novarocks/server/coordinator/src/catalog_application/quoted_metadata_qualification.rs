@@ -23,10 +23,8 @@ use novarocks_catalog::{
     CatalogApplicationError, CatalogApplicationErrorKind, CatalogApplicationPort,
     CatalogConfigurationAdmission, CatalogConfigurationObservation, CatalogRuntimeObservation,
 };
-use novarocks_spi::connector::{
-    ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorError, ConnectorInstanceId,
-    ConnectorProviderBindingKey,
-};
+use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorControlResolver};
+use novarocks_connector_types::{ConnectorError, ConnectorInstanceId, ConnectorProviderBindingKey};
 
 /// The first observation of one demanded catalog within the original statement.
 /// A readiness answer only establishes eligibility for the pure SQL collector.

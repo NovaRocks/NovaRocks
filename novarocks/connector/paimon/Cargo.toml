@@ -35,8 +35,9 @@ novarocks-config-declaration.workspace = true
 bytes.workspace = true
 futures.workspace = true
 prost.workspace = true
-novarocks-connector-contract.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-types.workspace = true
+uuid = { workspace = true, features = ["v7"] }
+novarocks-connector-api.workspace = true
 novarocks-scalar-types.workspace = true
 
 [dev-dependencies]

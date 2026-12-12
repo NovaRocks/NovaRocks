@@ -214,11 +214,13 @@ use novarocks_expression::{CompiledExpressionInstance, InputColumnProjection};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 #[cfg(test)]
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
+mod output_groups;
+use crate::exec::chunk::output_batch::{OutputBatchBuilder, OutputBatchRows};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::{
@@ -228,12 +230,10 @@ use crate::exec::pipeline::{
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
     step::{AdmissionNext, NextStep, WaitFact, WaitReason},
 };
-use crate::runtime::profile::{ProfileUnit, clamp_u128_to_i64};
+use crate::runtime::profile::{CompiledOperatorProfile, ProfileUnit, clamp_u128_to_i64};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
-
-const NEED_INPUT_LOG_EVERY: u64 = 1;
-
-static NEED_INPUT_BLOCKED_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
+pub(crate) use output_groups::StreamOutputPolicy;
+use output_groups::{HeldBatch, OutputGroups, RoutedStream, append_batch_rows};
 
 #[cfg(test)]
 static DATA_STREAM_PAYLOAD_IDENTITIES: OnceLock<Mutex<Vec<(UniqueId, i32, bool)>>> =
@@ -262,17 +262,6 @@ fn record_payload_identity_for_test(task_key: UniqueId, be_number: i32, eos: boo
         .lock()
         .expect("data stream payload identity lock")
         .push((task_key, be_number, eos));
-}
-
-fn should_log_need_input() -> bool {
-    if NEED_INPUT_LOG_EVERY <= 1 {
-        NEED_INPUT_BLOCKED_LOG_COUNT.fetch_add(1, Ordering::Relaxed);
-        return true;
-    }
-    let every = NEED_INPUT_LOG_EVERY.max(2);
-    NEED_INPUT_BLOCKED_LOG_COUNT
-        .fetch_add(1, Ordering::Relaxed)
-        .is_multiple_of(every)
 }
 
 fn is_low_cardinality_exchange_dictionary(data_type: &DataType) -> bool {
@@ -1609,6 +1598,7 @@ mod data_stream_sink_hash_partition {
 
 #[cfg(test)]
 pub(crate) use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays;
+use data_stream_sink_hash_partition::partition_chunk_by_hash_arrays_created_with;
 pub(crate) use data_stream_sink_hash_partition::{
     partition_chunk_by_hash_arrays_created, take_partition_rows_created,
 };
@@ -2024,11 +2014,14 @@ pub struct DataStreamSinkFactory {
     sender_id: Option<i32>,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     plan_node_id: i32,
+    profile_identity: Option<Arc<CompiledOperatorProfile>>,
     finish_state: Arc<DataStreamSinkFinishState>,
     send_group: Arc<ExchangeSenderGroup>,
     send_buffer: Arc<ExchangeSendBuffer>,
     edge_gates: Option<Arc<ExchangeEdgeGates>>,
     compiled_partition: Option<CompiledPartitionKeys>,
+    output_policy: StreamOutputPolicy,
+    output_groups: Arc<OnceLock<OutputGroups>>,
     multicast_branch: bool,
     retained_input: Option<RetainedStreamInput>,
     frozen_output: Option<novarocks_local_program::StaticLayout>,
@@ -2044,6 +2037,7 @@ impl DataStreamSinkFactory {
         plan_node_id: i32,
         transmitter: Arc<dyn ExchangeFrameTransmitter>,
         send_buffer: Arc<ExchangeSendBuffer>,
+        output_policy: StreamOutputPolicy,
     ) -> Self {
         // Align with StarRocks FE ExplainAnalyzer: ExchangeSinkOperator uses the *upstream plan node id*
         // (not the destination exchange node id) as `plan_node_id`.
@@ -2062,11 +2056,14 @@ impl DataStreamSinkFactory {
             sender_id,
             transmitter,
             plan_node_id,
+            profile_identity: None,
             finish_state: Arc::new(DataStreamSinkFinishState::default()),
             send_group: ExchangeSenderGroup::new(),
             send_buffer,
             edge_gates: None,
             compiled_partition: None,
+            output_policy,
+            output_groups: Arc::new(OnceLock::new()),
             multicast_branch: false,
             retained_input: None,
             frozen_output: None,
@@ -2080,6 +2077,17 @@ impl DataStreamSinkFactory {
         output: &novarocks_local_program::StaticLayout,
     ) -> Self {
         self.frozen_output = Some(output.clone());
+        self
+    }
+
+    pub(crate) fn with_profile_sources(
+        mut self,
+        sources: &[novarocks_local_program::DiagnosticSourceNodeId],
+    ) -> Self {
+        self.profile_identity = Some(Arc::new(CompiledOperatorProfile {
+            sources: sources.into(),
+            label: format!("ExchangeSink to {}", self.input.dest_node_id),
+        }));
         self
     }
 
@@ -2237,11 +2245,12 @@ impl OperatorFactory for DataStreamSinkFactory {
             be_number,
             send_group: Arc::clone(&self.send_group),
             random_next: 0,
-            pending_per_dest: Vec::new(),
-            pending_bytes_per_dest: Vec::new(),
-            pending_payloads_per_dest: Vec::new(),
-            // Replaced at runtime binding with the host-frozen value.
-            max_transmit_batched_bytes: 1,
+            output_policy: self.output_policy,
+            output_groups: self.output_groups.clone(),
+            private_builders: Vec::new(),
+            held: VecDeque::new(),
+            inflight: None,
+            next_tail: 0,
             max_unit_payload_bytes:
                 novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             finished: AtomicBool::new(false),
@@ -2271,6 +2280,7 @@ impl OperatorFactory for DataStreamSinkFactory {
             multicast_enqueue_observer: None,
             finish_state: Arc::clone(&self.finish_state),
             profile_initialized: false,
+            profile_identity: self.profile_identity.clone(),
             profiles: None,
             pending_chunks_mem_tracker: None,
             pending_payload_mem_tracker: None,
@@ -2297,22 +2307,17 @@ impl OperatorFactory for DataStreamSinkFactory {
 struct PendingPayload {
     be_number: i32,
     payload: ExchangeRetainedPayload,
-    payload_bytes: usize,
     rows: usize,
 }
 
-enum PayloadEnqueue {
-    Enqueued,
-    NoCapacity(PendingPayload),
-    /// The destination's edge was closed by a normal downstream cancellation,
-    /// so the payload is dropped rather than parked or sent.
-    Discarded,
-    /// The encoded payload exceeds this process's unit bound and the chunk has
-    /// more than one row. The encoded bytes were dropped and no sequence was
-    /// consumed. The caller splits the original chunk and retries.
-    Oversized {
-        encoded_len: usize,
-    },
+enum EncodedBatch {
+    Ready(PendingPayload),
+    Oversized(usize),
+}
+
+struct BlockedPublication {
+    payload: PendingPayload,
+    stream: novarocks_execution_types::ExchangeStreamIdentity,
 }
 
 struct DataStreamSinkOperator {
@@ -2326,10 +2331,12 @@ struct DataStreamSinkOperator {
     be_number: i32,
     send_group: Arc<ExchangeSenderGroup>,
     random_next: usize,
-    pending_per_dest: Vec<VecDeque<Chunk>>,
-    pending_bytes_per_dest: Vec<usize>,
-    pending_payloads_per_dest: Vec<Option<PendingPayload>>,
-    max_transmit_batched_bytes: usize,
+    output_policy: StreamOutputPolicy,
+    output_groups: Arc<OnceLock<OutputGroups>>,
+    private_builders: Vec<Option<OutputBatchBuilder>>,
+    held: VecDeque<HeldBatch>,
+    inflight: Option<BlockedPublication>,
+    next_tail: usize,
     /// Wire upper bound on one unit payload. Not a memory budget.
     max_unit_payload_bytes: usize,
     finished: AtomicBool,
@@ -2370,6 +2377,7 @@ struct DataStreamSinkOperator {
     multicast_enqueue_observer: Option<Arc<dyn crate::runtime::exchange::TestEventObserver>>,
     finish_state: Arc<DataStreamSinkFinishState>,
     profile_initialized: bool,
+    profile_identity: Option<Arc<CompiledOperatorProfile>>,
     profiles: Option<crate::runtime::profile::OperatorProfiles>,
     pending_chunks_mem_tracker: Option<Arc<MemTracker>>,
     pending_payload_mem_tracker: Option<Arc<MemTracker>>,
@@ -2410,33 +2418,34 @@ impl OperatorLifecycle for DataStreamSinkOperator {
     fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
         let pending_chunks = MemTracker::new_child("PendingChunks", &tracker);
         self.pending_chunks_mem_tracker = Some(Arc::clone(&pending_chunks));
-        for pending in self.pending_per_dest.iter_mut() {
-            for chunk in pending.iter_mut() {
-                chunk.transfer_to(&pending_chunks);
-            }
-        }
-
-        let pending_payloads = MemTracker::new_child("PendingPayloads", &tracker);
-        self.pending_payload_mem_tracker = Some(Arc::clone(&pending_payloads));
-        for payload in self
-            .pending_payloads_per_dest
-            .iter_mut()
-            .filter_map(|p| p.as_mut())
-        {
-            payload.payload.transfer_to(Arc::clone(&pending_payloads));
-        }
-
+        self.pending_payload_mem_tracker = Some(MemTracker::new_child("PendingPayloads", &tracker));
         let send_queue = MemTracker::new_child("RetainedPayloads", &tracker);
         self.retained_payload_mem_tracker = Some(send_queue);
     }
 
     fn set_profiles(&mut self, profiles: crate::runtime::profile::OperatorProfiles) {
+        if let Some(identity) = &self.profile_identity {
+            profiles.operator.set_compiled_operator(identity.clone());
+        }
+        profiles
+            .common
+            .add_counter("UnitsPublished", ProfileUnit::Unit);
+        profiles
+            .common
+            .add_counter("RowsPublished", ProfileUnit::Unit);
         self.send_group.install_profiles(profiles.clone());
         self.profiles = Some(profiles);
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
-        self.error_state = Some(state.error_state());
+        let error_state = state.error_state();
+        if self.profiles.is_some()
+            && let Some(identity) = &self.profile_identity
+            && let Some(measurements) = error_state.execution_measurements()
+        {
+            measurements.register_profile_operator(identity);
+        }
+        self.error_state = Some(error_state);
         if self.multicast_branch {
             self.multicast_measurement = state
                 .error_state()
@@ -2468,19 +2477,30 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         let runtime = state
             .execution_runtime()
             .ok_or(crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime)?;
-        self.max_transmit_batched_bytes = runtime.config().exchange_max_transmit_batched_bytes;
         self.max_unit_payload_bytes = runtime.exchange_flow_limits().max_unit_payload_bytes();
         let gates = self
             .edge_gates
             .clone()
             .ok_or_else(|| stream_contract("exchange sender has no frozen Installed barrier"))?;
+        if self.output_groups.get().is_none() {
+            let groups = OutputGroups::new(
+                self.destinations(),
+                self.output_policy,
+                runtime.config().partitioning_buffer_bytes,
+                self.input.output_partition_type == DataStreamPartitionType::Unpartitioned,
+                |destination| self.stream_for_destination(destination),
+            )?;
+            let _ = self.output_groups.set(groups);
+        }
+        self.private_builders = self.groups().private_builders();
         let configs = self
-            .destinations()
+            .groups()
+            .streams
             .iter()
-            .filter(|destination| !Self::is_pseudo_destination(destination))
-            .map(|destination| {
-                Ok(ExchangeStreamSenderConfig {
-                    stream: self.stream_for_destination(destination)?,
+            .map(|route| {
+                let destination = &self.destinations()[route.destination];
+                ExchangeStreamSenderConfig {
+                    stream: route.stream,
                     destination: destination.endpoint().clone(),
                     sender_count: destination.sender_count(),
                     sender_id: self.sender_id,
@@ -2488,9 +2508,9 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                     delivery: self.input.delivery,
                     max_unit_bytes: self.max_unit_payload_bytes,
                     retry_delay: std::time::Duration::from_millis(10),
-                })
+                }
             })
-            .collect::<ExecutionResult<Vec<_>>>()?;
+            .collect();
         self.send_group.bind_with_memory(
             state.error_state(),
             configs,
@@ -2619,12 +2639,13 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         if self.aborting.swap(true, Ordering::AcqRel) {
             return;
         }
-        for pending in &mut self.pending_per_dest {
-            pending.clear();
-        }
-        self.pending_bytes_per_dest.fill(0);
-        for pending in &mut self.pending_payloads_per_dest {
-            *pending = None;
+        self.held.clear();
+        self.inflight = None;
+        self.private_builders.clear();
+        if let Some(groups) = self.output_groups.get() {
+            for group in &groups.shared {
+                *group.lock().expect("exchange output group lock") = None;
+            }
         }
         self.send_group.cancel();
         #[cfg(novarocks_dev_controls)]
@@ -2680,12 +2701,18 @@ impl DataStreamSinkOperator {
         .map_err(stream_contract)
     }
 
-    fn pending_chunk_bytes_total(&self) -> usize {
-        self.pending_bytes_per_dest.iter().sum()
+    fn groups(&self) -> &OutputGroups {
+        self.output_groups
+            .get()
+            .expect("original output groups installed during binding")
     }
 
     fn pending_chunk_count_total(&self) -> usize {
-        self.pending_per_dest.iter().map(VecDeque::len).sum()
+        self.held.len()
+    }
+
+    fn pending_payload_count(&self) -> usize {
+        usize::from(self.inflight.is_some())
     }
 
     /// The gate of one destination's edge.
@@ -2748,109 +2775,13 @@ impl DataStreamSinkOperator {
             })
     }
 
-    fn has_pending_chunks(&self) -> bool {
-        self.pending_per_dest
-            .iter()
-            .enumerate()
-            .any(|(idx, chunks)| !chunks.is_empty() && !self.destination_withdrawn(idx))
-    }
-
-    fn pending_payload_bytes_total(&self) -> usize {
-        self.pending_payloads_per_dest
-            .iter()
-            .map(|p| p.as_ref().map(|v| v.payload_bytes).unwrap_or(0))
-            .sum()
-    }
-
-    fn pending_payload_count(&self) -> usize {
-        self.pending_payloads_per_dest
-            .iter()
-            .filter(|p| p.is_some())
-            .count()
-    }
-
-    fn has_pending_payloads(&self) -> bool {
-        self.pending_payloads_per_dest
-            .iter()
-            .enumerate()
-            .any(|(idx, payload)| payload.is_some() && !self.destination_withdrawn(idx))
-    }
-
     fn has_pending_data(&self) -> bool {
-        self.has_pending_chunks() || self.has_pending_payloads()
+        !self.held.is_empty() || self.inflight.is_some()
     }
 
-    /// Whether this driver still owes its destinations the end-of-stream
-    /// marker.
-    ///
-    /// Only the driver that completed the sink's driver set sends it, so only
-    /// that driver can owe it; every other driver's `finish_completed_set` is
-    /// false and this is false with it.
-    ///
-    /// This is output the sink owes exactly like a parked payload, and it is
-    /// the one piece of owed output that cannot be derived from edge state or
-    /// from what is buffered: an open edge with nothing parked describes both
-    /// "the marker has not been sent yet" and "the marker is sent and this sink
-    /// is done".
     fn owes_end_of_stream(&self) -> bool {
-        self.finish_completed_set.load(Ordering::SeqCst)
-            && !self.end_of_stream_sent.load(Ordering::SeqCst)
-    }
-
-    fn pending_payloads_can_send(&self) -> bool {
-        self.pending_payloads_per_dest
-            .iter()
-            .enumerate()
-            .all(|(index, payload)| payload.is_none() || self.can_flush_parked_payload(index))
-    }
-
-    fn can_flush_parked_payload(&self, index: usize) -> bool {
-        match self.destination_state_at(index) {
-            Some(EdgeSendState::AwaitingPermission) => false,
-            Some(EdgeSendState::NormallyCanceled) => true,
-            None | Some(EdgeSendState::Open) => self
-                .stream_for_destination(&self.destinations()[index])
-                .map_or(true, |stream| self.send_group.can_publish(stream)),
-        }
-    }
-
-    fn should_flush_pending_dest(&self, dest_idx: usize, force: bool) -> bool {
-        let Some(pending) = self.pending_per_dest.get(dest_idx) else {
-            return false;
-        };
-        if pending.is_empty() {
-            return false;
-        }
-        if force {
-            return true;
-        }
-        self.pending_bytes_per_dest
-            .get(dest_idx)
-            .copied()
-            .unwrap_or(0)
-            >= self.max_transmit_batched_bytes.max(1)
-    }
-
-    fn log_need_input_blocked(&self, reason: &str) {
-        if !should_log_need_input() {
-            return;
-        }
-        use tracing::debug;
-        let retained_bytes = self.send_group.retained_payload_bytes();
-        debug!(
-            "DataStreamSink need_input blocked: reason={} task_key={} driver_id={} sender_id={} pending_chunk_bytes={} pending_chunks={} pending_payloads={} pending_payload_bytes={} retained_payload_bytes={} finishing={} send_idle={}",
-            reason,
-            format_uuid(self.task_key.high(), self.task_key.low()),
-            self.driver_id,
-            self.sender_id,
-            self.pending_chunk_bytes_total(),
-            self.pending_chunk_count_total(),
-            self.pending_payload_count(),
-            self.pending_payload_bytes_total(),
-            retained_bytes,
-            self.finishing.load(Ordering::Acquire),
-            self.send_group.is_idle()
-        );
+        self.finish_completed_set.load(Ordering::Acquire)
+            && !self.end_of_stream_sent.load(Ordering::Acquire)
     }
 
     fn current_error(&self) -> Option<ExecutionFailure> {
@@ -3090,106 +3021,41 @@ impl DataStreamSinkOperator {
         }))
     }
 
-    fn partition_chunk(
+    fn partition_rows(
         &mut self,
         ctx: &mut DriverStep<'_>,
         chunk: &Chunk,
         compiled_keys: Option<&CompiledPartitionBatch>,
-    ) -> ExecutionResult<Vec<Vec<Chunk>>> {
-        // Get destinations first to avoid borrowing self
-        let dests: Vec<TaskDestination> = self.destinations().to_vec();
-        if dests.is_empty() {
-            return Ok(vec![]);
-        }
-
-        if chunk.is_empty() {
-            return Ok(vec![Vec::new(); dests.len()]);
-        }
-
-        let n = dests.len();
+    ) -> ExecutionResult<Vec<Vec<u32>>> {
+        let n = self.destinations().len();
         if let Some(keys) = compiled_keys
             && keys.route.uses_typed_hash()
         {
-            let rows =
-                instance_partition_rows(keys, chunk, chunk.len(), n, &mut self.random_next, ctx)?;
-            let factory = self
-                .construction_factory
-                .as_deref()
-                .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-            request_partition_vector::<Vec<Chunk>>(keys.owner.as_ref(), n)?;
-            let mut partitioned = Vec::with_capacity(n);
-            for selection in rows {
-                if selection.is_empty() {
-                    partitioned.push(Vec::new());
-                } else {
-                    request_partition_vector::<Chunk>(keys.owner.as_ref(), 1)?;
-                    partitioned.push(vec![take_partition_rows_created(
-                        chunk,
-                        &selection,
-                        factory,
-                        &|| ctx.checkpoint(),
-                    )?]);
-                }
-            }
-            return Ok(partitioned);
+            return instance_partition_rows(
+                keys,
+                chunk,
+                chunk.len(),
+                n,
+                &mut self.random_next,
+                ctx,
+            );
         }
-
         match self.input.output_partition_type {
-            DataStreamPartitionType::Unpartitioned => {
-                // Broadcast to all destinations
-                let mut per_dest_chunks: Vec<Vec<Chunk>> = Vec::with_capacity(n);
-                for _ in 0..n {
-                    per_dest_chunks.push(vec![chunk.clone()]);
-                }
-                Ok(per_dest_chunks)
-            }
             DataStreamPartitionType::Random => {
-                // Random partition: use row indices
-                let num_rows = chunk.len();
-                check_partition_row_extent(num_rows)?;
-                let mut partition_row_indices: Vec<Vec<u32>> = vec![Vec::new(); n];
-
-                for row_idx in 0..num_rows {
-                    let part_idx = self.random_next % n;
+                check_partition_row_extent(chunk.len())?;
+                let mut partitions = vec![Vec::new(); n];
+                for row in 0..chunk.len() {
+                    partitions[self.random_next % n].push(row as u32);
                     self.random_next = self.random_next.wrapping_add(1);
-                    partition_row_indices[part_idx].push(row_idx as u32);
                 }
-
-                // Create chunks for each partition using Arrow take
-                let mut per_dest_chunks: Vec<Vec<Chunk>> = Vec::with_capacity(n);
-                for row_indices in partition_row_indices.iter().take(n) {
-                    if row_indices.is_empty() {
-                        per_dest_chunks.push(Vec::new());
-                    } else {
-                        let factory = self.construction_factory.as_deref().ok_or(
-                            crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
-                        )?;
-                        let new_chunk =
-                            take_partition_rows_created(chunk, row_indices, factory, &|| {
-                                ctx.checkpoint()
-                            })?;
-
-                        per_dest_chunks.push(vec![new_chunk]);
-                    }
-                }
-                Ok(per_dest_chunks)
+                Ok(partitions)
             }
             DataStreamPartitionType::HashPartitioned
             | DataStreamPartitionType::BucketShuffleHashPartitioned => {
-                // Use vectorized hash partition without row conversion
-                let use_crc32 = matches!(
-                    self.input.output_partition_type,
-                    DataStreamPartitionType::BucketShuffleHashPartitioned
-                );
-
                 let keys = compiled_keys.ok_or_else(|| {
                     stream_contract("HASH_PARTITIONED missing compiled partition keys")
                 })?;
-                let factory = self
-                    .construction_factory
-                    .as_deref()
-                    .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-                let partition_chunks = partition_chunk_by_hash_arrays_created(
+                partition_chunk_by_hash_arrays_created_with(
                     chunk,
                     &keys.arrays,
                     |column| {
@@ -3201,43 +3067,51 @@ impl DataStreamSinkOperator {
                             })
                     },
                     n,
-                    use_crc32,
-                    factory,
+                    self.input.output_partition_type
+                        == DataStreamPartitionType::BucketShuffleHashPartitioned,
                     &|| ctx.checkpoint(),
-                )?;
-
-                // Convert Vec<Chunk> to Vec<Vec<Chunk>>
-                let mut per_dest_chunks: Vec<Vec<Chunk>> = Vec::with_capacity(n);
-                for part_chunk in partition_chunks {
-                    if part_chunk.is_empty() {
-                        per_dest_chunks.push(Vec::new());
-                    } else {
-                        per_dest_chunks.push(vec![part_chunk]);
-                    }
-                }
-                Ok(per_dest_chunks)
+                    |_, rows| Ok(rows.to_vec()),
+                )
+            }
+            DataStreamPartitionType::Unpartitioned => {
+                Err(stream_contract("broadcast requires whole-input routing"))
             }
         }
     }
 
-    fn try_enqueue_payload(
+    fn route_withdrawn(&self, route: RoutedStream) -> bool {
+        self.destination_withdrawn(route.destination) || self.send_group.is_withdrawn(route.stream)
+    }
+
+    fn group_withdrawn(&self, group: usize) -> bool {
+        self.groups()
+            .destinations_for(group)
+            .iter()
+            .all(|route| self.route_withdrawn(*route))
+    }
+
+    fn discard_group(&mut self, group: usize) {
+        let groups = self.output_groups.get().expect("bound output groups");
+        groups.with_builder(&mut self.private_builders, group, |builder| *builder = None);
+    }
+
+    fn publish_payload(
         &mut self,
-        dest: &TaskDestination,
-        pending: PendingPayload,
-    ) -> ExecutionResult<PayloadEnqueue> {
-        let stream = self.stream_for_destination(dest)?;
+        route: RoutedStream,
+        pending: &PendingPayload,
+    ) -> ExecutionResult<GroupPublication> {
+        let stream = route.stream;
         if pending.be_number != self.send_group.backend_number(stream)? {
             return Err(stream_contract(
                 "encoded exchange backend number differs from its frozen stream metadata",
             ));
         }
+        let dest = &self.destinations()[route.destination];
         let gate = self.destination_gate(dest)?.ok_or_else(|| {
             stream_contract("exchange publication has no frozen destination gate")
         })?;
         match gate.state() {
-            EdgeSendState::AwaitingPermission => {
-                return Ok(PayloadEnqueue::NoCapacity(pending));
-            }
+            EdgeSendState::AwaitingPermission => return Ok(GroupPublication::Backpressured),
             EdgeSendState::NormallyCanceled => {
                 if self.input.delivery
                     == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
@@ -3246,39 +3120,43 @@ impl DataStreamSinkOperator {
                         "required exchange destination withdrew before publication",
                     ));
                 }
-                return Ok(PayloadEnqueue::Discarded);
+                return Ok(GroupPublication::Withdrawn);
             }
             EdgeSendState::Open => {}
         }
         let outcome = self.send_group.publish(stream, &pending.payload)?;
-        match outcome {
-            GroupPublication::Backpressured => Ok(PayloadEnqueue::NoCapacity(pending)),
-            GroupPublication::Withdrawn => Ok(PayloadEnqueue::Discarded),
-            GroupPublication::Published => {
-                if let Some(tracker) = self.retained_payload_mem_tracker.as_ref() {
-                    pending.payload.transfer_to(tracker.clone());
-                }
-                if pending.rows != 0
-                    && let Some(measurement) = &self.multicast_measurement
-                {
-                    measurement.multicast_published(pending.rows as u64);
-                }
-                if self.multicast_branch
-                    && pending.rows != 0
-                    && let Some(profile) = self.profiles.as_ref()
-                {
-                    profile
-                        .common
-                        .counter_add_unit("RowsPublished", clamp_u128_to_i64(pending.rows as u128));
-                }
-                #[cfg(novarocks_dev_controls)]
-                if pending.rows != 0 {
-                    self.observe_first_multicast_enqueue(stream, &gate, pending.rows);
-                }
-                #[cfg(test)]
-                record_payload_identity_for_test(self.task_key, pending.be_number, false);
-                Ok(PayloadEnqueue::Enqueued)
+        if matches!(outcome, GroupPublication::Published) {
+            if let Some(tracker) = &self.retained_payload_mem_tracker {
+                pending.payload.transfer_to(tracker.clone());
             }
+            if pending.rows != 0
+                && let Some(measurement) = &self.multicast_measurement
+            {
+                measurement.multicast_published(pending.rows as u64);
+            }
+            #[cfg(novarocks_dev_controls)]
+            if pending.rows != 0 {
+                self.observe_first_multicast_enqueue(stream, &gate, pending.rows);
+            }
+            #[cfg(test)]
+            record_payload_identity_for_test(self.task_key, pending.be_number, false);
+        } else if matches!(outcome, GroupPublication::Withdrawn)
+            && self.input.delivery
+                == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
+        {
+            return Err(stream_contract(
+                "required exchange destination withdrew before publication",
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn record_published_batch(&self, rows: usize) {
+        if let Some(profile) = &self.profiles {
+            profile.common.counter_add_unit("UnitsPublished", 1);
+            profile
+                .common
+                .counter_add_unit("RowsPublished", clamp_u128_to_i64(rows as u128));
         }
     }
 
@@ -3321,27 +3199,13 @@ impl DataStreamSinkOperator {
         ));
     }
 
-    fn transmit_partition(
-        &mut self,
-        dest: &TaskDestination,
-        chunk: &Chunk,
-    ) -> ExecutionResult<PayloadEnqueue> {
-        use tracing::debug;
-
-        self.init_profile_if_needed();
-        let destination = UniqueId::new(dest.task_key().high(), dest.task_key().low());
-        let row_count = chunk.len();
-        debug!(
-            "DataStreamSink::transmit_partition: destination_task_key={} node_id={} sender_id={} rows={}",
-            destination, self.input.dest_node_id, self.sender_id, row_count
-        );
-
+    fn project_output(&self, chunk: &Chunk) -> ExecutionResult<Option<Chunk>> {
         let factory = self
             .construction_factory
-            .as_ref()
+            .as_deref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let projected = if let Some(schema) = &self.empty_projection {
-            Some(project_empty_chunk(chunk.len(), schema, factory.as_ref())?)
+        Ok(if let Some(schema) = &self.empty_projection {
+            Some(project_empty_chunk(chunk.len(), schema, factory)?)
         } else if !self.input.output_columns.is_empty() {
             let output = self.input.output_columns.as_slice();
             let (sources, wire) = match &self.retained_input {
@@ -3357,15 +3221,21 @@ impl DataStreamSinkOperator {
                 None => (output, None),
             };
             Some(project_chunk_by_slot_ids_with_creation(
-                chunk,
-                sources,
-                wire,
-                factory.as_ref(),
+                chunk, sources, wire, factory,
             )?)
         } else {
             None
-        };
-        let chunk = projected.as_ref().unwrap_or(chunk);
+        })
+    }
+
+    fn encode_batch(&self, _destination: usize, chunk: &Chunk) -> ExecutionResult<EncodedBatch> {
+        let factory = self
+            .construction_factory
+            .as_deref()
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        #[cfg(novarocks_dev_controls)]
+        let dest = &self.destinations()[_destination];
+        let row_count = chunk.len();
         let be_number = self.be_number;
         let encode_start = std::time::Instant::now();
         let error_state = self
@@ -3378,7 +3248,7 @@ impl DataStreamSinkOperator {
                 stream_contract("exchange sender recipe was not installed during preparation")
             })?,
             chunk,
-            factory.as_ref(),
+            factory,
             &control,
         )
         .map_err(|error| error.into_execution())?;
@@ -3388,32 +3258,33 @@ impl DataStreamSinkOperator {
         if self.observe_writer_results
             && let Some(scope) = self.writer_diagnostics.as_ref()
             && let Some(destination) = dest.task_identity()
-            && chunk.len() == 1
+            && (payload_bytes <= self.max_unit_payload_bytes || row_count == 1)
             && let [kind, _, _, fragment, ..] = chunk.record_batch().columns()
             && let Some(kind) = kind.as_any().downcast_ref::<arrow::array::Int8Array>()
-            && !kind.is_null(0)
-            && kind.value(0)
-                == novarocks_spi::connector::write_stack::WriterRowKind::CommitFragment.to_wire()
             && let Some(fragment) = fragment
                 .as_any()
                 .downcast_ref::<arrow::array::BinaryArray>()
-            && !fragment.is_null(0)
         {
-            scope.observe_fragment_unit(
-                destination,
-                fragment.value(0),
-                payload_bytes,
-                self.max_unit_payload_bytes,
-            );
+            let commit_kind =
+                novarocks_connector_api::connector::write_stack::WriterRowKind::CommitFragment
+                    .to_wire();
+            for row in 0..row_count {
+                if !kind.is_null(row) && kind.value(row) == commit_kind && !fragment.is_null(row) {
+                    scope.observe_fragment_unit(
+                        destination,
+                        fragment.value(row),
+                        payload_bytes,
+                        self.max_unit_payload_bytes,
+                    );
+                }
+            }
         }
         if payload_bytes > self.max_unit_payload_bytes {
             let rows = row_count;
             if rows > 1 {
                 // Drop the encoded bytes before any sequence is consumed.
                 drop(payload);
-                return Ok(PayloadEnqueue::Oversized {
-                    encoded_len: payload_bytes,
-                });
+                return Ok(EncodedBatch::Oversized(payload_bytes));
             }
             return Err(crate::runtime::task::ExecutionFailure::from_domain(
                 crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge,
@@ -3449,132 +3320,11 @@ impl DataStreamSinkOperator {
                 novarocks_execution_types::ordered_retained_stream::StreamError::MetadataArithmetic,
             ));
         }
-        let payload = PendingPayload {
+        Ok(EncodedBatch::Ready(PendingPayload {
             be_number,
             payload: retained,
-            payload_bytes,
             rows: row_count,
-        };
-
-        match self.try_enqueue_payload(dest, payload)? {
-            PayloadEnqueue::Enqueued => {
-                debug!(
-                    "DataStreamSink::transmit_partition enqueued: destination_task_key={} node_id={} bytes={}",
-                    destination, self.input.dest_node_id, payload_bytes
-                );
-                Ok(PayloadEnqueue::Enqueued)
-            }
-            PayloadEnqueue::Discarded => {
-                debug!(
-                    "DataStreamSink::transmit_partition discarded: destination_task_key={} node_id={} bytes={} reason=destination_cancelled_normally",
-                    destination, self.input.dest_node_id, payload_bytes
-                );
-                Ok(PayloadEnqueue::Discarded)
-            }
-            PayloadEnqueue::NoCapacity(payload) => {
-                // Parking this unit ends the current production step. The
-                // original stream will check again if it later publishes it.
-                if let Some(scope) = self.memory_scope.as_ref() {
-                    scope.check_limit().map_err(|cause| {
-                        crate::runtime::task::ExecutionFailure::task_memory_limit(scope, cause)
-                    })?;
-                }
-                Ok(PayloadEnqueue::NoCapacity(payload))
-            }
-            PayloadEnqueue::Oversized { .. } => Err(stream_contract(
-                "parked exchange payload cannot request another row split",
-            )),
-        }
-    }
-
-    /// Drops everything still owed to one abandoned destination: its buffered
-    /// chunks, their byte accounting, and its single parked payload.
-    fn requeue_encoded_oversize(
-        &mut self,
-        dest_idx: usize,
-        chunk: Chunk,
-        encoded_len: usize,
-    ) -> ExecutionResult<()> {
-        let rows = chunk.len();
-        if rows <= 1 {
-            return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge,
-            ));
-        }
-        let per_row = encoded_len.div_ceil(rows).max(1);
-        let rows_per_slice = (self.max_unit_payload_bytes / per_row).max(1);
-        let factory = self
-            .construction_factory
-            .as_ref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let split = split_oversized_chunks_with_creation(
-            vec![chunk],
-            1,
-            Some(rows_per_slice),
-            factory.as_ref(),
-        )?;
-        if split.chunks.len() <= 1 {
-            return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge,
-            ));
-        }
-        let mut slices = split.chunks;
-        if let Some(tracker) = self.pending_chunks_mem_tracker.as_ref() {
-            for slice in slices.iter_mut() {
-                slice.transfer_to(tracker);
-            }
-        }
-        let added = slices
-            .iter()
-            .map(|slice| slice.record_batch().get_array_memory_size())
-            .sum::<usize>();
-        let pending = self
-            .pending_per_dest
-            .get_mut(dest_idx)
-            .ok_or_else(|| stream_contract("pending buffer index out of range"))?;
-        for slice in slices.into_iter().rev() {
-            pending.push_front(slice);
-        }
-        if let Some(total) = self.pending_bytes_per_dest.get_mut(dest_idx) {
-            *total = total.saturating_add(added);
-        }
-        Ok(())
-    }
-
-    fn discard_pending_for_dest(&mut self, dest_idx: usize) {
-        if let Some(chunks) = self.pending_per_dest.get_mut(dest_idx) {
-            chunks.clear();
-        }
-        if let Some(bytes) = self.pending_bytes_per_dest.get_mut(dest_idx) {
-            *bytes = 0;
-        }
-        if let Some(payload) = self.pending_payloads_per_dest.get_mut(dest_idx) {
-            *payload = None;
-        }
-    }
-
-    fn ensure_pending_buffers_initialized(&mut self) {
-        let dest_count = self.destinations().len();
-        if self.pending_per_dest.len() == dest_count {
-            return;
-        }
-        self.pending_per_dest = (0..dest_count).map(|_| VecDeque::new()).collect();
-        self.pending_bytes_per_dest = vec![0; dest_count];
-        self.pending_payloads_per_dest = (0..dest_count).map(|_| None).collect();
-    }
-
-    #[cfg(test)]
-    fn buffer_chunk(&mut self, chunk: Chunk) -> ExecutionResult<()> {
-        let control = self
-            .error_state
-            .clone()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let mut work =
-            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
-        let mut value_conversions =
-            novarocks_value_arrays::decode::ValueConversionContext::default();
-        let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
-        self.buffer_chunk_with_keys(&mut ctx, chunk, None)
+        }))
     }
 
     fn buffer_chunk_with_keys(
@@ -3583,166 +3333,203 @@ impl DataStreamSinkOperator {
         chunk: Chunk,
         compiled_keys: Option<CompiledPartitionBatch>,
     ) -> ExecutionResult<()> {
-        self.ensure_pending_buffers_initialized();
-        let dests = self.destinations().to_vec();
-        let per_dest_chunks = self.partition_chunk(ctx, &chunk, compiled_keys.as_ref())?;
-        for (i, chunks) in per_dest_chunks.into_iter().enumerate() {
-            if chunks.is_empty() || Self::is_pseudo_destination(&dests[i]) {
-                continue;
-            }
-            // Memory estimate is an efficiency granularity. It never exceeds
-            // this process's unit payload bound. Encoding can still overshoot,
-            // and that path splits again by encoded size.
-            let max_chunk_bytes =
-                OVERSIZED_CHUNK_SPLIT_TARGET_BYTES.min(self.max_unit_payload_bytes.max(1));
-            let factory = self
-                .construction_factory
-                .as_ref()
-                .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-            let split = split_oversized_chunks_with_creation(
-                chunks,
-                max_chunk_bytes,
-                None,
-                factory.as_ref(),
-            )?;
-            let mut chunks = split.chunks;
-            if let Some(tracker) = self.pending_chunks_mem_tracker.as_ref() {
-                for chunk in chunks.iter_mut() {
-                    chunk.transfer_to(tracker);
+        if chunk.is_empty() || self.groups().streams.is_empty() {
+            return Ok(());
+        }
+        let projected_rows = if self.groups().broadcast {
+            None
+        } else {
+            Some(self.partition_rows(ctx, &chunk, compiled_keys.as_ref())?)
+        };
+        let mut chunk = chunk;
+        if let Some(tracker) = &self.pending_chunks_mem_tracker {
+            chunk.transfer_to(tracker);
+        }
+        let output = self.project_output(&chunk)?.unwrap_or(chunk);
+        let row_count = output.len();
+        let mut output = Some(output);
+        let Some(partitions) = projected_rows else {
+            return self.append_group(0, &mut output, OutputBatchRows::Contiguous(0..row_count));
+        };
+        let groups = self.output_groups.clone();
+        let groups = groups.get().expect("bound output groups");
+        if groups.has_aliased_destinations {
+            let mut merged = vec![Vec::new(); groups.len()];
+            for (group, rows) in groups.by_destination.iter().zip(partitions) {
+                if let Some(group) = group {
+                    merged[*group].extend(rows);
                 }
             }
-            let bytes = chunks
-                .iter()
-                .map(|c| c.record_batch().get_array_memory_size())
-                .sum::<usize>();
-            self.pending_per_dest[i].extend(chunks);
-            self.pending_bytes_per_dest[i] = self.pending_bytes_per_dest[i].saturating_add(bytes);
+            for (group, mut rows) in merged.into_iter().enumerate() {
+                if !rows.is_empty() {
+                    ctx.checkpoint()?;
+                    rows.sort_unstable();
+                    self.append_group(group, &mut output, OutputBatchRows::Selected(&rows))?;
+                }
+            }
+        } else {
+            for (group, rows) in groups.by_destination.iter().zip(partitions) {
+                if let Some(group) = group
+                    && !rows.is_empty()
+                {
+                    ctx.checkpoint()?;
+                    self.append_group(*group, &mut output, OutputBatchRows::Selected(&rows))?;
+                }
+            }
         }
         Ok(())
     }
 
-    fn drain_pending_chunk(&mut self, dest_idx: usize) -> ExecutionResult<Option<Chunk>> {
-        let pending = self
-            .pending_per_dest
-            .get_mut(dest_idx)
-            .ok_or_else(|| stream_contract("pending buffer index out of range"))?;
-        let Some(chunk) = pending.pop_front() else {
-            return Ok(None);
-        };
-        let bytes = chunk.record_batch().get_array_memory_size();
-        if let Some(total) = self.pending_bytes_per_dest.get_mut(dest_idx) {
-            *total = total.saturating_sub(bytes);
+    fn append_group(
+        &mut self,
+        group: usize,
+        chunk: &mut Option<Chunk>,
+        rows: OutputBatchRows<'_>,
+    ) -> ExecutionResult<()> {
+        if self.group_withdrawn(group) {
+            self.discard_group(group);
+            return Ok(());
         }
-        // Each original chunk is one independently decodable Unit. Remaining
-        // chunks stay queued under the existing sender backpressure owner.
-        Ok(Some(chunk))
+        let factory = self
+            .construction_factory
+            .as_deref()
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let control = self
+            .compiled_control
+            .as_ref()
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let groups = self.output_groups.get().expect("bound output groups");
+        groups.with_builder(&mut self.private_builders, group, |builder| {
+            if let Some(builder) = builder {
+                append_batch_rows(
+                    builder,
+                    group,
+                    &mut self.held,
+                    chunk,
+                    rows,
+                    self.output_policy.eager,
+                    factory,
+                    control,
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn can_start_publication(&self) -> bool {
         self.send_buffer.can_start_publication()
     }
 
-    fn flush_pending(&mut self, force: bool) -> ExecutionResult<()> {
-        self.ensure_pending_buffers_initialized();
-        let mut destinations = self
-            .destinations()
-            .iter()
-            .cloned()
-            .map(|destination| (destination, false))
-            .collect::<Vec<_>>();
-        // Every staged allocation has already started publication. Move or
-        // discard it even if its output is now at the soft threshold.
-        for (index, (destination, retried)) in destinations.iter_mut().enumerate() {
-            if Self::is_pseudo_destination(destination) {
-                continue;
-            }
-            if self.destination_state_at(index) == Some(EdgeSendState::NormallyCanceled) {
-                if self.input.delivery
-                    == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
-                {
-                    return Err(stream_contract(
-                        "required exchange input withdrew while output was pending",
-                    ));
-                }
-                self.discard_pending_for_dest(index);
-                continue;
-            }
-            if let Some(payload) = self.pending_payloads_per_dest[index].take() {
-                let outcome = self.try_enqueue_payload(destination, payload)?;
-                self.settle_enqueue(index, outcome)?;
-                *retried = true;
-            }
-        }
+    fn held_can_publish(&self, group: usize) -> bool {
+        self.group_withdrawn(group)
+            || (self.can_start_publication()
+                && self.groups().destinations_for(group).iter().all(|route| {
+                    self.route_withdrawn(*route)
+                        || self.destination_state_at(route.destination)
+                            != Some(EdgeSendState::AwaitingPermission)
+                }))
+    }
 
-        let broadcast = self.input.output_partition_type == DataStreamPartitionType::Unpartitioned;
-        if broadcast && !self.can_start_publication() {
+    fn flush_held(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
+        if let Some(blocked) = &self.inflight {
+            tracing::trace!(
+                stream = ?blocked.stream, bytes = blocked.payload.payload.bytes().len(),
+                "Exchange batch awaits original Task stop"
+            );
             return Ok(());
         }
-        for (index, (destination, retried)) in destinations.iter().enumerate() {
-            if Self::is_pseudo_destination(destination)
-                || (force && *retried)
-                || self.pending_payloads_per_dest[index].is_some()
-                || self.destination_withdrawn(index)
-            {
-                continue;
-            }
-            if !broadcast && !self.can_start_publication() {
-                return Ok(());
-            }
-            self.flush_one_unit(index, destination, force)?;
+        let Some(front) = self.held.front() else {
+            return Ok(());
+        };
+        if !self.held_can_publish(front.group) {
+            return Ok(());
         }
-        Ok(())
+        let limit = ctx.pages().rows();
+        if ctx.step_work().take(limit, 1) == 0 {
+            return Ok(());
+        }
+        let HeldBatch { group, parts } = self.held.pop_front().expect("checked held batch");
+        if self.group_withdrawn(group) {
+            self.discard_group(group);
+            return Ok(());
+        }
+        ctx.check_publication()?;
+        let factory = self
+            .construction_factory
+            .as_deref()
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let control = self
+            .compiled_control
+            .as_ref()
+            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let chunk = parts.assemble(factory, control)?;
+        self.publish_batch(group, chunk, ctx)
     }
 
-    fn flush_one_unit(
+    fn publish_batch(
         &mut self,
-        index: usize,
-        destination: &TaskDestination,
-        force: bool,
+        group: usize,
+        chunk: Chunk,
+        ctx: &DriverStep<'_>,
     ) -> ExecutionResult<()> {
-        while self.should_flush_pending_dest(index, force) {
-            let Some(chunk) = self.drain_pending_chunk(index)? else {
-                break;
+        let groups = self.output_groups.clone();
+        let routes = groups
+            .get()
+            .expect("bound output groups")
+            .destinations_for(group);
+        let mut chunks = VecDeque::from([chunk]);
+        while let Some(chunk) = chunks.pop_front() {
+            let Some(target) = routes.iter().find(|route| !self.route_withdrawn(**route)) else {
+                self.discard_group(group);
+                return Ok(());
             };
-            let outcome = self.transmit_partition(destination, &chunk)?;
-            if let PayloadEnqueue::Oversized { encoded_len } = outcome {
-                self.requeue_encoded_oversize(index, chunk, encoded_len)?;
-                if force {
-                    // The first original slice is runnable on the next
-                    // finishing step and has not consumed a sequence.
-                    break;
+            ctx.checkpoint()?;
+            match self.encode_batch(target.destination, &chunk)? {
+                EncodedBatch::Oversized(bytes) => {
+                    let per_row = bytes.div_ceil(chunk.len()).max(1);
+                    let rows_per_slice = (self.max_unit_payload_bytes / per_row).max(1);
+                    let factory = self.construction_factory.as_deref().ok_or(
+                        crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
+                    )?;
+                    let rows_per_slice = rows_per_slice.min(chunk.len() - 1);
+                    let split = split_oversized_chunks_with_creation(
+                        vec![chunk],
+                        1,
+                        Some(rows_per_slice),
+                        factory,
+                    )?;
+                    for part in split.chunks.into_iter().rev() {
+                        chunks.push_front(part);
+                    }
                 }
-                continue;
+                EncodedBatch::Ready(payload) => {
+                    ctx.check_publication()?;
+                    let mut accepted = false;
+                    for route in routes {
+                        match self.publish_payload(*route, &payload)? {
+                            GroupPublication::Published => {
+                                if !accepted {
+                                    self.record_published_batch(payload.rows);
+                                    accepted = true;
+                                }
+                            }
+                            GroupPublication::Withdrawn => {}
+                            GroupPublication::Backpressured => {
+                                self.inflight = Some(BlockedPublication {
+                                    stream: route.stream,
+                                    payload,
+                                });
+                                return Ok(());
+                            }
+                        }
+                    }
+                    if !accepted {
+                        self.discard_group(group);
+                    }
+                }
             }
-            self.settle_enqueue(index, outcome)?;
-            break;
         }
         Ok(())
-    }
-
-    fn settle_enqueue(&mut self, index: usize, outcome: PayloadEnqueue) -> ExecutionResult<()> {
-        match outcome {
-            PayloadEnqueue::Enqueued => {}
-            PayloadEnqueue::Discarded => self.discard_pending_for_dest(index),
-            PayloadEnqueue::NoCapacity(payload) => {
-                self.pending_payloads_per_dest[index] = Some(payload);
-            }
-            PayloadEnqueue::Oversized { .. } => {
-                return Err(stream_contract(
-                    "parked exchange payload cannot request another row split",
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn pending_chunks_can_encode(&self, force: bool) -> bool {
-        self.can_start_publication()
-            && (0..self.pending_per_dest.len()).any(|index| {
-                self.pending_payloads_per_dest[index].is_none()
-                    && !self.destination_withdrawn(index)
-                    && self.should_flush_pending_dest(index, force)
-            })
     }
 
     fn end_can_publish(&self) -> bool {
@@ -3774,16 +3561,12 @@ impl DataStreamSinkOperator {
         if self.end_of_stream_sent.load(Ordering::Acquire) {
             return Ok(());
         }
-        self.ensure_pending_buffers_initialized();
-        let dests: Vec<TaskDestination> = self.destinations().to_vec();
+        let groups = self.output_groups.clone();
         let mut sealed = 0_usize;
         let mut skipped = 0_usize;
-        for (i, dest) in dests.iter().enumerate() {
-            // No fragment instance is running for pseudo destinations — do not send EOS.
-            if Self::is_pseudo_destination(dest) {
-                skipped += 1;
-                continue;
-            }
+        for route in &groups.get().expect("bound output groups").streams {
+            let i = route.destination;
+            let dest = &self.destinations()[i];
             match self.destination_state_at(i) {
                 // A destination that left normally is not owed an
                 // end-of-stream marker either.
@@ -3796,7 +3579,6 @@ impl DataStreamSinkOperator {
                             "required exchange input withdrew before End admission",
                         ));
                     }
-                    self.discard_pending_for_dest(i);
                     skipped += 1;
                     continue;
                 }
@@ -3815,7 +3597,7 @@ impl DataStreamSinkOperator {
                 }
                 None | Some(EdgeSendState::Open) => {}
             }
-            let stream = self.stream_for_destination(dest)?;
+            let stream = route.stream;
             if self.destination_gate(dest)?.is_none() {
                 return Err(stream_contract(
                     "exchange End has no frozen destination gate",
@@ -3884,170 +3666,98 @@ impl InputEncodingPolicy for DataStreamSinkOperator {
 }
 impl DataStreamSinkOperator {
     fn input_admissible(&self) -> bool {
-        if self.aborting.load(Ordering::Acquire) {
-            return false;
-        }
-        if self.maybe_mark_finished() {
-            return false;
-        }
-        if self.finishing.load(Ordering::Acquire) {
-            let ready = !self.has_pending_data() && self.send_group.is_idle();
-            if !ready {
-                self.log_need_input_blocked("finishing_wait");
-            }
-            return ready;
-        }
-        if self.has_pending_payloads() && !self.pending_payloads_can_send() {
-            self.log_need_input_blocked("pending_payloads");
-            return false;
-        }
-
-        self.can_start_publication()
+        !self.aborting.load(Ordering::Acquire)
+            && !self.finishing.load(Ordering::Acquire)
+            && !self.finished.load(Ordering::Acquire)
+            && !self
+                .error_state
+                .as_ref()
+                .is_some_and(|state| state.is_stopped())
+            && !self.has_pending_data()
+            && self.can_start_publication()
     }
-    fn advance_finish(&mut self) -> ExecutionResult<()> {
-        use tracing::debug;
+
+    fn seal_next_tail(&mut self, ctx: &mut DriverStep<'_>) {
+        let groups = self.output_groups.get().expect("bound output groups");
+        let limit = ctx.pages().rows();
+        while self.next_tail < groups.len() && ctx.step_work().take(limit, 1) != 0 {
+            let group = self.next_tail;
+            self.next_tail += 1;
+            let parts = groups.with_builder(&mut self.private_builders, group, |builder| {
+                builder.as_mut().and_then(OutputBatchBuilder::take_sealed)
+            });
+            if let Some(parts) = parts {
+                self.held.push_back(HeldBatch { group, parts });
+                break;
+            }
+        }
+    }
+
+    fn advance_finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
         #[cfg(novarocks_dev_controls)]
         self.emit_writer_diagnostic("sink_advance_finish_enter");
-
-        if self.aborting.load(Ordering::Acquire) {
+        if self.aborting.load(Ordering::Acquire) || self.finished.load(Ordering::Acquire) {
             return Ok(());
         }
-
-        if let Some(err) = self.init_error.as_ref() {
+        if let Some(err) = &self.init_error {
             return Err(err.clone());
         }
-        if self.finished.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if let Some(err) = self.current_error() {
-            return Err(err);
-        }
         self.init_profile_if_needed();
-        self.finishing.store(true, Ordering::Release);
 
-        debug!(
-            "DataStreamSink set_finishing: task_key={} driver_id={} dest_node_id={} sender_id={} be_number={} destinations={} pending_dests={} pending_chunk_bytes_total={} pending_payload_bytes_total={}",
-            format_uuid(self.task_key.high(), self.task_key.low()),
-            self.driver_id,
-            self.input.dest_node_id,
-            self.sender_id,
-            self.be_number,
-            self.destinations().len(),
-            self.pending_per_dest.len(),
-            self.pending_chunk_bytes_total(),
-            self.pending_payload_bytes_total()
-        );
-
-        self.flush_pending(true)?;
-        // The gate state per outbound edge, and the state of the gate each
-        // destination of THIS sink resolves to. A sink that waits forever is
-        // waiting on one of these, and without both halves it cannot be told
-        // apart from a sink whose edge opened but whose data never drained.
-        debug!(
-            "DataStreamSink finishing gates: task_key={} driver_id={} dest_node_id={} edges={:?} destination_gates={:?} awaits_permission={} has_pending_data={}",
-            format_uuid(self.task_key.high(), self.task_key.low()),
-            self.driver_id,
-            self.input.dest_node_id,
-            self.edge_gates
-                .as_ref()
-                .map(|gates| gates.edges().collect::<Vec<_>>()),
-            self.destinations()
-                .iter()
-                .enumerate()
-                .map(|(idx, dest)| (
-                    dest.task_key().low(),
-                    Self::is_pseudo_destination(dest),
-                    self.destination_state_at(idx)
-                ))
-                .collect::<Vec<_>>(),
-            self.awaits_edge_permission(),
-            self.has_pending_data(),
-        );
-        // A driver holding rows is not finished, whatever the driver set's
-        // arithmetic says.
-        //
-        // The pending buffers are per driver, but the end-of-stream is per
-        // sender: whichever driver completes the set sends one marker for all
-        // of them, and the receiver's sender count closes on that one marker.
-        // A driver that counted itself while still holding rows would let a
-        // sibling seal the sender over frames nobody has sent, and the
-        // receiver would report the exchange complete and silently short --
-        // no error anywhere, just fewer rows.
-        //
-        // So the count means "this driver has handed over everything it
-        // holds", which is what earns the last-driver verdict the right to
-        // speak for the others. `finishing_wait` already reports owed output
-        // for a driver with pending data and parks one whose edge is still
-        // closed, so returning here costs a turn, not the rows. Permission
-        // deliberately does not withhold the count: an edge that is closed
-        // with nothing behind it owes nothing, and withholding on that would
-        // stall the seal on a driver that has no rows to lose.
         if self.has_pending_data() {
-            return Ok(());
+            return self.flush_held(ctx);
         }
-        // One driver reports its own finish exactly once, however many times
-        // the driver retries this call while waiting for its edge to open.
-        let is_last_driver = if self.finish_counted.swap(true, Ordering::SeqCst) {
-            self.finish_completed_set.load(Ordering::SeqCst)
-        } else {
-            let completed_set = self.finish_state.driver_finished();
+        if !self.private_builders.is_empty() && self.next_tail < self.groups().len() {
+            self.seal_next_tail(ctx);
+            return self.flush_held(ctx);
+        }
+        if !self.finish_counted.swap(true, Ordering::AcqRel) {
             self.finish_completed_set
-                .store(completed_set, Ordering::SeqCst);
-            completed_set
-        };
-        debug!(
-            "DataStreamSink finishing progressed: task_key={} driver_id={} dest_node_id={} sender_id={} last_driver={} (only last driver sends EOS)",
-            format_uuid(self.task_key.high(), self.task_key.low()),
-            self.driver_id,
-            self.input.dest_node_id,
-            self.sender_id,
-            is_last_driver
-        );
-        if !is_last_driver {
+                .store(self.finish_state.driver_finished(), Ordering::Release);
+        }
+        if !self.owes_end_of_stream() {
+            self.maybe_mark_finished();
             return Ok(());
         }
-        // The marker is output like any other frame, so it needs this
-        // driver's edges open. The last-driver verdict is latched, so
-        // returning here keeps it for the retry that `finishing_wait` asks
-        // for. Pending data needs no second check: no driver reaches the
-        // count while it still holds any.
-        if self.awaits_edge_permission() {
-            return Ok(());
+        if !self.groups().shared.is_empty() && self.next_tail < self.groups().len() {
+            self.seal_next_tail(ctx);
+            return self.flush_held(ctx);
         }
-        self.send_eos()?;
-        #[cfg(novarocks_dev_controls)]
-        self.emit_writer_diagnostic("sink_end_publication_returned");
-        self.maybe_mark_finished();
+        let limit = ctx.pages().rows();
+        if self.end_can_publish() && ctx.step_work().take(limit, 1) != 0 {
+            ctx.check_publication()?;
+            self.send_eos()?;
+            #[cfg(novarocks_dev_controls)]
+            self.emit_writer_diagnostic("sink_end_publication_returned");
+            self.maybe_mark_finished();
+        }
         Ok(())
     }
+
     fn next_work(&self, observed_generation: u64) -> NextStep {
         if self.aborting.load(Ordering::Acquire) {
             return NextStep::Finished;
         }
         let finishing = self.finishing.load(Ordering::Acquire);
-        // A non-last drained driver owes no sender EOS. The last driver keeps
-        // the mandatory marker until its exact destinations permit it.
-        if finishing
-            && self.finish_counted.load(Ordering::Acquire)
-            && !self.has_pending_data()
-            && !self.owes_end_of_stream()
-        {
+        let counted = self.finish_counted.load(Ordering::Acquire);
+        let owes_end = self.owes_end_of_stream();
+        if finishing && counted && !self.has_pending_data() && !owes_end {
             return NextStep::Finished;
         }
-        if self.pending_chunks_can_encode(finishing)
-            || self
-                .pending_payloads_per_dest
-                .iter()
-                .enumerate()
-                .any(|(index, payload)| payload.is_some() && self.can_flush_parked_payload(index))
-            || (finishing
-                && !self.has_pending_data()
-                && self.owes_end_of_stream()
-                && self.end_can_publish())
-        {
-            return NextStep::Runnable;
+        if self.inflight.is_none() {
+            if let Some(front) = self.held.front() {
+                if self.held_can_publish(front.group) {
+                    return NextStep::Runnable;
+                }
+            } else if finishing
+                && (!counted
+                    || (owes_end
+                        && (self.next_tail < self.groups().len() || self.end_can_publish())))
+            {
+                return NextStep::Runnable;
+            }
         }
-        if !finishing && self.input_admissible() {
+        if self.input_admissible() {
             return NextStep::NeedInput;
         }
         NextStep::Wait(WaitFact {
@@ -4114,7 +3824,7 @@ impl SinkKernel for DataStreamSinkOperator {
     }
     fn consume(
         &mut self,
-        _ctx: &mut DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         chunk: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
         let generation = self.send_observable.generation();
@@ -4136,24 +3846,22 @@ impl SinkKernel for DataStreamSinkOperator {
             return Err(err);
         }
         self.init_profile_if_needed();
-        self.flush_pending(false)?;
         if chunk.is_empty() {
             return Ok(SinkStep::new(self.next_work(generation), 0));
         }
-        let compiled_keys = self.compiled_partition_keys(_ctx, &chunk)?;
-        self.buffer_chunk_with_keys(_ctx, chunk, compiled_keys)?;
-        self.flush_pending(false)?;
+        let compiled_keys = self.compiled_partition_keys(ctx, &chunk)?;
+        self.buffer_chunk_with_keys(ctx, chunk, compiled_keys)?;
         Ok(SinkStep::new(self.next_work(generation), rows))
     }
-    fn poll(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
+    fn poll(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {
         let generation = self.send_observable.generation();
         if let Some(error) = self.current_error() {
             return Err(error);
         }
         if self.finishing.load(Ordering::Acquire) {
-            self.advance_finish()?;
+            self.advance_finish(ctx)?;
         } else {
-            self.flush_pending(false)?;
+            self.flush_held(ctx)?;
         }
         Ok(SinkStep::new(self.next_work(generation), 0))
     }
@@ -4203,11 +3911,6 @@ impl DataStreamSinkFinishState {
         }
     }
 }
-
-/// Efficiency granularity for the memory estimate split. It is not a wire
-/// guarantee: the caller caps it by the unit payload bound, and an encoded
-/// payload that still exceeds that bound is split again by row.
-const OVERSIZED_CHUNK_SPLIT_TARGET_BYTES: usize = 16 * 1024 * 1024;
 
 /// Slice each chunk that exceeds `target_bytes` in memory into a series of
 /// smaller chunks whose individual in-memory size sits at or below the
@@ -4307,9 +4010,9 @@ fn project_chunk_by_slot_ids_with_creation(
         return Ok(chunk.clone());
     }
     let owner = factory.begin_input_construction(chunk)?;
-    let storage = chunk.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
-        owner.request(layout)
-    })?;
+    let schema_storage = owner.storage_lifetime();
+    let storage = chunk
+        .source_storage_lifetime_observed(schema_storage.clone(), |layout| owner.request(layout))?;
     owner.request(
         std::alloc::Layout::array::<ChunkSlotSchema>(slot_ids.len())
             .map_err(|_| LayoutResourceError::Arithmetic)
@@ -4347,7 +4050,7 @@ fn project_chunk_by_slot_ids_with_creation(
     }
     let schema = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(
         slots,
-        storage.clone(),
+        schema_storage,
         |layout| owner.request(layout),
         |units| {
             owner.observe(
@@ -4360,16 +4063,17 @@ fn project_chunk_by_slot_ids_with_creation(
     owner.request(
         arc_layout(std::alloc::Layout::new::<ChunkSchema>()).map_err(ConstructionFailure::from)?,
     )?;
-    Ok(Chunk::try_new_typed_with_columns_owned_observed::<
-        ConstructionFailure,
-        _,
-    >(
+    let mut output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
         Arc::new(schema),
         columns,
         chunk.len(),
         storage,
         |step| owner.observe(0, &[], step),
-    )?)
+    )?;
+    if let Some(source) = chunk.position_shard_source() {
+        output.set_position_shard_source(source.clone());
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

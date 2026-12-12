@@ -19,7 +19,7 @@
 //! This component preserves references; it grants no implication or pruning
 //! authority. Exact scan/source/consumer closure is checked by the package.
 
-use novarocks_connector_contract::ScanColumnId;
+use novarocks_connector_types::ScanColumnId;
 use novarocks_physical_plan::{
     FragmentId, FrozenFragmentPruning, FrozenPruningError, NodeId, PredicateResponsibilityRef,
     ProviderReadOccurrenceId, PruningColumnTrace, PruningDomainField, PruningDomainSite,

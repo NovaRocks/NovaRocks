@@ -35,8 +35,8 @@ use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, TaskId};
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_proto::novarocks as wire;
-use novarocks_task_codec::TransportBudget;
-use novarocks_task_codec::descriptor::encode_task_descriptor;
+use novarocks_rpc_codec::TransportBudget;
+use novarocks_rpc_codec::descriptor::encode_task_descriptor;
 use prost::Message;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
@@ -832,11 +832,11 @@ fn graph_binds_wide_membership_and_freezes_scan_nodes() {
     let lengths = seed.size_without_projection().unwrap().lengths;
     let parts = seed.freeze(lengths).unwrap();
     let raw = parts.metadata().bytes().clone();
-    novarocks_task_codec::resource_preflight::check_creation_metadata(&raw).unwrap();
+    novarocks_rpc_codec::resource_preflight::check_creation_metadata(&raw).unwrap();
     let metadata = wire::CreationMetadata::decode(raw).unwrap();
-    let descriptor = novarocks_task_codec::descriptor::decode_task_descriptor(
+    let descriptor = novarocks_rpc_codec::descriptor::decode_task_descriptor(
         metadata.descriptor.as_ref().unwrap(),
-        novarocks_proto_codec::FieldPath::root("descriptor"),
+        novarocks_rpc_codec::FieldPath::root("descriptor"),
     )
     .unwrap();
     assert_eq!(
@@ -846,10 +846,10 @@ fn graph_binds_wide_membership_and_freezes_scan_nodes() {
     assert_eq!(descriptor.split_plan_nodes().len(), 1_025);
     let assignment = metadata.assignment.unwrap();
     assert_eq!(assignment.initial_scan_ranges.len(), 1_025);
-    novarocks_task_codec::creation::decode_task_assignment(
+    novarocks_rpc_codec::creation::decode_task_assignment(
         assignment,
         &descriptor,
-        novarocks_proto_codec::FieldPath::root("assignment"),
+        novarocks_rpc_codec::FieldPath::root("assignment"),
     )
     .unwrap();
 }
@@ -1127,15 +1127,15 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             Ok(ParticipationEstablishFacts {
                 query_deadline: None,
                 requires_task_catalogs: false,
-                catalog_binding: Arc::new(novarocks_task_codec::domain::WireContent::new(
+                catalog_binding: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"test.catalog",
                     novarocks_proto::catalog::CatalogSet::default(),
                 )),
-                initial_runtime_filter: Arc::new(novarocks_task_codec::domain::WireContent::new(
+                initial_runtime_filter: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"test.filter",
                     wire::RuntimeFilterContribution::default(),
                 )),
-                query_options: Arc::new(novarocks_task_codec::domain::WireContent::new(
+                query_options: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"test.options",
                     wire::QueryOptions {
                         query_max_run_time_ms: Some(30_000),
@@ -1147,9 +1147,9 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
                     CredentialDomainId::new(7),
                     CredentialEpoch::FIRST,
                     Arc::new(
-                        novarocks_task_codec::domain::WireCredential::decode(
+                        novarocks_rpc_codec::domain::WireCredential::decode(
                             &[],
-                            novarocks_proto_codec::FieldPath::root("test.credential"),
+                            novarocks_rpc_codec::FieldPath::root("test.credential"),
                         )
                         .unwrap(),
                     ),

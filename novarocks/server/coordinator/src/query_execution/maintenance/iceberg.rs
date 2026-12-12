@@ -33,18 +33,18 @@ use novarocks_table_maintenance::{
 /// MV management. Keep the provider's terminal classification intact.
 pub(crate) async fn execute_automatic_metadata_action_with_ports(
     pending: &mut Option<MetadataMaintenanceCall>,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlRegistry,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
 
     request: MaintenanceActionRequest,
     effect_id: MaintenanceEffectId,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<AutomaticMaintenanceOutcome, TerminalError> {
     use crate::connector::metadata_maintenance::{
         MetadataMaintenanceDispatchState, MetadataMaintenanceIntent, ResolvedMetadataMaintenance,
     };
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::ExternalMutationFinalization;
+    use novarocks_connector_types::{
         ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableIdentity,
-        ExternalMutationFinalization,
     };
 
     let target = match &request {
@@ -168,10 +168,10 @@ pub(crate) async fn execute_automatic_metadata_action_with_ports(
 /// this helper never captures a process-local cancellation or topology view.
 pub(crate) async fn execute_action_with_ports(
     pending: &mut Option<MetadataMaintenanceCall>,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlRegistry,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
 
     request: MaintenanceActionRequest,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     if let Some(call) = pending.as_mut()
         && let Some(intent) = call.trino_execute()
@@ -190,9 +190,9 @@ pub(crate) async fn execute_action_with_ports(
                 MetadataMaintenanceIntent::TrinoExpireSnapshots { .. },
             ) => {
                 let instance =
-                    novarocks_spi::connector::ConnectorInstanceId::parse(&target.catalog)
+                    novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
                         .map_err(TerminalError::from_original_cause)?;
-                let table = novarocks_spi::connector::ConnectorTableIdentity {
+                let table = novarocks_connector_types::ConnectorTableIdentity {
                     instance_id: instance.clone(),
                     namespace: target.namespace.clone().into(),
                     table: target.table.clone().into(),
@@ -260,7 +260,7 @@ async fn run_trino_metadata_procedure(
         KnownUncommittedMetadataMaintenance, MetadataMaintenanceDispatchState,
         ResolvedMetadataMaintenance,
     };
-    use novarocks_spi::connector::ExternalMutationFinalization;
+    use novarocks_connector_api::connector::ExternalMutationFinalization;
     use novarocks_table_maintenance::ProcedureMetrics;
 
     let completion =
@@ -347,8 +347,8 @@ pub(crate) fn retention_format_error(
     procedure: &'static str,
     target: &MaintenanceTarget,
 ) -> TerminalError {
+    use novarocks_connector_types::{ConnectorError, ConnectorTableFormatVersionUnsupported};
     use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
-    use novarocks_spi::connector::{ConnectorError, ConnectorTableFormatVersionUnsupported};
     use std::error::Error as _;
 
     if terminal.state
@@ -386,7 +386,7 @@ pub(crate) fn retention_format_error(
 pub(crate) fn invalid_procedure_error(
     terminal: &TerminalError,
 ) -> Option<novarocks_query::session_error::QueryServiceError> {
-    use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_table_maintenance::runtime::MaintenanceJobState;
     if terminal.state != MaintenanceJobState::PreDispatchFailed {
         return None;
@@ -401,7 +401,7 @@ pub(crate) fn invalid_procedure_error(
 }
 
 fn procedure_mutation_terminal(
-    failure: novarocks_spi::connector::ConnectorMutationFailure,
+    failure: novarocks_connector_api::connector::ConnectorMutationFailure,
     detail: String,
     terminal: impl FnOnce(String) -> TerminalError,
 ) -> TerminalError {
@@ -417,7 +417,7 @@ fn procedure_mutation_terminal(
 }
 
 pub(super) fn procedure_connector_terminal(
-    error: novarocks_spi::connector::ConnectorError,
+    error: novarocks_connector_types::ConnectorError,
     terminal: impl FnOnce(String) -> TerminalError,
 ) -> TerminalError {
     use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
@@ -434,17 +434,21 @@ pub(super) fn procedure_connector_terminal(
 /// Read the current snapshot on a caller-supplied exact request context.
 async fn run_expire_snapshots_action_with_ports(
     pending: &mut Option<MetadataMaintenanceCall>,
-    connector_control: &dyn novarocks_spi::connector::ConnectorControlRegistry,
+    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
 
     target: MaintenanceTarget,
     older_than_ms: Option<i64>,
     retain_last: Option<u32>,
-    connector_context: novarocks_spi::connector::ConnectorRequestContext,
+    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<MaintenanceActionOutcome, String> {
-    let instance_id = novarocks_spi::connector::ConnectorInstanceId::parse(&target.catalog)
+    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
         .map_err(|error| error.to_string())?;
     let operation_id = pending.as_ref().map_or_else(
-        novarocks_spi::connector::ConnectorMutationOperationId::new,
+        || {
+            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            )
+        },
         MetadataMaintenanceCall::operation_id,
     );
     let call = original_call(
@@ -452,7 +456,7 @@ async fn run_expire_snapshots_action_with_ports(
         connector_control,
         &instance_id,
         operation_id,
-        novarocks_spi::connector::ConnectorTableIdentity {
+        novarocks_connector_types::ConnectorTableIdentity {
             instance_id: instance_id.clone(),
             namespace: target.namespace.clone().into(),
             table: target.table.clone().into(),
@@ -484,12 +488,12 @@ async fn run_expire_snapshots_action_with_ports(
 /// field just because a wait was cancelled or an outcome is still Unknown.
 fn original_call<'a>(
     pending: &'a mut Option<MetadataMaintenanceCall>,
-    resolver: &dyn novarocks_spi::connector::ConnectorMetadataMaintenanceResolver,
-    instance: &novarocks_spi::connector::ConnectorInstanceId,
-    operation: novarocks_spi::connector::ConnectorMutationOperationId,
-    table: novarocks_spi::connector::ConnectorTableIdentity,
+    resolver: &dyn novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver,
+    instance: &novarocks_connector_types::ConnectorInstanceId,
+    operation: novarocks_connector_types::ConnectorMutationOperationId,
+    table: novarocks_connector_types::ConnectorTableIdentity,
     intent: MetadataMaintenanceIntent,
-    context: novarocks_spi::connector::ConnectorRequestContext,
+    context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<
     &'a mut MetadataMaintenanceCall,
     crate::connector::metadata_maintenance::ResolvedMetadataMaintenance,
@@ -497,8 +501,8 @@ fn original_call<'a>(
     if let Some(call) = pending.as_ref() {
         if !call.matches(instance, operation, &table, &intent) {
             return Err(crate::connector::metadata_maintenance::ResolvedMetadataMaintenance::ContractFailure {
-                error:novarocks_spi::connector::ConnectorError::new(
-                    novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                error:novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                     "maintenance wait changes the original action identity"),
                 dispatch:crate::connector::metadata_maintenance::MetadataMaintenanceDispatchState::ConfirmedNotDispatched,
             });

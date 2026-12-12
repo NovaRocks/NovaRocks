@@ -17,6 +17,8 @@
 
 //! Statistics consumers; domain algorithms remain with their original authors.
 
+use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, RecoveryMode};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
@@ -30,8 +32,6 @@ use novarocks_query::{
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
 use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain, RootOutputKind};
-use novarocks_spi::connector::ConnectorTableObjectId;
-use novarocks_spi::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
 use std::sync::{Arc, Mutex};
 
 use super::{

@@ -16,8 +16,9 @@
 // under the License.
 
 use super::*;
+use novarocks_connector_api::connector::{ConnectorTableMetadata, KeyedDocumentView};
+use novarocks_connector_types::ConnectorCurrentView;
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
-use novarocks_spi::connector::{ConnectorCurrentView, ConnectorTableMetadata, KeyedDocumentView};
 
 pub(super) struct CommentStorageObservation {
     view: ConnectorCurrentView,
@@ -33,13 +34,17 @@ impl ControlSource {
         planning: ConnectorControlPlanningPin,
         action: &PublicMvDdl,
     ) -> Result<(), MvProviderFailure> {
-        use novarocks_mv::management::PublicMvMutationKey;
-        use novarocks_spi::connector::{
-            ConnectorErrorKind, ConnectorInstanceId, ConnectorMaterializedViewMutation,
-            ConnectorObjectKind, ConnectorOperationControl, ConnectorPropertyChange,
-            ConnectorTableIdentity, ConnectorTableRequest, ConnectorTableResolution,
-            ConnectorViewIdentity, ConnectorViewRequest,
+        use novarocks_connector_api::connector::{
+            ConnectorMaterializedViewMutation, ConnectorOperationControl, ConnectorTableRequest,
+            ConnectorTableResolution, ConnectorViewRequest,
         };
+        use novarocks_connector_types::{
+            ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+        };
+        use novarocks_connector_types::{
+            ConnectorObjectKind, ConnectorPropertyChange, ConnectorViewIdentity,
+        };
+        use novarocks_mv::management::PublicMvMutationKey;
         let view = ConnectorViewIdentity {
             instance_id: planning.binding().descriptor().instance_id.clone(),
             namespace: self.target.namespace().into(),
@@ -179,8 +184,8 @@ impl ControlSource {
                         table: view.view,
                     },
                     changes: vec![
-                        novarocks_spi::connector::ConnectorSchemaChange::SetColumnComment {
-                            path: novarocks_spi::connector::ConnectorColumnPath {
+                        novarocks_connector_types::ConnectorSchemaChange::SetColumnComment {
+                            path: novarocks_connector_types::ConnectorColumnPath {
                                 segments: vec![column.clone()],
                             },
                             comment: value.clone(),
@@ -300,7 +305,7 @@ impl ControlSource {
                 let target_pin = if target.instance_id == view.instance_id {
                     planning.clone()
                 } else {
-                    novarocks_spi::connector::ConnectorControlResolver::acquire_current(
+                    novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
                         body.input.ports.connector_control(),
                         &target.instance_id,
                     )
@@ -426,12 +431,12 @@ impl ControlSource {
         &self,
         body: &mut Body,
     ) -> Result<(), MvProviderFailure> {
-        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
-        use novarocks_spi::connector::{
+        use novarocks_connector_api::connector::{
             ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
-            ConnectorMvVersionCarry, ConnectorObjectKind, ExternalMutationEffect, KeyedMutation,
-            KeyedMutationIntent,
+            ConnectorMvVersionCarry, ExternalMutationEffect, KeyedMutation, KeyedMutationIntent,
         };
+        use novarocks_connector_types::ConnectorObjectKind;
+        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
 
         let Some(storage) = body.comment_storage.take() else {
             return Ok(());
@@ -508,7 +513,7 @@ impl ControlSource {
             return Ok(());
         }
 
-        let operation = ConnectorMutationOperationId::new();
+        let operation = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
         let admission = documents
             .admit_management(
                 ConnectorDocumentManagementAdmissionRequest::try_new(

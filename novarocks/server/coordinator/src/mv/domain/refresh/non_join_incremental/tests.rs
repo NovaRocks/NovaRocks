@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorChangeWindowNetZeroBasis, ConnectorChangeWindowPartitionImpact,
     ConnectorChangeWindowVolume,
 };

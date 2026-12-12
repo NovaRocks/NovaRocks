@@ -28,7 +28,7 @@ use crate::commit::model::FrozenRequest;
 use crate::commit::operation::{IcebergCommitAttempt, IcebergCommitOperation};
 use crate::commit::staging::StagingBase;
 use async_trait::async_trait;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorStagedCreatePublicationRecorder, ConnectorStagedCreatePublicationSource,
     ExternalMutationOutcome,
 };

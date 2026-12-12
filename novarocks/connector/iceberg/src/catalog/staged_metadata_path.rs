@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
 
 /// An explicit final REST metadata folder admitted under this generation's
 /// configured S3 warehouse. It is evidence input and grants no object I/O.

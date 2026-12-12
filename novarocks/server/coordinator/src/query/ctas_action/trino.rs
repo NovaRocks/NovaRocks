@@ -38,6 +38,11 @@ use crate::{
         table_exists_source::TableExistsSource,
     },
 };
+use novarocks_connector_api::connector::{
+    ConnectorRequestContext, ConnectorStagedCreateSession, ConnectorStagedCtasProperties,
+    ConnectorTableRequest, ConnectorTableResolution,
+};
+use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
 use novarocks_query::{
     api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
     session_control::{
@@ -53,11 +58,6 @@ use novarocks_query::{
             table::{prepare_trino_ctas, validate_trino_ctas},
         },
     },
-};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorRequestContext, ConnectorStagedCreateSession,
-    ConnectorStagedCtasProperties, ConnectorTableIdentity, ConnectorTableRequest,
-    ConnectorTableResolution,
 };
 use novarocks_sql::compiler::{SqlCompileControl, SqlDescribedColumn};
 use novarocks_sql_parser::{

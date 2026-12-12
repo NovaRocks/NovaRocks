@@ -10,6 +10,7 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-logical-execution.workspace = true
@@ -27,7 +28,7 @@ novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-physical-plan.workspace = true
-novarocks-spi.workspace = true
+novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
 novarocks-workload-control.workspace = true
@@ -44,8 +45,8 @@ uuid.workspace = true
 novarocks-builtin-functions.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
-novarocks-resource-contract.workspace = true
-novarocks-connector-contract.workspace = true
+novarocks-resource-api.workspace = true
+novarocks-connector-types.workspace = true
 novarocks-sql = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 

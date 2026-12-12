@@ -36,12 +36,18 @@ use crate::planner::physical::{
     PhysicalPlanKind, PhysicalPlanNode, PhysicalPlanStats, PlannerConfidence,
 };
 use arrow::datatypes::{DataType, Field, Schema};
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::StatisticsScanColumn;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorRowMutationEffect,
+    ConnectorWriteFieldToken, ConnectorWriteRouteId,
+};
 use novarocks_physical_plan::{NodeKind, PhysicalCallSite, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType, PureCompileControl,
 };
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
-use novarocks_spi::connector::*;
 use std::{collections::HashMap, sync::Arc};
 fn version() -> PlanVersionId {
     PlanVersionId::try_new([41; 16]).unwrap()
@@ -223,9 +229,9 @@ pub fn writer_state_source_for_test(
         let routes = (0..counts.len())
             .map(|i| {
                 ChangeStreamWriteRouteSpec {
-            requirements: novarocks_spi::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_spi::connector::write_stack::ConnectorWriteColocation::None,
-                layout: novarocks_spi::connector::write_stack::ConnectorWriteLayoutPreference::None,
+            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
+                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None,
+                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
             },
                 route_id: ConnectorWriteRouteId::from_bytes([u8::try_from(i + 1).unwrap(); 32]),
                 write_target_ordinal: WriteTargetOrdinal::try_new(u32::try_from(i).unwrap())

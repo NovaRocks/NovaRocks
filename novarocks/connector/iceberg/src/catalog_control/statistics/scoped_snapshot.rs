@@ -23,7 +23,7 @@
 use super::*;
 use crate::iceberg::{io::FileIO, table::Table};
 use crate::read_snapshot::scoped_capture::ReadFailure;
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
     ProviderMetadataCpuInput, ProviderMetadataCpuPort,
 };
@@ -480,8 +480,8 @@ impl IcebergMetadataCpuOriginal {
         )
     }
     pub(crate) fn read_snapshot_source_for_generation(
-        descriptor: novarocks_spi::connector::ConnectorInstanceDescriptor,
-        incarnation: novarocks_spi::connector::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
+        incarnation: novarocks_connector_types::ProviderBindingEpoch,
         table: Table,
         snapshot: i64,
         context: ConnectorRequestContext,
@@ -783,9 +783,9 @@ mod tests {
         let failure = inventory
             .finish(|| Err(ReadFailure::Original(original.clone().into())))
             .unwrap_err();
-        let ReadFailure::Original(novarocks_spi::connector::ConnectorScopedBeginCause::Provider(
-            actual,
-        )) = failure
+        let ReadFailure::Original(
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(actual),
+        ) = failure
         else {
             panic!("same original connector interruption");
         };
@@ -821,7 +821,7 @@ mod tests {
             loan.state = Some(IoState::OwnedReserved(Err(original.clone())));
         }
         let Poll::Ready(Err(ReadFailure::Original(
-            novarocks_spi::connector::ConnectorScopedBeginCause::Provider(actual),
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(actual),
         ))) = borrowed.as_mut().poll(&mut cx)
         else {
             panic!("same original reservation refusal");

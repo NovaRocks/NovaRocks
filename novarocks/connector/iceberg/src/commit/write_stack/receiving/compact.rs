@@ -17,12 +17,11 @@
 
 //! Compact provider-owned inputs to the first publication preparation.
 
-use novarocks_spi::connector::write_stack::{
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriterPhysicalContext,
 };
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::commit::model::{EntryIdentity, SeqField};
 use crate::iceberg::spec::ManifestContentType;

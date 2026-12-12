@@ -52,6 +52,12 @@ use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex, Weak};
 
 use novarocks_cluster_types::UniqueId;
+use novarocks_connector_api::connector::read_stack::ConnectorSession;
+use novarocks_connector_api::connector::{
+    ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStopOwner,
+    ConnectorStorageResolver,
+};
+use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::connector::{
     SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey, SplitQueueRegistry,
     SplitQueues, SplitSequenceEvidence,
@@ -84,16 +90,12 @@ use novarocks_execution_types::task_execution::status::{
 };
 use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::connector_read as connector_dto;
-use novarocks_proto_codec::FieldPath;
-use novarocks_proto_codec::connector_read::{
+use novarocks_rpc_codec::FieldPath;
+use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, MAX_ASSIGNMENT_RETAINED_BYTES, SplitAssignment,
 };
-use novarocks_spi::connector::{
-    CatalogHandle, ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding,
-    ConnectorStopOwner, ConnectorStorageResolver, read_stack::ConnectorSession,
-};
-use novarocks_task_codec::creation::{decode_static_package, take_task_assignment};
-use novarocks_task_codec::domain::stored_message;
+use novarocks_rpc_codec::creation::{decode_static_package, take_task_assignment};
+use novarocks_rpc_codec::domain::stored_message;
 use novarocks_worker::{TaskCompletionSupervisor, TaskInboundCapabilities};
 use tracing::debug;
 
@@ -1758,7 +1760,7 @@ impl RpcTaskExecutionHost {
         })?;
         SplitAssignment::parse(
             raw.clone(),
-            novarocks_proto_codec::FieldPath::root("split_assignment"),
+            novarocks_rpc_codec::FieldPath::root("split_assignment"),
         )
         .map_err(protocol_failure)
     }
@@ -3407,6 +3409,12 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use novarocks_cluster_types::UniqueId;
+    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_connector_api::connector::{
+        ConnectorExecutionReadBinding, ConnectorExecutionWriteBinding, ConnectorStorageResolver,
+        ResolvedVendedS3Access, StorageAccessRequest,
+    };
+    use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
     use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -3446,13 +3454,7 @@ pub(crate) mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
     use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
-    use novarocks_proto_codec::FieldPath;
-    use novarocks_spi::connector::ConnectorStopOwner;
-    use novarocks_spi::connector::{
-        CatalogHandle, ConnectorError, ConnectorErrorKind, ConnectorExecutionReadBinding,
-        ConnectorExecutionWriteBinding, ConnectorStorageResolver, ResolvedVendedS3Access,
-        StorageAccessRequest,
-    };
+    use novarocks_rpc_codec::FieldPath;
     use novarocks_worker::{InboundFrameClaim, IngressRejection, TaskInboundCapabilities};
     use prost::Message;
 
@@ -4091,7 +4093,7 @@ pub(crate) mod tests {
                     driver_time_slice:
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
-                    exchange_max_transmit_batched_bytes: 1,
+                    partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
                     operator_buffer_chunks: 1,
                     local_exchange_buffer_mem_limit_per_driver: 1,
                     local_exchange_max_buffered_rows: 1,
@@ -4498,10 +4500,10 @@ pub(crate) mod tests {
                 node,
             )
             .unwrap();
-            novarocks_task_codec::exchange_unit_codec::encode_delivery_request(
-                novarocks_task_codec::exchange_unit_codec::DecodedExchangeUnitFrame {
+            novarocks_rpc_codec::exchange_unit_codec::encode_delivery_request(
+                novarocks_rpc_codec::exchange_unit_codec::DecodedExchangeUnitFrame {
                     stream,sender_count:1,sender_id:7,backend_number:0,
-                    units: vec![novarocks_task_codec::exchange_unit_codec::DecodedExchangeUnit {
+                    units: vec![novarocks_rpc_codec::exchange_unit_codec::DecodedExchangeUnit {
                         range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange {
                             sequence: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence::FIRST,
                             start_offset: 0,
@@ -4843,12 +4845,12 @@ pub(crate) mod tests {
         refusal: &novarocks_worker::HostRejection,
         category: TaskFailureCategory,
         code: u16,
-        kind: novarocks_proto_codec::error::ProtocolErrorKind,
+        kind: novarocks_rpc_codec::error::ProtocolErrorKind,
         path: FieldPath,
         detail: &str,
     ) {
         use novarocks_execution_types::failure::{FailureClass, domain};
-        let author = assert_host_refusal_source::<novarocks_proto_codec::error::ProtocolError>(
+        let author = assert_host_refusal_source::<novarocks_rpc_codec::error::ProtocolError>(
             refusal,
             category,
             expected_refusal_fact(FailureClass::Data, domain::PROTOCOL, code),
@@ -4948,7 +4950,7 @@ pub(crate) mod tests {
                     rejection,
                     TaskFailureCategory::Protocol,
                     3,
-                    novarocks_proto_codec::error::ProtocolErrorKind::InvalidValue,
+                    novarocks_rpc_codec::error::ProtocolErrorKind::InvalidValue,
                     FieldPath::root("frozen_fragment"),
                     &format!("invalid frozen fragment: {original_decoder}"),
                 );
@@ -5107,7 +5109,7 @@ pub(crate) mod tests {
                     rejection,
                     TaskFailureCategory::Protocol,
                     6,
-                    novarocks_proto_codec::error::ProtocolErrorKind::InconsistentFields,
+                    novarocks_rpc_codec::error::ProtocolErrorKind::InconsistentFields,
                     FieldPath::root("fragment_package").field("sink"),
                     "static sink branch partitioning disagrees with its assigned edge",
                 );
@@ -5164,7 +5166,7 @@ pub(crate) mod tests {
                             refusal,
                             TaskFailureCategory::Protocol,
                             6,
-                            novarocks_proto_codec::error::ProtocolErrorKind::InconsistentFields,
+                            novarocks_rpc_codec::error::ProtocolErrorKind::InconsistentFields,
                             crate::task_instance::task_sink_edge_ids_path().index(0),
                             "assigned edge differs from the frozen multicast branch",
                         );
@@ -5545,7 +5547,7 @@ pub(crate) mod tests {
                     descriptor,
                     &TaskDomainUpdate::TaskDynamicFilter {
                         version: DomainVersion::new(1).expect("nonzero"),
-                        payload: Arc::new(novarocks_task_codec::domain::WireContent::new(
+                        payload: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                             b"filter",
                             novarocks_proto::filter::RuntimeFilterEnvelope::default(),
                         )),
@@ -5574,7 +5576,7 @@ pub(crate) mod tests {
             no_more_splits: no_more,
         };
         let payload: Arc<dyn CodecOwnedContent> = Arc::new(
-            novarocks_task_codec::domain::WireContent::new(b"split", assignment),
+            novarocks_rpc_codec::domain::WireContent::new(b"split", assignment),
         );
         TaskDomainUpdate::SplitAssignment(
             novarocks_execution_types::task_execution::operation::SplitAssignmentIntent::new(
@@ -5609,7 +5611,7 @@ pub(crate) mod tests {
             novarocks_execution_types::task_execution::operation::SplitAssignmentIntent::new(
                 PlanNodeId::new(10).expect("nonnegative node"),
                 SplitOffer::Seal,
-                Arc::new(novarocks_task_codec::domain::WireContent::new(
+                Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"filter",
                     novarocks_proto::filter::RuntimeFilterEnvelope::default(),
                 )),
@@ -5926,8 +5928,8 @@ pub(crate) mod tests {
                 source_pointer
             );
             let status = execution_failure_wire_value(task, origin);
-            let wire = novarocks_task_codec::status::encode_task_status(&status);
-            let decoded = novarocks_task_codec::status::decode_task_status(
+            let wire = novarocks_rpc_codec::status::encode_task_status(&status);
+            let decoded = novarocks_rpc_codec::status::decode_task_status(
                 &wire,
                 FieldPath::root("value_status"),
             )
@@ -7874,13 +7876,13 @@ pub(crate) mod tests {
         /// does: encode the two carriers, decode the operation once, and hand
         /// the owner the neutral request and the creation input it carries.
         fn create(&self, descriptor: &TaskDescriptor, body: &Body) -> OriginalCreate {
-            let metadata = novarocks_task_codec::creation::encode_creation_metadata(
+            let metadata = novarocks_rpc_codec::creation::encode_creation_metadata(
                 self.participation,
                 descriptor,
                 body.assignment.clone(),
                 Vec::new(),
             );
-            let operation = novarocks_task_codec::operation::encode_create_task(
+            let operation = novarocks_rpc_codec::operation::encode_create_task(
                 OperationEnvelope::with_default_wait(
                     novarocks_execution_types::testkit::task_operation_id(),
                     OperationKind::CreateTask,
@@ -7888,10 +7890,11 @@ pub(crate) mod tests {
                 &body.frozen_bytes(),
                 &FrozenBytes::freeze(metadata.encode_to_vec().into()),
             );
-            let novarocks_task_codec::operation::DecodedOperation::CreateTask(decoded) =
-                novarocks_task_codec::operation::decode_operation(
+            let novarocks_rpc_codec::operation::DecodedOperation::CreateTask(decoded) =
+                novarocks_rpc_codec::operation::decode_operation(
                     &operation,
                     FieldPath::root("operation"),
+                    std::time::Instant::now(),
                 )
                 .expect("the codec admits the create")
             else {
@@ -9144,16 +9147,16 @@ pub(crate) mod tests {
                 };
                 let failure = error;
                 let author = crate::worker_test_support::find_source::<
-                    novarocks_proto_codec::error::ProtocolError,
+                    novarocks_rpc_codec::error::ProtocolError,
                 >(failure)
                 .expect("the exact codec source remains in the local error chain");
                 assert!(matches!(
                     author.kind(),
-                    novarocks_proto_codec::error::ProtocolErrorKind::InvalidValue
+                    novarocks_rpc_codec::error::ProtocolErrorKind::InvalidValue
                 ));
                 assert_eq!(
                     author.path(),
-                    &novarocks_proto_codec::error::FieldPath::root("fragment.sink.root_result")
+                    &novarocks_rpc_codec::error::FieldPath::root("fragment.sink.root_result")
                 );
                 let expected = FailureFact::new(
                     FailureClass::Data,
@@ -9230,7 +9233,7 @@ pub(crate) mod tests {
             CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter,
             CompiledTaskOptions, CompiledTaskProgram,
         };
-        use novarocks_connector_contract::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureProviderProgramCatalog;
         use novarocks_functions::{
             ConstantValidation, EngineFunctionCatalogBuilder, FunctionId, FunctionKind,
             FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
@@ -9246,13 +9249,13 @@ pub(crate) mod tests {
             decode_limits, types_projection_limits,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+        use novarocks_rpc_codec::creation::decode_task_assignment;
         use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use novarocks_sql::compiler::{
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
             SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
         };
-        use novarocks_task_codec::creation::decode_task_assignment;
 
         struct Unbounded;
         impl PureCompileControl for Unbounded {
@@ -10298,7 +10301,7 @@ pub(crate) mod tests {
                         absent,
                         TaskFailureCategory::Protocol,
                         1,
-                        novarocks_proto_codec::error::ProtocolErrorKind::MissingField,
+                        novarocks_rpc_codec::error::ProtocolErrorKind::MissingField,
                         FieldPath::root("frozen_fragment").field("package"),
                         "a compiled carrier requires its fragment package",
                     );
@@ -11062,7 +11065,7 @@ pub(crate) mod tests {
             let mut provider = None;
             while let Some(current) = cursor {
                 if let Some(source) =
-                    current.downcast_ref::<novarocks_spi::connector::ConnectorError>()
+                    current.downcast_ref::<novarocks_connector_types::ConnectorError>()
                 {
                     provider = Some(source);
                     break;
@@ -11073,7 +11076,7 @@ pub(crate) mod tests {
                 provider.expect("the actual ConnectorError survives its original source chain");
             assert_eq!(
                 provider.kind(),
-                novarocks_spi::connector::ConnectorErrorKind::Internal
+                novarocks_connector_types::ConnectorErrorKind::Internal
             );
             assert_eq!(provider.message(), "fixture page provider is never read");
             assert!(!provider.retryable_before_progress());

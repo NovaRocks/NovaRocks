@@ -42,7 +42,7 @@ use novarocks_control_runtime_core::{
     identity::{Generation, ReservationId},
     scope::WorkKind,
 };
-use novarocks_proto_codec::rpc::RpcMethod;
+use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_workload_control::{
     WorkError,
     joint_admission::{

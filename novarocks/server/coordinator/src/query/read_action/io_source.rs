@@ -19,7 +19,9 @@
 use crate::query_execution::maintenance::io_admission::{
     MetadataIoAdmission, metadata_source_error,
 };
-use novarocks_spi::connector::*;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_resource_api::SharedDependency;
 use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};

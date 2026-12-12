@@ -131,13 +131,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use novarocks_cluster_types::RpcEndpoint;
+use novarocks_rpc_codec::TransportBudget;
+pub use novarocks_rpc_codec::TransportMessageLimits;
+pub use novarocks_rpc_codec::exchange_unit_codec::{
+    grantable_delivery_payload_bytes, max_delivery_non_payload_bytes,
+};
 use novarocks_rpc_trust::{
     AutomaticTlsMaterial, RpcEndpointConnector, RpcIncomingAdapter, RpcTlsMaterial, RpcTrust,
-};
-use novarocks_task_codec::TransportBudget;
-pub use novarocks_task_codec::TransportMessageLimits;
-pub use novarocks_task_codec::exchange_unit_codec::{
-    grantable_delivery_payload_bytes, max_delivery_non_payload_bytes,
 };
 use tokio::runtime::Handle;
 
@@ -170,7 +170,7 @@ pub use novarocks_rpc_trust::RpcClientTransport as CoordinatorRpcTransport;
 
 /// Server-frozen deployment limits for the Coordinator Task transport.
 ///
-/// The adapter alone materializes the task-codec budget consumed by its wire
+/// The adapter alone materializes the RPC codec budget consumed by its wire
 /// ports. Coordinator receives the validated value and never owns a second
 /// codec-budget conversion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,7 +178,7 @@ pub struct CoordinatorTaskTransportBudget(TransportBudget);
 
 impl CoordinatorTaskTransportBudget {
     pub const DEFAULT: Self = Self(TransportBudget::DEFAULT);
-    pub const MAX_BATCH_ITEMS: usize = novarocks_task_codec::operation::MAX_APPLY_BATCH_ITEMS;
+    pub const MAX_BATCH_ITEMS: usize = novarocks_rpc_codec::operation::MAX_APPLY_BATCH_ITEMS;
 
     pub fn try_new(
         max_batch_items: usize,

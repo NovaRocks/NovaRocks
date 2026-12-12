@@ -132,7 +132,7 @@ fn ordinary_provider_preserves_only_proven_full_dictionaries() {
     use crate::typed_read::runtime::{IcebergExecutionReadRuntime, IcebergReadExecution};
     use crate::typed_read::{IcebergPageSourceProvider, IcebergReadSplit, IcebergRuntimeRelation};
     use arrow::array::{BinaryArray, BinaryViewArray};
-    use novarocks_spi::connector::read_stack::{
+    use novarocks_connector_api::connector::read_stack::{
         Assignment, CompleteAllDynamicFilter, ConnectorSession,
         adapter::ProviderReadPageSourceProvider,
     };

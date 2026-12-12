@@ -21,17 +21,17 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use arrow::{
     array::{
-        Array, ArrayRef, FixedSizeListArray, LargeListArray, ListArray, MapArray, StructArray,
-        UnionArray,
+        Array, ArrayRef, BinaryArray, FixedSizeListArray, LargeBinaryArray, LargeListArray,
+        LargeStringArray, ListArray, MapArray, StringArray, StructArray, UnionArray,
     },
     datatypes::DataType,
 };
+use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_functions::{EvaluationCheckpoints, KernelEvaluationControl};
-use novarocks_spi::connector::ScanOutputPolicy;
 use novarocks_value_arrays::{ByteLayout, ValueError, access::ByteSource};
 
 use crate::{
-    exec::pipeline::operator::ConstructionFailure,
+    exec::{chunk::Chunk, pipeline::operator::ConstructionFailure},
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 
@@ -46,6 +46,7 @@ const DICTIONARY_DIRECT_TARGET_MULTIPLIER: u128 = 8;
 pub(super) struct BatchSize {
     compact: u128,
     expanded: u128,
+    extent: u128,
 }
 
 impl BatchSize {
@@ -53,6 +54,7 @@ impl BatchSize {
         Self {
             compact: self.compact.saturating_add(other.compact),
             expanded: self.expanded.saturating_add(other.expanded),
+            extent: self.extent.saturating_add(other.extent),
         }
     }
 
@@ -60,6 +62,7 @@ impl BatchSize {
         Self {
             compact: self.compact - other.compact,
             expanded: self.expanded - other.expanded,
+            extent: self.extent - other.extent,
         }
     }
 
@@ -71,6 +74,32 @@ impl BatchSize {
     pub(super) fn at_target(self, policy: ScanOutputPolicy) -> bool {
         let (compact, expanded) = Self::targets(policy);
         self.compact >= compact || self.expanded >= expanded
+    }
+
+    pub(super) fn has_values(self) -> bool {
+        self.extent != 0
+    }
+
+    pub(super) fn over_narrow_extent(self) -> bool {
+        self.extent > i32::MAX as u128
+    }
+
+    pub(super) fn expanded_at_target(self, policy: ScanOutputPolicy) -> bool {
+        self.expanded >= Self::targets(policy).0
+    }
+
+    fn extent_only(self) -> Self {
+        Self {
+            extent: self.extent,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn expanded_as_plain(self) -> Self {
+        Self {
+            compact: self.expanded,
+            ..self
+        }
     }
 
     pub(super) fn over_target(self, policy: ScanOutputPolicy) -> bool {
@@ -101,6 +130,7 @@ impl BatchSize {
             Self {
                 compact: bytes,
                 expanded: bytes,
+                extent: bytes + rows as u128,
             },
         )
     }
@@ -114,30 +144,53 @@ impl BatchSize {
         Self {
             compact: bytes as u128,
             expanded: bytes as u128,
+            extent: bytes as u128 + 1,
         }
     }
 }
 
+pub(super) type SelectedDictionaryValues = HashSet<(usize, usize)>;
+
 pub(super) struct RowSizer<'a> {
-    columns: &'a [ArrayRef],
+    chunk: &'a Chunk,
     checked: EvaluationCheckpoints<'a>,
-    /// Per admitted input. Different value tables are different sources even
-    /// when the local keys coincide; sparse duplicate selections share values.
-    dictionary_values: HashSet<(usize, usize)>,
+    // Track only selected values for compact size measurement. The admitted
+    // windows or destination column buffers own the value arrays themselves.
+    previous_dictionary_values: Option<&'a SelectedDictionaryValues>,
+    dictionary_values: SelectedDictionaryValues,
+    plain: bool,
+    borrowed_windows: bool,
 }
 
 impl<'a> RowSizer<'a> {
-    pub(super) fn new(columns: &'a [ArrayRef], control: &'a dyn KernelEvaluationControl) -> Self {
+    pub(super) fn new(
+        chunk: &'a Chunk,
+        control: &'a dyn KernelEvaluationControl,
+        borrowed_windows: bool,
+    ) -> Self {
         Self {
-            columns,
+            chunk,
             checked: EvaluationCheckpoints::new(control),
+            previous_dictionary_values: None,
             dictionary_values: HashSet::new(),
+            plain: false,
+            borrowed_windows,
         }
+    }
+
+    pub(super) fn with_dictionary_prefix(
+        mut self,
+        previous: &'a SelectedDictionaryValues,
+        plain: bool,
+    ) -> Self {
+        self.previous_dictionary_values = Some(previous);
+        self.plain = plain;
+        self
     }
 
     pub(super) fn fixed_width(&mut self) -> ExecutionResult<Option<u128>> {
         let mut total = 0;
-        for column in self.columns {
+        for column in self.chunk.columns() {
             self.checked.step()?;
             let Some(width) = fixed_width(column.data_type())? else {
                 return Ok(None);
@@ -147,20 +200,78 @@ impl<'a> RowSizer<'a> {
         Ok(Some(total))
     }
 
-    pub(super) fn row(&mut self, row: usize) -> ExecutionResult<BatchSize> {
-        self.checked.step()?;
+    pub(super) fn segment(
+        &mut self,
+        rows: impl Iterator<Item = usize>,
+        count: usize,
+    ) -> ExecutionResult<BatchSize> {
+        if let Some(width) = self.fixed_width()? {
+            let bytes = width * count as u128;
+            return Ok(BatchSize {
+                compact: bytes,
+                expanded: bytes,
+                extent: bytes + count as u128,
+            });
+        }
         let mut size = BatchSize::default();
-        for column in self.columns {
-            size = size.add(self.array_row(column, row)?);
+        for row in rows {
+            size = size.add(self.row(row)?);
         }
         Ok(size)
     }
 
-    pub(super) fn finish(self) -> ExecutionResult<()> {
-        Ok(self.checked.finish()?)
+    pub(super) fn narrow_prefix(
+        mut self,
+        rows: impl Iterator<Item = usize>,
+    ) -> ExecutionResult<usize> {
+        let mut size = BatchSize::default();
+        let mut count = 0;
+        for row in rows {
+            let next = size.add(self.row(row)?);
+            if next.over_narrow_extent() {
+                // The combined measurements are a conservative bound across
+                // columns. One legal original row can exceed that bound.
+                count = count.max(1);
+                break;
+            }
+            count += 1;
+            size = next;
+        }
+        self.checked.finish()?;
+        Ok(count)
     }
 
-    fn array_row(&mut self, array: &ArrayRef, row: usize) -> ExecutionResult<BatchSize> {
+    pub(super) fn row(&mut self, row: usize) -> ExecutionResult<BatchSize> {
+        self.checked.step()?;
+        let mut size = BatchSize::default();
+        for (column, slot) in self
+            .chunk
+            .columns()
+            .iter()
+            .zip(self.chunk.chunk_schema().slots())
+        {
+            size = size.add(self.array_row(
+                column,
+                slot.typed_binding().layout().data_type(),
+                row,
+                true,
+            )?);
+        }
+        Ok(size)
+    }
+
+    pub(super) fn finish(self) -> ExecutionResult<SelectedDictionaryValues> {
+        self.checked.finish()?;
+        Ok(self.dictionary_values)
+    }
+
+    fn array_row(
+        &mut self,
+        array: &ArrayRef,
+        frozen: &DataType,
+        row: usize,
+        live: bool,
+    ) -> ExecutionResult<BatchSize> {
         self.checked.step()?;
         let actual = array.data_type();
         if let Some(width) = fixed_width(actual)? {
@@ -170,75 +281,176 @@ impl<'a> RowSizer<'a> {
             DataType::Dictionary(_, values) => {
                 let layout = ByteLayout::from_data_type(values).ok_or_else(invalid_carrier)?;
                 let source = ByteSource::parse(array, layout, None).map_err(value_failure)?;
-                self.dictionary_row(&source, row, byte_geometry(layout))?
+                let plain = ByteLayout::from_data_type(frozen).ok_or_else(invalid_carrier)?;
+                self.dictionary_row(
+                    &source,
+                    row,
+                    byte_geometry(layout),
+                    byte_geometry(plain),
+                    live,
+                )?
             }
-            DataType::Struct(_) if array.is_valid(row) => {
+            DataType::Struct(_) if array.is_valid(row) || self.borrowed_windows => {
                 let mut size = BatchSize::plain(1);
-                for column in downcast::<StructArray>(array)?.columns() {
-                    size = size.add(self.array_row(column, row)?);
+                for (index, column) in downcast::<StructArray>(array)?.columns().iter().enumerate()
+                {
+                    let child = self.array_row(
+                        column,
+                        super::sparse::child_type(frozen, index)?,
+                        row,
+                        live && array.is_valid(row),
+                    )?;
+                    size = size.add(if array.is_valid(row) {
+                        child
+                    } else {
+                        child.extent_only()
+                    });
                 }
                 size
             }
-            DataType::List(_) if array.is_valid(row) => {
+            DataType::List(_) if array.is_valid(row) || self.borrowed_windows => {
                 let list = downcast::<ListArray>(array)?;
                 let offsets = list.value_offsets();
-                BatchSize::plain(4).add(self.child_rows(
+                let child = self.child_rows(
                     list.values(),
+                    super::sparse::child_type(frozen, 0)?,
+                    live && array.is_valid(row),
                     usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                         ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?,
-                )?)
+                )?;
+                BatchSize::plain(4).add(if array.is_valid(row) {
+                    child
+                } else {
+                    child.extent_only()
+                })
             }
-            DataType::LargeList(_) if array.is_valid(row) => {
+            DataType::LargeList(_) if array.is_valid(row) || self.borrowed_windows => {
                 let list = downcast::<LargeListArray>(array)?;
                 let offsets = list.value_offsets();
-                BatchSize::plain(8).add(self.child_rows(
+                let child = self.child_rows(
                     list.values(),
+                    super::sparse::child_type(frozen, 0)?,
+                    live && array.is_valid(row),
                     usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                         ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?,
-                )?)
+                )?;
+                BatchSize::plain(8).add(if array.is_valid(row) {
+                    child
+                } else {
+                    child.extent_only()
+                })
             }
-            DataType::FixedSizeList(_, width) if array.is_valid(row) => {
+            DataType::FixedSizeList(_, width) if array.is_valid(row) || self.borrowed_windows => {
                 let list = downcast::<FixedSizeListArray>(array)?;
                 let start = list.value_offset_at(row);
                 let width = usize::try_from(*width).map_err(|_| invalid_carrier())?;
-                self.child_rows(list.values(), start..start + width)?
+                let child = self.child_rows(
+                    list.values(),
+                    super::sparse::child_type(frozen, 0)?,
+                    live && array.is_valid(row),
+                    start..start + width,
+                )?;
+                if array.is_valid(row) {
+                    child
+                } else {
+                    child.extent_only().add(BatchSize::plain(1))
+                }
             }
-            DataType::Map(_, _) if array.is_valid(row) => {
+            DataType::Map(_, _) if array.is_valid(row) || self.borrowed_windows => {
                 let map = downcast::<MapArray>(array)?;
                 let offsets = map.value_offsets();
                 let range = usize::try_from(offsets[row]).map_err(|_| invalid_carrier())?
                     ..usize::try_from(offsets[row + 1]).map_err(|_| invalid_carrier())?;
-                BatchSize::plain(4)
-                    .add(self.child_rows(map.keys(), range.clone())?)
-                    .add(self.child_rows(map.values(), range)?)
+                let entries = super::sparse::child_type(frozen, 0)?;
+                let child = self
+                    .child_rows(
+                        map.keys(),
+                        super::sparse::child_type(entries, 0)?,
+                        live && array.is_valid(row),
+                        range.clone(),
+                    )?
+                    .add(self.child_rows(
+                        map.values(),
+                        super::sparse::child_type(entries, 1)?,
+                        live && array.is_valid(row),
+                        range,
+                    )?);
+                BatchSize::plain(4).add(if array.is_valid(row) {
+                    child
+                } else {
+                    child.extent_only()
+                })
             }
             DataType::Struct(_) | DataType::FixedSizeList(_, _) => BatchSize::plain(1),
             DataType::List(_) | DataType::Map(_, _) => BatchSize::plain(4),
             DataType::LargeList(_) => BatchSize::plain(8),
-            DataType::Union(_, mode) => {
+            DataType::Union(fields, mode) => {
                 let union = downcast::<UnionArray>(array)?;
-                let child = union.child(union.type_id(row));
+                let id = union.type_id(row);
+                let index = fields
+                    .iter()
+                    .position(|(field, _)| field == id)
+                    .ok_or_else(invalid_carrier)?;
+                let child = union.child(id);
                 BatchSize::plain(if mode == &arrow::datatypes::UnionMode::Dense {
                     5
                 } else {
                     1
                 })
-                .add(self.array_row(child, union.value_offset(row))?)
+                .add(self.array_row(
+                    child,
+                    super::sparse::child_type(frozen, index)?,
+                    union.value_offset(row),
+                    live,
+                )?)
             }
             other => {
                 let layout = ByteLayout::from_data_type(other).ok_or_else(invalid_carrier)?;
                 let source = ByteSource::parse(array, layout, None).map_err(value_failure)?;
                 let bytes = source.value_len(row).map_err(value_failure)?.unwrap_or(0);
-                BatchSize::plain(bytes).add(BatchSize::plain(byte_geometry(layout)))
+                let mut size = BatchSize::plain(bytes).add(BatchSize::plain(byte_geometry(layout)));
+                if self.borrowed_windows && array.is_null(row) {
+                    size.extent += match other {
+                        DataType::Utf8 => {
+                            offset_span(downcast::<StringArray>(array)?.value_offsets(), row)
+                        }
+                        DataType::Binary => {
+                            offset_span(downcast::<BinaryArray>(array)?.value_offsets(), row)
+                        }
+                        DataType::LargeUtf8 => {
+                            offset_span(downcast::<LargeStringArray>(array)?.value_offsets(), row)
+                        }
+                        DataType::LargeBinary => {
+                            offset_span(downcast::<LargeBinaryArray>(array)?.value_offsets(), row)
+                        }
+                        _ => Ok(0),
+                    }? as u128;
+                }
+                size
             }
         };
         Ok(size)
     }
 
-    fn child_rows(&mut self, child: &ArrayRef, rows: Range<usize>) -> ExecutionResult<BatchSize> {
+    fn child_rows(
+        &mut self,
+        child: &ArrayRef,
+        frozen: &DataType,
+        live: bool,
+        rows: Range<usize>,
+    ) -> ExecutionResult<BatchSize> {
+        if let Some(width) = fixed_width(child.data_type())? {
+            let count = rows.len() as u128;
+            let bytes = count * width as u128;
+            return Ok(BatchSize {
+                compact: bytes,
+                expanded: bytes,
+                extent: bytes + count,
+            });
+        }
         let mut size = BatchSize::default();
         for row in rows {
-            size = size.add(self.array_row(child, row)?);
+            size = size.add(self.array_row(child, frozen, row, live)?);
         }
         Ok(size)
     }
@@ -248,33 +460,62 @@ impl<'a> RowSizer<'a> {
         source: &ByteSource<'_>,
         row: usize,
         offset_bytes: usize,
+        expanded_geometry: usize,
+        live: bool,
     ) -> ExecutionResult<BatchSize> {
         let bytes = source.value_len(row).map_err(value_failure)?.unwrap_or(0);
-        let expanded = offset_bytes as u128 + bytes as u128;
+        let expanded = expanded_geometry as u128 + bytes as u128;
+        if !live {
+            return Ok(BatchSize {
+                extent: expanded + 1,
+                ..BatchSize::default()
+            });
+        }
+        if self.plain {
+            return Ok(BatchSize {
+                compact: expanded,
+                expanded,
+                extent: expanded + 1,
+            });
+        }
         let Some(key) = source.mapped_row(row).map_err(value_failure)? else {
             return Ok(BatchSize {
                 compact: 4,
                 expanded,
+                extent: expanded + 1,
             });
         };
         let values = Arc::as_ptr(source.values()) as *const () as usize;
-        let contribution = if self.dictionary_values.contains(&(values, key)) {
+        let key = (values, key);
+        let contribution = if self
+            .previous_dictionary_values
+            .is_some_and(|prior| prior.contains(&key))
+            || self.dictionary_values.contains(&key)
+        {
             0
         } else {
-            self.dictionary_values.try_reserve(1).map_err(|source| {
-                ExecutionFailure::from_domain(ValueError::Allocation {
-                    requested: size_of::<(usize, usize)>(),
-                    source,
-                })
-            })?;
-            self.dictionary_values.insert((values, key));
-            expanded
+            reserve_dictionary_values(&mut self.dictionary_values, 1)?;
+            self.dictionary_values.insert(key);
+            offset_bytes as u128 + bytes as u128
         };
         Ok(BatchSize {
             compact: 4 + contribution,
             expanded,
+            extent: expanded + 1,
         })
     }
+}
+
+pub(super) fn reserve_dictionary_values(
+    values: &mut SelectedDictionaryValues,
+    additional: usize,
+) -> ExecutionResult<()> {
+    values.try_reserve(additional).map_err(|source| {
+        ExecutionFailure::from_domain(ValueError::Allocation {
+            requested: additional.saturating_mul(size_of::<(usize, usize)>()),
+            source,
+        })
+    })
 }
 
 fn fixed_width(carrier: &DataType) -> ExecutionResult<Option<usize>> {
@@ -294,6 +535,12 @@ fn byte_geometry(layout: ByteLayout) -> usize {
         ByteLayout::LargeUtf8 | ByteLayout::LargeBinary => 8,
         ByteLayout::Utf8View | ByteLayout::BinaryView => 16,
     }
+}
+
+fn offset_span<O: Copy + TryInto<usize>>(offsets: &[O], row: usize) -> ExecutionResult<usize> {
+    let start = offsets[row].try_into().map_err(|_| invalid_carrier())?;
+    let end = offsets[row + 1].try_into().map_err(|_| invalid_carrier())?;
+    end.checked_sub(start).ok_or_else(invalid_carrier)
 }
 
 fn downcast<T: 'static>(array: &ArrayRef) -> ExecutionResult<&T> {

@@ -30,7 +30,7 @@
 
 use crate::root_statistics_codec::{STATISTICS_HEADER_BYTES, StatisticsArtifactHeader};
 use crate::root_write_commit_codec::{WRITE_COMMIT_HEADER_BYTES, WriteCommitRecordHeader};
-use novarocks_spi::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 
 /// The record framing of one internal-facts domain.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

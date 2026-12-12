@@ -30,12 +30,13 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
-use novarocks_execution_types::failure::SharedFailureCause;
-use novarocks_proto_codec::lifecycle::QueryExecutionId;
-use novarocks_spi::connector::read_stack::ConnectorReadBinding;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope,
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, ConnectorRequestScope,
 };
+use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::ConnectorReadBinding;
+use novarocks_execution_types::failure::SharedFailureCause;
+use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use crate::query_execution::artifact::{PreparedDistributedQuery, ValidatedFragmentSchedule};
 use crate::query_execution::completion::QueryAttemptReservation;
@@ -456,7 +457,7 @@ struct ProductionInitializationState {
         ScanNodeKey,
         Arc<crate::test_session::split_open::SplitOpenGrant>,
     )>,
-    session: Option<novarocks_spi::connector::read_stack::ConnectorSession>,
+    session: Option<novarocks_connector_api::connector::read_stack::ConnectorSession>,
     connector_context: ConnectorRequestContext,
     metadata_preparation:
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
@@ -476,7 +477,7 @@ struct ProductionSourceRecipe {
     deferred_scope: Option<DeferredScopeBinding>,
     #[cfg(novarocks_dev_controls)]
     split_open: Option<Arc<crate::test_session::split_open::SplitOpenGrant>>,
-    session: novarocks_spi::connector::read_stack::ConnectorSession,
+    session: novarocks_connector_api::connector::read_stack::ConnectorSession,
     connector_context: ConnectorRequestContext,
     metadata_preparation:
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
@@ -603,7 +604,9 @@ impl DeferredRoundSplitSource {
         self.binding.cover()
     }
 
-    pub(crate) fn encoder(&self) -> Arc<dyn novarocks_spi::connector::ConnectorReadWireEncoder> {
+    pub(crate) fn encoder(
+        &self,
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorReadWireEncoder> {
         self.original
             .capabilities
             .as_ref()
@@ -727,18 +730,25 @@ enum InitializedProductionSource {
 struct ProductionSourceOpening {
     recipe: Option<AttemptSourceRecipe<ProductionSourceRecipe>>,
     responsibility: Option<ConnectorBlockingIoResponsibility>,
-    access_future: Option<novarocks_spi::connector::ConnectorReadAttemptCapabilitiesFuture>,
-    access_result:
-        Option<Result<novarocks_spi::connector::ConnectorReadAttemptCapabilities, ConnectorError>>,
-    capabilities: Option<novarocks_spi::connector::ConnectorReadAttemptCapabilities>,
-    preparation: Option<novarocks_spi::connector::read_stack::ConnectorReadSplitPreparation>,
+    access_future:
+        Option<novarocks_connector_api::connector::ConnectorReadAttemptCapabilitiesFuture>,
+    access_result: Option<
+        Result<
+            novarocks_connector_api::connector::ConnectorReadAttemptCapabilities,
+            ConnectorError,
+        >,
+    >,
+    capabilities: Option<novarocks_connector_api::connector::ConnectorReadAttemptCapabilities>,
+    preparation:
+        Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation>,
     preparation_wake: Arc<SourcePreparationWake>,
     raw_health: Option<StatementBackendHealthFailure>,
-    open_owner: Option<novarocks_spi::connector::ConnectorProcessLocalPayload>,
-    open_future: Option<novarocks_spi::connector::read_stack::ConnectorReadSplitOpenFuture>,
+    open_owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
+    open_future:
+        Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture>,
     open_result: Option<
         Result<
-            Box<dyn novarocks_spi::connector::read_stack::ConnectorReadSplitSource>,
+            Box<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource>,
             ConnectorError,
         >,
     >,
@@ -814,13 +824,13 @@ impl ProductionSourceOpening {
         }
         let original = recipe.metadata_preparation.as_ref().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "prepared source has no original metadata preparation source",
             )
         })?;
         let io = original.upgrade().ok_or_else(|| {
             ConnectorError::new(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 "original metadata source exited before split preparation",
             )
         })?;
@@ -828,7 +838,7 @@ impl ProductionSourceOpening {
             // Keep the original Work fact and cause; this carrier does not
             // reclassify a resource/control refusal as a Provider decision.
             ConnectorError::from_domain(
-                novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error,
             )
         };
@@ -836,7 +846,7 @@ impl ProductionSourceOpening {
             std::task::ready!(io.poll_split_preparation_scope(&recipe.connector_context, cx))
                 .map_err(|error| {
                     ConnectorError::from_domain(
-                        novarocks_spi::connector::ConnectorErrorKind::InvalidRequest,
+                        novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                         error,
                     )
                 })?;
@@ -858,7 +868,9 @@ impl ProductionSourceOpening {
             )
             .map_err(admission_error)?;
         self.preparation = Some(
-            novarocks_spi::connector::read_stack::ConnectorReadSplitPreparation::new(cpu, original),
+            novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation::new(
+                cpu, original,
+            ),
         );
         Poll::Ready(Ok(()))
     }
@@ -1652,15 +1664,17 @@ mod tests {
     use std::future::Future;
     use std::sync::mpsc;
 
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_secret::SecretValue;
-    use novarocks_spi::connector::{
+    use novarocks_connector_api::connector::{
+        VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
+    };
+    use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
         CatalogProperties, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
         ConnectorProviderId, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix,
-        VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
     };
+    use novarocks_execution_types::{AttemptId, QueryId};
+    use novarocks_secret::SecretValue;
 
     use super::*;
     use novarocks_workload_control::{
@@ -1669,8 +1683,8 @@ mod tests {
 
     #[test]
     fn split_open_unavailable_retains_original_source_and_only_renders_owner_safe_detail() {
+        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-        use novarocks_spi::connector::ConnectorErrorKind;
         use std::error::Error;
 
         let source = ConnectorError::new(
@@ -1716,9 +1730,9 @@ mod tests {
 
     #[test]
     fn split_open_source_keeps_domain_control_fact_and_original_shared_identity() {
+        use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_execution_types::failure::{FailureClass, FailureProjection};
         use novarocks_scalar_types::CompileControlError;
-        use novarocks_spi::connector::ConnectorErrorKind;
         use std::error::Error;
 
         for control in [
@@ -2047,7 +2061,7 @@ mod tests {
     fn connector_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         )
@@ -2121,13 +2135,13 @@ mod tests {
             .is_err(),
             "terminal custody cannot keep the abandoned collection right open"
         );
-        let request = novarocks_spi::connector::StorageAccessRequest::try_new(
+        let request = novarocks_connector_api::connector::StorageAccessRequest::try_new(
             vended_catalog_properties().handle().clone(),
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
         assert!(
-            novarocks_spi::connector::ConnectorStorageResolver::resolve_vended_s3(
+            novarocks_connector_api::connector::ConnectorStorageResolver::resolve_vended_s3(
                 terminal.as_ref(),
                 &request,
             )
@@ -2154,13 +2168,13 @@ mod tests {
             )
             .is_err()
         );
-        let request = novarocks_spi::connector::StorageAccessRequest::try_new(
+        let request = novarocks_connector_api::connector::StorageAccessRequest::try_new(
             vended_catalog_properties().handle().clone(),
             "s3://warehouse/data/file.parquet",
         )
         .unwrap();
         assert!(
-            novarocks_spi::connector::ConnectorStorageResolver::resolve_vended_s3(
+            novarocks_connector_api::connector::ConnectorStorageResolver::resolve_vended_s3(
                 terminal.as_ref(),
                 &request,
             )

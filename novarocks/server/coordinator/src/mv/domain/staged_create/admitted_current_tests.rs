@@ -19,6 +19,13 @@
 
 use super::{CurrentProjectionCapture, MvConvergence, OriginalManagedTargetCurrentSource};
 use bytes::Bytes;
+use novarocks_connector_api::connector::*;
+use novarocks_connector_types::{
+    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorTableHandle, ConnectorTableIdentity,
+    ConnectorTableObjectId, ConnectorTableObjectSelector, ProviderBindingEpoch,
+};
 use novarocks_mv::management::{
     DeploymentOwner, ManagedMvTarget, ManagementEntrance, MvManagementPhase, ProcessIncarnation,
 };
@@ -31,7 +38,6 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-use novarocks_spi::connector::*;
 use std::sync::{Arc, Mutex};
 
 type CurrentResult = Result<
@@ -245,7 +251,7 @@ impl ConnectorMetadata for TargetCaps {
         _: &mut read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         Err(unused().into())
     }
@@ -420,7 +426,7 @@ struct Fixture {
     catalog: CatalogHandle,
     target: MvTarget,
     managed: ManagedMvTarget,
-    public: novarocks_spi::connector::ConnectorCurrentView,
+    public: novarocks_connector_types::ConnectorCurrentView,
 }
 
 impl Fixture {
@@ -465,6 +471,7 @@ impl Fixture {
         let binding = ConnectorControlBinding::try_new(
             descriptor,
             epoch,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             caps.clone(),
             Arc::clone(template.planning()),
             Arc::clone(template.execution_distribution()),
@@ -834,6 +841,7 @@ async fn original_current_capture_uses_each_selected_epoch_and_retains_the_actua
     let binding = ConnectorControlBinding::try_new(
         caps.descriptor.clone(),
         epoch,
+        novarocks_connector_types::testkit::connector_control_runtime_id(),
         caps.clone(),
         Arc::clone(template.planning()),
         Arc::clone(template.execution_distribution()),
@@ -940,6 +948,7 @@ impl CurrentCaptureFixture {
         let binding = ConnectorControlBinding::try_new(
             descriptor,
             epoch,
+            novarocks_connector_types::testkit::connector_control_runtime_id(),
             caps.clone(),
             Arc::clone(template.planning()),
             Arc::clone(template.execution_distribution()),

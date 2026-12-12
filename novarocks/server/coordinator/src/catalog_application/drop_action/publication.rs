@@ -32,15 +32,17 @@ use crate::{
         observed_drop_storage, public_drop_aggregate, public_name_no_longer_owns_storage,
     },
 };
-use novarocks_mv::management::{ManagedMvTarget, MvManagementPhase, PublicMvMutationKey};
-use novarocks_spi::connector::{
+use novarocks_connector_api::connector::{
     AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorCatalogMutationOperation,
-    ConnectorCurrentView, ConnectorDropTableDataDisposition, ConnectorError, ConnectorErrorKind,
-    ConnectorMaterializedViewMutation, ConnectorMutationOperationId,
-    ConnectorMvTablePurgeCondition, ConnectorObjectKind, ConnectorOperationControl,
-    ConnectorSlotName, ConnectorTableObjectId, ConnectorTableRequest, ConnectorTableResolution,
-    DropPolicy, MV_RESULT_DOCUMENT_OWNER,
+    ConnectorDropTableDataDisposition, ConnectorMaterializedViewMutation,
+    ConnectorMvTablePurgeCondition, ConnectorOperationControl, ConnectorSlotName,
+    ConnectorTableRequest, ConnectorTableResolution, MV_RESULT_DOCUMENT_OWNER,
 };
+use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, DropPolicy};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId,
+};
+use novarocks_mv::management::{ManagedMvTarget, MvManagementPhase, PublicMvMutationKey};
 
 pub(super) async fn run(
     input: Input,
@@ -167,7 +169,7 @@ async fn drop_private(
     let operation = documents
         .prepare_mv_table_purge(observed.table, observed.object_id, condition)
         .map_err(command_error_from_connector)?;
-    let operation_id = ConnectorMutationOperationId::new();
+    let operation_id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let committed =
         dispatch_identified(input, operation_id, operation, context.clone(), effects).await?;
     if retire_projection
@@ -430,7 +432,7 @@ async fn dispatch(
 ) -> Result<Committed, CommandError> {
     dispatch_identified(
         input,
-        ConnectorMutationOperationId::new(),
+        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         operation,
         context,
         effects,

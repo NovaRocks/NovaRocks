@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_spi::connector::{ConnectorViewColumn, ConnectorViewDefinition};
+use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition};
 
 #[cfg(test)]
 use crate::catalog::CatalogNamespaceName;
@@ -104,7 +104,7 @@ pub(super) fn prepare_definition(
     definition: &ConnectorViewDefinition,
     comment: Option<&str>,
     extra_properties: &[(String, String)],
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(ViewDefinition, HashMap<String, String>), ConnectorError> {
     crate::metadata::with_pure_schema_creation(context, |creation| {
         let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
@@ -152,7 +152,7 @@ pub(crate) fn create_view(
     comment: Option<&str>,
     replace: bool,
     extra_properties: &[(String, String)],
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<CatalogOutcome<crate::catalog::transaction::CommitProof>, String> {
     let (namespace_ident, ident) = view_ident(namespace, view)?;
     let owner = Arc::clone(runtime.novarocks_catalog());
@@ -185,8 +185,13 @@ pub(crate) fn create_view(
             })?;
         // Semantic validation precedes dispatch: a refusal here is certain,
         // while the same refusal from the server would be an unknown outcome.
-        let replace = match ValidatedViewReplace::validate(ident, &current, definition, properties)
-        {
+        let replace = match ValidatedViewReplace::validate(
+            ident,
+            &current,
+            definition,
+            properties,
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+        ) {
             Ok(replace) => replace,
             Err(failure) => return Ok(CatalogOutcome::KnownUncommitted { failure }),
         };
@@ -214,7 +219,7 @@ pub(crate) fn create_view(
 #[cfg(test)]
 fn locally_refused(message: String) -> CatalogOutcome<crate::catalog::transaction::CommitProof> {
     CatalogOutcome::uncommitted(
-        novarocks_spi::connector::ConnectorMutationFailureKind::InvalidRequest,
+        novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest,
         message,
     )
 }
@@ -227,7 +232,7 @@ pub(crate) fn load_view(
     runtime: &IcebergMetadataContext,
     namespace: &str,
     view: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ViewMetadata, ConnectorError> {
     load_view_metadata_for_request(runtime, namespace, view, context)
 }
@@ -236,7 +241,7 @@ pub(super) fn load_view_metadata_for_request(
     runtime: &IcebergMetadataContext,
     namespace: &str,
     view: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ViewMetadata, ConnectorError> {
     load_required_view_document_for_request(runtime, namespace, view, context)?.decode(context)
 }
@@ -245,7 +250,7 @@ pub(super) fn load_view_document_for_request(
     runtime: &IcebergMetadataContext,
     namespace: &str,
     view: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Option<LoadedViewDocument>, ConnectorError> {
     match load_required_view_document_for_request(runtime, namespace, view, context) {
         Ok(document) => Ok(Some(document)),
@@ -261,7 +266,7 @@ fn load_required_view_document_for_request(
     runtime: &IcebergMetadataContext,
     namespace: &str,
     view: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<LoadedViewDocument, ConnectorError> {
     let (_, ident) = view_ident(namespace, view).map_err(invalid_view_request)?;
     let owner = std::sync::Arc::clone(runtime.novarocks_catalog());
@@ -288,7 +293,7 @@ pub(super) async fn load_view_metadata_for_request_async(
     runtime: &IcebergMetadataContext,
     namespace: &str,
     view: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ViewMetadata, ConnectorError> {
     let (_, ident) = view_ident(namespace, view).map_err(invalid_view_request)?;
     let target = CatalogTableName::new(ident.namespace().to_url_string(), ident.name());
@@ -298,7 +303,7 @@ pub(super) async fn load_view_metadata_for_request_async(
 async fn observe_view_metadata_async(
     runtime: &IcebergMetadataContext,
     target: CatalogTableName,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ViewMetadata, ConnectorError> {
     let owner = std::sync::Arc::clone(runtime.novarocks_catalog());
     owner
@@ -323,7 +328,7 @@ fn publish_view_fixture(
     runtime.resources().catalog_runtime().block_on(async move {
         crate::catalog::admission_test_support::publish_catalog_fixture(
             &publication,
-            novarocks_spi::connector::ProviderBindingEpoch::from_bytes([68; 16]),
+            novarocks_connector_types::ProviderBindingEpoch::from_bytes([68; 16]),
             request,
         )
         .await
@@ -343,7 +348,7 @@ pub(crate) fn view_exists(
     runtime: &IcebergMetadataContext,
     namespace: &str,
     view: &str,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<bool, ConnectorError> {
     let catalog = Arc::clone(runtime.novarocks_catalog());
     let name = crate::catalog::CatalogTableName::new(namespace, view);
@@ -366,8 +371,8 @@ pub(crate) fn view_exists(
 pub(crate) fn list_views(
     runtime: &IcebergMetadataContext,
     namespace: &str,
-    bound: novarocks_spi::connector::ConnectorListingPageSize,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    bound: novarocks_connector_api::connector::ConnectorListingPageSize,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Vec<String>, ConnectorError> {
     let catalog = Arc::clone(runtime.novarocks_catalog());
     let name = crate::catalog::CatalogNamespaceName::new(namespace);
@@ -416,15 +421,16 @@ fn trino_view_sql<'a>(
 pub(crate) fn discover_view_metadata(
     identity: ConnectorViewIdentity,
     metadata: &ViewMetadata,
-    projection: novarocks_spi::connector::DiscoveryProjection,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    projection: novarocks_connector_api::connector::DiscoveryProjection,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
-    novarocks_spi::connector::DiscoveredRelation,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_api::connector::DiscoveredRelation,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
-    use novarocks_spi::connector::{
-        ConnectorTableIdentity, DiscoveredColumn, DiscoveredRelation, DiscoveryRelationKind,
+    use novarocks_connector_api::connector::{
+        DiscoveredColumn, DiscoveredRelation, DiscoveryRelationKind,
     };
+    use novarocks_connector_types::ConnectorTableIdentity;
 
     creation.work(1)?;
     let version = metadata.current_version();
@@ -485,10 +491,10 @@ pub(crate) fn discover_view_metadata(
 pub(crate) fn materialize_view_metadata(
     request: ConnectorViewRequest,
     metadata: &ViewMetadata,
-    creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     ConnectorViewMetadataValue,
-    novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
 > {
     creation.work(0)?;
     let (_, ident) =
@@ -521,7 +527,7 @@ pub(crate) fn materialize_view_metadata(
             columns: columns.into(),
         },
         version_identity,
-        Some(novarocks_spi::connector::ConnectorIcebergViewVersion {
+        Some(novarocks_connector_types::ConnectorIcebergViewVersion {
             uuid: *metadata.uuid().as_bytes(),
             version_id: metadata.current_version_id(),
         }),
@@ -534,16 +540,21 @@ pub(crate) fn materialize_view_metadata(
             .iter()
             .map(|(key, value)| (key.as_str().into(), value.as_str().into()))
             .collect(),
-        &request.context,
+        request.context.max_total_payload_bytes(),
     )
     .map_err(Into::into)
 }
 
 use crate::metadata::IcebergMetadata;
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorListViewsRequest,
-    ConnectorObjectKind, ConnectorOperationControl, ConnectorViewDialect, ConnectorViewIdentity,
-    ConnectorViewMetadata, ConnectorViewMetadataValue, ConnectorViewRequest, ProviderBindingEpoch,
+use novarocks_connector_api::connector::{
+    ConnectorListViewsRequest, ConnectorOperationControl, ConnectorViewMetadata,
+    ConnectorViewRequest,
+};
+use novarocks_connector_types::{
+    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+};
+use novarocks_connector_types::{
+    ConnectorObjectKind, ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue,
 };
 
 fn connector_object_kind(kind: ViewObjectKind) -> ConnectorObjectKind {
@@ -566,10 +577,10 @@ impl ConnectorViewMetadata for IcebergMetadata {
 
     fn view_capabilities(
         &self,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorViewCapabilities, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorViewCapabilities, ConnectorError>,
     > {
         Box::pin(current::capabilities(self, context))
     }
@@ -577,16 +588,16 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn preview_materialized_view_definition(
         &self,
         definition: &ConnectorViewDefinition,
-        storage_table: &novarocks_spi::connector::ConnectorStorageTableIdentifier,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        storage_table: &novarocks_connector_types::ConnectorStorageTableIdentifier,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Arc<[ConnectorViewColumn]>, ConnectorError> {
         current::preview(definition, storage_table, context)
     }
 
     fn preflight_materialized_view_replace(
         &self,
-        operation: novarocks_spi::connector::ConnectorMaterializedViewMutation,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        operation: novarocks_connector_api::connector::ConnectorMaterializedViewMutation,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> futures::future::BoxFuture<'_, Result<Arc<[ConnectorViewColumn]>, ConnectorError>> {
         Box::pin(
             super::catalog_mutation::materialized_views::preflight_replace(
@@ -600,27 +611,27 @@ impl ConnectorViewMetadata for IcebergMetadata {
         request: ConnectorViewRequest,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<Option<novarocks_spi::connector::ConnectorCurrentView>, ConnectorError>,
+        Result<Option<novarocks_connector_types::ConnectorCurrentView>, ConnectorError>,
     > {
         Box::pin(current::load(self, request))
     }
 
     fn list_view_page(
         &self,
-        request: novarocks_spi::connector::ConnectorViewPageRequest,
+        request: novarocks_connector_api::connector::ConnectorViewPageRequest,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorViewListPage, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorViewListPage, ConnectorError>,
     > {
         Box::pin(current::list(self, request))
     }
 
     fn classify_view_page(
         &self,
-        request: novarocks_spi::connector::ConnectorViewPageRequest,
+        request: novarocks_connector_api::connector::ConnectorViewPageRequest,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorClassifiedViewPage, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorClassifiedViewPage, ConnectorError>,
     > {
         Box::pin(current::classify(self, request))
     }
@@ -629,20 +640,20 @@ impl ConnectorViewMetadata for IcebergMetadata {
     /// This page never substitutes for ordinary listing or grants deletion.
     fn list_mv_inventory_table_page(
         &self,
-        request: novarocks_spi::connector::ConnectorMvInventoryTablePageRequest,
+        request: novarocks_connector_api::connector::ConnectorMvInventoryTablePageRequest,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorMvInventoryTablePage, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorMvInventoryTablePage, ConnectorError>,
     > {
         Box::pin(inventory::list_tables(self, request))
     }
 
     fn observe_mv_inventory_table_id(
         &self,
-        request: novarocks_spi::connector::ConnectorTableRequest,
+        request: novarocks_connector_api::connector::ConnectorTableRequest,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorTableObjectId, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorTableObjectId, ConnectorError>,
     > {
         Box::pin(inventory::observe_table_id(self, request))
     }
@@ -652,10 +663,10 @@ impl ConnectorViewMetadata for IcebergMetadata {
     /// identification failure cannot yield CompleteNoReference.
     fn find_mv_storage_reference(
         &self,
-        request: novarocks_spi::connector::ConnectorMvStorageReferenceRequest,
+        request: novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorMvStorageReferenceSearch, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorMvStorageReferenceSearch, ConnectorError>,
     > {
         Box::pin(inventory::find_current_ref(self, request))
     }
@@ -719,10 +730,12 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn load_view(
         &self,
         request: ConnectorViewRequest,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorViewMetadataValue,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         ensure_request(self, &request.view.instance_id, &request.context)?;
         let metadata = load_view(
@@ -737,7 +750,7 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn prepare_view(
         &self,
         request: ConnectorViewRequest,
-    ) -> novarocks_spi::connector::ConnectorViewPreparationFuture<'_> {
+    ) -> novarocks_connector_api::connector::ConnectorViewPreparationFuture<'_> {
         Box::pin(async move {
             ensure_request(self, &request.view.instance_id, &request.context)?;
             let metadata = load_view_metadata_for_request_async(
@@ -753,11 +766,13 @@ impl ConnectorViewMetadata for IcebergMetadata {
 
     fn create_prepared_view(
         &self,
-        preparation: novarocks_spi::connector::ConnectorViewPreparation,
-        creation: &mut novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+        preparation: novarocks_connector_api::connector::ConnectorViewPreparation,
+        creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<
+            '_,
+        >,
     ) -> Result<
         ConnectorViewMetadataValue,
-        novarocks_connector_contract::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
     > {
         self.create_prepared_view_metadata(preparation, creation)
     }
@@ -765,11 +780,11 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn discover_view_async(
         &self,
         request: ConnectorViewRequest,
-        projection: novarocks_spi::connector::DiscoveryProjection,
-        cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        projection: novarocks_connector_api::connector::DiscoveryProjection,
+        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::DiscoveredRelation, ConnectorError>,
+        Result<novarocks_connector_api::connector::DiscoveredRelation, ConnectorError>,
     > {
         use crate::catalog_control::statistics::scoped_cpu::{
             DiscoveryPreparation, IcebergMetadataCpuOriginal, run_provider_metadata,
@@ -809,7 +824,7 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn list_views_async(
         &self,
         request: ConnectorListViewsRequest,
-        cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     ) -> futures::future::BoxFuture<'_, Result<Vec<ConnectorViewIdentity>, ConnectorError>> {
         Box::pin(async move {
             ensure_request(self, &request.namespace.instance_id, &request.context)?;
@@ -822,10 +837,10 @@ impl ConnectorViewMetadata for IcebergMetadata {
     fn namespace_occupancy_async(
         &self,
         request: ConnectorListViewsRequest,
-        cpu: Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     ) -> futures::future::BoxFuture<
         '_,
-        Result<novarocks_spi::connector::ConnectorNamespaceOccupancy, ConnectorError>,
+        Result<novarocks_connector_types::ConnectorNamespaceOccupancy, ConnectorError>,
     > {
         Box::pin(async move {
             use crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal;
@@ -886,8 +901,8 @@ fn listed_view_identities(
 
 fn ensure_request(
     provider: &IcebergMetadata,
-    owner: &novarocks_spi::connector::ConnectorInstanceId,
-    context: &novarocks_spi::connector::ConnectorRequestContext,
+    owner: &novarocks_connector_types::ConnectorInstanceId,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
     if owner != &provider.descriptor().instance_id {
         return Err(ConnectorError::new(
@@ -929,7 +944,7 @@ mod tests {
             raw_sql: raw_sql.into(),
             default_catalog: Some("source_catalog".into()),
             default_namespace: "source_namespace".into(),
-            columns: vec![novarocks_spi::connector::ConnectorViewColumn {
+            columns: vec![novarocks_connector_types::ConnectorViewColumn {
                 name: "a".into(),
                 value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int32,
@@ -940,10 +955,10 @@ mod tests {
         }
     }
 
-    pub(super) fn test_context() -> novarocks_spi::connector::ConnectorRequestContext {
-        novarocks_spi::connector::ConnectorRequestContext::try_new(
+    pub(super) fn test_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
+        novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             65536,
             262144,
         )
@@ -1022,7 +1037,7 @@ mod tests {
         use super::*;
         use crate::catalog::error::CatalogOutcome;
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-        use novarocks_spi::connector::ConnectorMutationFailureKind as Kind;
+        use novarocks_connector_api::connector::ConnectorMutationFailureKind as Kind;
 
         /// `db.v`, whose current version also carries a Spark definition.
         fn load_view_value() -> serde_json::Value {
@@ -1128,7 +1143,8 @@ mod tests {
             let (executor, runtime) = rest_runtime(&server);
             let provider = view_provider(runtime);
             let mut request = listing_request(&provider, test_context());
-            request.page_size = novarocks_spi::connector::ConnectorListingPageSize::new(1).unwrap();
+            request.page_size =
+                novarocks_connector_api::connector::ConnectorListingPageSize::new(1).unwrap();
             let identities = executor
                 .block_on(provider.list_views_async(request.clone(), listing_cpu(&provider)))
                 .expect("the complete original bounded listing is returned");
@@ -1190,7 +1206,8 @@ mod tests {
                 let provider = view_provider(runtime);
                 let mut request = listing_request(&provider, test_context());
                 request.page_size =
-                    novarocks_spi::connector::ConnectorListingPageSize::new(entries).unwrap();
+                    novarocks_connector_api::connector::ConnectorListingPageSize::new(entries)
+                        .unwrap();
                 let error = executor
                     .block_on(provider.list_views_async(request, listing_cpu(&provider)))
                     .unwrap_err();
@@ -1212,11 +1229,13 @@ mod tests {
 
         fn occupancy(
             server: &TestServer,
-        ) -> Result<novarocks_spi::connector::ConnectorNamespaceOccupancy, ConnectorError> {
+        ) -> Result<novarocks_connector_types::ConnectorNamespaceOccupancy, ConnectorError>
+        {
             let (executor, runtime) = rest_runtime(server);
             let provider = view_provider(runtime);
             let mut request = listing_request(&provider, test_context());
-            request.page_size = novarocks_spi::connector::ConnectorListingPageSize::new(2).unwrap();
+            request.page_size =
+                novarocks_connector_api::connector::ConnectorListingPageSize::new(2).unwrap();
             executor.block_on(provider.namespace_occupancy_async(request, listing_cpu(&provider)))
         }
 
@@ -1235,7 +1254,7 @@ mod tests {
 
         #[test]
         fn namespace_occupancy_stops_after_the_first_physical_table_in_received_order() {
-            use novarocks_spi::connector::ConnectorNamespaceOccupancy::{
+            use novarocks_connector_types::ConnectorNamespaceOccupancy::{
                 PrivateMvStorage, PublicRelation,
             };
 
@@ -1265,7 +1284,7 @@ mod tests {
 
         #[test]
         fn namespace_occupancy_checks_view_names_after_exhausting_empty_table_pages() {
-            use novarocks_spi::connector::ConnectorNamespaceOccupancy::{Empty, PublicRelation};
+            use novarocks_connector_types::ConnectorNamespaceOccupancy::{Empty, PublicRelation};
 
             for (view_names, expected) in [
                 (&[][..], Empty),
@@ -1311,13 +1330,13 @@ mod tests {
 
         #[test]
         fn namespace_drop_rejects_a_registration_after_empty_preflight() {
-            use novarocks_spi::connector::{
+            use novarocks_connector_api::connector::{
                 ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-                ConnectorCatalogMutationSession, ConnectorControlRuntimeId,
-                ConnectorListingPageSize, ConnectorMetadata, ConnectorMutationOperationId,
-                ConnectorNamespaceOccupancy, ConnectorNamespaceRequest, DropPolicy,
-                ExternalMutationFinalization, ExternalMutationOutcome,
+                ConnectorCatalogMutationSession, ConnectorListingPageSize, ConnectorMetadata,
+                ConnectorNamespaceRequest, ExternalMutationFinalization, ExternalMutationOutcome,
             };
+            use novarocks_connector_types::ConnectorControlRuntimeId;
+            use novarocks_connector_types::{ConnectorNamespaceOccupancy, DropPolicy};
             use std::sync::Mutex;
 
             let registered = Arc::new(Mutex::new(None::<String>));
@@ -1372,7 +1391,7 @@ mod tests {
             let mut listing = listing_request(&provider, test_context());
             listing.page_size = ConnectorListingPageSize::new(2).unwrap();
             let original = lease.operation_request(
-                ConnectorMutationOperationId::new(),
+                novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: listing.namespace.clone(),
                     policy: DropPolicy::FailIfMissing,
@@ -1506,7 +1525,7 @@ mod tests {
         #[test]
         fn namespace_occupancy_preserves_view_listing_denial_stop_and_deadline() {
             use crate::rest_protocol::test_server::wait_until_requests;
-            use novarocks_spi::connector::{ConnectorRequestContext, ConnectorStopOwner};
+            use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
             use std::time::{Duration, Instant};
 
             for (view_reply, expected) in [
@@ -1537,7 +1556,7 @@ mod tests {
                 .unwrap();
                 let mut request = listing_request(&provider, context);
                 request.page_size =
-                    novarocks_spi::connector::ConnectorListingPageSize::new(2).unwrap();
+                    novarocks_connector_api::connector::ConnectorListingPageSize::new(2).unwrap();
                 let result = executor.block_on(async {
                     let observe =
                         provider.namespace_occupancy_async(request, listing_cpu(&provider));
@@ -1568,10 +1587,9 @@ mod tests {
 
         #[test]
         fn mv_reference_inventory_preserves_exact_nested_namespace_and_page_tokens() {
-            use novarocks_spi::connector::{
-                ConnectorMvStorageReferenceRequest, ConnectorMvStorageReferenceSearch,
-                ConnectorTableIdentity,
-            };
+            use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
+            use novarocks_connector_types::ConnectorMvStorageReferenceSearch;
+            use novarocks_connector_types::ConnectorTableIdentity;
             use serde_json::json;
 
             let mut view = load_view_value();
@@ -1649,10 +1667,9 @@ mod tests {
 
         #[test]
         fn mv_reference_inventory_requires_closed_and_authorized_pages() {
-            use novarocks_spi::connector::{
-                ConnectorMvStorageReferenceRequest, ConnectorMvStorageReferenceSearch,
-                ConnectorTableIdentity,
-            };
+            use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
+            use novarocks_connector_types::ConnectorMvStorageReferenceSearch;
+            use novarocks_connector_types::ConnectorTableIdentity;
             use serde_json::json;
             for (terminal, expected) in [
                 (Reply::json(200, &json!({"identifiers": []})), None),
@@ -1715,9 +1732,8 @@ mod tests {
 
         #[test]
         fn mv_reference_inventory_refuses_unclassified_views_and_unresolved_local_aliases() {
-            use novarocks_spi::connector::{
-                ConnectorMvStorageReferenceRequest, ConnectorTableIdentity,
-            };
+            use novarocks_connector_api::connector::ConnectorMvStorageReferenceRequest;
+            use novarocks_connector_types::ConnectorTableIdentity;
             use serde_json::json;
             let malformed =
                 json!({"metadata": {"view-uuid": "fa6506c3-7681-40c8-86dc-e36561f83385"}});
@@ -1785,7 +1801,7 @@ mod tests {
 
         #[test]
         fn mv_raw_table_inventory_preserves_private_names_and_denied_continuations() {
-            use novarocks_spi::connector::{
+            use novarocks_connector_api::connector::{
                 ConnectorListTablesRequest, ConnectorListingPageSize,
                 ConnectorMvInventoryTablePageRequest,
             };
@@ -2002,11 +2018,11 @@ mod tests {
     pub(super) fn view_provider(runtime: IcebergMetadataContext) -> IcebergMetadata {
         IcebergMetadata::new(
             ConnectorInstanceDescriptor {
-                provider_id: novarocks_spi::connector::ConnectorProviderId::parse("iceberg")
+                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
                     .unwrap(),
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
             },
-            ProviderBindingEpoch::new(),
+            novarocks_connector_types::testkit::provider_binding_epoch(),
             Arc::new(runtime),
         )
     }
@@ -2015,10 +2031,10 @@ mod tests {
         descriptor: ConnectorInstanceDescriptor,
         incarnation: ProviderBindingEpoch,
     }
-    impl novarocks_spi::connector::ProviderMetadataCpuPort for ListingCpu {
+    impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ListingCpu {
         fn submit_metadata_in(
             &self,
-            input: &mut Option<novarocks_spi::connector::ProviderMetadataCpuInput>,
+            input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             let phase = input.as_ref().expect("one original listing CPU input");
             assert_eq!(phase.descriptor(), &self.descriptor);
@@ -2052,7 +2068,7 @@ mod tests {
     // queue grant, footer and Root lifetime; this fixture grants none of them.
     fn listing_cpu(
         provider: &IcebergMetadata,
-    ) -> Arc<dyn novarocks_spi::connector::ProviderMetadataCpuPort> {
+    ) -> Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort> {
         Arc::new(ListingCpu {
             descriptor: provider.descriptor().clone(),
             incarnation: provider.incarnation(),
@@ -2061,14 +2077,14 @@ mod tests {
 
     fn listing_request(
         provider: &IcebergMetadata,
-        context: novarocks_spi::connector::ConnectorRequestContext,
+        context: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> ConnectorListViewsRequest {
         ConnectorListViewsRequest {
-            namespace: novarocks_spi::connector::ConnectorNamespaceIdentity {
+            namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
                 instance_id: provider.descriptor().instance_id.clone(),
                 namespace: Arc::from("db"),
             },
-            page_size: novarocks_spi::connector::ConnectorListingPageSize::DEFAULT,
+            page_size: novarocks_connector_api::connector::ConnectorListingPageSize::DEFAULT,
             context,
         }
     }
@@ -2097,14 +2113,14 @@ mod tests {
         let provider = view_provider(runtime);
         let mut foreign = listing_request(&provider, test_context());
         foreign.namespace.instance_id =
-            novarocks_spi::connector::ConnectorInstanceId::parse("other").unwrap();
+            novarocks_connector_types::ConnectorInstanceId::parse("other").unwrap();
         let error = executor
             .block_on(provider.list_views_async(foreign, listing_cpu(&provider)))
             .expect_err("the exact provider owner is checked before catalog work");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
 
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
-        let stopped = novarocks_spi::connector::ConnectorRequestContext::try_new(
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stopped = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),
             65536,
@@ -2120,9 +2136,9 @@ mod tests {
             .expect_err("the original stop cannot reach an unsupported catalog call");
         assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
 
-        let expired = novarocks_spi::connector::ConnectorRequestContext::try_new(
+        let expired = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_spi::connector::ConnectorStopOwner::new().view(),
+            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             65536,
             262144,
         )
@@ -2161,10 +2177,10 @@ mod tests {
             view.instance_id == provider.descriptor().instance_id
                 && view.namespace == request.namespace.namespace
         }));
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let stopped = listing_request(
             &provider,
-            novarocks_spi::connector::ConnectorRequestContext::try_new(
+            novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 stop.view(),
                 65536,
@@ -2187,10 +2203,10 @@ mod tests {
 
         let (_executor, _warehouse, runtime) = rest_runtime();
         let provider = view_provider(runtime);
-        let stop = novarocks_spi::connector::ConnectorStopOwner::new();
+        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let request = listing_request(
             &provider,
-            novarocks_spi::connector::ConnectorRequestContext::try_new(
+            novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 stop.view(),
                 65536,
@@ -2241,11 +2257,11 @@ mod declaration_tests {
     use super::*;
     use crate::rest_protocol::view_metadata::decode_test_metadata;
     use arrow::datatypes::{DataType, Field, TimeUnit};
+    use novarocks_connector_types::ConnectorViewColumn;
     use novarocks_scalar_types::{
         CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueLogicalType,
         ValueTypeRef, ValueTypeStorageLifetime,
     };
-    use novarocks_spi::connector::ConnectorViewColumn;
 
     fn definition(value: FunctionValueType) -> ConnectorViewDefinition {
         let mut result = super::tests::novarocks_definition(
@@ -2286,7 +2302,7 @@ mod declaration_tests {
     fn request() -> ConnectorViewRequest {
         ConnectorViewRequest {
             view: ConnectorViewIdentity {
-                instance_id: novarocks_spi::connector::ConnectorInstanceId::parse("ice").unwrap(),
+                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
                 namespace: "db".into(),
                 view: "v".into(),
             },
@@ -2370,7 +2386,7 @@ mod declaration_tests {
     }
     #[test]
     fn metadata_discovery_uses_the_same_view_version_for_columns_and_sql() {
-        use novarocks_spi::connector::{DiscoveryColumnProjection, DiscoveryProjection};
+        use novarocks_connector_api::connector::{DiscoveryColumnProjection, DiscoveryProjection};
         let declaration = metadata(prepared(FunctionValueType::new(DataType::Int32, true)), 4);
         let original = load(&declaration).unwrap();
         let request = request();
@@ -2392,7 +2408,7 @@ mod declaration_tests {
         .unwrap();
         assert_eq!(
             original.iceberg_version,
-            Some(novarocks_spi::connector::ConnectorIcebergViewVersion {
+            Some(novarocks_connector_types::ConnectorIcebergViewVersion {
                 uuid: [
                     0xfa, 0x65, 0x06, 0xc3, 0x76, 0x81, 0x40, 0xc8, 0x86, 0xdc, 0xe3, 0x65, 0x61,
                     0xf8, 0x33, 0x85,
@@ -2803,7 +2819,7 @@ mod declaration_tests {
 
     #[test]
     fn original_schema_control_and_source_refusals_survive_without_reclassification() {
-        use novarocks_connector_contract::PureProviderCompileError;
+        use novarocks_connector_types::PureProviderCompileError;
         use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
@@ -2823,7 +2839,7 @@ mod declaration_tests {
                 }
             };
             let mut creation =
-                novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                     ValueTypeStorageLifetime::pure(),
                     &mut allocations,
                     &mut work,
@@ -2837,7 +2853,7 @@ mod declaration_tests {
 
     #[test]
     fn public_column_name_arc_refusal_keeps_the_original_source_cause() {
-        use novarocks_connector_contract::PureProviderCompileError;
+        use novarocks_connector_types::PureProviderCompileError;
         use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
@@ -2860,11 +2876,12 @@ mod declaration_tests {
             }
         };
         let mut work = |_: usize| Ok(());
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut allocations,
-            &mut work,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                ValueTypeStorageLifetime::pure(),
+                &mut allocations,
+                &mut work,
+            );
         let error = materialize_view_metadata(request(), &raw, &mut creation).unwrap_err();
         assert!(
             refused.get(),
@@ -2874,7 +2891,7 @@ mod declaration_tests {
     }
     #[test]
     fn declaration_identity_observer_preserves_the_original_source_and_stops_before_later_bytes() {
-        use novarocks_connector_contract::PureProviderCompileError;
+        use novarocks_connector_types::PureProviderCompileError;
         use novarocks_scalar_types::{
             CompileControlError, owned_resources::layout::LayoutResourceError,
         };
@@ -2886,11 +2903,12 @@ mod declaration_tests {
             successful_calls.set(successful_calls.get() + 1);
             Ok(())
         };
-        let mut creation = novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut allocations,
-            &mut observe,
-        );
+        let mut creation =
+            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+                ValueTypeStorageLifetime::pure(),
+                &mut allocations,
+                &mut observe,
+            );
         version_identity::observed(
             &raw,
             raw.current_version(),
@@ -2914,7 +2932,7 @@ mod declaration_tests {
                 }
             };
             let mut creation =
-                novarocks_spi::connector::read_stack::ConnectorReadSchemaCreation::new(
+                novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
                     ValueTypeStorageLifetime::pure(),
                     &mut allocations,
                     &mut work,

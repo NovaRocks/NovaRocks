@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use novarocks_spi::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::ConnectorOperationControl;
 
 use super::{ReadFailure, check_read_control};
 use crate::iceberg::spec::{NestedField, Schema, Type};

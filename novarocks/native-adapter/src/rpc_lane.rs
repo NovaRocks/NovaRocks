@@ -44,7 +44,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use hyper::body::Frame;
 use novarocks_execution_types::result_support::ResultSupportGeometry;
-use novarocks_proto_codec::rpc::{CoordinatorRpcLane, RpcMethod, RpcTrafficClass};
+use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcMethod, RpcTrafficClass};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::PollSemaphore;
 use tonic::body::BoxBody;

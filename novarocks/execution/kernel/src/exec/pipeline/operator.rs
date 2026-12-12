@@ -195,8 +195,8 @@ pub trait OperatorLifecycle: Send {
     /// before activation. Only the driver can begin a new turn.
     fn bind_connector_turn(
         &mut self,
-        _turn: novarocks_spi::connector::read_stack::ConnectorTurn,
-        _observation: novarocks_spi::connector::read_stack::ConnectorTurnObservation,
+        _turn: novarocks_connector_api::connector::read_stack::ConnectorTurn,
+        _observation: crate::exec::pipeline::driver_step::ConnectorTurnObservation,
     ) {
     }
 

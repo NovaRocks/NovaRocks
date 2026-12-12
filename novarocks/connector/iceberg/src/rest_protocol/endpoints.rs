@@ -29,9 +29,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorOperationControl, ConnectorRequestContext,
-};
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use reqwest::Method;
 use reqwest::header::HeaderValue;
 use serde::de::DeserializeOwned;
@@ -47,7 +46,7 @@ use crate::rest_protocol::http::{RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ViewSink};
 use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink};
 use crate::rest_protocol::view_metadata::{self, ViewMetadata, ViewObjectKind};
-use novarocks_spi::connector::ConnectorViewCapabilities;
+use novarocks_connector_types::ConnectorViewCapabilities;
 
 pub(crate) const LIST_VIEWS: &str = "GET /v1/{prefix}/namespaces/{namespace}/views";
 pub(crate) const LOAD_VIEW: &str = "GET /v1/{prefix}/namespaces/{namespace}/views/{view}";
@@ -111,7 +110,7 @@ impl fmt::Debug for LoadedViewDocument {
 
 /// One catalog generation's REST session authority and read endpoints.
 pub(crate) struct RestEndpoints {
-    acquisition_owner: novarocks_spi::connector::CredentialAcquisitionOwnerId,
+    acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId,
     pub(crate) publication_generation: crate::catalog::publication::PublicationGeneration,
     properties: Arc<std::collections::HashMap<String, String>>,
     owner: Arc<RestAuthOwner>,
@@ -229,7 +228,7 @@ impl RestEndpoints {
 
     pub(crate) const fn acquisition_owner(
         &self,
-    ) -> novarocks_spi::connector::CredentialAcquisitionOwnerId {
+    ) -> novarocks_connector_types::CredentialAcquisitionOwnerId {
         self.acquisition_owner
     }
 
@@ -242,7 +241,9 @@ impl RestEndpoints {
         vending_declared: bool,
     ) -> Self {
         Self {
-            acquisition_owner: novarocks_spi::connector::CredentialAcquisitionOwnerId::new(),
+            acquisition_owner: novarocks_connector_types::CredentialAcquisitionOwnerId::from_bytes(
+                uuid::Uuid::now_v7().into_bytes(),
+            ),
             publication_generation: Default::default(),
             properties,
             owner,
@@ -673,9 +674,9 @@ impl RestEndpoints {
         self: &Arc<Self>,
         table: &TableIdent,
         validator: Option<&CatalogMetadataValidator>,
-        context: &novarocks_spi::connector::ConnectorRequestContext,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<crate::catalog::CatalogMetadataLoad, ConnectorError> {
-        use novarocks_spi::connector::ConnectorOperationControl;
+        use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
         if validator.is_some_and(|value| !Arc::ptr_eq(&value.endpoints, self)) {
             return Err(ConnectorError::new(
@@ -1177,7 +1178,7 @@ impl RestEndpoints {
 /// request-layer failure is retryable before progress (L17).
 pub(crate) async fn acquire_routed(
     owner: &RestAuthOwner,
-    routing: &novarocks_spi::connector::CredentialRoutingContext,
+    routing: &novarocks_connector_api::connector::CredentialRoutingContext,
     load_table: bool,
 ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
     acquire_routed_in(owner, routing, load_table, &RequestContext::for_read()).await
@@ -1185,7 +1186,7 @@ pub(crate) async fn acquire_routed(
 
 pub(crate) async fn acquire_routed_in(
     owner: &RestAuthOwner,
-    routing: &novarocks_spi::connector::CredentialRoutingContext,
+    routing: &novarocks_connector_api::connector::CredentialRoutingContext,
     load_table: bool,
     context: &RequestContext,
 ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
@@ -1194,7 +1195,7 @@ pub(crate) async fn acquire_routed_in(
 
 pub(crate) async fn acquire_routed_with_access(
     owner: &RestAuthOwner,
-    routing: &novarocks_spi::connector::CredentialRoutingContext,
+    routing: &novarocks_connector_api::connector::CredentialRoutingContext,
     load_table: bool,
     context: &RequestContext,
     deployment: Option<&crate::catalog_config::IcebergRestDeploymentAccess>,
@@ -1474,7 +1475,7 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
 
-    use novarocks_spi::connector::ConnectorErrorKind;
+    use novarocks_connector_types::ConnectorErrorKind;
 
     use super::{ConditionalTableLoad, RestEndpoints};
     use crate::iceberg::{NamespaceIdent, TableIdent};

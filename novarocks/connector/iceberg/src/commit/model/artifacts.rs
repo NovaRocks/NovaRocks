@@ -27,9 +27,8 @@ use super::{ManifestReuseBasis, ManifestRewriteReuse};
 use crate::iceberg::Result;
 use crate::iceberg::io::FileIO;
 use crate::iceberg::spec::{ManifestFile, TableMetadata};
-use novarocks_spi::connector::{
-    ConnectorError, ConnectorErrorKind, ConnectorPayloadRetentionGuard,
-};
+use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::commit::new_manifests::RegisteredPaths;
 
@@ -278,8 +277,8 @@ impl ArtifactRecord {
 fn invariant(message: impl Into<String>) -> crate::iceberg::Error {
     let message = message.into();
     crate::iceberg::Error::new(crate::iceberg::ErrorKind::Unexpected, message.clone()).with_source(
-        novarocks_spi::connector::ConnectorError::new(
-            novarocks_spi::connector::ConnectorErrorKind::Internal,
+        novarocks_connector_types::ConnectorError::new(
+            novarocks_connector_types::ConnectorErrorKind::Internal,
             message,
         ),
     )

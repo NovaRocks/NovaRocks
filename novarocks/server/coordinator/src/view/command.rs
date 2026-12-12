@@ -18,9 +18,9 @@
 //! Coordinator-owned command executor for external-view statements.
 
 use crate::query_execution::kernels::ViewExecutionKernel;
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewStatementResult};
-use novarocks_spi::connector::ConnectorRequestContext;
 
 #[derive(Clone)]
 pub(crate) struct ViewCommandExecutor {

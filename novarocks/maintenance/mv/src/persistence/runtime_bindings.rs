@@ -24,9 +24,8 @@ use super::identity::{
     AggregateIdentity, BranchIdentity, FieldIdentity, OutputIdentity, PartitionSpecVersion,
     SchemaVersion, SortOrderVersion, StateSlotIdentity,
 };
-use novarocks_spi::connector::{
-    ConnectorCommittedVersion, ConnectorTableObjectId, ProviderSourceType,
-};
+use novarocks_connector_types::ConnectorCommittedVersion;
+use novarocks_connector_types::{ConnectorTableObjectId, ProviderSourceType};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -17,9 +17,9 @@
 
 use std::fmt;
 
+use novarocks_connector_types::{LakePublicationDisposition, LakePublicationTerminal};
 use novarocks_query::engine_error::EngineErrorCode;
 use novarocks_query::execution_error::ExecutionFailureInput;
-use novarocks_spi::connector::{LakePublicationDisposition, LakePublicationTerminal};
 use novarocks_sql::analyze_error::AnalyzeError;
 use novarocks_user_error::UserError;
 
@@ -242,12 +242,12 @@ pub struct DmlStagedCreateFailure {
         dead_code,
         reason = "Retain the original positive staged-create receipt and finalization evidence in DML failure diagnostics."
     )]
-    pub receipt: novarocks_spi::connector::ConnectorStagedCreateReceipt,
+    pub receipt: novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
     #[expect(
         dead_code,
         reason = "Retain the original positive staged-create receipt and finalization evidence in DML failure diagnostics."
     )]
-    pub finalization: novarocks_spi::connector::ExternalMutationFinalization,
+    pub finalization: novarocks_connector_api::connector::ExternalMutationFinalization,
 }
 
 impl DmlError {
@@ -418,8 +418,8 @@ impl DmlError {
 
     pub(crate) fn with_unusable_stage(
         mut self,
-        receipt: novarocks_spi::connector::ConnectorStagedCreateReceipt,
-        finalization: novarocks_spi::connector::ExternalMutationFinalization,
+        receipt: novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
+        finalization: novarocks_connector_api::connector::ExternalMutationFinalization,
     ) -> Self {
         self.staged_create_preparation = Some(Box::new(DmlStagedCreateFailure {
             receipt,

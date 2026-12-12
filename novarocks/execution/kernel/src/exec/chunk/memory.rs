@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use arrow::array::{Array, ArrayData, RecordBatch};
 use arrow::buffer::Buffer;
-use novarocks_spi::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
+use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
 
 use crate::runtime::mem_tracker::MemTracker;
 

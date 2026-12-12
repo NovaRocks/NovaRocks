@@ -21,14 +21,14 @@
 /// One available runtime-filter contribution, shaped as a backend's release
 /// acknowledgement carries it.
 pub(crate) fn fixture_runtime_filter_contribution()
--> novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry {
+-> novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry {
     use novarocks_proto::novarocks as wire;
-    novarocks_proto_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry::parse(
+    novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry::parse(
         wire::QueryTerminalProfileContributionTelemetry {
             telemetry: Some(
                 wire::query_terminal_profile_contribution_telemetry::Telemetry::Available(
                     wire::QueryTerminalProfileContributionV1 {
-                        version: novarocks_proto_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
+                        version: novarocks_rpc_codec::lifecycle::terminal::QUERY_TERMINAL_PROFILE_CONTRIBUTION_VERSION_V1,
                         channels: vec![wire::QueryTerminalRuntimeFilterChannelV1 {
                             channel_binding_id: 1,
                             channel_id: 7,

@@ -19,6 +19,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
 use novarocks_query::{
     api::{
         LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, QueryResult,
@@ -32,7 +33,6 @@ use novarocks_scalar_types::{
     CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
     ValueTypeStorageLifetime,
 };
-use novarocks_spi::connector::ConnectorIoAdmissionPort;
 use novarocks_sql::compiler::{
     ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
     SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
@@ -638,7 +638,7 @@ async fn run_description(
     })?
 }
 
-fn connector_error(cause: novarocks_spi::connector::ConnectorError) -> QueryServiceError {
+fn connector_error(cause: novarocks_connector_types::ConnectorError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(cause))
 }
 

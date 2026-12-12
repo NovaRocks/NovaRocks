@@ -22,10 +22,10 @@ use novarocks_query::query_control::StatementDetailPlanNode;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(crate) type StatementDetailNodes = BTreeMap<FragmentId, Box<[StatementDetailPlanNode]>>;
-use novarocks_spi::connector::read_stack::{
+use novarocks_connector_api::connector::read_stack::{
     ConnectorReadColumnHandle, ConnectorReadConstraint, runtime::ConnectorReadAssignment,
 };
-use novarocks_spi::connector::write_stack::WriteTargetOrdinal;
+use novarocks_connector_types::WriteTargetOrdinal;
 
 use super::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
 

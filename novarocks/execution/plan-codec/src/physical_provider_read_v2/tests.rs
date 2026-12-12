@@ -22,7 +22,7 @@ use crate::physical_connector_payload_v2::{
 use crate::physical_provider_binding_v2::{
     ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
 };
-use novarocks_connector_contract::{
+use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
     ConnectorProviderId, ConnectorReadBinding,
@@ -757,7 +757,7 @@ fn provider_read_namespace_consumes_joint_read_write_ids_without_rebinding_read_
     use crate::physical_provider_binding_v2::{
         ProviderBindingSource, decode_joint_provider_bindings, encode_joint_provider_bindings,
     };
-    use novarocks_connector_contract::ConnectorWriteBinding;
+    use novarocks_connector_types::ConnectorWriteBinding;
 
     for (kind, wire_kind) in KINDS {
         let source = read(kind);

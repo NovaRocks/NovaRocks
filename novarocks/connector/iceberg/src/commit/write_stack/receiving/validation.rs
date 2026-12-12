@@ -20,8 +20,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_spi::connector::write_stack::{ConnectorWriterPhysicalContext, WriteTargetOrdinal};
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
+use novarocks_connector_api::connector::write_stack::ConnectorWriterPhysicalContext;
+use novarocks_connector_types::WriteTargetOrdinal;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use crate::delete_file::IcebergFileFormat;
 

@@ -226,14 +226,14 @@ impl Drop for ConnectorBlockingIoJoinPin {
 /// Borrowed access to one original job's fixed primary close-result slot.
 /// Installing a cause is not completion: only that job's original join does it.
 pub(crate) struct ConnectorSourceCloseResult<'a> {
-    failure: &'a Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
+    failure: &'a Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
     worker_failure: Option<&'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>>,
     source_drop_unproven: Option<&'a AtomicBool>,
 }
 impl<'a> ConnectorSourceCloseResult<'a> {
     #[cfg(test)]
     pub(crate) fn for_fixture(
-        failure: &'a Mutex<Option<Arc<novarocks_spi::connector::ConnectorError>>>,
+        failure: &'a Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
         worker_failure: &'a Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
         source_drop_unproven: &'a AtomicBool,
     ) -> Self {
@@ -266,7 +266,7 @@ impl<'a> ConnectorSourceCloseResult<'a> {
         // The same first raw cause is stable before any later foreign Drop.
         drop(rejected);
     }
-    pub(crate) fn record_error(&self, error: novarocks_spi::connector::ConnectorError) {
+    pub(crate) fn record_error(&self, error: novarocks_connector_types::ConnectorError) {
         let rejected = {
             let mut first = self
                 .failure

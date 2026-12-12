@@ -26,7 +26,7 @@ use crate::{
 };
 use novarocks_execution_types::{ParticipationRef, TaskOperationId};
 use novarocks_proto::novarocks as proto;
-use novarocks_task_codec::{TransportBudget, operation::ReceiptHeader};
+use novarocks_rpc_codec::{TransportBudget, operation::ReceiptHeader};
 use novarocks_workload_control::{WorkError, joint_admission::RpcAsyncActionQuote};
 use std::{alloc::Layout, num::NonZeroU64};
 
@@ -239,7 +239,7 @@ fn original_run_inventory(
     let replies = array::<std::sync::OnceLock<OperationAcknowledgement>>(operations.len())?.size();
     let (_, response_max) =
         crate::rpc::transport::method_message_limits(budget.message_limits(), first.method());
-    let plan = novarocks_task_codec::resource_preflight::OperationReplyDecodePlan::for_response(
+    let plan = novarocks_rpc_codec::resource_preflight::OperationReplyDecodePlan::for_response(
         operations.len(),
         response_max,
     )

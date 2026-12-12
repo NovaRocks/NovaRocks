@@ -19,15 +19,15 @@ use super::{
     DefinitionAnalysisFailure, RefreshError, definition_analysis_failure, stale_definition_error,
 };
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
-use novarocks_spi::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_sql::analyze_error::AnalyzeError;
-use novarocks_sql::analyze_error::AnalyzeErrorKind;
-use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_sql::compiler::SqlCompileError;
-use novarocks_sql::compiler::SqlMvRefreshAnalysisContext;
-use novarocks_sql::compiler::SqlPlannerTableSnapshot;
-use novarocks_sql::compiler::analyze_mv_refresh_input;
-use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_sql::{
+    analyze_error::{AnalyzeError, AnalyzeErrorKind},
+    compiler::{
+        SqlCompileControl, SqlCompileError, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
+        analyze_mv_refresh_input,
+    },
+    planning::catalog::PlannerMemoryCatalog,
+};
 
 #[test]
 fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {

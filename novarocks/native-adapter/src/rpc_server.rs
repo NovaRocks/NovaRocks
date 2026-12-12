@@ -37,7 +37,7 @@ use hyper::server::conn::http2;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use novarocks_execution_types::result_support::ResultSupportGeometry;
-use novarocks_proto_codec::rpc::{RpcEndpointDomain, RpcMethod};
+use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_rpc_trust::{RpcIncomingAdapter, RpcServerAdmission, RpcTrust};
 use tokio::net::TcpListener as TokioTcpListener;
 use tokio::sync::{Notify, watch};
@@ -77,7 +77,7 @@ const ACCEPT_ERROR_BACKOFF: std::time::Duration = std::time::Duration::from_mill
 const MAX_CONSECUTIVE_ACCEPT_ERRORS: u32 = 64;
 
 const GRPC_MAX_MESSAGE_BYTES: usize =
-    novarocks_task_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
+    novarocks_rpc_codec::operation::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
 
 /// Server-validated limits for one RPC listener. The listener owns only
 /// local transport and scheduling capacity, not FE query admission or Worker
@@ -401,7 +401,7 @@ impl RpcListener {
                             // the body exits.
                             if let Some(reader) = admission.root_results.clone() {
                                 router = router.route_service(
-                                    novarocks_proto_codec::rpc::RpcMethod::FetchRootResult
+                                    novarocks_rpc_codec::rpc::RpcMethod::FetchRootResult
                                         .contract()
                                         .path,
                                     RootResultRoute { reader },

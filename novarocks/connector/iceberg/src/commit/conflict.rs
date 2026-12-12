@@ -19,7 +19,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_spi::connector::{ConnectorError, ConnectorMutationFailure};
+use novarocks_connector_api::connector::ConnectorMutationFailure;
+use novarocks_connector_types::ConnectorError;
 
 use super::commit_failure::{CommitFailureKind, original_commit_failure, validation_failure};
 use super::model::{CommitOperation, EntryIdentity};

@@ -125,7 +125,7 @@ pub(crate) struct DistributedChangeEventExpandNode {
 #[derive(Clone, Debug)]
 pub(crate) struct DistributedChangeEventSpec {
     pub(crate) predicate: Option<TypedExpr>,
-    pub(crate) effect: novarocks_spi::connector::ConnectorRowMutationEffect,
+    pub(crate) effect: novarocks_connector_types::ConnectorRowMutationEffect,
     pub(crate) assignments: Vec<DistributedChangeEventOutputExpr>,
 }
 
