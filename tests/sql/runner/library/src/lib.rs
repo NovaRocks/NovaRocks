@@ -3990,6 +3990,7 @@ fn run_case_observed(
                 .and_then(|guard| {
                     view_fixtures.install(
                         directive,
+                        &ctx.shell_environment,
                         guard,
                         |namespace| {
                             case_dbs.iter().any(|name| name == namespace)
