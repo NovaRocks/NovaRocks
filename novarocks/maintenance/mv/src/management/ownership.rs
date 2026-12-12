@@ -154,8 +154,6 @@ pub enum ManagementOwnershipError {
     TargetCatalogMismatch,
     TargetReplaced,
     WrongObjectKind,
-    ForeignOwner,
-    IncarnationMismatch,
 }
 
 impl fmt::Display for ManagementOwnershipError {
@@ -166,8 +164,6 @@ impl fmt::Display for ManagementOwnershipError {
             Self::TargetCatalogMismatch => "MV target does not belong to the exact catalog handle",
             Self::TargetReplaced => "MV management observation denotes another target generation",
             Self::WrongObjectKind => "management observation is not a materialized view",
-            Self::ForeignOwner => "materialized view belongs to another deployment",
-            Self::IncarnationMismatch => "a fresh management observation found another incarnation",
         };
         formatter.write_str(message)
     }

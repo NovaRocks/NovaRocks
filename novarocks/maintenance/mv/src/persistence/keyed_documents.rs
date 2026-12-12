@@ -21,7 +21,7 @@ use super::{
         current_publication_records, resolve_applicable_publication, resolve_refresh_state,
     },
 };
-use crate::management::{DeploymentOwner, ManagedMvTarget, ProcessIncarnation};
+use crate::management::ManagedMvTarget;
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
@@ -37,8 +37,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const MV_DOCUMENT_OWNER: &str = "novarocks.mv";
 pub const CONFIGURATION_SLOT_OWNER: &str = MV_DOCUMENT_OWNER;
-pub const MANAGEMENT_SLOT_OWNER: &str = "novarocks.storage";
-pub const MANAGEMENT_SLOT_NAME: &str = "management";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvKeyedVersions {
@@ -518,32 +516,12 @@ pub fn configuration_slot_name() -> Result<ConnectorSlotName, MvDocumentError> {
         "configuration",
     )?)
 }
-pub fn management_slot_name() -> Result<ConnectorSlotName, MvDocumentError> {
-    Ok(ConnectorSlotName::try_new(
-        MANAGEMENT_SLOT_OWNER,
-        MANAGEMENT_SLOT_NAME,
-    )?)
-}
 pub fn configuration_slot(
     value: &ConfigurationDocument,
 ) -> Result<ConnectorSlotValue, MvDocumentError> {
     Ok(ConnectorSlotValue {
         format: format("configuration", CONFIGURATION_FORMAT_VERSION)?,
         content: Bytes::from(encode_configuration(value)?.into_bytes()),
-    })
-}
-pub fn management_slot(
-    owner: &DeploymentOwner,
-    incarnation: &ProcessIncarnation,
-) -> Result<ConnectorSlotValue, MvDocumentError> {
-    let mut content = Vec::new();
-    for value in ["materialized-view", owner.as_str(), incarnation.as_str()] {
-        content.extend_from_slice(&(value.len() as u32).to_be_bytes());
-        content.extend_from_slice(value.as_bytes());
-    }
-    Ok(ConnectorSlotValue {
-        format: format("management", 1)?,
-        content: Bytes::from(content),
     })
 }
 pub fn keyed_configuration_slot_change(
@@ -558,51 +536,6 @@ pub fn keyed_configuration_slot_change(
     })
 }
 /// Same-value handovers remain real commits; only the provider fills writer.
-pub fn keyed_management_slot_change(
-    owner: &DeploymentOwner,
-    incarnation: &ProcessIncarnation,
-) -> Result<KeyedSlotChange, MvDocumentError> {
-    Ok(KeyedSlotChange {
-        slots: BTreeMap::from([(
-            management_slot_name()?,
-            management_slot(owner, incarnation)?,
-        )]),
-        ..Default::default()
-    })
-}
-
-pub fn decode_management_slot(
-    value: &ConnectorSlotValue,
-) -> Result<(DeploymentOwner, ProcessIncarnation), MvDocumentError> {
-    if value.format != format("management", 1)? {
-        return contract("unsupported MV management slot format");
-    }
-    let mut rest = value.content.as_ref();
-    let mut fields = Vec::new();
-    for _ in 0..3 {
-        if rest.len() < 4 {
-            return contract("truncated management slot");
-        }
-        let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
-        rest = &rest[4..];
-        if len > rest.len() {
-            return contract("truncated management slot identity");
-        }
-        let text = std::str::from_utf8(&rest[..len])
-            .map_err(|_| MvDocumentError::Contract("management identity is not UTF-8".into()))?;
-        fields.push(text);
-        rest = &rest[len..];
-    }
-    if !rest.is_empty() || fields[0] != "materialized-view" {
-        return contract("invalid MV management slot kind or trailing bytes");
-    }
-    Ok((
-        DeploymentOwner::parse(fields[1]).map_err(|e| MvDocumentError::Contract(e.to_string()))?,
-        ProcessIncarnation::parse(fields[2])
-            .map_err(|e| MvDocumentError::Contract(e.to_string()))?,
-    ))
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvPublicViewObservation {
     pub identity: ConnectorViewIdentity,
@@ -1033,7 +966,7 @@ pub fn decode_view_keyed_versions(
 }
 
 /// Exact deletion identity established independently of the local Accelerator.
-fn require_current_configuration_slot(
+pub(crate) fn require_current_configuration_slot(
     view: &KeyedDocumentView,
 ) -> Result<&ConnectorObservedSlot, MvDocumentError> {
     let slot = view
@@ -2377,21 +2310,6 @@ pub(crate) mod tests {
         assert_eq!(current.root_aggregate_state_binding().unwrap(), None);
     }
 
-    #[test]
-    fn same_value_management_change_is_not_elided_and_slot_is_strict() {
-        let owner = DeploymentOwner::parse("deployment").unwrap();
-        let inc = ProcessIncarnation::parse("process").unwrap();
-        let change = keyed_management_slot_change(&owner, &inc).unwrap();
-        assert_eq!(change.slots.len(), 1);
-        let value = change.slots.values().next().unwrap();
-        assert_eq!(decode_management_slot(value).unwrap(), (owner, inc));
-        let mut trailing = value.clone();
-        trailing.content = Bytes::from([value.content.to_vec(), vec![0]].concat());
-        assert!(decode_management_slot(&trailing).is_err());
-        let mut wrong = value.clone();
-        wrong.format = ConnectorDocumentFormat::try_new("another", "management", 1).unwrap();
-        assert!(decode_management_slot(&wrong).is_err());
-    }
     #[test]
     fn p_frame_matches_the_shared_independent_golden() {
         let r = ConnectorSnapshotRecord {

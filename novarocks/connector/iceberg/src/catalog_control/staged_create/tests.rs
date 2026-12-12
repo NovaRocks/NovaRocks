@@ -241,7 +241,7 @@ fn publication_table_with_properties(
 }
 
 #[test]
-fn applied_publication_requires_every_exact_keyed_property_and_management_slot() {
+fn applied_publication_requires_every_exact_keyed_property_and_configuration_slot() {
     let runtime = rest_runtime();
     let mut prepared = prepared_operation(&runtime);
     let document_properties = HashMap::from([
@@ -258,10 +258,6 @@ fn applied_publication_requires_every_exact_keyed_property_and_management_slot()
         (
             "novarocks.doc.v2.root.novarocks.mv".to_string(),
             "deployment".to_string(),
-        ),
-        (
-            "novarocks.doc.v2.slot.novarocks.mv~management".to_string(),
-            "incarnation".to_string(),
         ),
     ]);
     prepared.document_properties = Some(document_properties.clone());
@@ -286,7 +282,7 @@ fn applied_publication_requires_every_exact_keyed_property_and_management_slot()
         None
     ));
 
-    published_properties.remove("novarocks.doc.v2.slot.novarocks.mv~management");
+    published_properties.remove("novarocks.doc.v2.slot.novarocks.mv~configuration");
     let partial = publication_table_with_properties(
         &prepared,
         published_properties.clone(),
@@ -304,7 +300,7 @@ fn applied_publication_requires_every_exact_keyed_property_and_management_slot()
     ));
 
     published_properties.insert(
-        "novarocks.doc.v2.slot.novarocks.mv~management".to_string(),
+        "novarocks.doc.v2.slot.novarocks.mv~configuration".to_string(),
         "other".to_string(),
     );
     let mismatched = publication_table_with_properties(

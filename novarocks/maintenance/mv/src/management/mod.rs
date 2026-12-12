@@ -55,10 +55,9 @@ pub use name_lifecycle::{
     PublicMvMutationObligation,
 };
 pub use observation::{
-    FreshCreateIntentObservation, FreshManagementObservation, ManagementContinuation,
-    ManagementObservationError, ManagementObservationFailure, ManagementObservationPhase,
-    ManagementObservationRequestId, ManagementObservationState, PendingCreateIntentObservation,
-    PendingManagementObservation, RegistrationRequirement,
+    FreshManagementObservation, ManagementContinuation, ManagementObservationError,
+    ManagementObservationFailure, ManagementObservationPhase, ManagementObservationRequestId,
+    ManagementObservationState, PendingManagementObservation,
 };
 pub use ownership::{
     CreateIntent, DeploymentOwner, ManagedMvTarget, ManagementOwnershipError, ProcessIncarnation,

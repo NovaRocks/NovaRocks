@@ -2976,12 +2976,6 @@ mod original_stage_tests {
                 table: Arc::from("new_mv"),
             };
             let operation_id = uuid::Uuid::now_v7();
-            let intent = CreateIntent::try_new(
-                catalog.clone(),
-                table.clone(),
-                EffectIdentity::from_bytes(*operation_id.as_bytes()),
-            )
-            .unwrap();
             let (_, repository) = crate::mv::domain::test_admission::keyed_product().await;
             let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
                 novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
@@ -3102,13 +3096,11 @@ mod original_stage_tests {
                     entrance.management_phase(&table),
                     MvManagementPhase::AwaitingCreateBinding
                 );
-                assert!(entrance.begin_unbound_create_observation(&intent).is_ok());
             } else {
                 assert_eq!(
                     entrance.management_phase(&table),
                     MvManagementPhase::NotObserved
                 );
-                assert!(entrance.begin_unbound_create_observation(&intent).is_err());
             }
             // Actual CPU/MIO exit is observable independently of the retained
             // unbound responsibility. Unknown is not a full-close proof.

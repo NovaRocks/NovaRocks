@@ -23,8 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use novarocks_connector_types::ConnectorCommittedVersion;
 
 use super::{
-    CreateIntent, DeploymentOwner, EffectIdentity, ManagedMvTarget, ManagementOwnershipError,
-    ProcessIncarnation, ReadmissionPermit, UnsettledEffect,
+    DeploymentOwner, EffectIdentity, ManagedMvTarget, ManagementOwnershipError, ProcessIncarnation,
+    ReadmissionPermit, UnsettledEffect,
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -67,31 +67,15 @@ impl ManagementObservationLiveness {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ManagementContinuation {
-    SameOwner {
-        previous_incarnation: ProcessIncarnation,
-    },
-    OwnerHandover {
-        previous_owner: DeploymentOwner,
-        previous_incarnation: ProcessIncarnation,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegistrationRequirement {
-    Incarnation,
-    OwnerAndIncarnation,
+pub struct ManagementContinuation {
+    pub previous_incarnation: ProcessIncarnation,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ManagementObservationPhase {
     AwaitingEffectClosure,
     AwaitingFreshObservation,
-    RegistrationRequired(RegistrationRequirement),
-    AwaitingRegisteredObservation,
     Ready,
-    ClosedForeignOwner,
-    ClosedIncarnationMismatch,
     ClosedObjectReplacement,
 }
 
@@ -101,22 +85,12 @@ pub enum ManagementObservationPhase {
 pub struct FreshManagementObservation {
     request_id: ManagementObservationRequestId,
     target: ManagedMvTarget,
-    owner: DeploymentOwner,
-    incarnation: ProcessIncarnation,
     metadata_version: ConnectorCommittedVersion,
 }
 
 impl FreshManagementObservation {
     pub const fn target(&self) -> &ManagedMvTarget {
         &self.target
-    }
-
-    pub const fn owner(&self) -> &DeploymentOwner {
-        &self.owner
-    }
-
-    pub const fn incarnation(&self) -> &ProcessIncarnation {
-        &self.incarnation
     }
 
     pub const fn metadata_version(&self) -> &ConnectorCommittedVersion {
@@ -127,15 +101,11 @@ impl FreshManagementObservation {
     pub(super) fn for_test(
         request_id: ManagementObservationRequestId,
         target: ManagedMvTarget,
-        owner: DeploymentOwner,
-        incarnation: ProcessIncarnation,
         metadata_version: ConnectorCommittedVersion,
     ) -> Self {
         Self {
             request_id,
             target,
-            owner,
-            incarnation,
             metadata_version,
         }
     }
@@ -144,89 +114,6 @@ impl FreshManagementObservation {
 pub struct PendingManagementObservation {
     request_id: ManagementObservationRequestId,
     target: ManagedMvTarget,
-}
-
-/// A one-shot observation capability issued only for a CREATE responsibility
-/// whose stage request was dispatched before a physical object identity was
-/// available. It does not accept a raw target: completion must consume a
-/// sealed provider management observation and verify the original logical
-/// create intent.
-pub struct PendingCreateIntentObservation {
-    intent: CreateIntent,
-}
-
-impl PendingCreateIntentObservation {
-    pub fn complete_keyed(
-        self,
-        lease: &novarocks_connector_api::connector::ConnectorDocumentStorage,
-        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
-    ) -> Result<
-        (
-            FreshCreateIntentObservation,
-            novarocks_connector_api::connector::KeyedDocumentView,
-        ),
-        ManagementObservationError,
-    > {
-        if request.catalog_handle != *self.intent.catalog()
-            || request.target != *self.intent.table()
-        {
-            return Err(ManagementObservationError::EffectTargetMismatch);
-        }
-        let catalog = request.catalog_handle.clone();
-        let view = lease
-            .observe_keyed_documents(request)
-            .map_err(|error| match error {
-                novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error)
-                    if error.table_object_binding_failure()
-                        == Some(
-                            novarocks_connector_types::ConnectorTableObjectBindingFailure::Replaced,
-                        ) =>
-                {
-                    ManagementObservationError::Ownership(ManagementOwnershipError::TargetReplaced)
-                }
-                _ => ManagementObservationError::UnsealedObservation,
-            })?;
-        let slot = view
-            .slots
-            .get(
-                &crate::persistence::keyed_documents::management_slot_name()
-                    .map_err(|_| ManagementObservationError::InvalidProvenance)?,
-            )
-            .ok_or(ManagementObservationError::InvalidProvenance)?;
-        crate::persistence::keyed_documents::decode_management_slot(&slot.value)
-            .map_err(|_| ManagementObservationError::InvalidProvenance)?;
-        let target = ManagedMvTarget::try_new(catalog, view.table.clone(), view.object_id.clone())?;
-        let target = self.intent.bind_target(target)?;
-        Ok((
-            FreshCreateIntentObservation {
-                intent: self.intent,
-                target,
-            },
-            view,
-        ))
-    }
-
-    pub(super) const fn for_intent(intent: CreateIntent) -> Self {
-        Self { intent }
-    }
-}
-
-/// Exact provider observation that may narrow one previously unbound CREATE
-/// intent. It is intentionally consumable and cannot be constructed from a
-/// caller-supplied object id.
-pub struct FreshCreateIntentObservation {
-    intent: CreateIntent,
-    target: ManagedMvTarget,
-}
-
-impl FreshCreateIntentObservation {
-    pub const fn target(&self) -> &ManagedMvTarget {
-        &self.target
-    }
-
-    pub(crate) fn into_parts(self) -> (CreateIntent, ManagedMvTarget) {
-        (self.intent, self.target)
-    }
 }
 
 impl PendingManagementObservation {
@@ -294,21 +181,11 @@ impl PendingManagementObservation {
         ),
         ManagementObservationError,
     > {
-        let slot = view
-            .slots
-            .get(
-                &crate::persistence::keyed_documents::management_slot_name()
-                    .map_err(|_| ManagementObservationError::InvalidProvenance)?,
-            )
-            .ok_or(ManagementObservationError::InvalidProvenance)?;
-        let (owner, incarnation) =
-            crate::persistence::keyed_documents::decode_management_slot(&slot.value)
-                .map_err(|_| ManagementObservationError::InvalidProvenance)?;
+        crate::persistence::keyed_documents::require_current_configuration_slot(&view)
+            .map_err(|_| ManagementObservationError::InvalidProvenance)?;
         let fresh = FreshManagementObservation {
             request_id: self.request_id,
             target: self.target,
-            owner,
-            incarnation,
             metadata_version: view.metadata_version.clone(),
         };
         Ok((fresh, view))
@@ -346,15 +223,7 @@ impl ManagementObservationState {
         if !unsettled.is_empty() && required_committed_effect.is_some() {
             return Err(ManagementObservationError::InvalidProvenance);
         }
-        let previous_incarnation = match &continuation {
-            ManagementContinuation::SameOwner {
-                previous_incarnation,
-            }
-            | ManagementContinuation::OwnerHandover {
-                previous_incarnation,
-                ..
-            } => previous_incarnation,
-        };
+        let previous_incarnation = &continuation.previous_incarnation;
         let mut identities = HashSet::with_capacity(unsettled.len());
         for effect in &unsettled {
             if effect.responsibility().target() != &target {
@@ -449,7 +318,6 @@ impl ManagementObservationState {
         if !matches!(
             self.phase,
             ManagementObservationPhase::AwaitingFreshObservation
-                | ManagementObservationPhase::AwaitingRegisteredObservation
                 | ManagementObservationPhase::Ready
         ) {
             return Err(ManagementObservationError::ObservationNotAllowed);
@@ -481,26 +349,15 @@ impl ManagementObservationState {
     ) -> Result<ManagementObservationPhase, ManagementObservationError> {
         if observation.target() != &self.target {
             self.phase = ManagementObservationPhase::ClosedObjectReplacement;
+            self.liveness.close();
             return Err(ManagementObservationError::Ownership(
                 ManagementOwnershipError::TargetReplaced,
             ));
         }
         self.latest_metadata_version = Some(observation.metadata_version().clone());
 
-        let result = match self.phase {
-            ManagementObservationPhase::AwaitingFreshObservation => {
-                self.accept_pre_registration_observation(&observation)
-            }
-            ManagementObservationPhase::AwaitingRegisteredObservation
-            | ManagementObservationPhase::Ready => {
-                self.accept_registered_or_live_observation(&observation)
-            }
-            _ => Err(ManagementObservationError::ObservationNotAllowed),
-        };
-        if result.is_err() {
-            self.close_for_observation_error(&result);
-        }
-        result
+        self.phase = ManagementObservationPhase::Ready;
+        Ok(self.phase)
     }
 
     /// Consume the current ticket even when a keyed provider observation fails.
@@ -568,129 +425,8 @@ impl ManagementObservationState {
         Ok((phase, view))
     }
 
-    pub fn record_registration_terminal(
-        &mut self,
-        terminal: super::EffectTerminalFact,
-    ) -> Result<(), ManagementObservationError> {
-        if !matches!(
-            self.phase,
-            ManagementObservationPhase::RegistrationRequired(_)
-        ) {
-            return Err(ManagementObservationError::RegistrationNotAllowed);
-        }
-        let responsibility = match &terminal {
-            super::EffectTerminalFact::KnownCommitted(responsibility)
-            | super::EffectTerminalFact::KnownUncommitted(responsibility) => responsibility,
-            super::EffectTerminalFact::CommitUnknown(effect) => effect.responsibility(),
-        };
-        if responsibility.target() != &self.target
-            || !responsibility
-                .scope()
-                .contains(super::EffectPath::CatalogCommit)
-        {
-            return Err(ManagementObservationError::EffectTargetMismatch);
-        }
-        match terminal {
-            super::EffectTerminalFact::KnownCommitted(_) => {
-                self.phase = ManagementObservationPhase::AwaitingRegisteredObservation;
-            }
-            super::EffectTerminalFact::KnownUncommitted(_) => {}
-            super::EffectTerminalFact::CommitUnknown(effect) => {
-                let identity = effect.responsibility().identity();
-                if !self.unsettled.insert(identity) {
-                    return Err(ManagementObservationError::DuplicateEffect);
-                }
-                self.phase = ManagementObservationPhase::AwaitingEffectClosure;
-            }
-        }
-        Ok(())
-    }
-
     pub const fn latest_metadata_version(&self) -> Option<&ConnectorCommittedVersion> {
         self.latest_metadata_version.as_ref()
-    }
-
-    fn accept_pre_registration_observation(
-        &mut self,
-        observation: &FreshManagementObservation,
-    ) -> Result<ManagementObservationPhase, ManagementObservationError> {
-        let requirement = match &self.continuation {
-            ManagementContinuation::SameOwner {
-                previous_incarnation,
-            } => {
-                if observation.owner() != &self.local_owner {
-                    return Err(ManagementObservationError::ForeignOwner);
-                }
-                if observation.incarnation() == &self.local_incarnation {
-                    self.phase = ManagementObservationPhase::Ready;
-                    return Ok(self.phase);
-                }
-                if observation.incarnation() != previous_incarnation {
-                    return Err(ManagementObservationError::IncarnationMismatch);
-                }
-                RegistrationRequirement::Incarnation
-            }
-            ManagementContinuation::OwnerHandover {
-                previous_owner,
-                previous_incarnation,
-            } => {
-                if observation.owner() == &self.local_owner
-                    && observation.incarnation() == &self.local_incarnation
-                {
-                    self.phase = ManagementObservationPhase::Ready;
-                    return Ok(self.phase);
-                }
-                if observation.owner() != previous_owner {
-                    return Err(ManagementObservationError::ForeignOwner);
-                }
-                if observation.incarnation() != previous_incarnation {
-                    return Err(ManagementObservationError::IncarnationMismatch);
-                }
-                RegistrationRequirement::OwnerAndIncarnation
-            }
-        };
-        self.phase = ManagementObservationPhase::RegistrationRequired(requirement);
-        Ok(self.phase)
-    }
-
-    fn accept_registered_or_live_observation(
-        &mut self,
-        observation: &FreshManagementObservation,
-    ) -> Result<ManagementObservationPhase, ManagementObservationError> {
-        if observation.owner() != &self.local_owner {
-            return Err(ManagementObservationError::ForeignOwner);
-        }
-        if observation.incarnation() != &self.local_incarnation {
-            return Err(ManagementObservationError::IncarnationMismatch);
-        }
-        self.phase = ManagementObservationPhase::Ready;
-        Ok(self.phase)
-    }
-
-    fn close_for_observation_error(
-        &mut self,
-        result: &Result<ManagementObservationPhase, ManagementObservationError>,
-    ) {
-        self.phase = match result {
-            Err(ManagementObservationError::ForeignOwner) => {
-                ManagementObservationPhase::ClosedForeignOwner
-            }
-            Err(ManagementObservationError::IncarnationMismatch) => {
-                ManagementObservationPhase::ClosedIncarnationMismatch
-            }
-            Err(ManagementObservationError::Ownership(
-                ManagementOwnershipError::TargetReplaced,
-            )) => ManagementObservationPhase::ClosedObjectReplacement,
-            _ => self.phase,
-        };
-        if matches!(
-            self.phase,
-            ManagementObservationPhase::ClosedForeignOwner
-                | ManagementObservationPhase::ClosedIncarnationMismatch
-                | ManagementObservationPhase::ClosedObjectReplacement
-        ) {
-            self.liveness.close();
-        }
     }
 
     fn consume_current_request(
@@ -805,9 +541,6 @@ pub enum ManagementObservationError {
     StaleObservation,
     InvalidProvenance,
     InvalidRecoveryBarrier,
-    RegistrationNotAllowed,
-    ForeignOwner,
-    IncarnationMismatch,
     UnsealedObservation,
 }
 
@@ -835,13 +568,6 @@ impl fmt::Display for ManagementObservationError {
             }
             Self::InvalidRecoveryBarrier => formatter
                 .write_str("recovery barrier does not cover the isolated previous incarnation"),
-            Self::RegistrationNotAllowed => {
-                formatter.write_str("owner or incarnation registration is not currently allowed")
-            }
-            Self::ForeignOwner => formatter.write_str("materialized view has another owner"),
-            Self::IncarnationMismatch => {
-                formatter.write_str("fresh observation found another management incarnation")
-            }
             Self::UnsealedObservation => formatter
                 .write_str("management observation was not sealed by its exact storage lease"),
         }
