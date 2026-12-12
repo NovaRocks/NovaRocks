@@ -36,11 +36,6 @@ pub fn run(build: build_information::BuildInformation) {
         } else {
             eprintln!("system scenario runner failed: {error:#}");
         }
-        let status = if runner::fixture_admission_rejected(&error) {
-            75
-        } else {
-            1
-        };
-        std::process::exit(status);
+        std::process::exit(1);
     }
 }

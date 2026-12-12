@@ -75,7 +75,11 @@ impl Scenario for SharedCtasCount {
         Ok(())
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
@@ -84,7 +88,7 @@ impl Scenario for SharedCtasCount {
             slot.is_none(),
             "publication fixture was prepared more than once"
         );
-        let fixture = PublicationFixture::start(root)?;
+        let fixture = PublicationFixture::start_until(root, deadline)?;
         let catalog = publication_catalog_binding(&fixture, CATALOG, PUBLICATION_EVIDENCE_MS);
         let mut launch = publication_role_config(&fixture);
         install_role_local_catalogs(root, &mut launch, &[catalog])?;

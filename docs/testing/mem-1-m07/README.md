@@ -43,8 +43,8 @@ python3 tests/system-test-runner/tools/prepare_real_rest_cl.py --self-test
 python3 docs/testing/mem-1-m07/scripts/observe_real_rest_cl.py --self-test
 ```
 
-模板必须绑定实际源码、脚本哈希和 fixture publication 后才能执行；未绑定模板不能当作 READY。
-真实 fixture 使用仓库版本化 runtime owner，端点从实际 publication 读取。
+场景从已启动的私有 fixture 读取 Compose 项目、实际 REST 端点、warehouse 和镜像 ID，
+将这些事实写入本次准备凭据。生产者与观测器在执行前核对冻结输入、脚本和凭据的哈希。
 
 ## 验证与产物
 

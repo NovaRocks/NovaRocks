@@ -18,7 +18,7 @@
 use crate::sql_error_codes::SqlErrorPhase;
 use crate::suite_manifest::SuiteManifest;
 pub use novarocks_failpoint::QueryLifecycleFaultKind;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -830,4 +830,7 @@ pub struct RunnerConfig {
     pub path: Option<PathBuf>,
     pub values: HashMap<String, String>,
     pub cluster: HashMap<String, String>,
+    pub(crate) exclusive_fixture: HashMap<String, String>,
+    pub(crate) prepared_datasets: BTreeMap<String, BTreeMap<String, PathBuf>>,
+    pub(crate) reference_inputs: novarocks_cluster_harness::reference_inputs::ReferenceInputsConfig,
 }

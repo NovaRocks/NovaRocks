@@ -146,11 +146,6 @@ def main():
     if not all(re.fullmatch(r"[a-z0-9_]+", name) for name in [namespace, table]):
         raise ValueError("Invalid fixture table name")
     env_file = Path(os.environ["NOVA_ENV_REST_ENV_FILE"]).resolve(strict=True)
-    context = subprocess.check_output(
-        [sys.executable, str(HELPERS / "fixture_run.py"), "context", "--env-file", str(env_file)],
-        text=True,
-    )
-    os.environ["NOVA_FIXTURE_RUN_CONTEXT"] = context.strip()
     owner = [sys.executable, str(HELPERS / "trino_run.py"), "--env-file", str(env_file)]
     container = subprocess.check_output([
         *owner, "start", "--image", os.environ["NOVA_TRINO_REFERENCE_IMAGE"],

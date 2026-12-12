@@ -30,7 +30,6 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::{
     CrossProcessRpcFaultProxyConfig, RoleTarget, RpcTrustFixture, TestClusterOwner,
     WorkerTopologyRow,
-    fixture_run::RunBudget,
     preconfigured_catalog::PreparedRoleCatalogDirectory,
     rpc_fault_proxy::{ProxyDirection, ProxyMode},
 };
@@ -238,14 +237,14 @@ impl Scenario for BackendDiscoveryIceberg {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let definition =
             self.fixtures
-                .catalog(root, budget, "worker_discovery", "worker-discovery")?;
+                .catalog(root, deadline, "worker_discovery", "worker-discovery")?;
         let directory =
             PreparedRoleCatalogDirectory::prepare(&root.join("discovery-catalog"), &[definition])?;
         let mut launch = BackendSelfRegistration.launch_config(root)?;

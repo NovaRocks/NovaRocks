@@ -17,24 +17,19 @@
 set -euo pipefail
 
 repo_root=$(cd "$(dirname "$0")/../../../.." && pwd)
-env_file="${NOVA_ENV_REST_ENV_FILE:-$repo_root/docker/iceberg-rest/runtime/current/env.sh}"
+env_file="${NOVA_ENV_REST_ENV_FILE:-$repo_root/docker/iceberg-rest/runtime/local/env.sh}"
 env_file="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "$env_file")"
 if [[ ! -f "$env_file" ]]; then
   echo "Iceberg REST environment is not initialized: $env_file" >&2
-  echo "run docker/iceberg-rest/up.sh first" >&2
+  echo "start the documented shared Spark fixture first" >&2
   exit 1
 fi
 # shellcheck disable=SC1090
 source "$env_file"
 
-NOVA_FIXTURE_RUN_CONTEXT="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" context --env-file "$env_file")"
-export NOVA_FIXTURE_RUN_CONTEXT
-NOVA_FIXTURE_RUN_STORAGE="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" storage --env-file "$env_file")"
-export NOVA_FIXTURE_RUN_STORAGE
-compose=(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" compose --env-file "$env_file" -- --env-file "$NOVA_ENV_COMPOSE_ENV" \
-  -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE")
+compose=(docker compose --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE")
 "${compose[@]}" ps --status running spark | grep -q spark || {
-  echo "Spark fixture is not running; run docker/iceberg-rest/up.sh first" >&2
+  echo "Spark fixture is not running; start the documented shared Spark fixture first" >&2
   exit 1
 }
 
@@ -43,16 +38,21 @@ runtime_digest=$("${compose[@]}" exec -T spark sha256sum "$runtime_jar" | awk '{
 test "$runtime_digest" = "94b8e36fc329f0293d44ba9e01b784a56e9501affec1842d898144c51f6e486a"
 
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/novarocks-spark-theta-interop.XXXXXX")
-container_dir="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" temp-dir --env-file "$env_file")"
+container_dir=""
 cleanup() {
   local primary=$? cleanup=0
   trap - EXIT
-  python3 "$repo_root/docker/iceberg-rest/fixture_run.py" cleanup-dir --env-file "$env_file" --path "$container_dir" || cleanup=$?
+  if [[ -n "$container_dir" ]]; then
+    "${compose[@]}" exec -T spark rm -rf -- "$container_dir" || cleanup=$?
+  fi
   rm -rf "$work_dir" || cleanup=$?
   (( primary == 0 )) || exit "$primary"
   exit "$cleanup"
 }
 trap cleanup EXIT
+created_dir="$("${compose[@]}" exec -T spark mktemp -d /tmp/novarocks-theta-interop.XXXXXXXX)"
+[[ "$created_dir" =~ ^/tmp/novarocks-theta-interop\.[[:alnum:]]+$ ]] || exit 1
+container_dir="$created_dir"
 
 "${compose[@]}" exec -T spark mkdir -p "$container_dir/fixtures"
 "${compose[@]}" cp \
@@ -73,7 +73,8 @@ trap cleanup EXIT
     -i '$container_dir/VerifyThetaInterop.scala'"
 
 "${compose[@]}" cp "spark:$container_dir/spark_disjoint_n1000.sk" "$work_dir/"
-python3 "$repo_root/docker/iceberg-rest/fixture_run.py" command --env-file "$env_file" -- cargo run --quiet --locked -p novarocks-datasketches-tck \
+cd "$repo_root"
+cargo run --quiet --locked -p novarocks-datasketches-tck \
   --bin verify_theta_interop -- \
   "$work_dir/spark_disjoint_n1000.sk" 1000 \
   "$repo_root/tests/datasketches-tck/fixtures/theta/rust_quickselect_n1000_ordered_v3.sk" 2000

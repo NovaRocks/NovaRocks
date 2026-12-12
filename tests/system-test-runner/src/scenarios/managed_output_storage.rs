@@ -25,7 +25,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::s3_write_fault::{
     AckTarget, ReadbackPause, S3Operation, S3WriteEvent, S3WriteFault,
@@ -40,7 +39,6 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256, Sha512};
 
-use super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE;
 use crate::actors::sql::{self, SqlSession, StatementFailure};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioFixture,
@@ -125,8 +123,7 @@ impl Scenario for ManagedOutputStorage {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
             .with_heavy(ScenarioHeavyReason { reason: "fixture", detail: "requires a ready shared MinIO publication, isolated REST scratch, and 1FE+3BE" })
@@ -137,17 +134,17 @@ impl Scenario for ManagedOutputStorage {
         true
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        budget.check_work()?;
-        let rest = IsolatedIcebergRestFixture::start_with_shared_minio(root, budget)
+        crate::scenario::check_scenario_deadline(deadline)?;
+        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)
             .context("start managed output storage scratch")?;
         let proxy = S3WriteFault::start(
             &rest.endpoints().minio_endpoint,

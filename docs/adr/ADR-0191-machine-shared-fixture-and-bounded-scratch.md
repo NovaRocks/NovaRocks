@@ -2,9 +2,9 @@
 id: ADR-0191
 title: "One machine fixture activation owns shared services and bounded scratch"
 domain: [test-fixtures]
-status: active
+status: superseded
 supersedes: [ADR-0165]
-superseded-by: null
+superseded-by: ADR-0323
 date: 2026-10-21
 provenance:
   - "accepted design: TST-G18 revision 5 and approved implementation plan revision 3"

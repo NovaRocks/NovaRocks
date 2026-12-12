@@ -84,14 +84,14 @@ impl Scenario for CatalogPartialReadiness {
         "coordinator-lifecycle/catalog-partial-readiness"
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let healthy = self.rest_catalogs.catalog(
             scenario_root,
-            budget,
+            deadline,
             "lnp8_healthy",
             "partial-ready-warehouse",
         )?;
@@ -199,14 +199,14 @@ impl Scenario for StaticFileDisposableCarrier {
         "coordinator-lifecycle/static-file-disposable-carrier"
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalogs = [self.rest_catalogs.catalog(
             scenario_root,
-            budget,
+            deadline,
             "lnp8_static",
             "static-file-warehouse",
         )?];

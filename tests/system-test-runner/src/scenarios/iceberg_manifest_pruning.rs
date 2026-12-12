@@ -34,7 +34,6 @@ use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3Event, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy,
     DelayedS3ReadMatch,
 };
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
@@ -85,7 +84,7 @@ struct Prepared {
 
 struct Fixture {
     rest: IsolatedIcebergRestFixture,
-    budget: RunBudget,
+    deadline: std::time::Instant,
     prepared: Option<Prepared>,
     reference: Option<reference::ReferenceRun>,
 }
@@ -265,6 +264,17 @@ impl Scenario for IcebergManifestPruning {
                 kind: InputKind::Member,
             }),
         );
+        declaration.owned_inputs.extend(
+            [
+                "docker/iceberg-rest/trino_fixture.py",
+                "docker/iceberg-rest/trino_run.py",
+                "docker/iceberg-rest/trino_client_protocol_probe.py",
+            ]
+            .map(|path| OwnedInput {
+                path: path.into(),
+                kind: InputKind::Container,
+            }),
+        );
         declaration
     }
 
@@ -288,28 +298,28 @@ impl Scenario for IcebergManifestPruning {
         Ok(())
     }
 
-    fn check_static_run_inputs(&self, _: usize, _: &RunBudget) -> Result<()> {
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
         reference::check_writer_commands()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("manifest fixture lock poisoned"))?;
         ensure!(slot.is_none(), "manifest fixture launched twice");
-        let (rest, _) = IsolatedIcebergRestFixture::start_private_with_budget(root, budget, false)?;
+        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
         let fixture = slot.insert(Fixture {
             rest,
-            budget: budget.clone(),
+            deadline,
             prepared: None,
             reference: None,
         });
-        let receipt = produce_delete_receipt(&fixture.rest, root, budget, MODE)?;
+        let receipt = produce_delete_receipt(&fixture.rest, root, deadline, MODE)?;
         let phases: Vec<Phase> = serde_json::from_value(receipt.value["phase_controls"].clone())?;
         fs::write(
             root.join("manifest-pruning-input.json"),
@@ -426,7 +436,7 @@ impl Scenario for IcebergManifestPruning {
         fixture.reference = Some(reference::ReferenceRun::register(
             &root,
             &fixture.rest,
-            &fixture.budget,
+            fixture.deadline,
             image,
         )?);
         fixture.reference.as_ref().unwrap().run(context)?;

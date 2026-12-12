@@ -41,6 +41,3 @@ fn invalid(message: impl Into<String>) -> crate::iceberg::Error {
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::TestWriter;
-
-#[cfg(test)]
-mod interop_tests;

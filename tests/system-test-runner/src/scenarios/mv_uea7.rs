@@ -66,8 +66,9 @@ impl ManagedMvRestFixture {
     pub(super) fn start(
         scenario_root: &Path,
         catalog: &str,
+        deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let fixture = Self::start_unbound(scenario_root)?;
+        let fixture = Self::start_unbound(scenario_root, deadline)?;
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))
     }
@@ -75,35 +76,37 @@ impl ManagedMvRestFixture {
     pub(super) fn start_stock(
         scenario_root: &Path,
         catalog: &str,
+        deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let fixture = Self::start_unbound_for_storage(scenario_root, false)?;
+        let fixture = Self::start_stock_unbound(scenario_root, deadline)?;
         let launch = fixture.static_launch(scenario_root, catalog, fixture.rest_uri())?;
         Ok((fixture, launch))
     }
 
-    pub(super) fn start_unbound(scenario_root: &Path) -> Result<Self> {
-        Self::start_unbound_for_storage(scenario_root, true)
+    pub(super) fn start_unbound(
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        Self::start_unbound_for_storage(scenario_root, deadline, true)
     }
 
-    fn start_unbound_for_storage(scenario_root: &Path, view_storage: bool) -> Result<Self> {
-        let rest = IsolatedIcebergRestFixture::start(scenario_root)
+    pub(super) fn start_stock_unbound(
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        Self::start_unbound_for_storage(scenario_root, deadline, false)
+    }
+
+    fn start_unbound_for_storage(
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+        view_storage: bool,
+    ) -> Result<Self> {
+        let rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start private Iceberg REST and MinIO fixture for managed MV")?;
         Ok(Self {
             rest,
             view_storage,
-            recording: None,
-        })
-    }
-
-    pub(super) fn start_unbound_private_with_budget(
-        scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-    ) -> Result<Self> {
-        let (rest, _control) =
-            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)?;
-        Ok(Self {
-            rest,
-            view_storage: false,
             recording: None,
         })
     }
@@ -204,8 +207,9 @@ impl ManagedMvRestFixture {
     pub(super) fn start_recorded(
         scenario_root: &Path,
         catalog: &str,
+        deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let mut fixture = Self::start_unbound(scenario_root)?;
+        let mut fixture = Self::start_unbound(scenario_root, deadline)?;
         fixture.recording = Some(
             novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog::start(
                 fixture.rest_uri(),

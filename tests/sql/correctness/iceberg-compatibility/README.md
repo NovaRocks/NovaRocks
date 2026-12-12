@@ -43,7 +43,7 @@ Run it against the generated local environment (see
 how to bring it up):
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg-compatibility --include-explicit --mode verify

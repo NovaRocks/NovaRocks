@@ -88,11 +88,9 @@ protoc-bin-vendored.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = [
-    "docker/iceberg-rest/tests/run_storage_scope_vectors.json",
     "docker/iceberg-rest/*.sh",
     "docker/iceberg-rest/*.py",
-    "docker/iceberg-rest/templates/catalog.yml",
-    "docker/iceberg-rest/templates/object-store.yml",
+    "docker/iceberg-rest/compose*.yml",
     "docker/iceberg-rest/spark/Dockerfile",
     "docker/fixture-inputs/*.sh",
     "docker/fixture-inputs/*.py",

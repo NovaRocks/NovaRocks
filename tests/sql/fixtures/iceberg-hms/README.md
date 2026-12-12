@@ -19,10 +19,37 @@ under the License.
 
 # HMS read-only compatibility fixture
 
-Start the already provisioned `docker/iceberg-rest/` and
-`docker/iceberg-hive/` fixtures, then source their exact generated publications.
-The SQL suite remains `explicit_only` and runs on 1FE+3BE with `-j 1`.
-`fixture.py` does not provision images or download inputs.
+先按 [HMS Compose 说明](../../../../docker/iceberg-hive/README.md) 启动共享
+MinIO、Spark 与独立 HMS 项目，在同一 shell 中载入生成的两份 `env.sh`。
+本用例显式选择，并使用 1FE+3BE 与 `-j 1`。
+
+每次开始前，准备者先生成一对独有名称并保留命令中的 `namespace`，
+随后运行 Spark producer。准备成功才会写入指定的 JSON。
+
+```bash
+namespace="iru7_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+receipt="$PWD/logs/hms-$namespace.json"
+mkdir -p logs
+fixture=tests/sql/fixtures/iceberg-hms/fixture.py
+python3 "$fixture" prepare "$namespace" --new-namespace "${namespace}_new" --receipt "$receipt"
+```
+
+将生成的文件路径写入本次 SQL runner 配置的 `[env]` 中的
+`hms_prepared_input`。绝对路径和相对该 TOML 的路径均可使用。
+从同一 shell 运行该显式套件。
+
+```bash
+cargo run --locked --profile dev --target-dir target \
+  --manifest-path tests/sql/runner/Cargo.toml --bin novarocks-sql-test -- \
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite iceberg-hms --include-explicit --mode verify -j 1
+```
+
+准备中断或 SQL 未到达最后的显式 cleanup 时，准备者用原名称收尾。
+此命令同时处理尚未成功写出准备结果的部分输入。
+
+```bash
+python3 "$fixture" cleanup "$namespace" --new-namespace "${namespace}_new"
+```
 
 Spark creates format v1/v3 partitioned tables and a v2 unpartitioned table, a v2 position delete,
 a v3 deletion vector, and v2 branch/tag references. Preparation checks for a PARQUET position-delete file on v2 and a PUFFIN deletion vector on v3; the v2 rows share one file to avoid a whole-file delete. Spark changes the v2 delete mode to copy-on-write after preparing its position delete, so both mutation modes can be refused through valid SQL requests. Tables use locations under
@@ -43,17 +70,8 @@ other namespaces and other worktrees are retained. Provider entry tests cover
 operations that cannot be reached through SQL on an HMS-managed MV, as HMS
 cannot create that target.
 
-### 共享机器运行预算
-
-共享消费者通过本次不可变 publication 读取机器事实，继承
-`NOVA_FIXTURE_RUN_CONTEXT` 的 run 身份与原截止时间。嵌套 Spark 调用不会重置
-预算；容器内 owner 负责准确进程组的终止与实际 wait。正常清理失败会返回失败，
-不能以未来 TTL 清扫代替本次清理。私有 publication 保留其原有资源 owner。
-
-### D21：最终 SQL 绑定前的固定输入
-
-`suite.toml` 的 `case_input` 只允许这一个固定 recipe。runner 在纯定义读取和选择后，使用原运行的 budget、storage、namespace 及访问投影调用固定的 `fixture.py prepare` 路径。准备保持原 Spark CREATE/INSERT/DELETE/branch/tag 顺序，以真实 SDK metadata 冻结唯一最早的 append snapshot ID、table UUID 和 metadata location；来源与实际输入字节的 hash 随 receipt 保存。
-
-q1 的 `verify-prepared` 核验准备回执。q11 核验首个快照 ID，q12 以同一 ID 执行 numeric `VERSION AS OF` 并核对三行数据。q13 确认主 namespace 已登记且本次兄弟 namespace 缺失。q40 保留实际 v1 数据位置的绑定。q53 对已存在的主 namespace 执行 `DROP SCHEMA … RESTRICT`，q54 对已确认缺失的兄弟 namespace 执行 `DROP SCHEMA IF EXISTS … RESTRICT`，两条语句均须返回 HMS 只读错误。q55 核对目录及对象库存，q57–q59 依次检查 MV、表和视图列举。HMS 不支持视图列举时返回零行。当前用例共 60 步，包含 40 个拒绝断言。普通发现和 dry-run 不创建数据，缺少可绑定输入时保留未绑定状态。
-
-准备之前先持久登记 intent，清理在首次派发前登记 attempt。q60 的 Spark 清理与公共尾部共用一次派发约定。失败或 Unknown 保留原始记录和诊断。验证分别核对远端 child 的结算回执、host 进程组和 Server 的实际退出。`case_input` 绑定固定 recipe，runner 使用既有的准备、核验和清理动作。
+The runner reads the explicit input file and binds the actual HMS URI, warehouse,
+namespace pair, earliest snapshot, and table locations to the selected case. The
+snapshot oracle and ADD FILES URI stay at q11/q12 and q40. The last step runs
+the same cleanup command against the prepared name pair. The runner does not
+invoke the producer or dispatch cleanup for an interrupted case.

@@ -56,7 +56,7 @@ class GuestTest(unittest.TestCase):
         request = dict(self.req, object_store=store, preparation_root=str(self.root),
                        preparation_sha=self.req['sha'], image_mode='cold', qualify=False)
         job = workload.Workload(request, run, lambda *args, **kwargs: None)
-        publication = job.checkout / 'docker/iceberg-rest/runtime/current/published'
+        publication = job.checkout / 'docker/iceberg-rest/runtime/local'
         publication.mkdir(parents=True)
         config = publication / 'sql-test.toml'
         sdk_host = 'oss-cn-beijing-internal.aliyuncs.com'
@@ -66,18 +66,17 @@ class GuestTest(unittest.TestCase):
                   'oss_native_endpoint': native, 'oss_region': store['region'],
                   'oss_path_style': 'false'}
         config.write_text('[env]\n' + ''.join(f'{key} = {json.dumps(value)}\n' for key, value in runner.items()))
-        (publication / 'manifest.json').write_text(json.dumps(dict(object_store=dict(
-            config=store, native_endpoint=native, endpoint=compatible))))
         compose_env = publication / 'compose.env'
-        compose_env.write_text(f"NOVA_OSS_S3_ENDPOINT='{compatible}'\nNOVA_OSS_REGION='{store['region']}'\n")
+        compose_env.write_text("REST_IMAGE='test-rest'\n")
         (publication / 'spark-defaults.conf').write_text(
             f'spark.sql.catalog.ice_rest.s3.endpoint {compatible}\n'
             f'spark.sql.catalog.ice_rest.client.region {store["region"]}\n'
             f'spark.hadoop.fs.s3a.endpoint {compatible}\n'
             f'spark.hadoop.fs.s3a.endpoint.region {store["region"]}\n')
-        env = dict(NOVA_ENV_OBJECT_STORE_CONFIG=str(run / 'object-store.json'), NOVA_ENV_READY='true',
+        env = dict(NOVA_ENV_OBJECT_STORE_CONFIG=str(run / 'object-store.json'),
                    NOVA_ENV_OBJECT_STORE_KIND='aliyun-oss', NOVA_OSS_ROLE_NAME='test-role',
-                   NOVAROCKS_SQL_TEST_CONFIG=str(config), NOVA_FIXTURE_MACHINE_ID='test-machine',
+                   NOVAROCKS_SQL_TEST_CONFIG=str(config), NOVA_ENV_COMPOSE_PROJECT='nr-fixture-shared',
+                   NOVA_OSS_S3_ENDPOINT=compatible, NOVA_OSS_REGION=store['region'],
                    NOVA_OSS_OPS_PYTHON='/test/python', CARGO_BUILD_JOBS='6',
                    NOVAROCKS_SPARK_S3_ENDPOINT=compatible, NOVA_ENV_COMPOSE_ENV=str(compose_env))
         properties = (f's3.endpoint={native}\ns3.region={store["region"]}\n'
@@ -91,6 +90,8 @@ class GuestTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
             role_catalog.write_text(properties + 's3.aws-secret-key=private-test-marker\n')
             role_extension.write_text('s3.storage-protocol=oss\n')
+            role_catalog.with_name('ice_rest_mv.properties').write_bytes(role_catalog.read_bytes())
+            role_extension.with_name('ice_rest_mv.properties').write_bytes(role_extension.read_bytes())
         with patch.object(job, 'command') as command, \
                 patch.object(workload.grp, 'getgrnam', return_value=SimpleNamespace(gr_gid=1000)):
             for endpoint in ('https://' + sdk_host, 'https://s3.oss-cn-shanghai-internal.aliyuncs.com',
@@ -108,7 +109,7 @@ class GuestTest(unittest.TestCase):
                         self.assertEqual(receipt['preparation_sha'], self.req['sha'])
                         self.assertEqual(set(receipt['role_storage']), set(workload.ROLE_ETC))
                         for storage in receipt['role_storage'].values():
-                            self.assertEqual(set(storage), {'ice_rest'})
+                            self.assertEqual(set(storage), {'ice_rest', 'ice_rest_mv'})
                             self.assertEqual(storage['ice_rest'][workload.STORAGE_PROTOCOL], 'oss')
                             self.assertEqual(storage['ice_rest']['s3.endpoint'], native)
                         self.assertNotIn('private-test-marker', (run / 'fixture.json').read_text())
@@ -122,7 +123,7 @@ class GuestTest(unittest.TestCase):
             env['NOVAROCKS_SQL_TEST_CONFIG'] = str(foreign_config)
             command.side_effect = [SimpleNamespace(stdout=json.dumps({'host': {'swap': swap}}).encode()),
                                    SimpleNamespace(stdout=b'\0'.join(f'{k}={v}'.encode() for k, v in env.items()))]
-            with self.assertRaisesRegex(ValueError, 'outside the current fixture publication'):
+            with self.assertRaisesRegex(ValueError, 'outside the generated fixture directory'):
                 job.prepare_fixture()
 
         root = publication / 'roles/worker2'
@@ -150,13 +151,13 @@ class GuestTest(unittest.TestCase):
                  'cleanup':{'status':'ok'}}
         server = {'kind':'server','role_launches':procs,'cleanup':{'status':'ok','writer_exit_observed':True,
                                                                    'residual_pids':[]}}
-        end = {'kind':'end','completed':True,'totals':{'pass':1,'fail':0,'not_run':0},
-               'scratch_cleanup':{'status':'ok','errors':[]},'exit_code':0}
+        fixture = {'kind':'fixture','shutdown':{'status':'ok','errors':[]}}
+        end = {'kind':'end','completed':True,'totals':{'pass':1,'fail':0,'not_run':0},'exit_code':0}
 
         def evaluate():
             path=self.root/'results.jsonl'
-            path.write_text(''.join(json.dumps(x)+'\n' for x in (run,case,suite,server,end)))
-            return workload.sql_verdict(path,self.req['sha'])
+            path.write_text(''.join(json.dumps(x)+'\n' for x in (run,case,suite,server,fixture,end)))
+            return workload.sql_verdict(path,self.req['sha'],{workload.CASE})
 
         self.assertEqual(evaluate(),{'sql':'passed','cleanup':'passed','writers_exited':True,'runner_exit':0})
         server['cleanup']['residual_pids']=[15]

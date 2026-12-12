@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader};
 use std::net::{Ipv4Addr, TcpStream};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::build_novarocks_command;
@@ -48,7 +48,7 @@ done
 "#;
 
 pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &str) -> Result<()> {
-    prepared.budget.check_work()?;
+    crate::scenario::check_scenario_deadline(prepared.deadline)?;
     let root = prepared.root.join("bind-edge");
     let etc = root.join("etc");
     let data = root.join("data");
@@ -60,7 +60,7 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
     let control_port = ReservedTcpPort::new()?;
     let inactive_coordinator = ReservedTcpPort::new()?;
     let bind: Ipv4Addr = prepared.deployment.advertise_host.parse()?;
-    let source = prepared.nova_role_mount.join("roles/be0");
+    let source = prepared.nova_role_mount.join("roles/worker0");
     let copied = copy_role_files(
         prepared,
         &source,
@@ -130,17 +130,17 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
     command
         .env("NOVA_TRINO_NODE_ADDRESS", bind.to_string())
         .current_dir(&root)
-        .terminate_at(prepared.budget.work_deadline(), prepared.budget.deadline());
+        .terminate_at(
+            prepared.deadline,
+            prepared.deadline + Duration::from_secs(20),
+        );
     data_port.release();
     control_port.release();
     let mut process = ManagedProcess::spawn(
         "cfg-3f restricted BE".to_owned(),
         command,
         ReadyMarker::StdoutContains(READY.to_owned()),
-        prepared
-            .budget
-            .work_deadline()
-            .saturating_duration_since(Instant::now()),
+        prepared.deadline.saturating_duration_since(Instant::now()),
         root.join("be.log"),
     )?;
 
@@ -148,7 +148,8 @@ pub(super) fn verify(prepared: &Prepared, binary: &Path, image: &str, version: &
     // Keep the unused appointment reserved until the probe BE has actually exited.
     let cleanup = (|| -> Result<()> {
         process.request_termination()?;
-        let status = process.wait_for_successful_exit_until(prepared.budget.deadline())?;
+        let status =
+            process.wait_for_successful_exit_until(Instant::now() + Duration::from_secs(20))?;
         ensure!(
             process.cleanup_settled(),
             "the original BE exit was not observed"
@@ -321,7 +322,7 @@ fn copy_role_files(
 ) -> Result<BTreeMap<String, String>> {
     let mut fingerprints = BTreeMap::new();
     for (path, sha) in &prepared.original_files {
-        let Ok(relative) = Path::new(path).strip_prefix("roles/be0") else {
+        let Ok(relative) = Path::new(path).strip_prefix("roles/worker0") else {
             continue;
         };
         let mut bytes = fs::read(source.join(relative))?;

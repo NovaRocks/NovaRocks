@@ -18,6 +18,7 @@
 //! Create test views through the admitted Java REST fixture and observe the
 //! stored version directly, independently of NovaRocks' metadata decoder.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -120,27 +121,6 @@ fn remaining(deadline: Instant) -> Result<Duration> {
         "original REST view fixture deadline expired"
     );
     Ok(remaining)
-}
-
-fn projected_endpoint(endpoint: IcebergViewFixtureEndpoint) -> Result<String> {
-    let (env_key, publication_key) = match endpoint {
-        IcebergViewFixtureEndpoint::Rest => ("NOVAROCKS_ICEBERG_REST_STOCK_URI", "iceberg_rest"),
-        IcebergViewFixtureEndpoint::RestMv => ("NOVAROCKS_ICEBERG_REST_MV_URI", "iceberg_rest_mv"),
-    };
-    let uri = std::env::var(env_key)
-        .with_context(|| format!("{env_key} is required for @iceberg_view_fixture"))?;
-    let env_file = std::env::var_os("NOVA_ENV_REST_ENV_FILE")
-        .context("Iceberg view fixture requires the original REST publication")?;
-    let manifest = PathBuf::from(env_file).with_file_name("manifest.json");
-    let publication: Value = serde_json::from_slice(&std::fs::read(&manifest)?)
-        .context("decode Iceberg view fixture endpoint publication")?;
-    ensure!(
-        publication[publication_key]["uri"]
-            .as_str()
-            .is_some_and(|published| published.trim_end_matches('/') == uri.trim_end_matches('/')),
-        "Iceberg view fixture endpoint differs from its original publication"
-    );
-    Ok(uri)
 }
 
 /// Resolve the named public view before arming the original proxy fault. The
@@ -265,12 +245,19 @@ impl CaseViewFixtures {
     pub(crate) fn install(
         &mut self,
         directive: &IcebergViewFixtureDirective,
+        fixture_environment: &HashMap<String, String>,
         guard: &NamespaceGuard,
         owns_case_namespace: impl FnOnce(&str) -> bool,
         deadline: Instant,
     ) -> Result<String> {
-        let endpoint = projected_endpoint(directive.endpoint)?;
-        let url = guard.view_fixture_url(&directive.target, &endpoint, owns_case_namespace)?;
+        let endpoint_key = match directive.endpoint {
+            IcebergViewFixtureEndpoint::Rest => "NOVAROCKS_ICEBERG_REST_STOCK_URI",
+            IcebergViewFixtureEndpoint::RestMv => "NOVAROCKS_ICEBERG_REST_MV_URI",
+        };
+        let endpoint = fixture_environment
+            .get(endpoint_key)
+            .with_context(|| format!("{endpoint_key} is required for @iceberg_view_fixture"))?;
+        let url = guard.view_fixture_url(&directive.target, endpoint, owns_case_namespace)?;
         let mut target = directive.target.clone();
         target.catalog = Some(guard.view_fixture_catalog(&target)?.to_owned());
         let mut collection = url.clone();

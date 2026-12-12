@@ -154,7 +154,7 @@ fn payload(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
             "group observation cannot extend the original deadline",
         ));
     }
-    let group_deadline = if group_exit_until == 0 {
+    let mut group_deadline = if group_exit_until == 0 {
         complete
     } else if complete == 0 {
         group_exit_until
@@ -366,17 +366,23 @@ fn payload(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
                         graceful_deadline = now;
                     }
                 }
-                b'S' | b'K' => {
-                    if stopping.is_none() {
-                        let signal = match operation {
-                            b'K' => unix::KILL,
-                            _ => unix::TERM,
+                b'S' | b'K' | unix::KILL_AND_OBSERVE => {
+                    let kill = operation != b'S';
+                    if operation == unix::KILL_AND_OBSERVE {
+                        // Keep the fault's exit obligation even for a startup-only payload.
+                        group_deadline = if group_deadline == 0 {
+                            operation_deadline
+                        } else {
+                            group_deadline.min(operation_deadline)
                         };
+                    }
+                    if stopping.is_none() {
+                        let signal = if kill { unix::KILL } else { unix::TERM };
                         unix::signal_or_kill_original(
                             &mut child,
                             signal,
                             &mut failures,
-                            if operation == b'K' {
+                            if kill {
                                 "control_kill"
                             } else {
                                 "stop_request_term"
@@ -385,8 +391,8 @@ fn payload(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
                         stopping = Some(now);
                         graceful_deadline =
                             now.saturating_add(5_000_000_000).min(operation_deadline);
-                        killed = operation == b'K';
-                    } else if operation == b'K' && !killed {
+                        killed = kill;
+                    } else if kill && !killed {
                         unix::signal_or_kill_original(
                             &mut child,
                             unix::KILL,
@@ -474,7 +480,7 @@ fn payload(mut args: impl Iterator<Item = std::ffi::OsString>) -> io::Result<()>
     let mut group_exit_observed = false;
     let mut group_exit_observed_ns = 0;
     let mut group_observation_failed = false;
-    if work != 0 || group_exit_until != 0 {
+    if group_deadline != 0 {
         // The unreaped leader pins the PGID through actual group observation.
         // A late or unknown exit publishes incomplete, never cleanup success.
         loop {

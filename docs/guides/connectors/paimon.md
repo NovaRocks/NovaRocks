@@ -72,8 +72,8 @@ Paimon 读取能力与产品测试均已暂停；保留的是 Provider 注册、
 Spark 直接读取产生 oracle。以下保留历史配方；prepare/verify 是可手工调用的输入工具，SQL 验收命令当前被拒绝，CI 不准备 Paimon fixture。cleanup 继续可调用，用于清理匹配 run-id 的既有私有 fixture：
 
 ```bash
-docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 export PAI_RUN_ID="paimon-local-$(date +%s)"
 export PAI_REPORT_ROOT="$PWD/reports/paimon/$PAI_RUN_ID"
 docker/paimon-read/prepare.sh \

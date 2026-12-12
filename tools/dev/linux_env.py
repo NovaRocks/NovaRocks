@@ -40,7 +40,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from contextlib import contextmanager
 import tomllib
 import types
 import uuid
@@ -271,10 +270,6 @@ class LinuxEnvironment:
     def object_store_path(self) -> Path:
         return self.cache / "object-store.json"
 
-    @property
-    def fixture_machine_config_path(self) -> Path:
-        return self.cache / "fixture-machine.json"
-
     def read_object_store_config(self, path: Path) -> dict:
         # Execute the one validation author without creating a bytecode cache.
         # The module uses only the standard library until an operation starts.
@@ -292,20 +287,13 @@ class LinuxEnvironment:
     def object_store_configuration(self, *, prepare: bool) -> None:
         if self.object_store is None:
             return
-        copies = ((self.object_store_path, self.object_store),
-                  (self.fixture_machine_config_path, {"object_store": self.object_store}))
+        path = self.object_store_path
         if prepare:
             self.owned_directory(self.cache)
-            for path, value in copies:
-                atomic_text(path, json.dumps(value, indent=2, sort_keys=True) + "\n",
-                            account=self.account, mode=0o600)
-        else:
-            for path, value in copies:
-                if not path.is_file() or read_object(path) != value:
-                    raise EnvironmentFailure(f"prepared OSS configuration is missing or differs from input: {path}")
-
-    def machine_config_arguments(self) -> list[str]:
-        return ["--config", str(self.fixture_machine_config_path)] if self.object_store is not None else []
+            atomic_text(path, json.dumps(self.object_store, indent=2, sort_keys=True) + "\n",
+                        account=self.account, mode=0o600)
+        elif not path.is_file() or read_object(path) != self.object_store:
+            raise EnvironmentFailure(f"prepared OSS configuration is missing or differs from input: {path}")
 
     def account_environment(self) -> dict[str, str]:
         # Never inherit root's HOME/XDG/Cargo stores or Docker context for another
@@ -684,12 +672,6 @@ class LinuxEnvironment:
         tools["libclang"] = paths[0]
         return tools
 
-    def observe_fixture_machine(self, store: str) -> dict:
-        # Explicit diagnostics belong to the fixture owner and never repair it.
-        result = self.run([str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"),
-                           "check", "--store", store, *self.machine_config_arguments()], account=True)
-        return json.loads(result.stdout)
-
     def fixture_input_arguments(self) -> list[str]:
         args = ["--platform", "linux/amd64", "--store", str(self.fixture_store),
                 "--docker-pull-timeout-seconds", str(self.timeout)]
@@ -701,31 +683,33 @@ class LinuxEnvironment:
             args += ["--artifact-url-prefix", f"{original}={transport}"]
         return args
 
-    @contextmanager
-    def requested_machine_config(self):
-        if self.object_store is None:
-            yield []
-            return
-        # Keep the caller's request stable until the machine owner admits it.
-        # Only then update the account's persistent copies and publish its checkout.
-        self.owned_directory(self.cache)
-        with tempfile.NamedTemporaryFile(dir=self.cache, suffix=".json", mode="w") as request:
-            json.dump({"object_store": self.object_store}, request)
-            request.flush()
-            if os.geteuid() == 0:
-                os.chown(request.name, self.account.uid, self.account.gid)
-            yield ["--config", request.name]
-
-    def fixture(self, *, prepare: bool) -> dict | None:
-        if not prepare:
-            self.object_store_configuration(prepare=False)
-            return self.observe_fixture_machine(str(self.fixture_store))
-        with self.requested_machine_config() as requested:
-            self.run([str(self.repo / "docker/iceberg-rest/fixture-runtime.sh"), "start",
-                      *self.fixture_input_arguments(), *requested], account=True)
-        self.object_store_configuration(prepare=True)
-        self.run([str(self.worktree / "docker/iceberg-rest/up.sh")], account=True)
-        return None
+    def fixture(self, *, prepare: bool) -> dict:
+        fixture_dir = self.worktree / "docker/iceberg-rest"
+        local = fixture_dir / "runtime/local"
+        oss = self.object_store is not None
+        consumer = "iceberg-rest-oss" if oss else "iceberg-rest"
+        compose_file = fixture_dir / ("compose-oss.yml" if oss else "compose.yml")
+        compose = ["docker", "compose", "--env-file", str(local / "compose.env"),
+                   "-p", "nr-fixture-shared", "-f", str(compose_file)]
+        self.object_store_configuration(prepare=prepare)
+        if prepare:
+            self.run([str(self.worktree / "docker/fixture-inputs/provision.sh"),
+                      "--consumer", consumer, *self.fixture_input_arguments(),
+                      "--compose-env", str(local / "compose.env")], account=True)
+            config = ["python3", str(fixture_dir / "generate-config.py"), "--workspace-root", str(self.worktree)]
+            if oss:
+                config += ["--object-store-config", str(self.object_store_path)]
+            self.run(config, account=True)
+        operation = ["up", "-d", "--wait", "--no-recreate"] if prepare else [
+            "ps", "--status", "running", "--services"]
+        observed = self.run(["/bin/bash", "-ec", 'source "$1"; shift; exec "$@"',
+                             "fixture-compose", str(local / "env.sh"), *compose, *operation],
+                            account=True)
+        services = {"rest", "rest-mv", "spark"} | (set() if oss else {"minio"})
+        if not prepare and not services.issubset(set(observed.stdout.splitlines())):
+            raise EnvironmentFailure("shared Compose fixture services are missing or stopped")
+        return {"project": "nr-fixture-shared", "config": str(local / "sql-test.toml"),
+                "services": sorted(services)}
 
     def bind_task(self):
         self.ensure_account_environment()

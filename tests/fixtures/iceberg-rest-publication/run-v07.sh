@@ -21,14 +21,6 @@ set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "$script_dir/../../.." && pwd)"
-if [[ "${UEA7_USE_SHARED_MINIO:-0}" == "1" && "${NOVA_FIXTURE_PUBLICATION_COMMAND_OWNER:-false}" != true ]]; then
-  runtime_env="${NOVA_ENV_REST_ENV_FILE:-$repo_root/docker/iceberg-rest/runtime/current/env.sh}"
-  NOVA_FIXTURE_RUN_CONTEXT="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" context --env-file "$runtime_env")"
-  export NOVA_FIXTURE_RUN_CONTEXT NOVA_FIXTURE_PUBLICATION_COMMAND_OWNER=true
-  NOVA_FIXTURE_RUN_STORAGE="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" storage --env-file "$runtime_env")"
-  export NOVA_FIXTURE_RUN_STORAGE
-  exec python3 "$repo_root/docker/iceberg-rest/fixture_run.py" command --env-file "$runtime_env" -- bash "$0" "$@"
-fi
 image_name="${UEA7_FIXTURE_IMAGE:-novarocks/iceberg-rest-publication-fixture:test}"
 artifact_dir="${UEA7_ARTIFACT_DIR:-}"
 storage_mode="local-hadoop"
@@ -41,13 +33,14 @@ work_dir=""
 shared_bucket=""
 shared_bucket_created=0
 shared_prefix=""
+shared_root=""
+shared_compose=()
 minio_container=""
 minio_host=""
 
 cleanup_shared_bucket() {
   if [[ "$shared_bucket_created" == "1" ]]; then
-    NOVA_FIXTURE_CLEANUP_MODE=true python3 "$repo_root/docker/iceberg-rest/fixture_run.py" compose --env-file "$runtime_env" -- \
-      --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE" \
+    "${shared_compose[@]}" \
       run --rm --no-deps --entrypoint /bin/sh mc -c \
       'mc alias set store http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && mc rm --recursive --force "$1"' _ \
       "store/$shared_bucket/$shared_prefix/" || return
@@ -113,7 +106,11 @@ cleanup() {
   local container_cleanup=0
   docker rm -f "${started_container_id:-$container_name}" >/dev/null 2>&1 || container_cleanup="$?"
   local shared_cleanup=0
-  cleanup_shared_bucket || shared_cleanup="$?"
+  if (( container_cleanup == 0 )); then
+    cleanup_shared_bucket || shared_cleanup="$?"
+  elif [[ "$shared_bucket_created" == "1" ]]; then
+    printf 'Publication prefix retained after unconfirmed container removal: %s\n' "$shared_root" >&2
+  fi
   if (( container_cleanup != 0 || shared_cleanup != 0 )); then
     echo "fixture cleanup failed: container=$container_cleanup shared_scope=$shared_cleanup" >&2
   fi
@@ -176,26 +173,23 @@ docker_arguments=(
 )
 
 if [[ "${UEA7_USE_SHARED_MINIO:-0}" == "1" ]]; then
-  runtime_env="${NOVA_ENV_REST_ENV_FILE:-$repo_root/docker/iceberg-rest/runtime/current/env.sh}"
+  runtime_env="${NOVA_ENV_REST_ENV_FILE:-$repo_root/docker/iceberg-rest/runtime/local/env.sh}"
   runtime_env="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve(strict=True))' "$runtime_env")"
   source "$runtime_env"
-  for required_variable in NOVA_ENV_COMPOSE_PROJECT NOVA_ENV_OBJECT_STORE_CONTAINER MINIO_ROOT_USER MINIO_ROOT_PASSWORD; do
+  for required_variable in NOVA_ENV_COMPOSE_PROJECT NOVA_ENV_COMPOSE_FILE NOVA_ENV_COMPOSE_ENV NOVA_ENV_COMPOSE_NETWORK MINIO_ROOT_USER MINIO_ROOT_PASSWORD NOVAROCKS_ICEBERG_TEST_WAREHOUSE; do
     [[ -n "${!required_variable:-}" ]] \
       || fail "UEA7_USE_SHARED_MINIO=1 requires $required_variable"
   done
   storage_mode="shared-minio"
-  NOVA_FIXTURE_RUN_CONTEXT="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" context --env-file "$runtime_env")"
-  export NOVA_FIXTURE_RUN_CONTEXT
-  NOVA_FIXTURE_RUN_STORAGE="$(python3 "$repo_root/docker/iceberg-rest/fixture_run.py" storage --env-file "$runtime_env")"
-  export NOVA_FIXTURE_RUN_STORAGE
-python3 "$repo_root/docker/iceberg-rest/fixture_run.py" sweep-start --env-file "$runtime_env" >&2
-  shared_network="${NOVAROCKS_PAIMON_DOCKER_NETWORK:?machine network required}"
-  minio_container="${NOVA_ENV_OBJECT_STORE_CONTAINER}"
+  [[ "$NOVA_ENV_COMPOSE_PROJECT" == "nr-fixture-shared" ]] || fail "the publication probe requires the shared Compose project"
+  shared_compose=(docker compose --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE")
+  shared_network="$NOVA_ENV_COMPOSE_NETWORK"
+  minio_container="$("${shared_compose[@]}" ps -q minio)"
   docker network inspect "$shared_network" >/dev/null 2>&1 \
     || fail "shared MinIO network does not exist: $shared_network"
   [[ "$(docker inspect "$minio_container" --format '{{.State.Running}}' 2>/dev/null)" == "true" ]] \
     || fail "shared MinIO container is not running: $minio_container"
-  shared_root="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["identity"]["scope_root"]+"/publication")' "$NOVA_FIXTURE_RUN_CONTEXT")"
+  shared_root="${NOVAROCKS_ICEBERG_TEST_WAREHOUSE%/}/publication/$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
   shared_bucket="${shared_root#s3://}"; shared_bucket="${shared_bucket%%/*}"
   shared_prefix="${shared_root#s3://$shared_bucket/}"
   shared_bucket_created=1
@@ -212,29 +206,9 @@ python3 "$repo_root/docker/iceberg-rest/fixture_run.py" sweep-start --env-file "
   )
 fi
 
-if [[ "${UEA7_USE_SHARED_MINIO:-0}" == "1" ]]; then
-  started_container_id="$(python3 - "$repo_root/docker/iceberg-rest" "$runtime_env" "$image_name" "${docker_arguments[@]}" <<'PYGUARD'
-import sys
-sys.path.insert(0,sys.argv[1])
-import fixture_run,fixture_runtime
-from private_deadline import command_guard
-_,_,budget=fixture_run.admit(sys.argv[2])
-if budget is None:
-    raise SystemExit("RunBudgetRejected: shared publication requires its original machine context")
-backend=fixture_runtime.Docker(timeout=max(0.001,budget.remaining_seconds(work=True)))
-backend.operation_deadline=budget.deadline-budget.cleanup_grace_seconds
-image=backend.inspect("image",sys.argv[3])
-config=image.get("Config") or {}
-parts=[config.get("Entrypoint") or [],config.get("Cmd") or []]
-if not all(isinstance(part,list) for part in parts):
-    raise SystemExit("RuntimeIdentityMismatch: fixture image command is not an argv array")
-argv=command_guard(parts[0]+parts[1],budget.as_dict())
-print(backend.command(["run",*sys.argv[4:],"--entrypoint",argv[0],image["Id"],*argv[1:]]))
-PYGUARD
-)"
+started_container_id="$(docker run --pull never "${docker_arguments[@]}" "$image_name")"
+if [[ -n "$shared_bucket" ]]; then
   rm -f "$shared_environment"
-else
-  docker run "${docker_arguments[@]}" "$image_name" >/dev/null
 fi
 
 rest_port="$(docker port "$container_name" 8181/tcp | awk -F: 'NR == 1 {print $NF}')"
@@ -963,7 +937,7 @@ if [[ -n "$artifact_dir" ]]; then
   git_head="$(git -C "$repo_root" rev-parse HEAD)"
   python3 - "$artifact_dir/manifest.json" \
     "$git_head" "$image_name" "$image_id" "$base_image_id" "$container_id" \
-    "$script_dir" "$storage_mode" "$shared_bucket" "$v11_enabled" <<'PY'
+    "$script_dir" "$storage_mode" "$shared_bucket" "$shared_root" "$v11_enabled" <<'PY'
 import hashlib
 import json
 import os
@@ -981,6 +955,7 @@ from pathlib import Path
     fixture_source,
     storage_mode,
     shared_bucket,
+    shared_scope,
     v11_enabled,
 ) = sys.argv[1:]
 source_root = Path(fixture_source)
@@ -1006,11 +981,7 @@ with open(path, "w", encoding="utf-8") as handle:
             "container_id": container_id,
             "storage_mode": storage_mode,
             "shared_minio_bucket": shared_bucket,
-            "shared_minio_scope": os.environ.get("NOVA_FIXTURE_RUN_CONTEXT") and json.loads(os.environ["NOVA_FIXTURE_RUN_CONTEXT"])["identity"]["scope_root"] if storage_mode == "shared-minio" else None,
-            "run_context": json.loads(os.environ["NOVA_FIXTURE_RUN_CONTEXT"]) if storage_mode == "shared-minio" else None,
-            "run_storage": json.loads(os.environ["NOVA_FIXTURE_RUN_STORAGE"]) if storage_mode == "shared-minio" else None,
-            "machine_version": os.environ.get("NOVA_FIXTURE_MACHINE_VERSION") if storage_mode == "shared-minio" else None,
-            "machine_generation": os.environ.get("NOVA_FIXTURE_MACHINE_GENERATION") if storage_mode == "shared-minio" else None,
+            "shared_minio_scope": shared_scope or None,
             "scenarios": ["new-first", "old-first", "client-exit"] + (
                 ["snapshot-new-first", "snapshot-old-first",
                  "snapshot-existing-new-first", "snapshot-existing-old-first"]
@@ -1031,8 +1002,7 @@ if docker inspect "$container_name" >/dev/null 2>&1; then
 fi
 cleanup_shared_bucket
 if [[ -n "$shared_bucket" ]]; then
-  remaining_objects="$(NOVA_FIXTURE_CLEANUP_MODE=true python3 "$repo_root/docker/iceberg-rest/fixture_run.py" compose --env-file "$runtime_env" -- \
-    --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE" \
+  remaining_objects="$("${shared_compose[@]}" \
     run --rm --no-deps --entrypoint /bin/sh mc -c \
     'mc alias set store http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && mc ls --recursive --json "$1"' _ \
     "store/$shared_bucket/$shared_prefix/")" || fail "list shared scratch after cleanup"

@@ -54,16 +54,16 @@ impl Scenario for CatalogManifestPages {
             .with_heavy(crate::scenarios::declarations::PRIVATE_REST)
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalogs = (0..CATALOG_COUNT)
             .map(|ordinal| {
                 self.rest_catalogs.catalog(
                     root,
-                    budget,
+                    deadline,
                     &fixture_name(ordinal),
                     "manifest-warehouse",
                 )

@@ -18,11 +18,10 @@
 //! SQL-runner adapter for cluster modes and runner-specific environment
 //! resolution. The cross-process lifecycle itself lives in cluster-harness.
 
-use crate::types::RunnerConfig;
 use anyhow::{Result, bail};
 use clap::ValueEnum;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 pub(crate) use novarocks_cluster_harness::build_novarocks_command;
@@ -55,10 +54,10 @@ pub(crate) fn launch_server(
     mode: ClusterMode,
     cluster_size: usize,
     repo_root: &Path,
-    _runner_config: &RunnerConfig,
     launch_profile: LaunchProfile,
     test_sessions: Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>,
-    budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+    run_id: &str,
+    startup_deadline: Option<Instant>,
     catalogs: Option<&crate::preconfigured_catalogs::FixtureCatalogs>,
 ) -> Result<Box<dyn TestClusterOwner>> {
     match mode {
@@ -79,9 +78,7 @@ pub(crate) fn launch_server(
             let options = CrossProcessClusterOptions {
                 binary: discover_novarocks_binary(repo_root)?,
                 role_template_dir: resolve_role_template(repo_root)?,
-                runtime_root: repo_root
-                    .join("tests/sql/.runtime/cluster")
-                    .join(&budget.identity().run_id),
+                runtime_root: repo_root.join("tests/sql/.runtime/cluster").join(run_id),
                 cluster_size,
                 launch_profile,
                 startup_timeout: startup_timeout(),
@@ -89,15 +86,21 @@ pub(crate) fn launch_server(
                 config_overlay,
                 rpc_trust_fixture: Default::default(),
             };
-            let cluster = CrossProcessCluster::launch_with_fixture_budget(
-                options,
-                test_sessions,
-                Default::default(),
-                None,
-                None,
-                None,
-                budget.clone(),
-            )?;
+            let cluster = match (startup_deadline, test_sessions) {
+                (Some(deadline), sessions) => CrossProcessCluster::launch_with_scenario_deadline(
+                    options,
+                    sessions,
+                    Default::default(),
+                    None,
+                    None,
+                    None,
+                    deadline,
+                )?,
+                (None, Some(sessions)) => {
+                    CrossProcessCluster::launch_with_test_sessions(options, sessions)?
+                }
+                (None, None) => CrossProcessCluster::launch(options)?,
+            };
             Ok(Box::new(cluster))
         }
     }

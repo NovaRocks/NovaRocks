@@ -27,12 +27,10 @@ under the License.
 
 先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
 
-非隔离套件先绑定验证过 BOM 的 fixture，再解析一次 immutable publication；不猜固定端点和凭据：
+按 [共享 Compose 说明](../../docker/iceberg-rest/README.md) 启动服务，再读取本工作树配置。
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+source docker/iceberg-rest/runtime/local/env.sh
 tools/ci/dev-test.sh prepare logs/sql-attempt/artifacts.json
 source tools/ci/lib/build_capabilities.sh
 export NOVA_CI_ARTIFACT_RECEIPT="$PWD/logs/sql-attempt/artifacts.json"
@@ -44,7 +42,11 @@ sql_runner="$(ci_bound_binary novarocks-sql-test)"
   --results-file logs/sql-attempt/filter.results.jsonl
 ```
 
-共享 fixture 由机器 owner 显式启动或升级。普通 `up.sh` 附着同版本的 ready 机器。runner 在首次 scratch 或私有 fixture 写入前冻结选择并准入 `--fixture-budget-secs`（默认 3600）。一次调用继承原 run ID、suite/case ordinal 和完整期限，给实际清理留出原预算。角色重启、shell 和重试继承这份身份和期限。独立运行在角色及 producer 退出后按 catalog、IAM、文件的顺序清理，嵌套和外部启动由原 owner 给出实际清理结果。见 [ADR-0191](../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
+runner 根据选中成员从 `[env]` 和 `[exclusive_fixture]` 检查端点，并在生成结果、启动角色或访问所选 catalog 之前报告缺失。独占项目由调用者在自己的窗口准备，跨进程角色由 runner 管理。普通 schema 按本次运行前缀尽力清理，READY schema 只解除登记。原生记录保留实际退出、清理及 namespace 诊断。见 [ADR-0323](../../docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
+
+`[prepared_datasets."<suite>"]` 按比例配置 [READY resolver 文件](fixtures/benchmarks/README.md)。
+`[reference_inputs]` 使用显式供给回执，HMS 在 `[env].hms_prepared_input` 指定 [手工准备文件](fixtures/iceberg-hms/README.md)。
+这些输入路径相对 runner TOML 解析。
 
 SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以及 runner 配置与 SQL corpus 输入的摘要。
 
@@ -245,7 +247,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/guides/development/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
 
-`--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批，整侧共享 `--fixture-budget-secs`。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
+`--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批。各操作使用自身期限。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
 
 加 `--results-file /absolute/local/new-attempt/sql.results.jsonl` 写出独占 schema 2 JSONL。run 先记录调用和选择，各批在启动角色前记录本批成员和配置，逐个追加 case。suite 保留 init、cleanup 和输入确认，一次调用的 end 汇总各批的收束结果。原 SQL golden、断言、日志和退出码保持权威。case 记录声明与实际执行的 oracle、有效 verify 开关、输入摘要、失败特征和快照引用。
 

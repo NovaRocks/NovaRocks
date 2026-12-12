@@ -19,8 +19,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[5] / "docker/iceberg-rest"))
-import fixture_runtime as runtime
-from private_deadline import command_guard
+import trino_fixture as runtime
 
 CONNECT_SECONDS = 3
 CLIENT_LABEL = "org.novarocks.test.mysql-client-refusal"
@@ -132,13 +131,6 @@ def launch(root, args, owner, work_deadline):
     ]
     require(work_deadline - time.monotonic() > CONNECT_SECONDS,
             "original work window cannot accommodate the MySQL client's own deadline")
-    guard_context = dict(owner["run_context"])
-    guard_context["deadline_unix_ms"] = min(
-        guard_context["deadline_unix_ms"],
-        int((time.time() + work_deadline - time.monotonic()) * 1000)
-        + 1000 * guard_context["cleanup_grace_seconds"],
-    )
-    guarded = command_guard(command, guard_context)
     actual_boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     actual_network = os.readlink("/proc/self/ns/net")
     intent = root / "owner.json"
@@ -150,7 +142,7 @@ def launch(root, args, owner, work_deadline):
         "--cidfile", str(cidfile), "--env", "LC_ALL=C",
         "--env", f"NOVA_TRINO_HOST_BOOT_ID={actual_boot}",
         "--env", f"NOVA_TRINO_HOST_NETWORK={actual_network}",
-        "--entrypoint", guarded[0], owner["image_id"], *guarded[1:],
+        "--entrypoint", command[0], owner["image_id"], *command[1:],
     ], work_deadline)
     require(created.returncode == 0, "Docker did not create the MySQL client container")
     identity = cidfile.read_text().strip()
@@ -190,7 +182,7 @@ def launch(root, args, owner, work_deadline):
     require(result["status"] == "PASS", f"MySQL listener refusal was not established: {classification}")
 
 
-def cleanup(root, args, context, deadline):
+def cleanup(root, args, deadline):
     errors = []
     removed_id = None
     try:
@@ -201,8 +193,8 @@ def cleanup(root, args, context, deadline):
             require(
                 re.fullmatch("[a-f0-9]{32}", token)
                 and owner["name"] == "nr-trc9-mysql-" + token
-                and owner["run_context"] == context
-                and owner["image_id"] == args.image
+                and IMAGE_ID.fullmatch(owner["image_id"])
+                and owner["image_input"] == args.image
                 and owner["image_alias"] == args.image_alias
                 and owner["target"] == args.nova,
                 "MySQL cleanup inputs differ from the original registered resource",
@@ -234,19 +226,6 @@ def cleanup(root, args, context, deadline):
     return not errors
 
 
-def deadlines(context, remaining, cleanup_only):
-    now = time.monotonic()
-    require(context["schema"] == 1 and type(context["cleanup_grace_seconds"]) is int
-            and context["cleanup_grace_seconds"] > 0
-            and type(context["deadline_unix_ms"]) is int
-            and math.isfinite(remaining) and remaining > 0,
-            "invalid inherited MySQL probe deadlines")
-    complete = now + context["deadline_unix_ms"] / 1000 - time.time()
-    if cleanup_only:
-        return None, min(now + remaining, complete)
-    return min(now + remaining, complete - context["cleanup_grace_seconds"]), complete
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("mysql-client-refusal", "cleanup"))
@@ -256,21 +235,26 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     cleanup_only = args.mode == "cleanup"
-    require(cleanup_only == (os.environ.get("NOVA_FIXTURE_CLEANUP_MODE") == "true"),
-            "wrong inherited phase for MySQL client operation")
-    require(IMAGE_ID.fullmatch(args.image), "MySQL client requires an exact local image ID")
-    context = json.loads(os.environ["NOVA_FIXTURE_RUN_CONTEXT"])
-    work_deadline, complete_deadline = deadlines(context, args.remaining, cleanup_only)
+    require(math.isfinite(args.remaining) and args.remaining > 0,
+            "invalid MySQL probe timeout")
+    work_deadline = time.monotonic() + args.remaining
+    complete_deadline = work_deadline if cleanup_only else work_deadline + 15
     root = args.output.resolve()
     root.mkdir(exist_ok=cleanup_only)
     runtime.install_signal_handlers()
     if cleanup_only:
-        return 0 if cleanup(root, args, context, complete_deadline) else 1
+        return 0 if cleanup(root, args, complete_deadline) else 1
 
+    supplied = docker(root, "input-image", ["image", "inspect", "--format", "{{.Id}}",
+                                            args.image], work_deadline)
+    image_id = supplied.stdout.decode().strip()
+    if supplied.returncode or not IMAGE_ID.fullmatch(image_id):
+        runtime.atomic_json(root / "cleanup.json", {"complete": True, "errors": [], "container_absent": None})
+        raise ProbeFailure("the declared MySQL client image is unavailable")
     token = uuid4().hex
     owner = {"phase": "registered", "token": token, "name": "nr-trc9-mysql-" + token,
-             "run_context": context, "target": args.nova,
-             "image_id": args.image, "image_alias": args.image_alias, "container_id": None}
+             "image_input": args.image, "target": args.nova,
+             "image_id": image_id, "image_alias": args.image_alias, "container_id": None}
     runtime.atomic_json(root / "owner.json", owner)
     primary = None
     try:
@@ -279,7 +263,7 @@ def main():
         primary = str(error) or type(error).__name__
         print(primary, file=sys.stderr)
         runtime.atomic_json(root / "primary-failure.json", {"error": primary})
-    clean = cleanup(root, args, context, complete_deadline)
+    clean = cleanup(root, args, complete_deadline)
     return 0 if primary is None and clean else 1
 
 

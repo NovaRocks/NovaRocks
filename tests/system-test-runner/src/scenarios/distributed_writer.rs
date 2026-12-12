@@ -53,7 +53,6 @@ use crate::actors::sql::{
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, anyhow, bail};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::{
@@ -1302,23 +1301,23 @@ impl Scenario for DistributedWriterDataflow {
         "connector/distributed-writer-dataflow"
     }
 
-    fn check_static_run_inputs(&self, _: usize, _: &RunBudget) -> Result<()> {
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
         require_multi_driver_host().map(drop)
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let shared =
             self.rest_catalogs
-                .catalog(scenario_root, budget, DATAFLOW_CATALOG, "shared")?;
+                .catalog(scenario_root, deadline, DATAFLOW_CATALOG, "shared")?;
         let warmup = WARMUP_CATALOGS
             .iter()
             .map(|name| {
                 self.rest_catalogs
-                    .catalog(scenario_root, budget, name, name)
+                    .catalog(scenario_root, deadline, name, name)
             })
             .collect::<Result<Vec<_>>>()?;
         let coordinator_catalogs = std::iter::once(shared.clone())

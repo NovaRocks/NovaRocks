@@ -623,134 +623,6 @@ fn delta_tvf_first_argument_uses_namespace_identity_but_ordinary_literals_do_not
     assert!(out.contains("__nr_ivm_delta('c.canonical_namespace.t',0,0)"));
 }
 #[test]
-fn explicit_startup_sweep_skips_private_publications_without_starting_a_command() {
-    let root = tempfile::tempdir().unwrap();
-    let env_file = root.path().join("env.sh");
-    std::fs::write(&env_file, "# private publication\n").unwrap();
-    std::fs::write(
-        root.path().join("manifest.json"),
-        r#"{"ready":true,"runtime":{"catalog":{}}}"#,
-    )
-    .unwrap();
-    let budget = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/sql-startup").unwrap(),
-        600,
-        None,
-    )
-    .unwrap();
-    let mut config = RunnerConfig::default();
-    startup_sweep(&config, &root.path().join("missing-repository"), &budget).unwrap();
-    config.values.insert(
-        "fixture_env_file".into(),
-        env_file.to_string_lossy().into_owned(),
-    );
-    startup_sweep(&config, &root.path().join("missing-repository"), &budget).unwrap();
-    assert!(!root.path().join("started").exists());
-}
-#[test]
-fn explicit_startup_sweep_passes_the_exact_original_context_once_for_run_clones() {
-    let root = tempfile::tempdir().unwrap();
-    let scripts = root.path().join("docker/iceberg-rest");
-    std::fs::create_dir_all(&scripts).unwrap();
-    std::fs::write(scripts.join("fixture_run.py"),r#"import json,os,pathlib,sys
-assert sys.argv[1]=='sweep-start' and sys.argv[2]=='--env-file'
-assert json.loads(os.environ['NOVA_FIXTURE_RUN_STORAGE'])['identity']==json.loads(os.environ['NOVA_FIXTURE_RUN_CONTEXT'])['identity']
-env=pathlib.Path(sys.argv[3])
-with (env.parent/'started').open('a') as output: output.write(os.environ['NOVA_FIXTURE_RUN_CONTEXT']+'\n')
-print(json.dumps({'complete':True,'pending':False,'errors':[],'removed':[]}))
-"#).unwrap();
-    let env_file = root.path().join("env.sh");
-    std::fs::write(&env_file, "# pinned publication\n").unwrap();
-    let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../docker/iceberg-rest/tests/run_storage_scope_vectors.json"
-    ))
-    .unwrap();
-    let mut record = vectors["record"].clone();
-    record["phase"] = serde_json::json!("ready");
-    std::fs::write(
-        root.path().join("manifest.json"),
-        serde_json::to_vec(
-            &serde_json::json!({"ready":true,"shared_docker":true,"runtime":{"machine":record}}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let budget = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/sql-startup").unwrap(),
-        600,
-        None,
-    )
-    .unwrap();
-    let storage = RunStorageScope::from_record(budget.identity(), &record).unwrap();
-    let mut config = RunnerConfig::default();
-    config.values.insert(
-        "fixture_env_file".into(),
-        env_file.to_string_lossy().into_owned(),
-    );
-    assert!(!root.path().join("started").exists());
-    startup_sweep_in_scope(&config, root.path(), &budget, Some(&storage)).unwrap();
-    startup_sweep_in_scope(&config, root.path(), &budget.clone(), Some(&storage)).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("started"))
-            .unwrap()
-            .lines()
-            .collect::<Vec<_>>(),
-        vec![budget.to_json().unwrap()]
-    );
-}
-
-#[test]
-fn cleanup_preserves_original_scope_deadline_and_raw_incomplete_report() {
-    let root = tempfile::tempdir().unwrap();
-    let scripts = root.path().join("docker/iceberg-rest");
-    std::fs::create_dir_all(&scripts).unwrap();
-    let script = scripts.join("fixture_run.py");
-    std::fs::write(&script, r#"import json,os,pathlib,sys
-assert sys.argv[1:3]==['cleanup-run','--env-file']
-context=json.loads(os.environ['NOVA_FIXTURE_RUN_CONTEXT'])
-storage=json.loads(os.environ['NOVA_FIXTURE_RUN_STORAGE'])
-assert context['identity']==storage['identity']
-pathlib.Path('cleanup-request.json').write_text(json.dumps({'context':context,'storage':storage,'env':sys.argv[3]}))
-print(json.dumps({'complete':True,'catalog_barrier':{context['identity']['run_id']:{'complete':True}}}))
-"#).unwrap();
-    let env_file = root.path().join("env.sh");
-    std::fs::write(&env_file, "# pinned publication\n").unwrap();
-    let vectors: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../docker/iceberg-rest/tests/run_storage_scope_vectors.json"
-    ))
-    .unwrap();
-    let budget = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/sql-cleanup").unwrap(),
-        600,
-        None,
-    )
-    .unwrap();
-    let storage = RunStorageScope::from_record(budget.identity(), &vectors["record"]).unwrap();
-    let result = cleanup_run(root.path(), &env_file, &budget, &storage).unwrap();
-    assert_eq!(result["complete"], true);
-    let request: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(root.path().join("cleanup-request.json")).unwrap())
-            .unwrap();
-    assert_eq!(
-        request["context"],
-        serde_json::to_value(budget.context()).unwrap()
-    );
-    assert_eq!(
-        request["storage"],
-        serde_json::from_str::<serde_json::Value>(&storage.to_json().unwrap()).unwrap()
-    );
-    std::fs::write(script,"print('{\"complete\":false,\"errors\":[{\"code\":\"CatalogRemovalUnconfirmed\"}]}')\nraise SystemExit(1)\n").unwrap();
-    let error = cleanup_run(root.path(), &env_file, &budget, &storage)
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("CatalogRemovalUnconfirmed"), "{error}");
-    assert!(error.contains("diagnostics retained"));
-}
-
-#[test]
 fn ordinal_names_cover_every_slot_without_truncated_hashes_or_collisions() {
     let run = &test_names("suite", &[]).run_id;
     let mut seen = std::collections::HashSet::new();
@@ -758,7 +630,7 @@ fn ordinal_names_cover_every_slot_without_truncated_hashes_or_collisions() {
         for kind in ['d', 'u', 's'] {
             for slot in 0..10 {
                 let name = resource(run, kind, index, slot).unwrap();
-                assert_eq!(name.len(), 63);
+                assert_eq!(name.len(), run.len() + 6);
                 assert_eq!(name.rsplit_once('_').unwrap().0, run);
                 assert!(seen.insert(name));
             }
@@ -1038,15 +910,9 @@ fn namespace_metadata_and_data_projection_ambiguity_rejects_before_scratch() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("case.sql");
     std::fs::write(&file,"CREATE SCHEMA ns;\nSELECT schema_name, 'ns' AS schema_name FROM information_schema.schemata;").unwrap();
-    let run = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/test").unwrap(),
-        600,
-        None,
-    )
-    .unwrap();
+    let run_id = "nr_sql_0123456789abcdef0123456789abcdef";
     assert!(
-        RunNames::prepare(&run, &BTreeMap::from([("suite".into(), vec![file])]))
+        RunNames::prepare(run_id, &BTreeMap::from([("suite".into(), vec![file])]))
             .unwrap_err()
             .to_string()
             .contains("metadata/data")
@@ -1056,13 +922,7 @@ fn namespace_metadata_and_data_projection_ambiguity_rejects_before_scratch() {
 fn namespace_alias_ambiguity_is_rejected_before_writes() {
     let temp = tempfile::tempdir().unwrap();
     let file = temp.path().join("case.sql");
-    let run = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/test").unwrap(),
-        600,
-        None,
-    )
-    .unwrap();
+    let run_id = "nr_sql_0123456789abcdef0123456789abcdef";
     for query in [
         "SELECT ns.id FROM t AS ns;",
         "SELECT ns.id FROM t ns;",
@@ -1071,7 +931,7 @@ fn namespace_alias_ambiguity_is_rejected_before_writes() {
         std::fs::write(&file, format!("CREATE SCHEMA ns;\n{query}\n")).unwrap();
         assert!(
             RunNames::prepare(
-                &run,
+                run_id,
                 &BTreeMap::from([("suite".into(), vec![file.clone()])])
             )
             .unwrap_err()
@@ -1092,16 +952,10 @@ fn namespace_capacity_and_duplicate_case_identity_fail_before_side_effects() {
             .collect::<String>(),
     )
     .unwrap();
-    let run = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/test").unwrap(),
-        600,
-        None,
-    )
-    .unwrap();
+    let run_id = "nr_sql_0123456789abcdef0123456789abcdef";
     assert!(
         RunNames::prepare(
-            &run,
+            run_id,
             &BTreeMap::from([("suite".into(), vec![file.clone()])])
         )
         .is_err()
@@ -1109,9 +963,68 @@ fn namespace_capacity_and_duplicate_case_identity_fail_before_side_effects() {
     std::fs::write(&file, "SELECT 1;").unwrap();
     assert!(
         RunNames::prepare(
-            &run,
+            run_id,
             &BTreeMap::from([("suite".into(), vec![file.clone(), file])])
         )
         .is_err()
     );
+}
+
+#[test]
+fn run_prefix_cleanup_skips_ready_and_peer_schemas_and_records_each_drop() {
+    use novarocks_test_trino_client::{Column, StatementResult, TrinoValue, TypeSignature};
+    let run = "nr_sql_001";
+    let ready_schemas = BTreeSet::from(["nr_sql_001_b0000".to_owned()]);
+    let catalogs = BTreeMap::from([("http://127.0.0.1:2".to_owned(), "ice_rest".to_owned())]);
+    let mut requests = Vec::new();
+    let observations = cleanup_shared_namespaces(run, &ready_schemas, &catalogs, |sql| {
+        requests.push(sql.to_owned());
+        match sql {
+            r#"SHOW SCHEMAS FROM "ice_rest""# => Ok(vec![StatementResult {
+                columns: vec![Column {
+                    name: "Schema".into(),
+                    type_name: "varchar".into(),
+                    type_signature: TypeSignature {
+                        raw_type: "varchar".into(),
+                        arguments: Vec::new(),
+                    },
+                }],
+                rows: [
+                    "nr_sql_001_a_helper",
+                    "nr_sql_001_b0000",
+                    "nr_sql_001_d0000",
+                    "nr_sql_0010_d0000",
+                    "nr_sql_001",
+                    "default",
+                ]
+                .map(|schema| vec![TrinoValue::Text(schema.into())])
+                .to_vec(),
+                query_id: "listing".into(),
+                pages: 2,
+                update_type: None,
+                update_count: None,
+                terminal_stats: None,
+            }]),
+            r#"DROP SCHEMA IF EXISTS "ice_rest"."nr_sql_001_a_helper" CASCADE"# => {
+                anyhow::bail!("injected drop failure")
+            }
+            r#"DROP SCHEMA IF EXISTS "ice_rest"."nr_sql_001_d0000" CASCADE"# => Ok(Vec::new()),
+            other => panic!("unexpected fixture SQL {other}"),
+        }
+    });
+    assert_eq!(requests.len(), 3);
+    assert_eq!(observations.len(), 2);
+    assert_eq!(
+        observations[0].namespace.as_deref(),
+        Some("nr_sql_001_a_helper")
+    );
+    assert_eq!(
+        observations[0].error.as_deref(),
+        Some("injected drop failure")
+    );
+    assert_eq!(
+        observations[1].namespace.as_deref(),
+        Some("nr_sql_001_d0000")
+    );
+    assert!(observations[1].error.is_none());
 }

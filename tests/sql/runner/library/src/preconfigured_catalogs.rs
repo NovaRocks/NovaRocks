@@ -20,7 +20,6 @@ use crate::namespace_guard::{Catalog, CatalogFacts};
 use crate::session::TrinoCaseSession;
 use crate::types::{ConnectionConfig, RunnerConfig, SqlExecutionFailure};
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_cluster_harness::fixture_run::{FixtureRunContext, RunBudget};
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture, launcher_property_value,
     role_directory_digest,
@@ -138,7 +137,6 @@ impl FixtureCatalogs {
         purposes: BTreeSet<CatalogPurpose>,
         endpoints: &FixtureEndpoints,
         config: &RunnerConfig,
-        scratch_root: &str,
         facts: &CatalogFacts,
         datasets: &BTreeMap<String, crate::dataset_fixture::ReadyDatasetBinding>,
         launch_dir: Option<&Path>,
@@ -150,13 +148,6 @@ impl FixtureCatalogs {
                 .cloned()
                 .with_context(|| format!("missing projected fixture setting {key}"))
         };
-        let rest_warehouse = |group: &str, key: &str| {
-            config
-                .values
-                .get("__shared_rest_run_root")
-                .map(|scope| Ok(format!("{scope}/{group}")))
-                .unwrap_or_else(|| field(key))
-        };
         let access = (!purposes.is_empty())
             .then(|| endpoints.role_local_catalog_access())
             .transpose()?;
@@ -166,7 +157,7 @@ impl FixtureCatalogs {
             let (kind, warehouse, origin) = match purpose {
                 CatalogPurpose::Hms => (
                     HMS_METASTORE_CATALOG_TYPE,
-                    Some(format!("{scratch_root}/hms")),
+                    Some(field("iceberg_hms_warehouse")?),
                     None,
                 ),
                 CatalogPurpose::Ssb | CatalogPurpose::TpcH | CatalogPurpose::TpcDs => {
@@ -184,12 +175,12 @@ impl FixtureCatalogs {
                 }
                 CatalogPurpose::RestMv => (
                     "rest",
-                    Some(rest_warehouse("rest-mv", "iceberg_rest_mv_warehouse")?),
+                    Some(field("iceberg_rest_mv_warehouse")?),
                     Some(field("iceberg_rest_mv_uri")?),
                 ),
                 CatalogPurpose::RestStock => (
                     "rest",
-                    Some(rest_warehouse("rest", "iceberg_rest_stock_warehouse")?),
+                    Some(field("iceberg_rest_stock_warehouse")?),
                     Some(field("iceberg_rest_stock_uri")?),
                 ),
                 CatalogPurpose::RestNoWarehouse => {
@@ -201,14 +192,7 @@ impl FixtureCatalogs {
                 | CatalogPurpose::RestParquetSession
                 | CatalogPurpose::RestParquetOutput => (
                     "rest",
-                    Some(rest_warehouse(
-                        if endpoints.primary_rest_supports_mv() {
-                            "rest-mv"
-                        } else {
-                            "rest"
-                        },
-                        "iceberg_rest_warehouse",
-                    )?),
+                    Some(field("iceberg_rest_warehouse")?),
                     Some(field("iceberg_rest_uri")?),
                 ),
             };
@@ -356,7 +340,7 @@ impl FixtureCatalogs {
 #[serde(deny_unknown_fields)]
 struct PreparedExternalFixture {
     version: u8,
-    run_context: FixtureRunContext,
+    run_id: String,
     selection_sha256: String,
     roles: Vec<ExternalRoleInput>,
 }
@@ -409,9 +393,20 @@ impl ExternalFixtureProof {
         Ok(proof)
     }
 
+    pub(crate) fn prepared_run_id(&self) -> Result<String> {
+        let prepared: PreparedExternalFixture =
+            serde_json::from_slice(&std::fs::read(&self.prepared)?)?;
+        ensure!(
+            prepared.version == 6,
+            "unsupported external fixture preparation version"
+        );
+        crate::fixture_context::validate_run_id(&prepared.run_id)?;
+        Ok(prepared.run_id)
+    }
+
     pub fn require_prepared(
         &self,
-        budget: &RunBudget,
+        run_id: &str,
         selection_sha256: &str,
         catalogs: Option<&FixtureCatalogs>,
         backends: usize,
@@ -419,9 +414,8 @@ impl ExternalFixtureProof {
         let prepared: PreparedExternalFixture =
             serde_json::from_slice(&std::fs::read(&self.prepared)?)?;
         ensure!(
-            prepared.version == 5
-                && serde_json::to_value(&prepared.run_context)?
-                    == serde_json::to_value(budget.context())?
+            prepared.version == 6
+                && prepared.run_id == run_id
                 && prepared.selection_sha256 == selection_sha256
                 && prepared.roles.len() == backends + 1,
             "external fixture launch proof differs from the selected invocation"
@@ -544,7 +538,7 @@ pub(crate) fn prepare_external_fixture(
     directory: &Path,
     fe_etc_dir: &Path,
     be_etc_dirs: &[PathBuf],
-    budget: &RunBudget,
+    run_id: &str,
     selection_sha256: String,
     catalogs: Option<&FixtureCatalogs>,
     backends: usize,
@@ -553,6 +547,7 @@ pub(crate) fn prepare_external_fixture(
         be_etc_dirs.len() == backends,
         "external fixture requires one directory per backend"
     );
+    crate::fixture_context::validate_run_id(run_id)?;
     let directory = std::fs::canonicalize(directory)?;
     let roles_root = directory.join("roles");
     std::fs::create_dir(&roles_root)?;
@@ -633,8 +628,8 @@ pub(crate) fn prepare_external_fixture(
         });
     }
     let prepared = PreparedExternalFixture {
-        version: 5,
-        run_context: budget.context().clone(),
+        version: 6,
+        run_id: run_id.to_owned(),
         selection_sha256,
         roles,
     };
@@ -669,22 +664,12 @@ fn publish_new_file(path: &Path, contents: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod external_binding_tests {
     use super::*;
-    use novarocks_cluster_harness::fixture_run::{FixturePolicy, ScratchIdentity};
 
     #[test]
     fn external_roles_require_every_slot_and_exact_selection_even_with_equal_digests() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().canonicalize().unwrap();
-        let now = Instant::now();
-        let epoch = 1_800_000_000_000;
-        let identity = ScratchIdentity::create_at(
-            "s3://novarocks/prepared-fixture-test",
-            epoch,
-            "0123456789abcdef0123456789abcdef",
-        )
-        .unwrap();
-        let budget =
-            RunBudget::admit_at(FixturePolicy::default(), identity, 600, None, epoch, now).unwrap();
+        let run_id = "nr_sql_0123456789abcdef0123456789abcdef";
         let roles = [None, Some(0), Some(1)]
             .into_iter()
             .map(|index| {
@@ -710,8 +695,8 @@ mod external_binding_tests {
             .collect::<Vec<_>>();
         assert_eq!(roles[1].sha256, roles[2].sha256);
         let mut prepared = PreparedExternalFixture {
-            version: 5,
-            run_context: budget.context().clone(),
+            version: 6,
+            run_id: run_id.to_owned(),
             selection_sha256: "selected-suite".to_owned(),
             roles,
         };
@@ -730,21 +715,22 @@ mod external_binding_tests {
             std::fs::write(&proof.prepared, serde_json::to_vec(prepared).unwrap()).unwrap();
         };
         save(&prepared);
+        assert_eq!(proof.prepared_run_id().unwrap(), run_id);
         assert!(
             proof
-                .require_prepared(&budget, "selected-suite", None, 2)
+                .require_prepared(run_id, "selected-suite", None, 2)
                 .is_ok()
         );
         assert!(
             proof
-                .require_prepared(&budget, "different-suite", None, 2)
+                .require_prepared(run_id, "different-suite", None, 2)
                 .is_err()
         );
         prepared.roles.pop().unwrap();
         save(&prepared);
         assert!(
             proof
-                .require_prepared(&budget, "selected-suite", None, 2)
+                .require_prepared(run_id, "selected-suite", None, 2)
                 .is_err()
         );
     }

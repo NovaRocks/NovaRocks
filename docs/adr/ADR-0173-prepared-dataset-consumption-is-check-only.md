@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0202
     scope: "Remove conditional READY publication and in-place rebuild; check-only consumption, exact input validation and shared-data retention remain effective"
     link: "ADR-0202-benchmark-ready-after-complete-data.md"
+  - id: ADR-0323
+    scope: "Private REST binding, consumer deep validation, and ETag pairing."
+    link: "ADR-0323-consume-documented-sql-fixture-inputs.md"
 partially-supersedes: [ADR-0165]
 date: 2026-10-13
 provenance:

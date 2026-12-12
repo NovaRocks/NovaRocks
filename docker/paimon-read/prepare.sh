@@ -19,7 +19,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENV_FILE="${NOVA_ENV_REST_ENV_FILE:-$SCRIPT_DIR/../iceberg-rest/runtime/current/env.sh}"
+ENV_FILE="${NOVA_ENV_REST_ENV_FILE:-$SCRIPT_DIR/../iceberg-rest/runtime/local/env.sh}"
 FIXTURE_STORE="${NOVA_FIXTURE_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/novarocks/fixture-inputs}"
 DRY_RUN="false"
 args=()
@@ -60,7 +60,7 @@ done
 ENV_FILE="$(python3 -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "$ENV_FILE")"
 if [[ ! -f "$ENV_FILE" ]]; then
   echo "NovaRocks generated environment is not initialized: $ENV_FILE" >&2
-  echo "run docker/iceberg-rest/up.sh first" >&2
+  echo "prepare the documented fixture configuration first" >&2
   exit 1
 fi
 

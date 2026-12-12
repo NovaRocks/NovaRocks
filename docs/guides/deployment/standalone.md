@@ -49,7 +49,7 @@ coordinator 在 `novarocks.properties` 指定本机 SQL 端口 `novarocks.local-
 ## 启动
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
 NO_PROXY=127.0.0.1,localhost \
 ./target/debug/novarocks all-in-one \
@@ -137,9 +137,8 @@ async/blocking/registry 排队归因见 [分布式部署](distributed.md#内部�
 
 ```bash
 docker/fixture-inputs/provision.sh
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- all-in-one \

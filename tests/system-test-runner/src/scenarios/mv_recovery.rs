@@ -127,8 +127,12 @@ impl Scenario for MvExternallyTriggeredRefresh {
         "mv/external-refresh-and-cold-recovery"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_properties(
@@ -890,8 +894,12 @@ impl Scenario for MvConcurrentExternalRefresh {
         "mv/concurrent-external-refresh"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(
@@ -2545,8 +2553,12 @@ impl Scenario for MvNameGraceRestart {
         "mv/name-grace-restart"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         let launch = rest.static_launch(scenario_root, "system_mv_name_grace", proxy.uri())?;
         let mut slot = self
@@ -2854,8 +2866,12 @@ impl Scenario for MvContentEffect {
         }
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        self.owner.launch_config(scenario_root)
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        self.owner.launch_config_until(scenario_root, deadline)
     }
 
     fn test_session_plan(
@@ -3478,8 +3494,12 @@ impl Scenario for MvContentPendingRecovery {
         }
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
@@ -4452,8 +4472,13 @@ impl Scenario for MvStateStoreRestart {
         "mv/state-store-restart"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_restart")?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_restart", deadline)?;
 
         let mut slot = self
             .fixture
@@ -4842,7 +4867,11 @@ impl Scenario for MvRewriteBindingBarrier {
         }
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let barrier_dir = scenario_root.join("mv-rewrite-barrier");
         fs::create_dir_all(&barrier_dir).with_context(|| {
             format!(
@@ -4850,7 +4879,7 @@ impl Scenario for MvRewriteBindingBarrier {
                 barrier_dir.display()
             )
         })?;
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let reader_proxy = self
             .selective_projection
             .then(|| PublicationCatalogFixture::start(rest.rest_uri().to_owned()))
@@ -5600,11 +5629,15 @@ impl Scenario for MvCurrentDependencyRecheck {
         "mv/current-dependency-recheck"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
         let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck")?;
+            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck", deadline)?;
         let mut slot = self
             .fixture
             .lock()
@@ -5792,12 +5825,17 @@ impl Scenario for MvStagedPublishedRecovery {
         "mv/staged-published-recovery"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_recovery")?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery", deadline)?;
 
         let mut slot = self
             .fixture
@@ -6004,8 +6042,13 @@ impl Scenario for MvFirstRefreshStaging {
         "mv/first-refresh-staging"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_staging")?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_staging", deadline)?;
         let mut slot = self
             .fixture
             .lock()
@@ -6237,9 +6280,13 @@ impl Scenario for MvBaseIdentityReplacement {
         "mv/base-identity-replacement"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity")?;
+            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity", deadline)?;
 
         let mut slot = self
             .fixture
@@ -6459,8 +6506,12 @@ impl Scenario for MvLakePublicationRestartRebuild {
         "mv/lake-publication-restart-rebuild"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let launch = fixture.static_launch_at(
             &scenario_root.join("lake-publication-catalog"),
             "system_mv_lake_rebuild",

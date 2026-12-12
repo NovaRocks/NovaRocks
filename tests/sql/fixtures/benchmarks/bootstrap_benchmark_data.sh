@@ -21,9 +21,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SOURCE_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 WORKSPACE_ROOT="$(cd "${NOVAROCKS_WORKSPACE_ROOT:-$SOURCE_ROOT}" && pwd)"
-# Normal runs replace this discovery hint with the publication returned by
-# the current bind. Dry-run never requires a ready entry.
-ENV_FILE="${NOVA_ENV_REST_ENV_FILE:-$WORKSPACE_ROOT/docker/iceberg-rest/runtime/current/env.sh}"
+# The preparation operator starts the documented Compose project and supplies
+# the matching generated environment. Dry-run only resolves local paths.
+ENV_FILE="${NOVA_ENV_REST_ENV_FILE:-$WORKSPACE_ROOT/docker/iceberg-rest/runtime/local/env.sh}"
 # shellcheck source=benchmark_fixture_publication.sh
 source "$SCRIPT_DIR/benchmark_fixture_publication.sh"
 
@@ -93,7 +93,6 @@ require_value() {
 parse_args() {
   while (($#)); do
     case "$1" in
-      --fixture-budget-secs) require_value "$1" "${2:-}"; export NOVA_FIXTURE_BUDGET_SECS="$2"; shift 2 ;;
       --suite)
         require_value "$1" "${2:-}"
         suite="${2:-}"
@@ -211,7 +210,7 @@ configure_suite() {
 }
 
 source_env() {
-  [[ -f "$ENV_FILE" ]] || die "environment is not initialized: $ENV_FILE; run docker/iceberg-rest/up.sh --prepare-only"
+  [[ -f "$ENV_FILE" ]] || die "environment is not initialized: $ENV_FILE; run docker/iceberg-rest/generate-config.py"
   # shellcheck disable=SC1090
   source "$ENV_FILE"
 
@@ -226,12 +225,12 @@ source_env() {
       : "${AWS_S3_SECRET_ACCESS_KEY:?missing AWS_S3_SECRET_ACCESS_KEY in $ENV_FILE}"
       ;;
     aliyun-oss)
-      : "${NOVA_ENV_OBJECT_STORE_CONFIG:?missing immutable OSS config in $ENV_FILE}"
+      : "${NOVA_ENV_OBJECT_STORE_CONFIG:?missing explicit OSS config in $ENV_FILE}"
       : "${NOVA_OSS_OPS_PYTHON:?missing verified OSS SDK Python in $ENV_FILE}"
       [[ "${NOVA_OSS_ROLE_NAME:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.@-]*$ ]] || die "invalid OSS role definition"
       [[ "${oss_region:-}" =~ ^[a-z0-9-]+$ ]] || die "invalid OSS region definition"
-      [[ "$AWS_S3_ENDPOINT" == "https://s3.oss-$oss_region-internal.aliyuncs.com" && "${oss_path_style:-}" == false ]] || die "OSS endpoint or addressing differs from publication"
-      [[ "${NOVAROCKS_SPARK_S3_ENDPOINT:-}" == "$AWS_S3_ENDPOINT" ]] || die "OSS Spark endpoint differs from publication"
+      [[ "$AWS_S3_ENDPOINT" == "https://s3.oss-$oss_region-internal.aliyuncs.com" && "${oss_path_style:-}" == false ]] || die "OSS endpoint or addressing differs from fixture settings"
+      [[ "${NOVAROCKS_SPARK_S3_ENDPOINT:-}" == "$AWS_S3_ENDPOINT" ]] || die "OSS Spark endpoint differs from fixture settings"
       unset AWS_S3_ACCESS_KEY_ID AWS_S3_SECRET_ACCESS_KEY AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
       ;;
     *) die "unsupported fixture object-store kind" ;;
@@ -243,6 +242,7 @@ print(json.load(open(sys.argv[1]))['producer_fingerprint'].get('object_store_kin
 PYBINDKIND
 )" || die "invalid resolved producer definition"
   [[ "$resolved_kind" == "${NOVA_ENV_OBJECT_STORE_KIND:-minio}" ]] || die "resolved producer and fixture storage provider differ"
+  [[ "${NOVA_ENV_SHARED_BENCHMARK_ROOT%/}" == "$resolved_shared_root" ]] || die "resolved benchmark root differs from fixture settings"
 }
 
 resolve_paths() {
@@ -250,9 +250,12 @@ resolve_paths() {
   generated_dir="$WORKSPACE_ROOT/tests/sql/fixtures/benchmarks/generated/$suite/$scale_slug"
   raw_dir="$generated_dir/raw"
   archive_file="$cache_dir/$archive_basename"
-  source_dir="$cache_dir/$archive_root"
+  source_dir="$generated_dir/$archive_root"
   spark_loader="$SOURCE_ROOT/tests/sql/fixtures/benchmarks/spark/write_standard_benchmark.py"
+  resolve_schema_path
+}
 
+resolve_schema_path() {
   schema_ddl_file=""
   case "$suite" in
     tpc-h)
@@ -315,6 +318,8 @@ assert r['dataset_root'].endswith(suffix)
 print(r['dataset_root'][:-len(suffix)])
 PYROOT
 )" || die "invalid resolved dataset root"
+  resolved_shared_root="$shared_root"
+  dataset_root="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dataset_root"])' "$resolved_dataset_file")"
   local object_store_kind
   object_store_kind="$(python3 - "$resolved_dataset_file" <<'PYKIND'
 import json, sys
@@ -415,8 +420,14 @@ PY
 }
 
 check_readiness() {
-  local ready_json parsed
-  fixture_publication_get "$ready_uri" || return 1
+  local ready_json parsed status
+  if fixture_publication_get "$ready_uri"; then
+    :
+  else
+    status=$?
+    [[ "$status" != 44 ]] || return 1
+    return 2
+  fi
   ready_json="$FIXTURE_PUBLICATION_BODY"
   ready_etag="$FIXTURE_PUBLICATION_ETAG"
   parsed="$(validate_ready_json "$ready_json")" || return 2
@@ -442,11 +453,14 @@ sha256_file() {
 }
 
 download_and_verify_generator() {
-  mkdir -p "$cache_dir"
+  mkdir -p "$cache_dir" || return
   if [[ ! -f "$archive_file" ]]; then
     log "Downloading $generator_name $generator_version..."
-    curl -fsSL "$archive_url" -o "$archive_file.tmp"
-    mv "$archive_file.tmp" "$archive_file"
+    download_file="$(mktemp "$cache_dir/.generator.XXXXXXXX")" || return
+    curl -fsSL "$archive_url" -o "$download_file" || return
+    [[ "$(sha256_file "$download_file")" == "$archive_sha256" ]] || die "$generator_name archive checksum mismatch"
+    mv "$download_file" "$archive_file" || return
+    download_file=""
   fi
 
   local actual_sha
@@ -462,10 +476,10 @@ extract_generator_source() {
 
   case "$archive_file" in
     *.zip)
-      unzip -q "$archive_file" -d "$cache_dir"
+      unzip -q "$archive_file" -d "$producer_dir" || return
       ;;
     *.tar.gz|*.tgz)
-      tar -xzf "$archive_file" -C "$cache_dir"
+      tar -xzf "$archive_file" -C "$producer_dir" || return
       ;;
     *)
       die "unsupported generator archive type: $archive_file"
@@ -503,9 +517,14 @@ patch_generator_source() {
     || die "failed to patch SSB generator open mode"
 }
 
+spark_tmp_dir() {
+  "${compose_args[@]}" exec -T spark mktemp -d /tmp/novarocks-benchmark.XXXXXXXX
+}
+
 cleanup_spark_tmp_dir() {
   local tmp_dir="$1"
-  python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" cleanup-dir --env-file "$ENV_FILE" --path "$tmp_dir"
+  [[ "$tmp_dir" =~ ^/tmp/novarocks-benchmark\.[a-zA-Z0-9]{8}$ ]] || return 64
+  "${compose_args[@]}" exec -T spark rm -rf -- "$tmp_dir"
 }
 
 tar_source_to_spark() {
@@ -523,8 +542,8 @@ remote_generation_command() {
       cat <<EOF
 cd '$tmp_dir/source'
 make clean >/dev/null 2>&1 || true
-if ! make dbgen MACHINE=LINUX >/tmp/novarocks-ssb-dbgen-build.log 2>&1; then
-  cat /tmp/novarocks-ssb-dbgen-build.log >&2
+if ! make dbgen MACHINE=LINUX >'$tmp_dir/dbgen-build.log' 2>&1; then
+  cat '$tmp_dir/dbgen-build.log' >&2
   exit 1
 fi
 DSS_CONFIG='$tmp_dir/source' DSS_PATH='$tmp_dir/raw' ./dbgen -s '$generator_scale' -T a
@@ -589,13 +608,13 @@ verify_raw_files() {
 
 generate_raw_files() {
   local tmp_dir
-  tmp_dir="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" temp-dir --env-file "$ENV_FILE")" || return
+  tmp_dir="$(spark_tmp_dir)" || return
+  [[ "$tmp_dir" =~ ^/tmp/novarocks-benchmark\.[a-zA-Z0-9]{8}$ ]] || return 64
   trap 'primary=$?; cleanup=0; cleanup_spark_tmp_dir '"$(printf '%q' "$tmp_dir")"' || cleanup=$?; if (( primary != 0 )); then exit "$primary"; fi; exit "$cleanup"' EXIT
-  rm -rf "$raw_dir"
-  mkdir -p "$raw_dir"
+  mkdir "$raw_dir" || return
   log "Generating $suite raw files with $generator_name..."
 
-  "${compose_args[@]}" exec -T spark /bin/bash -lc "mkdir -p '$tmp_dir/source' '$tmp_dir/raw'"
+  "${compose_args[@]}" exec -T spark /bin/bash -lc "mkdir -p '$tmp_dir/source' '$tmp_dir/raw'" || return
   if ! tar_source_to_spark "$tmp_dir"; then
     cleanup_spark_tmp_dir "$tmp_dir"
     return 1
@@ -631,7 +650,8 @@ upload_raw_files() {
 run_spark_loader() {
   log "Writing $suite data to Iceberg with Spark..."
   local loader_tmp_dir
-  loader_tmp_dir="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" temp-dir --env-file "$ENV_FILE")" || return
+  loader_tmp_dir="$(spark_tmp_dir)" || return
+  [[ "$loader_tmp_dir" =~ ^/tmp/novarocks-benchmark\.[a-zA-Z0-9]{8}$ ]] || return 64
   trap 'primary=$?; cleanup=0; cleanup_spark_tmp_dir '"$(printf '%q' "$loader_tmp_dir")"' || cleanup=$?; if (( primary != 0 )); then exit "$primary"; fi; exit "$cleanup"' EXIT
   local fixture_contract_in_spark="$loader_tmp_dir/fixture-contract.json"
   local schema_arg="" source_args="--object-store-kind 'minio' --s3-region 'us-east-1'"
@@ -644,11 +664,11 @@ run_spark_loader() {
   local spark_memory="${NOVAROCKS_BENCHMARK_SPARK_MEMORY:-2g}"
   local spark_shuffle_partitions="${NOVAROCKS_BENCHMARK_SPARK_SHUFFLE_PARTITIONS:-8}"
   local spark_default_parallelism="${NOVAROCKS_BENCHMARK_SPARK_DEFAULT_PARALLELISM:-8}"
-  "${compose_args[@]}" cp "$spark_loader" "spark:$loader_tmp_dir/write_standard_benchmark.py"
-  "${compose_args[@]}" cp "$fixture_contract_file" "spark:$fixture_contract_in_spark"
+  "${compose_args[@]}" cp "$spark_loader" "spark:$loader_tmp_dir/write_standard_benchmark.py" || return
+  "${compose_args[@]}" cp "$fixture_contract_file" "spark:$fixture_contract_in_spark" || return
   if [[ -n "$schema_ddl_file" ]]; then
     [[ -f "$schema_ddl_file" ]] || die "schema DDL is missing: $schema_ddl_file"
-    "${compose_args[@]}" cp "$schema_ddl_file" "spark:$loader_tmp_dir/schema.sql"
+    "${compose_args[@]}" cp "$schema_ddl_file" "spark:$loader_tmp_dir/schema.sql" || return
     schema_arg="--schema-ddl '$loader_tmp_dir/schema.sql'"
   fi
   "${compose_args[@]}" exec -T "${source_environment[@]}" spark /bin/bash -lc "
@@ -687,35 +707,15 @@ run_spark_loader() {
   "
 }
 
-ensure_docker_services() {
-  local binding publication spark_container actual_image
-  if [[ -n "${BENCHMARK_FIXTURE_UP_COMMAND:-}" ]]; then
-    binding="$("$BENCHMARK_FIXTURE_UP_COMMAND")" || return 1
-  else
-    binding="$("$SOURCE_ROOT/docker/iceberg-rest/up.sh")" || return 1
-  fi
-  publication="$(python3 - "$binding" <<'PYBIND'
-import json, pathlib, sys
-path=pathlib.Path(json.loads(sys.argv[1])["published_dir"])
-assert path.is_absolute() and path.is_dir()
-print(path.resolve())
-PYBIND
-)" || return 1
-  ENV_FILE="$publication/env.sh"
-  source_env
-  NOVA_FIXTURE_RUN_CONTEXT="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" context --env-file "$ENV_FILE")"
-  export NOVA_FIXTURE_RUN_CONTEXT
-  NOVA_FIXTURE_RUN_STORAGE="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" storage --env-file "$ENV_FILE")"
-  export NOVA_FIXTURE_RUN_STORAGE
-  python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" sweep-start --env-file "$ENV_FILE" >&2 || return
-  compose_args=(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" compose --env-file "$ENV_FILE" --
-    --env-file "$NOVA_ENV_COMPOSE_ENV" -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE")
-  spark_container="$("${compose_args[@]}" ps -q spark)" || return 1
-  [[ -n "$spark_container" && "$spark_container" != *$'\n'* ]] || return 1
-  actual_image="$(docker inspect "$spark_container" --format '{{.Image}}')" || return 1
-  python3 "$SOURCE_ROOT/tests/sql/fixtures/benchmarks/resolve_benchmark_fixture.py" \
-    --workspace-root "$SOURCE_ROOT" --validate-producer "$publication" \
-    --resolved-dataset "$resolved_dataset_file" --actual-container "$spark_container" --actual-image "$actual_image"
+bind_spark() {
+  compose_args=(docker compose --env-file "$NOVA_ENV_COMPOSE_ENV"
+    -p "$NOVA_ENV_COMPOSE_PROJECT" -f "$NOVA_ENV_COMPOSE_FILE")
+  local container image
+  container="$("${compose_args[@]}" ps --status running -q spark)" || return
+  [[ "$container" =~ ^[a-f0-9]{12,64}$ ]] || return 1
+  image="$(docker inspect "$container" --format '{{.Image}}')" || return
+  [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || return 1
+  log "Using Spark container $container (image $image) in $NOVA_ENV_COMPOSE_PROJECT."
 }
 
 new_identity() {
@@ -729,12 +729,6 @@ run_with_timeout() {
   local started deadline child_status
   deadline="${NOVA_ENV_BENCHMARK_BUILD_TIMEOUT_SECONDS:-7200}"
   [[ "$deadline" =~ ^[1-9][0-9]*$ ]] || return 64
-  if [[ -n "${NOVA_FIXTURE_RUN_CONTEXT:-}" && "$NOVA_FIXTURE_RUN_CONTEXT" != null ]]; then
-    local remaining
-    remaining="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" remaining --env-file "$ENV_FILE")" || return
-    deadline="$(python3 -c 'import math,sys;print(max(0,min(int(sys.argv[1]),math.floor(float(sys.argv[2])))))' "$deadline" "$remaining")"
-    (( deadline > 0 )) || return 124
-  fi
   "$@" &
   owner_child_pid="$!"
   started="$SECONDS"
@@ -784,8 +778,10 @@ stop_owner_child() {
 
 cleanup_owner() {
   stop_owner_child
-  [[ -z "${fixture_contract_file:-}" ]] || rm -f "$fixture_contract_file"
-  [[ -z "${candidate:-}" ]] || rm -f "$candidate"
+  [[ -z "${download_file:-}" ]] || rm -f -- "$download_file"
+  [[ -z "${fixture_contract_file:-}" ]] || rm -f -- "$fixture_contract_file"
+  [[ -z "${candidate:-}" ]] || rm -f -- "$candidate"
+  [[ -z "${producer_dir:-}" ]] || rm -rf -- "$producer_dir"
 }
 
 handle_owner_signal() {
@@ -830,44 +826,34 @@ main() {
     exit 0
   fi
 
-  if [[ "$check_only" == 1 ]]; then
-    # Consume exactly the caller's published environment and observed READY.
-    # A consumer never binds a runtime or starts Spark to inspect existing data.
-    source_env
-    NOVA_FIXTURE_RUN_CONTEXT="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" context --env-file "$ENV_FILE")"
-    export NOVA_FIXTURE_RUN_CONTEXT
-    NOVA_FIXTURE_RUN_STORAGE="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" storage --env-file "$ENV_FILE")"
-    export NOVA_FIXTURE_RUN_STORAGE
-    if [[ "${NOVA_ENV_READY:-false}" != true ]]; then
-      emit_error ready_invalid "fixture publication is unbound"
-      exit 1
-    fi
-    ready_etag=""
-    if check_readiness; then
-      emit_result true false "$ready_etag"
-      exit 0
-    fi
-    emit_error ready_invalid "READY is absent or invalid"
-    exit 1
-  fi
-
-  if ! ensure_docker_services; then
-    emit_error writer_failed "ProducerIdentityMismatch: unable to bind and verify the current Spark producer"
-    exit 1
-  fi
+  source_env
   ready_etag=""
   if check_readiness; then
-    emit_result true false "$ready_etag"; exit 0
+    emit_result true false "$ready_etag"
+    exit 0
   else
     ready_status="$?"
-    if [[ "$ready_status" == 2 ]]; then emit_error ready_invalid "READY exists but fails the exact fixture contract"; exit 1; fi
+    if [[ "$check_only" == 1 || "$ready_status" == 2 ]]; then
+      emit_error ready_invalid "READY is absent, unreadable, or invalid"
+      exit 1
+    fi
+  fi
+  if ! bind_spark; then
+    emit_error writer_failed "No running Spark producer in the configured Compose project"
+    exit 1
   fi
 
   staging_identity="$(new_identity)"
-  fixture_contract_file="$(mktemp)"; chmod 600 "$fixture_contract_file"; cp "$resolved_dataset_file" "$fixture_contract_file"
   trap cleanup_owner EXIT
   trap 'handle_owner_signal 130' INT
   trap 'handle_owner_signal 143' TERM
+  mkdir -p "$generated_dir"
+  producer_dir="$(mktemp -d "$generated_dir/attempt.XXXXXXXX")"
+  raw_dir="$producer_dir/raw"
+  source_dir="$producer_dir/$archive_root"
+  resolve_schema_path
+  fixture_contract_file="$producer_dir/fixture-contract.json"
+  (umask 077; cp "$resolved_dataset_file" "$fixture_contract_file")
   # Reuse data completed while this process was preparing its local inputs.
   if check_readiness; then
     emit_result true false "$ready_etag"; exit 0

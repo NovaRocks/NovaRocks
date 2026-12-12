@@ -114,10 +114,11 @@ SOURCE = {
 }
 SCHEMA = {"type": "struct", "schema-id": 0, "fields": [
     {"id": 1, "name": "v", "required": False, "type": "long"}]}
-BINDING_KEYS = {
+PRIVATE_REST_KEYS = {
     "rest_uri", "warehouse", "server_default_warehouse", "fixture_id", "compose_project", "owner_mode",
-    "owner_manifest_path", "owner_manifest_sha256", "rest_image_id",
+    "rest_image_id",
 }
+BINDING_KEYS = PRIVATE_REST_KEYS | {"owner_receipt_path", "owner_receipt_sha256"}
 FREEZE_KEYS = {
     "schema_version", "task", "frozen_before_execution", "original_input",
     "normal", "bounds", "source", "producer_sha256", "binding",
@@ -219,10 +220,9 @@ def validate_freeze(path):
     need(type(binding) is dict and set(binding) == BINDING_KEYS, "invalid private binding fields")
     need(all(isinstance(x, str) and x and len(x) <= 4096 for x in binding.values()),
          "missing actual private binding")
-    # Runtime env_id is a stable hash of the actual workspace; explicit Compose
-    # project is independent. Neither may be synthesized from the other.
     need(binding["owner_mode"] == "task-private"
-         and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}", binding["compose_project"]),
+         and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,95}", binding["compose_project"])
+         and binding["compose_project"] == f'nr-{binding["fixture_id"]}',
          "invalid task-private owner or Compose project")
     uri = urlsplit(binding["rest_uri"])
     need(uri.scheme == "http" and uri.hostname and uri.port and uri.path in ("", "/")
@@ -239,40 +239,16 @@ def validate_freeze(path):
              and wh.username is None and wh.password is None and not wh.query and not wh.fragment
              and not any(part in (".", "..") for part in wh.path.split("/")),
              "invalid private warehouse")
-    need(isinstance(binding["rest_image_id"], str)
-         and binding["rest_image_id"].startswith("sha256:")
-         and digest_string(binding["rest_image_id"][7:]), "private owner omitted its actual image ID")
-    need(digest_string(binding["owner_manifest_sha256"]), "invalid owner manifest digest")
-    manifest_path = Path(binding["owner_manifest_path"])
-    need(manifest_path.is_absolute(), "actual owner manifest path must be absolute")
-    owner_bytes = bounded_file(manifest_path, 1048576)
-    need(sha(owner_bytes) == binding["owner_manifest_sha256"], "owner manifest digest mismatch")
-    owner = strict_json(owner_bytes)
-    need(type(owner) is dict and owner.get("ready") is True and owner.get("shared_docker") is False
-         and owner.get("compose_project") == binding["compose_project"]
-         and owner.get("env_id") == binding["fixture_id"],
-         "owner is not ready and private")
-    need(type(owner.get("iceberg_rest")) is dict
-         and owner["iceberg_rest"].get("uri") == binding["rest_uri"]
-         and owner["iceberg_rest"].get("warehouse") == binding["warehouse"]
-         and owner["iceberg_rest"].get("server_default_warehouse") == binding["server_default_warehouse"],
-         "actual owner endpoint or warehouse mismatch")
-    try:
-        image = owner["runtime"]["catalog"]["images"]["rest"]
-        # The stock nonshared runtime entry resolves image_id through Docker
-        # at isolated_start while retaining its actual source reference;
-        # this helper consumes that explicit binding, without invoking Docker.
-        need(image["image_id"] == binding["rest_image_id"], "owner REST image differs from original binding")
-        need(owner["runtime"]["profile"] == "stock"
-             and owner["runtime"]["catalog"]["project"] == binding["compose_project"],
-             "owner stock profile or project mismatch")
-        need(Path(owner["runtime"]["publication_dir"]).resolve(strict=True) == manifest_path.parent.resolve(strict=True)
-             and Path(owner["runtime"]["entry_root"]).resolve(strict=True)
-             == Path(owner["current_dir"]).resolve(strict=True)
-             and Path(owner["runtime"]["entry_root"]).name == binding["fixture_id"],
-             "owner publication or entry identity mismatch")
-    except (KeyError, TypeError):
-        raise Refusal("actual owner image facts missing") from None
+    need(binding["rest_image_id"] == SOURCE["image_digest"],
+         "private REST image differs from the frozen stock image")
+    need(digest_string(binding["owner_receipt_sha256"]), "invalid private REST receipt digest")
+    receipt_path = Path(binding["owner_receipt_path"])
+    need(receipt_path.is_absolute() and receipt_path.parent == Path(path).parent,
+         "private REST receipt must belong to the same preparation")
+    owner_bytes = bounded_file(receipt_path, 65536)
+    need(sha(owner_bytes) == binding["owner_receipt_sha256"], "private REST receipt digest mismatch")
+    need(strict_json(owner_bytes) == {key: binding[key] for key in PRIVATE_REST_KEYS},
+         "private REST receipt differs from the frozen owner binding")
     return freeze, sha(raw)
 
 
@@ -1124,28 +1100,17 @@ class ParserTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / "private-fixture"
             entry.mkdir()
-            manifest_path = entry / "manifest.json"
+            owner_path = entry / "private-rest-receipt.json"
             freeze_path = entry / "freeze.json"
             binding = {"owner_mode": "task-private", "fixture_id": entry.name,
-                       "compose_project": "nr-isolated-rest-test",
-                       "owner_manifest_path": str(manifest_path),
-                       "owner_manifest_sha256": "0" * 64,
+                       "compose_project": f"nr-{entry.name}",
+                       "owner_receipt_path": str(owner_path),
+                       "owner_receipt_sha256": "0" * 64,
                        "rest_uri": "http://127.0.0.1:21000",
                        "warehouse": "s3://warehouse/private-fixture/rest",
-                       "server_default_warehouse": "s3://warehouse/private-fixture/rest/",
-                       "rest_image_id": "sha256:" + "a" * 64}
-            owner = {"ready": True, "shared_docker": False,
-                     "compose_project": binding["compose_project"], "env_id": entry.name,
-                     "current_dir": str(entry),
-                     "iceberg_rest": {key: binding[key] for key in
-                                      ("rest_uri", "warehouse", "server_default_warehouse")},
-                     "runtime": {"profile": "stock", "publication_dir": str(entry),
-                                 "entry_root": str(entry),
-                                 "producer_receipt": {"lock_sha256": SOURCE["canonical_lock_sha256"]},
-                                 "catalog": {"project": binding["compose_project"],
-                                             "images": {"rest": {"image_id": binding["rest_image_id"],
-                                                                 "tag": SOURCE["image_alias"]}}}}}
-            owner["iceberg_rest"]["uri"] = owner["iceberg_rest"].pop("rest_uri")
+                       "server_default_warehouse": "s3://warehouse/private-fixture/rest",
+                       "rest_image_id": SOURCE["image_digest"]}
+            owner = {key: binding[key] for key in PRIVATE_REST_KEYS}
             freeze = {"schema_version": 1, "task": "MEM-1-M07", "frozen_before_execution": True,
                       "original_input": {"path": str(repository / "docs/testing/mem-1-m07/inputs/cl-listing-freeze-v3.json"),
                                          "sha256": ORIGINAL_SHA256},
@@ -1156,25 +1121,25 @@ class ParserTests(unittest.TestCase):
 
             def write_owner(value):
                 raw = encoded(value)
-                manifest_path.write_bytes(raw)
-                binding["owner_manifest_sha256"] = sha(raw)
+                owner_path.write_bytes(raw)
+                binding["owner_receipt_sha256"] = sha(raw)
                 freeze_path.write_bytes(encoded(freeze))
 
             write_owner(owner)
             self.assertEqual(validate_freeze(freeze_path)[0]["source"], SOURCE)
             for field, value, reason in (
-                ("profile", "publication-hook", "owner stock profile or project mismatch"),
-                ("image", "sha256:" + "0" * 64, "owner REST image differs from original binding"),
+                ("compose_project", "nr-unrelated", "receipt differs from the frozen owner binding"),
+                ("rest_image_id", "sha256:" + "0" * 64, "receipt differs from the frozen owner binding"),
             ):
                 with self.subTest(field=field):
-                    changed = strict_json(encoded(owner))
-                    if field == "profile":
-                        changed["runtime"]["profile"] = value
-                    else:
-                        changed["runtime"]["catalog"]["images"]["rest"]["image_id"] = value
+                    changed = {**owner, field: value}
                     write_owner(changed)
                     with self.assertRaisesRegex(Refusal, reason):
                         validate_freeze(freeze_path)
+            binding["rest_image_id"] = "sha256:" + "0" * 64
+            write_owner({**owner, "rest_image_id": binding["rest_image_id"]})
+            with self.assertRaisesRegex(Refusal, "differs from the frozen stock image"):
+                validate_freeze(freeze_path)
 
     def test_json_duplicate_nonfinite(self):
         for value in (b'{"namespaces":[],"namespaces":[["extra"]]}', b'{"x":NaN}', b'{'):

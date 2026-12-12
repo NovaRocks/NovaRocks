@@ -101,19 +101,19 @@ impl Scenario for NodeQueryLimits {
         .with_observation(ScenarioObservation::Prelaunch("Task and query-work observations for the selected narrow and wide worker statements"))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalogs = [
             self.rest_catalogs
-                .catalog(root, budget, CATALOGS[0], "memory-narrow")?,
+                .catalog(root, deadline, CATALOGS[0], "memory-narrow")?,
             self.rest_catalogs
-                .catalog(root, budget, CATALOGS[1], "memory-wide")?,
+                .catalog(root, deadline, CATALOGS[1], "memory-wide")?,
             self.rest_catalogs.catalog(
                 root,
-                budget,
+                deadline,
                 CATALOGS[DEFAULT_BACKEND],
                 "memory-default",
             )?,

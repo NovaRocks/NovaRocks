@@ -33,14 +33,12 @@ object MetadataHistoryFixture {
   def load(ns: String, name: String): Table = {
     require(ns == namespace && Names.contains(name), "Unexpected exact fixture table")
     val t = catalog.loadTable(TableIdentifier.of(ns, name)); t.refresh()
-    require(ownedLocation(t.location()), "Table leaves the original fixture run storage")
     t
   }
   def create(ns: String, name: String, schema: Schema, properties: Map[String, String]): Table = {
     require(ns == namespace && Names.contains(name), "Unexpected exact fixture table")
     val t = catalog.createTable(TableIdentifier.of(ns, name), schema,
       PartitionSpec.unpartitioned(), properties.asJava)
-    require(ownedLocation(t.location()), "CREATE leaves the original fixture run storage")
     require(t.currentSnapshot() == null && t.spec().isUnpartitioned())
     require(t.schema().sameSchema(schema), "CREATE changed the exact schema field IDs or types")
     t

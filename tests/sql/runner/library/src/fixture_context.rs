@@ -25,9 +25,6 @@ use crate::parser::{CaseSourceDefinition, CaseSourceStep};
 use crate::source_map::{SourceEdit, SourceMap};
 use crate::types::{RunnerConfig, SuiteConfig};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{
-    FixturePolicy, FixtureRunContext, RunBudget, RunStorageScope, ScratchIdentity, rejected,
-};
 use novarocks_sql_parser::ast::{Literal, LiteralKind};
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -38,11 +35,9 @@ const CAPACITY: usize = 36 * 36 * 36;
 #[derive(Debug, Clone)]
 pub(crate) struct RunNames {
     pub run_id: String,
-    pub scope: String,
     pub suites: BTreeMap<String, SuiteNames>,
     #[cfg(test)]
     pub catalogs: crate::catalog_symbol::CatalogSymbols,
-    hms_warehouses: BTreeMap<String, String>,
 }
 #[derive(Debug, Clone)]
 pub(crate) struct SuiteNames {
@@ -50,10 +45,7 @@ pub(crate) struct SuiteNames {
     pub cases: BTreeMap<String, usize>,
 }
 pub(crate) fn ordinal(value: usize) -> Result<String> {
-    ensure!(
-        value < CAPACITY,
-        "FixtureBudgetRejected: SQL resource ordinal exceeds capacity"
-    );
+    ensure!(value < CAPACITY, "SQL resource ordinal exceeds capacity");
     let digit = |n: usize| char::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[n]);
     Ok(format!(
         "{}{}{}",
@@ -63,15 +55,9 @@ pub(crate) fn ordinal(value: usize) -> Result<String> {
     ))
 }
 pub(crate) fn resource(run: &str, kind: char, index: usize, slot: usize) -> Result<String> {
-    ensure!(
-        slot < 10,
-        "FixtureBudgetRejected: SQL resource slot exceeds capacity"
-    );
+    ensure!(slot < 10, "SQL resource slot exceeds capacity");
     let result = format!("{run}_{kind}{}{slot}", ordinal(index)?);
-    ensure!(
-        result.len() <= 63,
-        "FixtureBudgetRejected: SQL resource name exceeds 63 bytes"
-    );
+    ensure!(result.len() <= 63, "SQL resource name exceeds 63 bytes");
     Ok(result)
 }
 fn sql_namespace_declarations(source: &str) -> Result<BTreeSet<String>> {
@@ -149,23 +135,35 @@ fn namespace_declarations_with_sql(
     }
     Ok(declared)
 }
+pub(crate) fn validate_run_id(run_id: &str) -> Result<()> {
+    let token = run_id
+        .strip_prefix("nr_sql_")
+        .context("invalid SQL run identity")?;
+    ensure!(
+        token.len() == 32
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+        "invalid SQL run identity"
+    );
+    Ok(())
+}
+
 impl RunNames {
     #[cfg(test)]
     pub fn prepare(
-        run: &RunBudget,
+        run_id: &str,
         suites: &BTreeMap<String, Vec<std::path::PathBuf>>,
     ) -> Result<Self> {
-        Self::prepare_with_case_inputs(run, suites, &BTreeSet::new())
+        Self::prepare_with_case_inputs(run_id, suites, &BTreeSet::new())
     }
     pub fn prepare_with_case_inputs(
-        run: &RunBudget,
+        run_id: &str,
         suites: &BTreeMap<String, Vec<std::path::PathBuf>>,
         case_inputs: &BTreeSet<(String, String)>,
     ) -> Result<Self> {
-        ensure!(
-            suites.len() <= CAPACITY,
-            "FixtureBudgetRejected: too many SQL suites"
-        );
+        validate_run_id(run_id)?;
+        ensure!(suites.len() <= CAPACITY, "too many SQL suites");
         let literal_alias =
             Regex::new(r#"(?i)^\s*['"]([^'"]+)['"]\s+(?:AS\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\s*$"#)?;
         let mut total = 0;
@@ -232,7 +230,7 @@ impl RunNames {
                         .count();
                 ensure!(
                     extra + reserved <= 10,
-                    "FixtureBudgetRejected: SQL case {suite}/{case} exceeds namespace slots"
+                    "SQL case {suite}/{case} exceeds namespace slots"
                 );
             }
             for index in cases.values_mut() {
@@ -249,17 +247,16 @@ impl RunNames {
             );
         }
         Ok(Self {
-            run_id: run.identity().run_id.clone(),
-            scope: run.identity().scope_root.clone(),
+            run_id: run_id.to_owned(),
             suites: names,
             #[cfg(test)]
             catalogs: Default::default(),
-            hms_warehouses: case_inputs
-                .iter()
-                .map(|(suite, _)| (suite.clone(), format!("{}/hms", run.identity().scope_root)))
-                .collect(),
         })
     }
+    pub(crate) fn ready_schema(&self, dataset_ordinal: usize) -> Result<String> {
+        resource(&self.run_id, 'b', dataset_ordinal, 0)
+    }
+
     /// Second pass: hook roles never participate in case ordinal allocation.
     #[cfg(test)]
     pub fn seal_catalogs(
@@ -269,36 +266,9 @@ impl RunNames {
         suites: &BTreeMap<String, SuiteConfig>,
     ) -> Result<()> {
         let mut rendered = Vec::new();
-        let machine = config
-            .values
-            .get("fixture_env_file")
-            .map(|env| -> Result<bool> {
-                let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
-                    Path::new(env).with_file_name("manifest.json"),
-                )?)?;
-                Ok(manifest["runtime"]["machine"].is_object())
-            })
-            .transpose()?
-            .unwrap_or(false);
-        let hms = hms_producer_command()?;
         for (suite, files) in sources {
             let config_suite = &suites[suite];
             let manifest_path = config_suite.sql_dir.with_file_name("suite.toml");
-            if machine {
-                for file in files {
-                    let source = std::fs::read_to_string(file)?;
-                    let mut shell = false;
-                    if source.lines().any(|line| {
-                        shell_line(line, &mut shell)
-                            .and_then(|command| hms.captures(command))
-                            .is_some_and(|capture| &capture[1] == "prepare")
-                    }) {
-                        self.hms_warehouses
-                            .insert(suite.clone(), format!("{}/hms", self.scope));
-                    }
-                }
-            }
-
             let mut variables = config.values.clone();
             crate::config::apply_fixture_placeholder_defaults(&mut variables);
             self.extend_suite_variables(suite, &mut variables)?;
@@ -319,10 +289,6 @@ impl RunNames {
                 let variables = crate::config::case_placeholder_variables(&variables, case)?;
                 let requirements = config_suite.manifest.requirements(&manifest_path, case);
                 if requirements.conditions.case_input.is_some() {
-                    if machine {
-                        self.hms_warehouses
-                            .insert(suite.clone(), format!("{}/hms", self.scope));
-                    }
                     ensure!(
                         case == crate::hms_case_input::CASE
                             && requirements
@@ -349,10 +315,6 @@ impl RunNames {
             .context("SQL suite omitted its frozen naming map")?;
         variables.insert("run_id".into(), self.run_id.clone());
         variables.insert("suite_run_id".into(), self.run_id.clone());
-        variables.insert("__scratch_scope".into(), self.scope.clone());
-        if let Some(warehouse) = self.hms_warehouses.get(suite) {
-            variables.insert("iceberg_hms_warehouse".into(), warehouse.clone());
-        }
         variables.insert("__suite_ordinal".into(), names.ordinal.to_string());
         for (case, ordinal) in &names.cases {
             variables.insert(format!("__case_ordinal.{case}"), ordinal.to_string());
@@ -368,204 +330,74 @@ impl RunNames {
     }
 }
 
-/// Admission precedes private Docker, prepared-dataset commands and SQL writes.
-/// A READY publication contributes policy only; its benchmark warehouse stays read-only.
-pub(crate) fn admit(config: &RunnerConfig, root: &Path, seconds: u64) -> Result<RunBudget> {
-    (|| -> Result<_> {
-        let manifest = config
-            .values
-            .get("fixture_env_file")
-            .map(|env| -> Result<serde_json::Value> {
-                let path = Path::new(env).with_file_name("manifest.json");
-                serde_json::from_slice(&std::fs::read(&path)?)
-                    .with_context(|| format!("read fixture publication {}", path.display()))
-            })
-            .transpose()?;
-        let machine = manifest
-            .as_ref()
-            .map(|value| &value["runtime"]["machine"])
-            .filter(|machine| machine.is_object());
-        if let Some(machine) = machine {
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct NamespaceCleanupObservation {
+    catalog: String,
+    action: &'static str,
+    namespace: Option<String>,
+    error: Option<String>,
+}
+
+pub(crate) fn cleanup_shared_namespaces(
+    run_id: &str,
+    ready_schemas: &BTreeSet<String>,
+    catalogs: &BTreeMap<String, String>,
+    mut execute: impl FnMut(&str) -> Result<Vec<novarocks_test_trino_client::StatementResult>>,
+) -> Vec<NamespaceCleanupObservation> {
+    use novarocks_test_trino_client::TrinoValue;
+
+    let prefix = format!("{run_id}_");
+    let mut observations = Vec::new();
+    for catalog in catalogs.values() {
+        let identifier = crate::session::quote_identifier(catalog);
+        let schemas = execute(&format!("SHOW SCHEMAS FROM {identifier}")).and_then(|result| {
+            let [result] = result.as_slice() else {
+                anyhow::bail!("SHOW SCHEMAS returned no unique statement result");
+            };
             ensure!(
-                manifest
-                    .as_ref()
-                    .is_some_and(|value| value["ready"] == true)
-                    && machine["phase"] == "ready",
-                "shared fixture publication is not ready"
+                result.columns.len() == 1,
+                "SHOW SCHEMAS did not return exactly one column"
             );
-        }
-        let policy = match machine {
-            Some(value) => serde_json::from_value(value["policy"].clone())?,
-            None => FixturePolicy::from_environment()?,
-        };
-        let inherited = std::env::var(novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV)
-            .ok()
-            .map(|v| serde_json::from_str::<FixtureRunContext>(&v))
-            .transpose()?;
-        let identity = match &inherited {
-            Some(value) => value.identity.clone(),
-            None => {
-                let fallback = format!(
-                    "s3://novarocks/sql-{:x}",
-                    Sha256::digest(root.to_string_lossy().as_bytes())
-                );
-                let worktree = manifest
-                    .as_ref()
-                    .map(|value| {
-                        value["storage_domains"]["independent"]["worktree"]
-                            .as_str()
-                            .context("fixture publication omitted its worktree storage root")
-                    })
-                    .transpose()?;
-                ScratchIdentity::create(worktree.unwrap_or(&fallback))?
+            result
+                .rows
+                .iter()
+                .map(|row| match row.as_slice() {
+                    [TrinoValue::Text(schema)] => Ok(schema.to_owned()),
+                    _ => anyhow::bail!("SHOW SCHEMAS returned a non-text namespace"),
+                })
+                .collect::<Result<BTreeSet<_>>>()
+        });
+        let schemas = match schemas {
+            Ok(schemas) => schemas,
+            Err(error) => {
+                observations.push(NamespaceCleanupObservation {
+                    catalog: catalog.clone(),
+                    action: "list",
+                    namespace: None,
+                    error: Some(format!("{error:#}")),
+                });
+                continue;
             }
         };
-        let budget = RunBudget::admit(policy, identity, seconds, inherited)?;
-        if let Some(machine) = machine {
-            budget.validate_machine(machine)?;
+        for schema in schemas {
+            if !schema.starts_with(&prefix) || ready_schemas.contains(&schema) {
+                continue;
+            }
+            let quoted = crate::session::quote_identifier(&schema);
+            let error = execute(&format!(
+                "DROP SCHEMA IF EXISTS {identifier}.{quoted} CASCADE"
+            ))
+            .err()
+            .map(|error| format!("{error:#}"));
+            observations.push(NamespaceCleanupObservation {
+                catalog: catalog.clone(),
+                action: "drop",
+                namespace: Some(schema),
+                error,
+            });
         }
-        Ok(budget)
-    })()
-    .map_err(rejected)
-}
-
-/// Capture the original shared publication before private endpoints can replace
-/// runner configuration. This is a storage projection, never another run clock.
-pub(crate) fn storage_scope(
-    config: &RunnerConfig,
-    budget: &RunBudget,
-) -> Result<Option<novarocks_cluster_harness::fixture_run::RunStorageScope>> {
-    let Some(env_file) = config.values.get("fixture_env_file") else {
-        return Ok(None);
-    };
-    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
-        Path::new(env_file).with_file_name("manifest.json"),
-    )?)?;
-    if manifest["shared_docker"] != true {
-        return Ok(None);
     }
-    novarocks_cluster_harness::fixture_run::RunStorageScope::from_publication(
-        Path::new(env_file),
-        budget,
-    )
-    .map(Some)
-}
-
-/// Explicit writer-start maintenance, after the complete naming preflight.
-/// Read-only prepared-dataset admission never calls this helper.
-pub(crate) fn startup_sweep(config: &RunnerConfig, repo: &Path, budget: &RunBudget) -> Result<()> {
-    startup_sweep_in_scope(config, repo, budget, None)
-}
-
-fn startup_sweep_in_scope(
-    config: &RunnerConfig,
-    repo: &Path,
-    budget: &RunBudget,
-    storage: Option<&RunStorageScope>,
-) -> Result<()> {
-    let Some(env_file) = config.values.get("fixture_env_file") else {
-        return Ok(());
-    };
-    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(
-        Path::new(env_file).with_file_name("manifest.json"),
-    )?)?;
-    if !manifest["runtime"]["machine"].is_object() {
-        return Ok(());
-    }
-    budget.check_work()?;
-    if let Some(storage) = storage {
-        novarocks_cluster_harness::fixture_run::startup_sweep_with_storage(
-            repo,
-            Path::new(env_file),
-            budget,
-            storage,
-        )?;
-    } else {
-        novarocks_cluster_harness::fixture_run::startup_sweep(repo, Path::new(env_file), budget)?;
-    }
-    budget.check_work()
-}
-
-/// The invocation owner calls this only after every writer has actually exited.
-pub(crate) fn cleanup_run(
-    repo: &Path,
-    env_file: &Path,
-    budget: &RunBudget,
-    storage: &RunStorageScope,
-) -> Result<serde_json::Value> {
-    ensure!(
-        std::time::Instant::now() < budget.deadline(),
-        "original fixture cleanup deadline expired"
-    );
-    ensure!(
-        storage.identity() == budget.identity(),
-        "cleanup storage differs from original run"
-    );
-    let mut command = novarocks_test_support::ManagedCommand::new("python3");
-    command
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(key, _)| {
-            matches!(
-                key.to_str(),
-                Some(
-                    "PATH"
-                        | "HOME"
-                        | "TMPDIR"
-                        | "LANG"
-                        | "LC_ALL"
-                        | "SSL_CERT_FILE"
-                        | "DOCKER_CONTEXT"
-                        | "DOCKER_HOST"
-                        | "DOCKER_CONFIG"
-                        | "DOCKER_TLS_VERIFY"
-                        | "DOCKER_CERT_PATH"
-                        | "NOVA_FIXTURE_STORE"
-                        | "XDG_STATE_HOME"
-                        | "XDG_CONFIG_HOME"
-                )
-            )
-        }))
-        .current_dir(repo)
-        .arg(repo.join("docker/iceberg-rest/fixture_run.py"))
-        .arg("cleanup-run")
-        .arg("--env-file")
-        .arg(env_file)
-        .env(
-            novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV,
-            budget.to_json()?,
-        )
-        .env(
-            novarocks_cluster_harness::fixture_run::RUN_STORAGE_ENV,
-            storage.to_json()?,
-        );
-    let outcome = novarocks_test_support::capture_command_until(
-        command,
-        tempfile::tempfile()?,
-        tempfile::tempfile()?,
-        budget.deadline(),
-    )?;
-    ensure!(
-        !outcome.timed_out && outcome.failures.is_empty() && outcome.output.status.success(),
-        "fixture run cleanup failed with {}; stdout={}; stderr={}; diagnostics retained at {}",
-        outcome.output.status,
-        String::from_utf8_lossy(&outcome.output.stdout),
-        String::from_utf8_lossy(&outcome.output.stderr),
-        outcome.diagnostic_root().display()
-    );
-    let report: serde_json::Value =
-        serde_json::from_slice(&outcome.output.stdout).with_context(|| {
-            format!(
-                "invalid fixture cleanup report; diagnostics retained at {}",
-                outcome.diagnostic_root().display()
-            )
-        })?;
-    ensure!(
-        report["complete"] == true,
-        "fixture cleanup incomplete; report={report}; diagnostics retained at {}",
-        outcome.diagnostic_root().display()
-    );
-    outcome.release_diagnostics()?;
-    Ok(report)
+    observations
 }
 
 pub(crate) fn selected_sources(
@@ -1228,10 +1060,7 @@ fn namespace_mapping_from(
     variables: &HashMap<String, String>,
     declare: impl FnOnce() -> Result<BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>> {
-    let Some(run) = variables
-        .get("suite_run_id")
-        .filter(|_| variables.contains_key("__scratch_scope"))
-    else {
+    let Some(run) = variables.get("suite_run_id") else {
         return Ok(BTreeMap::new());
     };
     let Some(case) = variables.get("case_id") else {
@@ -1566,14 +1395,13 @@ fn rewrite_sql_identifiers(sql: &str, mapping: &BTreeMap<String, String>) -> Str
 }
 
 #[cfg(test)]
+pub(crate) const TEST_RUN_ID: &str = "nr_sql_0123456789abcdef0123456789abcdef";
+
+#[cfg(test)]
 pub(crate) fn test_names(suite: &str, cases: &[&str]) -> RunNames {
     RunNames {
         catalogs: Default::default(),
-        hms_warehouses: Default::default(),
-        run_id: "nr_scratch_1792540800000_0123456789abcdef0123456789abcdef".into(),
-        scope:
-            "s3://novarocks/test/scratch/nr_scratch_1792540800000_0123456789abcdef0123456789abcdef"
-                .into(),
+        run_id: TEST_RUN_ID.into(),
         suites: BTreeMap::from([(
             suite.into(),
             SuiteNames {
