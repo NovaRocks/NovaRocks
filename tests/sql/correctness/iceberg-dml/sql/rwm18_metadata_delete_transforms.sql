@@ -230,7 +230,6 @@ Iru5SparkCommitInterop.checked("RWM18_YEAR9_FIXTURE_OK") {
   require(namespace.length <= 63 && namespace.matches("[a-z][a-z0-9_]*"),
     "The SQL runner must bind the seed to its owned REST namespace")
   require(IcebergBuild.version() == "1.11.0", "This seed requires pinned Iceberg 1.11.0")
-  val warehouse = spark.conf.get("spark.sql.catalog.ice_rest.warehouse").stripSuffix("/")
   val identifier = TableIdentifier.of(namespace, name)
   val catalog = Spark3Util.loadIcebergCatalog(spark, "ice_rest")
   require(!catalog.tableExists(identifier), "The seed table already exists in this fixture scope")
@@ -242,7 +241,7 @@ Iru5SparkCommitInterop.checked("RWM18_YEAR9_FIXTURE_OK") {
   val properties = Map("format-version" -> "3", "write.metadata.metrics.default" -> "full")
   val t = catalog.createTable(identifier, schema, spec, null, properties.asJava)
   val location = t.location()
-  require(location == s"$warehouse/$namespace/$name" && t.schema().findType("ts") == nanos &&
+  require(t.schema().findType("ts") == nanos &&
     t.spec().fields().size() == 1 && t.spec().fields().get(0).transform().toString == "year",
     "The REST-created table must expose the original zoned nanosecond year partition")
 

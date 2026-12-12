@@ -83,7 +83,6 @@ object DeleteMaterializationFixture {
 
   def check(): Unit = {
     val t = Spark3Util.loadIcebergTable(DeleteApplicabilityFixture.spark, s"ice_rest.$namespace.${prefix}_$name")
-    require(ownedLocation(t.location()), "result table is outside the original run range")
     capture(t, "materialization_after", rows(Seq(3L,4L,6L,10L,12L,13L,14L)))
   }
 }

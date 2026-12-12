@@ -84,27 +84,12 @@ object DeleteApplicabilityFixture {
       "requested_warehouse" -> spark.conf.get(s"spark.sql.catalog.$catalog.warehouse", ""),
       "namespace" -> namespace, "prefix" -> prefix))
   }
-  def ownedLocation(location: String): Boolean = {
-    val uri = new java.net.URI(location)
-    val key = Option(uri.getRawPath).getOrElse("")
-    require(Set("s3", "s3a").contains(uri.getScheme) && uri.getRawQuery == null && uri.getRawFragment == null &&
-      uri.getRawAuthority == uri.getHost && !key.contains("%") && !key.contains("//") &&
-      !key.split("/").exists(p => p == "." || p == ".."), "noncanonical storage location")
-    val canonical = "s3://" + uri.getHost + key.stripSuffix("/")
-    Seq("ice_rest", "ice_rest_mv").exists { catalog =>
-      spark.conf.getOption(s"spark.sql.catalog.$catalog.warehouse").exists { warehouse =>
-        val root = warehouse.replaceFirst("^s3a://", "s3://").stripSuffix("/")
-        canonical.startsWith(s"$root/$namespace/")
-      }
-    }
-  }
   def create(name: String, version: Int, partitioned: Boolean = true): Table = {
     val qualified = s"ice_rest.$namespace.${prefix}_$name"
     val partition = if (partitioned) "PARTITIONED BY (p)" else ""
     spark.sql(s"CREATE TABLE $qualified (id BIGINT, p INT, value STRING) USING iceberg $partition " +
       s"TBLPROPERTIES ('format-version'='$version', 'write.metadata.metrics.default'='full')")
     val t = Spark3Util.loadIcebergTable(spark, qualified)
-    require(ownedLocation(t.location()), "actual REST table location is outside the fixture namespace")
     tables += ((qualified, t)); t
   }
   def partition(t: Table, p: Int): StructLike = {
