@@ -3093,6 +3093,51 @@ fn classified_control_error((kind, message): (ConnectorErrorKind, String)) -> Co
     }
 }
 
+pub(crate) fn metadata_creation_error(
+    cause: novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+) -> ConnectorError {
+    match cause {
+        novarocks_connector_types::PureProviderCompileError::Provider(cause) => cause,
+        novarocks_connector_types::PureProviderCompileError::Control(cause) => {
+            ConnectorError::compile_interruption(cause)
+        }
+    }
+}
+
+pub(crate) fn pure_catalog_control(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> Result<(), novarocks_scalar_types::CompileControlError> {
+    if context.is_cancelled() {
+        Err(novarocks_scalar_types::CompileControlError::Cancelled)
+    } else if Instant::now() >= context.deadline() {
+        Err(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
+    } else {
+        Ok(())
+    }
+}
+
+/// Use the original FE/provider cancellation and deadline observations. This
+/// pure preparation creates no capacity authority or retained-memory invoice.
+pub(crate) fn with_pure_schema_creation<T>(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    operation: impl FnOnce(
+        &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
+    ) -> Result<T, ConnectorError>,
+) -> Result<T, ConnectorError> {
+    let mut request = |_: std::alloc::Layout| pure_catalog_control(context);
+    let mut work = |_: usize| pure_catalog_control(context);
+    let mut creation =
+        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            &mut request,
+            &mut work,
+        );
+    creation.work(0).map_err(metadata_creation_error)?;
+    let result = operation(&mut creation)?;
+    creation.work(0).map_err(metadata_creation_error)?;
+    Ok(result)
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -5265,49 +5310,4 @@ mod plan_splits_pruning_tests {
             assert!(weak.upgrade().is_none(), "binding result does not hide the original runtime header");
         });
     }
-}
-
-pub(crate) fn metadata_creation_error(
-    cause: novarocks_connector_types::PureProviderCompileError<ConnectorError>,
-) -> ConnectorError {
-    match cause {
-        novarocks_connector_types::PureProviderCompileError::Provider(cause) => cause,
-        novarocks_connector_types::PureProviderCompileError::Control(cause) => {
-            ConnectorError::compile_interruption(cause)
-        }
-    }
-}
-
-pub(crate) fn pure_catalog_control(
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<(), novarocks_scalar_types::CompileControlError> {
-    if context.is_cancelled() {
-        Err(novarocks_scalar_types::CompileControlError::Cancelled)
-    } else if Instant::now() >= context.deadline() {
-        Err(novarocks_scalar_types::CompileControlError::DeadlineExceeded)
-    } else {
-        Ok(())
-    }
-}
-
-/// Use the original FE/provider cancellation and deadline observations. This
-/// pure preparation creates no capacity authority or retained-memory invoice.
-pub(crate) fn with_pure_schema_creation<T>(
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    operation: impl FnOnce(
-        &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-    ) -> Result<T, ConnectorError>,
-) -> Result<T, ConnectorError> {
-    let mut request = |_: std::alloc::Layout| pure_catalog_control(context);
-    let mut work = |_: usize| pure_catalog_control(context);
-    let mut creation =
-        novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            &mut request,
-            &mut work,
-        );
-    creation.work(0).map_err(metadata_creation_error)?;
-    let result = operation(&mut creation)?;
-    creation.work(0).map_err(metadata_creation_error)?;
-    Ok(result)
 }

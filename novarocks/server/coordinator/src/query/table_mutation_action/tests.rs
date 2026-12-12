@@ -113,8 +113,7 @@ async fn mv_create_uses_the_staged_iceberg_format_version_default() {
             control: &context.control,
         }
         .create(statement, Default::default())
-        .err()
-        .expect("unknown property");
+        .expect_err("unknown property");
         let user = error.user_error().unwrap();
         assert_eq!(
             user.code().as_str(),
