@@ -228,9 +228,11 @@ pub(crate) struct Definition {
     source_sha256: String,
 }
 /// A non-executable view for FE catalog ownership only. It cannot become a SqlCase.
+#[cfg(test)]
 pub(crate) struct CatalogDefinitionProjection {
     source: String,
 }
+#[cfg(test)]
 impl CatalogDefinitionProjection {
     pub(crate) fn source(&self) -> &str {
         &self.source
@@ -244,6 +246,7 @@ impl Definition {
     pub(crate) fn source_digest(&self) -> &str {
         &self.source_sha256
     }
+    #[cfg(test)]
     pub(crate) fn catalog_definition_projection(&self) -> Result<CatalogDefinitionProjection> {
         ensure!(
             crate::results_record::hash_file(&self.path)? == self.source_sha256,
