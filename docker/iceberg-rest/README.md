@@ -236,76 +236,10 @@ python3 docker/iceberg-rest/rest-mv/probe.py contract --manifest "$NOVA_ENV_MANI
 
 ## External-Engine MV Read Interop
 
-NovaRocks Iceberg materialized views are readable from other Iceberg-aware
-engines (Spark, Trino, etc.) through this REST catalog, as long as they only
-read. NovaRocks is the sole writer of MV tables; it detects and fails loud on
-external writes (see below).
+公开物化视图（V）保存 SQL、解析环境、列声明和结果存储表（S）的指针。S 保存可见结果列。
+聚合物化视图还使用私有状态表（T），已发布的 S 记录引用本次计算确认的 T 快照。
+普通 Iceberg 表按所选快照对应的 schema 呈现列，旧的隐藏列和应用键属性不参与列筛选。
 
-### MV package: one Iceberg table, one descriptor
-
-Creating `CREATE MATERIALIZED VIEW mv_orders AS SELECT id, name FROM orders`
-against a REST iceberg catalog produces one Iceberg table named `mv_orders`.
-That table is the materialized authority. It holds every public MV output
-column plus NovaRocks internal columns needed to apply refreshes (an apply-key
-column such as `__nova_base_row_id`, and for aggregate MVs, per-aggregate state
-columns). Iceberg table properties carry the apply-key wiring
-(`novarocks.mv.apply-key.column`, `novarocks.mv.apply-key.source`,
-`novarocks.mv.apply-key.field-id`, `novarocks.mv.hidden-columns` when aggregate
-state exists) and the MV descriptor (`novarocks.mv.descriptor.package-id`,
-`novarocks.mv.descriptor.hash`, `novarocks.mv.descriptor.inline`).
-
-The descriptor is the boundary between external read columns and NovaRocks
-internal columns: `visible_columns` lists the public read surface, while
-`hidden_columns` lists implementation columns that external engines should not
-select unless they are debugging or repairing an MV.
-
-Reading the MV table's visible columns means reading already-materialized data
-from the MV table — it is **not** a re-run of the MV's original base-table
-query.
-
-### Reading an MV from an external engine
-
-```sql
--- Public read contract: select the descriptor's visible columns.
-SELECT id, name FROM <catalog>.<namespace>.<mv_name>;
-
--- Schema-level contrast: the same table also carries internal columns
--- (e.g. __nova_base_row_id, and __agg_state_<alias> for aggregate MVs).
-DESCRIBE <catalog>.<namespace>.<mv_name>;
-```
-
-Through this environment's REST catalog, that is `ice_rest.<namespace>.<name>`
-from Spark and `<catalog>.<namespace>.<name>` from NovaRocks, where
-`<catalog>` is whatever alias NovaRocks registered for the same REST
-catalog/warehouse (the two engines see the same physical objects under their
-own catalog aliases).
-
-### External writes are a violation
-
-NovaRocks refreshes validate that the MV table's Iceberg snapshot still
-matches what NovaRocks itself last wrote (`validate_target_snapshot` in
-`src/engine/mv/iceberg_refresh.rs`) before committing the next refresh. If
-another engine committed to the MV table's `main` branch in between, the next
-NovaRocks refresh fails loud with an explicit "modified outside NovaRocks"
-error instead of silently absorbing or overwriting the foreign change.
-
-### Verifying with Spark
-
-`tests/sql/correctness/iceberg-compatibility/sql/novarocks_rest_minio_mv_table_read_by_spark.sql`
-is the CI-gated recipe for this contract: NovaRocks creates and refreshes an
-Iceberg MV in the REST `ice_rest`-backed catalog, then two Spark `spark-sql.sh`
-steps read the MV table's visible materialized columns and verify that
-`DESCRIBE` on the same table exposes the internal apply-key column. Run it
-with the rest of the suite:
-
-```bash
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-docker/iceberg-rest/up.sh
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-compatibility --include-explicit --only novarocks_rest_minio_mv_table_read_by_spark \
-  --mode verify
-```
-
-Linux 新开发节点的显式安装入口见 [Linux 环境准备](../../tools/dev/README.md)。它可联网安装和 provision；Codex 自动 setup 的 `--prepare-only` 仍只生成离线 unbound 入口。
+其他引擎能否识别 V、解析存储指针、正确读取 S 并处理刷新状态，取决于其 catalog 与
+连接器能力。本环境尚未完成跨引擎物化视图互读验收。直接扫描 S 不能证明公开视图语义、
+新鲜度或改写资格。请通过 NovaRocks 管理和刷新物化视图，避免直接修改 S 或 T。

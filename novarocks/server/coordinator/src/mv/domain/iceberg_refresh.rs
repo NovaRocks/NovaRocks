@@ -915,7 +915,7 @@ mod tests {
         left_qualifier: &str,
         right_qualifier: &str,
     ) -> StoredKeyedMvProjection {
-        let mut fixture = crate::mv::domain::test_admission::KeyedProjectionFixture::new(
+        let mut fixture = crate::mv::domain::test_admission::KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             None,
         );

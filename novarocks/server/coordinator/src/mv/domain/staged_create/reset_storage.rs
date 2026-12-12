@@ -162,10 +162,7 @@ pub(crate) fn preflight_result_storage_layout(
     replace_properties: bool,
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorPreparedMvStorageReset, MvApplicationError> {
-    let public = observed
-        .public_view
-        .as_ref()
-        .ok_or_else(|| invalid("MV reset has no current public view"))?;
+    let public = &observed.public_view;
     let base = ConnectorMvStorageResetBase {
         admission,
         metadata: observed.view.metadata_version.clone(),
@@ -221,10 +218,7 @@ pub(crate) fn prepare_result_storage_reset(
 ) -> Result<ConnectorCatalogMutationOperation, MvApplicationError> {
     let plan = input.plan;
     let observed = input.observed;
-    let public = observed
-        .public_view
-        .as_ref()
-        .ok_or_else(|| invalid("MV reset has no current public view"))?;
+    let public = &observed.public_view;
     let preview = input.layout;
     let base = preview.base().clone();
     let mut binding = plan.binding_document.clone();

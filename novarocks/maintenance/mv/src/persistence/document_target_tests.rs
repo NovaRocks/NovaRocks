@@ -17,12 +17,15 @@
 
 use super::*;
 use crate::persistence::{
-    keyed_documents::keyed_create_document_set,
+    keyed_documents::keyed_view_create_document_set,
     test_support::{MvDocumentFixture, fixture_type},
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableIdentity, ProviderBindingEpoch};
+use novarocks_connector_types::{
+    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceId,
+    ConnectorProviderBindingKey, ConnectorTableIdentity, ProviderBindingEpoch,
+};
 use std::collections::BTreeMap;
 
 fn field(ordinal: u32, id: Bytes) -> ConnectorPreparedCreateFieldBinding {
@@ -36,7 +39,25 @@ fn field(ordinal: u32, id: Bytes) -> ConnectorPreparedCreateFieldBinding {
     .unwrap()
 }
 fn fixture() -> (MvDocumentFixture, ConnectorPreparedCreateDocumentTarget) {
-    let f = MvDocumentFixture::new();
+    let f = crate::persistence::test_support::union_all_keyed_projection_fixture(
+        crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        None,
+        2,
+        2,
+        5,
+    );
+    let f = MvDocumentFixture {
+        object_id: f.object_id,
+        definition: f.definition,
+        binding: f.binding,
+        mapping: f.mapping,
+        interpretation: f.interpretation,
+        configuration: f.configuration,
+    };
+    let target = prepare_target(&f);
+    (f, target)
+}
+fn prepare_target(f: &MvDocumentFixture) -> ConnectorPreparedCreateDocumentTarget {
     let instance = ConnectorInstanceId::parse("ice").unwrap();
     let owner = ConnectorProviderBindingKey {
         instance_id: instance.clone(),
@@ -62,7 +83,7 @@ fn fixture() -> (MvDocumentFixture, ConnectorPreparedCreateDocumentTarget) {
             .unwrap()
         })
         .collect();
-    let target = ConnectorPreparedCreateDocumentTarget::try_new(
+    ConnectorPreparedCreateDocumentTarget::try_new(
         owner,
         CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([2; 32])),
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
@@ -79,8 +100,7 @@ fn fixture() -> (MvDocumentFixture, ConnectorPreparedCreateDocumentTarget) {
         vec![],
         Bytes::from_static(b"prepared-target"),
     )
-    .unwrap();
-    (f, target)
+    .unwrap()
 }
 fn with_fields(
     target: &ConnectorPreparedCreateDocumentTarget,
@@ -104,29 +124,50 @@ fn create(
     f: &MvDocumentFixture,
     target: &ConnectorPreparedCreateDocumentTarget,
 ) -> Result<KeyedCreate, MvDocumentError> {
-    keyed_create_document_set(
+    let public = crate::persistence::test_support::fixture_public_view(
+        target.target(),
         &f.definition,
+        &f.binding,
+        &f.interpretation,
+    );
+    let mut binding = f.binding.clone();
+    crate::persistence::test_support::prepare_fixture_view_binding(&mut binding, &public).unwrap();
+    binding.view.as_mut().unwrap().view_uuid = None;
+    keyed_view_create_document_set(
         &f.interpretation,
         &f.configuration,
-        f.binding.clone(),
+        binding,
         f.mapping.clone(),
         target,
+        None,
     )
 }
 #[test]
 fn keyed_create_preserves_exact_prepared_versions_and_full_definition_identity() {
     let (f, target) = fixture();
     let documents = create(&f, &target).unwrap();
-    assert_eq!(documents.versions.len(), 4);
-    assert!(
-        documents
-            .versions
-            .iter()
-            .any(|v| v.identity().to_bytes().as_slice()
-                == f.interpretation.definition_revision.as_bytes())
+    assert_eq!(documents.versions.len(), 3);
+    let binding = documents
+        .versions
+        .iter()
+        .find(|v| v.name() == "binding")
+        .unwrap();
+    let interpretation = documents
+        .versions
+        .iter()
+        .find(|v| v.name() == "interpretation")
+        .unwrap();
+    assert_eq!(
+        binding.references()["interpretation"],
+        interpretation.identity()
     );
+    let b = crate::persistence::codec::keyed::decode_binding(binding.content()).unwrap();
+    let l = crate::persistence::codec::keyed::decode_view_interpretation(interpretation.content())
+        .unwrap();
+    assert_eq!(Some(l.definition_revision), b.view_definition_revision());
+    assert!(interpretation.references().is_empty());
     for variant in 0..4 {
-        let mut wrong = MvDocumentFixture::new();
+        let (mut wrong, _) = fixture();
         match variant {
             0 => {
                 wrong.interpretation.target.object_id =
@@ -171,10 +212,12 @@ fn keyed_create_binds_by_identity_in_the_providers_own_column_order() {
 }
 #[test]
 fn keyed_create_allows_branches_to_share_one_prepared_physical_column() {
-    let (f, target) = fixture();
+    // Shared branch slots belong to the physical binding check only.
+    let f = MvDocumentFixture::branch_layout();
+    let target = prepare_target(&f);
     assert_eq!(f.interpretation.branches.len(), 2);
     assert!(f.interpretation.target.fields.len() > target.fields().len());
-    create(&f, &target).unwrap();
+    validate_create_target(&f.interpretation, &target).unwrap();
 }
 #[test]
 fn keyed_create_refuses_missing_extra_or_unprepared_physical_columns() {

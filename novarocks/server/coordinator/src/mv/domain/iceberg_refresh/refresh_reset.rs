@@ -36,10 +36,7 @@ pub(super) fn requires_result_reset(
     current: &MvKeyedObservedCurrentDocuments,
     schema: &MvSchemaValidationObservation,
 ) -> Result<bool, RefreshError> {
-    let public = current
-        .public_view
-        .as_ref()
-        .ok_or_else(|| RefreshError::user("Refresh has no public view"))?;
+    let public = &current.public_view;
     let (interpretation, versions) = decode_view_keyed_versions(&current.view, public.root_binding)
         .map_err(|error| RefreshError::user(error.to_string()))?;
     let definition = versions

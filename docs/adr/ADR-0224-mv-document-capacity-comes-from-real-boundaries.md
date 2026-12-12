@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0322
+    scope: "Ruling 1 only, the u16 source occurrence count in retired P v1/v2. Other format and backend limits remain active."
+    link: "ADR-0322-mv-source-counts-follow-the-record-format.md"
   - id: ADR-0227
     scope: "Background table retention of fixed candidate/thin-inventory/name/token limits; document, StateStore, identity and lifecycle rules remain active"
     link: "ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md"

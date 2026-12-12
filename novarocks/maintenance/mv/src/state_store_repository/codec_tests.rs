@@ -42,7 +42,7 @@ fn projection() -> StoredKeyedMvProjection {
             MvTarget::from_parts(Some("ice"), "sales", "orders_mv"),
             Some(11),
         )
-        .build_view_backed()
+        .build()
         .unwrap(),
     }
 }
@@ -410,7 +410,7 @@ fn projection_preserves_publication_history_and_rejects_unknown_schemas() {
     fixture.file_totals.data_files = Some(0);
     let mut original = StoredKeyedMvProjection {
         mv_id: 7,
-        facts: fixture.build_view_backed().unwrap(),
+        facts: fixture.build().unwrap(),
     };
     let key = projection_by_id_key(original.mv_id).unwrap();
     let value = encode_keyed_projection(Uuid::now_v7(), &original).unwrap();

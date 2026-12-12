@@ -896,11 +896,7 @@ impl MvKeyedReadinessExecution {
                 let facts = &row.projection.facts;
                 facts.source_revision().target.instance_id == *catalog
                     && facts.source_revision().target_object_id == *object
-                    && public_view_uuid.is_none_or(|uuid| {
-                        facts
-                            .public_view()
-                            .is_some_and(|view| view.version.uuid == uuid)
-                    })
+                    && public_view_uuid.is_none_or(|uuid| facts.public_view().version.uuid == uuid)
             };
         for expected in self.repository.list_keyed_projections().await? {
             if !matches_identity(&expected) {
@@ -1182,8 +1178,8 @@ mod keyed_tests {
     }
     fn input(published: bool) -> (MvCurrentProjectionRequest, Source) {
         let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
-        let facts = KeyedProjectionFixture::new(target.clone(), published.then_some(17))
-            .build_view_backed()
+        let facts = KeyedProjectionFixture::repeated(target.clone(), published.then_some(17))
+            .build()
             .unwrap();
         let catalog = CatalogHandle::new(
             facts.source_revision().target.instance_id.clone(),
@@ -1214,7 +1210,7 @@ mod keyed_tests {
         else {
             panic!("the original view was not installed");
         };
-        let view = source.0.public_view.as_mut().unwrap();
+        let view = &mut source.0.public_view;
         view.version.version_id += 1;
         let current_version = view.version;
         let MvKeyedProjectionInstallOutcome::Installed(after) = service
@@ -1233,7 +1229,7 @@ mod keyed_tests {
             after.projection.facts.publication(),
         );
         assert_eq!(
-            after.projection.facts.public_view().unwrap().version,
+            after.projection.facts.public_view().version,
             current_version,
         );
     }

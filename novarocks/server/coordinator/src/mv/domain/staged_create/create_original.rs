@@ -2613,6 +2613,33 @@ mod original_stage_tests {
         .unwrap()
     }
 
+    fn create_projection(
+        plan: &IcebergMvCreatePlan,
+        target: &ConnectorPreparedCreateDocumentTarget,
+        documents: &novarocks_mv::persistence::create_documents::MvCreateDocuments,
+        definition: &novarocks_mv::persistence::codec::DefinitionDocument,
+    ) -> novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection {
+        use novarocks_mv::product::MvTarget;
+        let mut fixture = novarocks_mv::persistence::test_support::KeyedProjectionFixture::new(
+            MvTarget::from_parts(
+                Some(&plan.target.catalog),
+                &plan.target.namespace,
+                &plan.target.table,
+            ),
+            None,
+        );
+        fixture.object_id = target.object_id().clone();
+        fixture.definition = definition.clone();
+        fixture.interpretation = documents.interpretation.clone();
+        fixture.configuration = documents.configuration.clone();
+        fixture.binding = plan.binding_document.clone();
+        fixture.mapping = novarocks_mv::persistence::test_support::fixture_mapping(
+            &fixture.binding,
+            &fixture.interpretation,
+        );
+        fixture.build().unwrap()
+    }
+
     #[test]
     fn ordinary_view_layout_preserves_create_document_links_and_bytes() {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
@@ -2696,10 +2723,12 @@ mod original_stage_tests {
                 .as_bytes()
         );
         assert_eq!(
-            encode_binding(&offsets.binding_document)
+            encode_binding(create_projection(offsets, &target, &old, &old.definition).binding())
                 .unwrap()
                 .as_bytes(),
-            encode_binding(&views.binding_document).unwrap().as_bytes()
+            encode_binding(create_projection(views, &target, &new, &new.definition).binding())
+                .unwrap()
+                .as_bytes()
         );
         assert_eq!(
             novarocks_mv::persistence::storage_mapping::storage_mapping_requests(
@@ -2821,26 +2850,9 @@ mod original_stage_tests {
         // same stored-source author used by refresh preparation and EXPLAIN.
         // This remains a component test, not Provider publication or a
         // REFRESH execution.
-        let mut fixture = novarocks_mv::persistence::test_support::KeyedProjectionFixture::new(
-            MvTarget::from_parts(
-                Some(&plan.target.catalog),
-                &plan.target.namespace,
-                &plan.target.table,
-            ),
-            None,
-        );
-        fixture.object_id = target.object_id().clone();
-        fixture.definition = reloaded.clone();
-        fixture.interpretation = documents.interpretation.clone();
-        fixture.configuration = documents.configuration.clone();
-        fixture.binding = plan.binding_document.clone();
-        fixture.mapping = novarocks_mv::persistence::test_support::fixture_mapping(
-            &fixture.binding,
-            &fixture.interpretation,
-        );
         let projection = novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection {
             mv_id: 1,
-            facts: fixture.build().unwrap(),
+            facts: create_projection(&plan, &target, &documents, &reloaded),
         };
         assert_eq!(
             projection.facts.definition().query.effective_sql.as_bytes(),

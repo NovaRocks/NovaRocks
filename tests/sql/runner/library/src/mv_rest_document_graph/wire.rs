@@ -656,6 +656,7 @@ fn required<'a>(fields: &[(u32, Field<'a>)], number: u32) -> Result<&'a [u8]> {
         .bytes()
 }
 
+// Design: ADR-0322 (docs/adr/ADR-0322-mv-source-counts-follow-the-record-format.md)
 pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     let fields = proto(
         raw,
@@ -810,7 +811,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         );
     }
     ensure!(
-        (1..=usize::from(u16::MAX)).contains(&formats.len()),
+        !formats.is_empty() && (is_v5 || formats.len() <= usize::from(u16::MAX)),
         "invalid occurrence count"
     );
     ensure!(!outputs.is_empty(), "binding lacks outputs");

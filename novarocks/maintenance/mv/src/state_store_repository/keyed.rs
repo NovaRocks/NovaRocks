@@ -133,7 +133,7 @@ mod tests {
         let (_, repository) = super::super::tests_definition::repository().await;
         let facts =
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(17))
-                .build_view_backed()
+                .build()
                 .unwrap();
         let target = facts.target();
         let first = repository

@@ -321,7 +321,7 @@ mod tests {
     use bytes::Bytes;
 
     fn view_binding() -> BindingDocument {
-        let mut binding = MvDocumentFixture::new().binding;
+        let mut binding = MvDocumentFixture::branch_layout().binding;
         binding.occurrences[1] = crate::persistence::test_support::relation(8, 13, "o2");
         for occurrence in &mut binding.occurrences {
             occurrence.complete_name_mapping = Some(Bytes::from_static(b"full provider mapping"));

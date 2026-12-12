@@ -727,7 +727,30 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
             r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
         ),
     ]);
+    let definition = document("definition", 1, vec![]);
+    let legacy = document(
+        "interpretation",
+        3,
+        vec![("definition".into(), definition.identity())],
+    );
+    let old = document(
+        "binding",
+        2,
+        vec![
+            ("definition".into(), definition.identity()),
+            ("interpretation".into(), legacy.identity()),
+            ("mapping".into(), mapping.identity()),
+        ],
+    );
+    let mut retired = super::calculation_test_support::properties(&[
+        definition,
+        legacy,
+        mapping.clone(),
+        old.clone(),
+    ]);
+    retired.insert(root_key("novarocks.mv"), old.identity().to_hex());
     vec![
+        (metadata(retired), None),
         (metadata(graph(current)), Some(id)),
         (
             with_snapshots(metadata(dangling.clone()), vec![pair]),

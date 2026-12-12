@@ -139,14 +139,14 @@ fn row_projection(
 
 impl SourceFixture {
     fn new(self_join: bool) -> Arc<Self> {
-        let mut fixture = KeyedProjectionFixture::new(
+        let mut fixture = KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             Some(11),
         );
         let target_names = row_projection(&mut fixture, self_join);
         let projection = StoredKeyedMvProjection {
             mv_id: 1,
-            facts: fixture.build_view_backed().unwrap(),
+            facts: fixture.build().unwrap(),
         };
         let catalog = CatalogHandle::new(
             ConnectorInstanceId::parse("ice").unwrap(),
@@ -273,7 +273,7 @@ impl SourceFixture {
         )
         .unwrap();
         let sql = analysis.refresh_input.create_persistence_facts().unwrap();
-        let public = self.projection.facts.public_view().unwrap();
+        let public = self.projection.facts.public_view();
         let observed = observe_mv_view_binding(
             self.as_ref(),
             &sql,
@@ -345,12 +345,12 @@ impl SourceFixture {
             metadata_version: self.current.view.metadata_version.clone(),
             file_totals: self.current.view.current_snapshot_file_totals,
         }
-        .build_view_backed()
+        .build()
         .unwrap()
     }
 
     pub(super) fn view_name(&self) -> &str {
-        &self.projection.facts.public_view().unwrap().identity.view
+        &self.projection.facts.public_view().identity.view
     }
 
     fn original_public_view(
@@ -361,7 +361,12 @@ impl SourceFixture {
         use novarocks_scalar_types::FunctionValueType;
 
         let facts = &self.projection.facts;
-        let mut public = fixture_public_view(&self.current.view.table, facts.definition());
+        let mut public = fixture_public_view(
+            &self.current.view.table,
+            facts.definition(),
+            facts.binding(),
+            facts.interpretation(),
+        );
         if &public.identity != requested {
             return None;
         }
@@ -1673,7 +1678,7 @@ async fn historical_child_reads_keep_distinct_scan_endpoints_on_one_original_sto
             .into_iter()
             .map(|version| (version.identity(), version)),
     );
-    let public_identity = current.public_view.as_ref().unwrap().identity.clone();
+    let public_identity = current.public_view.identity.clone();
     let head_publication = current.publication.as_ref().unwrap().publication_id.clone();
 
     let context = crate::connector::test_request_context();

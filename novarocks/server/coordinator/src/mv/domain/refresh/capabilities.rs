@@ -157,13 +157,10 @@ const fn apply_key_kind_to_refresh_identity(kind: ApplyKeyKind) -> RefreshIdenti
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use novarocks_mv::persistence::runtime_bindings::MvPhysicalFieldFacts;
-    use novarocks_mv::product::MvTarget;
 
     fn interpretation() -> InterpretationDocument {
-        ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11))
-            .interpretation
+        novarocks_mv::persistence::test_support::MvDocumentFixture::branch_layout().interpretation
     }
 
     fn physical(name: &str) -> MvPhysicalFieldFacts {

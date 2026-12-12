@@ -988,3 +988,49 @@ fn independent_reader_decodes_the_b5_source_tree_vector() {
     assert!(sources.contains("Arguments([0, 1, 0])"));
     assert!(sources.contains("UnionAll([0, 1])"));
 }
+
+/// Repeat the independently authored B5 vector with distinct occurrence IDs.
+/// Keep the source tree referencing occurrence 7 and recompute its resolution digest.
+#[test]
+fn view_binding_occurrence_count_is_independent_of_historical_publications() {
+    use sha2::{Digest, Sha256};
+    fn bytes_fact(hash: &mut Sha256, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    }
+    let raw = bytes(B5_HEX);
+    let occurrence = &raw[5..214];
+    assert_eq!(&occurrence[..2], &[8, 7]);
+    let source_wire = &raw[raw.len() - 85 + 36..];
+    for count in [0usize, 65_535, 65_536] {
+        let mut hash = Sha256::new();
+        bytes_fact(&mut hash, b"novarocks.mv.binding-resolution");
+        hash.update(2u32.to_be_bytes());
+        hash.update((count as u64).to_be_bytes());
+        let mut data = vec![8, 5];
+        for id in 1..=count {
+            let mut entry = vec![8];
+            proto_varint(&mut entry, id);
+            entry.extend_from_slice(&occurrence[2..]);
+            proto_bytes(&mut data, 3, &entry);
+            for fact in [b"occurrence".as_slice(), b"iceberg:source", b"a", b"bigint"] {
+                bytes_fact(&mut hash, fact);
+            }
+            hash.update(1u64.to_be_bytes());
+            hash.update([1]);
+            bytes_fact(&mut hash, b"provider-read:column-a");
+        }
+        bytes_fact(&mut hash, source_wire);
+        let mut tail = raw[214..].to_vec();
+        assert_eq!(&tail[19..23], &[50, 102, 10, 32]);
+        tail[23..55].copy_from_slice(&hash.finalize());
+        data.extend_from_slice(&tail);
+        if count == 0 {
+            assert!(wire::binding(&data).is_err());
+            continue;
+        }
+        assert_eq!(wire::binding(&data).unwrap().occurrences.len(), count);
+        data[6] = 2;
+        assert!(wire::binding(&data).is_err());
+    }
+}

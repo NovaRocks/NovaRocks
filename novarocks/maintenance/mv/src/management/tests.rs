@@ -1397,7 +1397,7 @@ fn named_current(
         0,
     );
     fixture.object_id = target.object_id().clone();
-    let facts = fixture.build_view_backed().unwrap();
+    let facts = fixture.build().unwrap();
     let current = observed_current_keyed(&facts, target.catalog().clone());
     assert_eq!(&current.management_target, target);
     current

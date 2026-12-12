@@ -281,13 +281,15 @@ impl CoordinatorCatalogFacts {
         };
         let definition = &view.definition;
         let admitted = match (
-            candidate.current.public_view.as_ref(),
             candidate.current.servable_publication(),
             candidate.current.scan_snapshot,
         ) {
-            (Some(view), Some(publication), Some(_)) => {
-                access.admit_publication(self.mv_authorization(), view, publication, context)?
-            }
+            (Some(publication), Some(_)) => access.admit_publication(
+                self.mv_authorization(),
+                &candidate.current.public_view,
+                publication,
+                context,
+            )?,
             _ => None,
         };
         let Some(definition_access) = admitted else {

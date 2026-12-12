@@ -541,7 +541,6 @@ fn scan_message(mut bytes: &[u8], schema: Schema) -> Result<(), PersistenceCodec
     let mut seen_singular = BTreeSet::new();
     let mut previous_field_number = 0;
     let mut previous_set_keys = BTreeMap::<u32, Vec<u8>>::new();
-    let mut endpoint_count = 0_u16;
     while !bytes.is_empty() {
         let (key, key_len) = read_varint(bytes)?;
         bytes = &bytes[key_len..];
@@ -564,11 +563,6 @@ fn scan_message(mut bytes: &[u8], schema: Schema) -> Result<(), PersistenceCodec
         let Some(field) = schema.fields().iter().find(|field| field.number == number) else {
             return Err(malformed(format!("unknown field {number} in {schema:?}")));
         };
-        if matches!(schema, Schema::AggregateStateEndpoints) {
-            endpoint_count = endpoint_count.checked_add(1).ok_or_else(|| {
-                malformed("aggregate endpoint vector exceeds its binding occurrence representation")
-            })?;
-        }
         if actual_wire != field.wire_type {
             return Err(malformed(format!(
                 "field {number} in {schema:?} uses the wrong wire type"

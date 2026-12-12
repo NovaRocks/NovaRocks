@@ -59,7 +59,7 @@ pub(crate) fn projection_facts(
     snapshot_id: i64,
     dependency: &str,
 ) -> MvKeyedDocumentProjection {
-    let mut fixture = KeyedProjectionFixture::new(target(table), Some(snapshot_id));
+    let mut fixture = KeyedProjectionFixture::repeated(target(table), Some(snapshot_id));
     fixture.object_id = object_id(object);
     let upstream = object_id(format!("base-{dependency}").as_bytes());
     let upstream =
@@ -72,7 +72,7 @@ pub(crate) fn projection_facts(
     for source in &mut fixture.publication.as_mut().unwrap().inputs {
         source.object_id = upstream.clone();
     }
-    fixture.build_view_backed().unwrap()
+    fixture.build().unwrap()
 }
 
 #[tokio::test]

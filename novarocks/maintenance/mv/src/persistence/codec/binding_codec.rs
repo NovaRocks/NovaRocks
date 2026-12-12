@@ -19,19 +19,11 @@ use crate::persistence::{
     identity::{DocumentRevision, FieldIdentity, ObjectIdentity},
 };
 
-pub const BINDING_FORMAT_VERSION: u32 = 2;
-pub const AGGREGATE_BINDING_FORMAT_VERSION: u32 = 3;
 pub const VIEW_BINDING_FORMAT_VERSION: u32 = 5;
 
 impl BindingDocument {
     pub const fn format_version(&self) -> u32 {
-        if self.view.is_some() {
-            VIEW_BINDING_FORMAT_VERSION
-        } else if self.aggregate_state.is_some() {
-            AGGREGATE_BINDING_FORMAT_VERSION
-        } else {
-            BINDING_FORMAT_VERSION
-        }
+        VIEW_BINDING_FORMAT_VERSION
     }
 }
 
@@ -61,37 +53,20 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
     let dto =
         proto::BindingDocument::decode(bytes).map_err(PersistenceCodecError::ProtobufDecode)?;
     let version = required(dto.format_version, "binding.format_version")?;
-    let aggregate_state = match version {
-        BINDING_FORMAT_VERSION if dto.aggregate_state.is_none() => None,
-        BINDING_FORMAT_VERSION => {
-            return Err(malformed("binding v2 cannot name a private state table"));
-        }
-        AGGREGATE_BINDING_FORMAT_VERSION => Some(aggregate_state::decode_binding(required(
-            dto.aggregate_state,
-            "binding.aggregate_state",
-        )?)?),
-        VIEW_BINDING_FORMAT_VERSION => dto
-            .aggregate_state
-            .map(aggregate_state::decode_binding)
-            .transpose()?,
-        _ => {
-            return Err(PersistenceCodecError::UnknownFormatVersion {
-                document: "binding",
-                version,
-            });
-        }
-    };
-    let view = match (version, dto.view) {
-        (VIEW_BINDING_FORMAT_VERSION, value) => {
-            Some(binding_v4::decode_view(required(value, "binding.view")?)?)
-        }
-        (_, None) => None,
-        (_, Some(_)) => {
-            return Err(malformed(
-                "a retired binding cannot include view-based facts",
-            ));
-        }
-    };
+    if version != VIEW_BINDING_FORMAT_VERSION {
+        return Err(PersistenceCodecError::UnknownFormatVersion {
+            document: "binding",
+            version,
+        });
+    }
+    let aggregate_state = dto
+        .aggregate_state
+        .map(aggregate_state::decode_binding)
+        .transpose()?;
+    let view = Some(binding_v4::decode_view(required(
+        dto.view,
+        "binding.view",
+    )?)?);
     let field = required(dto.digests, "binding.digests")?;
     let digests = BindingDigests {
         resolution: revision(field.resolution, "binding.digests.resolution")?,
@@ -125,27 +100,25 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
     Ok(value)
 }
 
+// Design: ADR-0322 (docs/adr/ADR-0322-mv-source-counts-follow-the-record-format.md)
 fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError> {
     if let Some(state) = &value.aggregate_state {
         aggregate_state::validate_binding(state)?;
     }
-    if value.occurrences.is_empty()
-        || value.outputs.is_empty()
-        || value.occurrences.len() > u16::MAX as usize
-    {
-        return Err(malformed(
-            "binding lacks occurrences or outputs, or exceeds the publication occurrence representation",
-        ));
+    let view = value
+        .view
+        .as_ref()
+        .ok_or(PersistenceCodecError::MissingField("binding.view"))?;
+    if value.occurrences.is_empty() || value.outputs.is_empty() {
+        return Err(malformed("binding lacks occurrences or outputs"));
     }
-
     let mut occurrence_ids = BTreeSet::new();
     for occurrence in &value.occurrences {
         if !occurrence_ids.insert(occurrence.occurrence_id) {
             return Err(malformed("duplicate binding occurrence ID"));
         }
         occurrence.data_version.validate()?;
-        if occurrence.endpoint_visibility.is_some() != value.view.is_some()
-            || (occurrence.complete_name_mapping.is_some() && value.view.is_none())
+        if occurrence.endpoint_visibility.is_none()
             || occurrence
                 .complete_name_mapping
                 .as_ref()
@@ -176,9 +149,7 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
         }
         for path in &occurrence.paths {
             validate_path(path)?;
-            if path.read_declaration.is_some() != value.view.is_some()
-                || path.read_declaration.as_ref().is_some_and(Bytes::is_empty)
-            {
+            if path.read_declaration.as_ref().is_none_or(Bytes::is_empty) {
                 return Err(malformed(
                     "binding source path has incompatible read evidence",
                 ));
@@ -235,24 +206,16 @@ fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError
             "binding dependencies must have unique canonical facts",
         ));
     }
-    for dependency in &value.dependencies {
-        match dependency {
-            BindingDependency::NestedMv { .. } if value.view.is_some() => {
-                return Err(malformed(
-                    "a view binding must reference the exact nested view version",
-                ));
-            }
-            BindingDependency::NestedMvView { .. } if value.view.is_none() => {
-                return Err(malformed(
-                    "a binding without a view digest cannot reference a nested view version",
-                ));
-            }
-            _ => {}
-        }
+    if value
+        .dependencies
+        .iter()
+        .any(|dependency| matches!(dependency, BindingDependency::NestedMv { .. }))
+    {
+        return Err(malformed(
+            "a view binding must reference the exact nested view version",
+        ));
     }
-    if let Some(view) = &value.view {
-        binding_v4::validate_view(value, view)?;
-    }
+    binding_v4::validate_view(value, view)?;
     Ok(())
 }
 
