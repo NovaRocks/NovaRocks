@@ -8292,24 +8292,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn scalar_root_origin_handoff_precedes_cleanup_and_acceptance_precedes_stop_observer() {
+    fn write_commit_root_origin_handoff_precedes_cleanup_and_acceptance_precedes_stop_observer() {
         use novarocks_execution_types::task_execution::status::TerminationDetail;
         let fixture = OwnerFixture::new(91_208);
         let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
         let root = fixture.identity(1);
         let descriptor = consistent_descriptor(root, UniqueId::new(91_208, 1));
-        let scalar =
-            novarocks_result_types::ScalarSchema::try_new(novarocks_result_types::ScalarField {
-                nullable: false,
-                value_type: novarocks_result_types::ScalarValueType::SignedInteger(64),
-            })
-            .unwrap();
-        // The package declares semantic fields; local compilation binds the actual slot.
-        assert_eq!(scalar.source_slot(), None);
         let receipt = fixture.create(
             &descriptor,
             &Body::bounded_root(
-                novarocks_result_types::FrozenRootOutput::ScalarValue(scalar),
+                novarocks_result_types::FrozenRootOutput::InternalFacts(
+                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+                ),
                 &[1, 2],
             ),
         );
@@ -8357,7 +8351,7 @@ pub(crate) mod tests {
                 let accepted = source_for_stop.accepted().expect(
                     "the actual Core published the original Root failure before its stop callback",
                 );
-                session.assert_scalar_origin_stop_reentry(
+                session.assert_write_commit_origin_stop_reentry(
                     accepted
                         .originating_failure()
                         .expect("the accepted conclusion owns its original cause"),
@@ -8387,7 +8381,7 @@ pub(crate) mod tests {
             let session = session_at_cleanup
                 .upgrade()
                 .expect("the original Session remains alive in its actual cleanup callback");
-            let transferred = session.assert_scalar_origin_handoff_at_cleanup();
+            let transferred = session.assert_write_commit_origin_handoff_at_cleanup();
             cleanup_entered.store(true, Ordering::Release);
             sender.send(transferred).unwrap();
             let mut open = gate.open.lock().unwrap();
@@ -8417,7 +8411,7 @@ pub(crate) mod tests {
         assert_eq!(
             accepted_at_stop
                 .originating_failure()
-                .expect("the original accepted scalar failure")
+                .expect("the original accepted write_commit failure")
                 .failure_fact(),
             transferred_at_cleanup,
             "the local handoff and later Core acceptance retain the same original failure fact"
@@ -8447,7 +8441,7 @@ pub(crate) mod tests {
         let Some(TerminationDetail::Failed(failure)) = published_at_stop.termination() else {
             panic!("actual originating failure required");
         };
-        assert_eq!(failure.category(), TaskFailureCategory::Execution);
+        assert_eq!(failure.category(), TaskFailureCategory::Internal);
         assert_eq!(
             published_at_stop.termination(),
             terminal.termination(),

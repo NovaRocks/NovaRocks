@@ -1001,10 +1001,10 @@ impl RpcRootResultSession {
         *original = Some(observer);
     }
     #[cfg(test)]
-    pub(crate) fn assert_scalar_origin_handoff_at_cleanup(
+    pub(crate) fn assert_write_commit_origin_handoff_at_cleanup(
         &self,
     ) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::FailureProjection;
+        use novarocks_execution_types::failure::{FailureClass, domain};
         let state = self
             .shared
             .state
@@ -1017,7 +1017,7 @@ impl RpcRootResultSession {
         let failed = state
             .failed
             .as_ref()
-            .expect("the original scalar failure remains observable at cleanup");
+            .expect("the original write commit failure remains observable at cleanup");
         assert_eq!(failed.phase, FailureSourcePhase::Transferred);
         assert!(
             failed.live_source.is_none(),
@@ -1028,7 +1028,11 @@ impl RpcRootResultSession {
             .as_ref()
             .expect("the original handoff published its neutral failure observation")
             .fact();
-        assert_eq!(fact, RootSessionFailure::ScalarCardinality.failure_fact());
+        assert_eq!(fact.class(), FailureClass::Invariant);
+        assert_eq!(
+            (fact.reason().domain(), fact.reason().code()),
+            (domain::RPC.get(), 200)
+        );
         drop(state);
         assert_eq!(
             self.producer_exit_progress(),
@@ -1038,24 +1042,29 @@ impl RpcRootResultSession {
         fact
     }
     #[cfg(test)]
-    pub(crate) fn assert_scalar_origin_stop_reentry(&self, origin: &ExecutionFailure) {
+    pub(crate) fn assert_write_commit_origin_stop_reentry(&self, origin: &ExecutionFailure) {
         use novarocks_execution_types::failure::FailureProjection;
         // Source projection and error-chain inspection also stay outside the
         // two real Root locks whose reentry the observer is verifying.
         let fact = origin.failure_fact();
         let mut source: Option<&(dyn std::error::Error + 'static)> = Some(origin);
-        let mut original_scalar = false;
+        let mut original_write = false;
         while let Some(error) = source {
-            if let Some(original) = error.downcast_ref::<RootSessionFailure>() {
-                assert!(matches!(original, RootSessionFailure::ScalarCardinality));
-                original_scalar = true;
+            if let Some(original) =
+                error.downcast_ref::<crate::root_write_commit_codec::WriteCommitCodecError>()
+            {
+                assert!(matches!(
+                    original,
+                    crate::root_write_commit_codec::WriteCommitCodecError::Schema
+                ));
+                original_write = true;
                 break;
             }
             source = error.source();
         }
         assert!(
-            original_scalar,
-            "the actual original scalar codec source reaches the Task"
+            original_write,
+            "the actual original write commit codec source reaches the Task"
         );
         // These actual callbacks must reenter both mutexes. A different
         // legitimate reader is not evidence that this callback owns a lock.

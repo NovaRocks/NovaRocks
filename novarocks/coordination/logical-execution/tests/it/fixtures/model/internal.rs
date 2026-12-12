@@ -15,72 +15,48 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! ScalarValueV1 is an existing named pure domain/codec. These complete value
-//! proofs are not a production WriteReady, statistics artifact, lease or Join.
+//! A deletion verification receipt exercises the internal handoff and payload lifetime.
 use super::Seed;
 use crate::support::*;
 use novarocks_coordination_types::{
     AttemptComputationCut, QueryExecutionError, QueryFailureReason,
 };
-use novarocks_result_types::{
-    BorrowedScalarLeaf, BorrowedScalarRecord, InternalResultDomain, RootOutputKind, ScalarField,
-    ScalarLeafCursor, ScalarSchema, ScalarValueType,
-};
+use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain, RootOutputKind};
 use std::sync::{Arc, Weak};
 
-pub(crate) struct ScalarPayload {
-    schema: ScalarSchema,
+pub(crate) struct VerificationPayload {
     bytes: Vec<u8>,
-    expected: i64,
+    expected: DeleteVerificationCounts,
 }
-impl ScalarPayload {
-    pub(crate) fn new(value: i64) -> Self {
-        let schema = ScalarSchema::try_new(ScalarField {
-            nullable: false,
-            value_type: ScalarValueType::SignedInteger(64),
-        })
-        .unwrap()
-        .bind_slots(&[0])
-        .unwrap();
-        let cursor = ScalarLeafCursor::try_new(
-            &schema,
-            BorrowedScalarLeaf::SignedInteger { bits: 64, value },
-        )
-        .unwrap();
-        let mut bytes = vec![0; cursor.encoded_len()];
-        let copied = cursor.copy_range(0, &mut bytes).unwrap();
-        assert_eq!(copied.emitted_bytes, bytes.len());
+impl VerificationPayload {
+    pub(crate) fn new() -> Self {
+        let expected = DeleteVerificationCounts::try_new(37, 35, 2, 0x1234).unwrap();
         Self {
-            schema,
-            bytes,
-            expected: value,
+            bytes: expected.encode_receipt().to_vec(),
+            expected,
         }
     }
     pub(crate) fn corrupt(&mut self) {
         self.bytes.pop();
+        assert_eq!(self.bytes.len(), 39);
     }
-    fn decoded(&self) -> Option<(i64, u64)> {
-        let record = BorrowedScalarRecord::try_decode(&self.schema, &self.bytes).ok()?;
-        let BorrowedScalarLeaf::SignedInteger { bits: 64, value } =
-            BorrowedScalarLeaf::decode(&self.schema, &self.bytes).ok()?
-        else {
-            return None;
-        };
-        (value == self.expected).then_some((value, record.rows()))
+    fn decoded(&self) -> Option<(DeleteVerificationCounts, u64)> {
+        let counts = DeleteVerificationCounts::decode_receipt(&self.bytes).ok()?;
+        (counts == self.expected).then_some((counts, 1))
     }
-    pub(crate) fn value(&self) -> i64 {
+    pub(crate) fn value(&self) -> DeleteVerificationCounts {
         self.expected
     }
 }
-pub(crate) fn scalar_start() -> LogicalStart {
+pub(crate) fn verification_start() -> LogicalStart {
     let mut original = start(LogicalOutputMode::InternalResultStream);
-    original.policy.root_carrier = Some(scalar_carrier());
+    original.policy.root_carrier = Some(verification_carrier());
     original.policy.effect = ExecutionEffect::External;
     original
 }
-fn scalar_carrier() -> RootCarrier {
+fn verification_carrier() -> RootCarrier {
     RootCarrier {
-        kind: RootOutputKind::InternalFacts(InternalResultDomain::ScalarValueV1),
+        kind: RootOutputKind::InternalFacts(InternalResultDomain::DeleteVerificationV1),
         client_rows: None,
     }
 }
@@ -90,12 +66,12 @@ pub(crate) enum InternalEvent {
     Frozen {
         root: TaskIdentity,
         plan: LogicalPlanIdentity,
-        value: i64,
+        value: DeleteVerificationCounts,
     },
     Registered,
     WaitingForDomain,
     Decoded {
-        value: i64,
+        value: DeleteVerificationCounts,
         rows: u64,
     },
     ProvisionalEnd {
@@ -201,19 +177,19 @@ impl InternalHistory {
 }
 
 /// Only this actual PublishReady receiving path constructs a modeled accepted
-/// value. It retains the SAME codec-backed scalar payload, not a forged token.
-pub(crate) struct AcceptedScalar {
+/// value. It retains the SAME codec-backed verification payload, not a forged token.
+pub(crate) struct AcceptedVerification {
     cut: AttemptComputationCut,
-    payload: Arc<ScalarPayload>,
+    payload: Arc<VerificationPayload>,
 }
-impl AcceptedScalar {
+impl AcceptedVerification {
     pub(crate) fn cut(&self) -> AttemptComputationCut {
         self.cut
     }
-    pub(crate) fn value(&self) -> i64 {
+    pub(crate) fn value(&self) -> DeleteVerificationCounts {
         self.payload.value()
     }
-    pub(crate) fn weak_payload(&self) -> Weak<ScalarPayload> {
+    pub(crate) fn weak_payload(&self) -> Weak<VerificationPayload> {
         Arc::downgrade(&self.payload)
     }
 }
@@ -221,7 +197,7 @@ pub(crate) struct InternalPort {
     decode_wait: u64,
     decode_finished: bool,
     domain_complete: bool,
-    payload: Option<Arc<ScalarPayload>>,
+    payload: Option<Arc<VerificationPayload>>,
     receipt: InternalEndReceiptId,
     end: RootResultEnd,
     proposal: Option<LogicalRequestToken>,
@@ -229,7 +205,7 @@ pub(crate) struct InternalPort {
     history: InternalHistory,
 }
 impl InternalPort {
-    pub(crate) fn attach(f: &mut Fixture, seed: u64, payload: ScalarPayload) -> Self {
+    pub(crate) fn attach(f: &mut Fixture, seed: u64, payload: VerificationPayload) -> Self {
         let relay = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
         let mut script = Seed::new(seed);
         let mut port = Self {
@@ -259,7 +235,7 @@ impl InternalPort {
         port.history.0.push(InternalEvent::Registered);
         let opened = f.relay(RelayRequest::OpenDelivery {
             root: root(1),
-            carrier: scalar_carrier(),
+            carrier: verification_carrier(),
         });
         port.relay_reply(f, opened);
         port
@@ -313,7 +289,7 @@ impl InternalPort {
             let token = f.internal(InternalRequest::Failed(FailureReport {
                 error: novarocks_logical_execution::failure::query_failure(
                     QueryFailureReason::ResultProtocol,
-                    "invalid ScalarValueV1 model record",
+                    "invalid deletion verification model record",
                 ),
                 original_attempt_failure: None,
                 pre_ready_replacement: None,
@@ -389,7 +365,7 @@ impl InternalPort {
         self.history.0.push(InternalEvent::SealRequested(token));
         self.history.0.push(InternalEvent::SealGranted(token));
     }
-    pub(crate) fn accept_ready(&mut self, f: &mut Fixture) -> AcceptedScalar {
+    pub(crate) fn accept_ready(&mut self, f: &mut Fixture) -> AcceptedVerification {
         let effect = f.take(|b| {
             matches!(
                 b,
@@ -416,7 +392,7 @@ impl InternalPort {
                 end: self.end,
             }),
         );
-        AcceptedScalar {
+        AcceptedVerification {
             cut,
             payload: self.payload.take().unwrap(),
         }

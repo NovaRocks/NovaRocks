@@ -4226,7 +4226,7 @@ mod tests {
         let profile = ClientRowProfile::try_new(P::SEGMENT_BYTES, P::ROW_PAYLOAD_BYTES).unwrap();
         for kind in [
             K::ClientRows,
-            K::InternalFacts(InternalResultDomain::ScalarValueV1),
+            K::InternalFacts(InternalResultDomain::DeleteVerificationV1),
             K::CountOnly,
         ] {
             let carrier = C::relayed(kind, (kind == K::ClientRows).then_some(profile)).unwrap();
