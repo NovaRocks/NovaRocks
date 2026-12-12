@@ -15,11 +15,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Test Objective:
--- 1. Validate query correctness when GRF exceeds its size limit and is disabled.
--- 2. SET_VAR hint sets global_runtime_filter_build_max_size=1 to force GRF to
---    exceed its limit, so the filter falls back to no-filter mode.
--- 3. The count result must match the baseline without GRF.
+-- Verify the count from a three-way self-join under the default session settings.
 
 -- query 1
 -- @skip_result_check=true
@@ -33,8 +29,8 @@ INSERT INTO ${case_db}.t1 SELECT k1 + 65535 * 2 FROM ${case_db}.t1;
 INSERT INTO ${case_db}.t1 SELECT k1 + 65535 * 3 FROM ${case_db}.t1;
 
 -- query 2
--- GRF build size limit=1 forces the runtime filter to exceed limit and be disabled.
--- The result must still be correct (no rows dropped, no extra rows from GRF bypass).
+-- Each key contributes its multiplicity cubed. Of the seven 65535-key ranges,
+-- six occur once and one occurs twice, giving 65535 * (6 + 8) = 917490 matches.
 with tw1 as (
     select k1 from ${case_db}.t1 join  ${case_db}.t1 t2 using(k1)
 )
