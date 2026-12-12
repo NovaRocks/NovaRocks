@@ -17,7 +17,6 @@
 
 #[cfg(test)]
 use novarocks_connector_types::{
-    CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY, CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY,
     ConnectorColumnDefault, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
     ConnectorTableColumnSemanticKind, ConnectorTableDefinitionColumn,
     ConnectorTableDefinitionStructField, ConnectorTableDefinitionType,
@@ -1353,22 +1352,6 @@ mod tests {
                 matches!(result, Err(novarocks_connector_types::PureProviderCompileError::Control(actual)) if actual==cause)
             );
         }
-    }
-
-    #[test]
-    fn materialized_view_target_property_keys_are_durable_spellings() {
-        // These land in the target table's own metadata, so a rename does not
-        // fail loudly on an existing table: the provider simply stops
-        // recognizing the key and leaks the engine-owned column into SQL.
-        // Change these only with a migration for tables already carrying them.
-        assert_eq!(
-            CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY,
-            "novarocks.mv.apply-key.column"
-        );
-        assert_eq!(
-            CONNECTOR_MV_HIDDEN_COLUMNS_PROPERTY,
-            "novarocks.mv.hidden-columns"
-        );
     }
 
     struct MetadataWithoutObjectBinding {

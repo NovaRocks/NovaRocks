@@ -165,7 +165,6 @@ pub struct IcebergTablePlanningFactsInput<'a> {
     /// behind it, so they pass `None` and expose no write defaults.
     pub iceberg_schema: Option<&'a crate::iceberg::spec::Schema>,
     pub metadata_columns: &'a [String],
-    pub hidden_columns: &'a [String],
     pub(crate) nominal_declarations:
         &'a crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     /// The already-loaded physical table facts. Retained historical schemas
@@ -206,10 +205,6 @@ fn table_planning_columns<'a>(
                 .metadata()
                 .get(CONNECTOR_FIELD_HIDDEN_FROM_SQL)
                 .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-                || input
-                    .hidden_columns
-                    .iter()
-                    .any(|hidden| hidden.eq_ignore_ascii_case(field.name()))
             {
                 ConnectorTableColumnVisibility::Hidden
             } else {
@@ -668,7 +663,6 @@ mod tests {
             schema: &schema,
             iceberg_schema: Some(&source_schema),
             metadata_columns: &metadata_columns,
-            hidden_columns: &[],
             nominal_declarations: &nominal_declarations,
             table_metadata: Some(&metadata),
             namespace: &namespace,
@@ -777,7 +771,6 @@ mod tests {
             schema: arrow_schema,
             iceberg_schema,
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &BTreeMap::new(),
             table_metadata: metadata.as_ref(),
             namespace: &namespace,
@@ -877,7 +870,6 @@ mod tests {
                 schema: &arrow_schema,
                 iceberg_schema: Some(&iceberg_schema),
                 metadata_columns: &[],
-                hidden_columns: &[],
                 nominal_declarations: &nominal,
                 table_metadata: None,
                 namespace: &namespace,
@@ -1024,7 +1016,6 @@ mod tests {
             schema: &raw,
             iceberg_schema: Some(iceberg),
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &nominals,
             table_metadata: Some(&metadata),
             namespace: &namespace,
@@ -1163,7 +1154,6 @@ mod tests {
             schema: &arrow_schema,
             iceberg_schema: Some(iceberg_schema.as_ref()),
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
@@ -1185,7 +1175,6 @@ mod tests {
             schema: &arrow,
             iceberg_schema: Some(&iceberg),
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &BTreeMap::new(),
             table_metadata: None,
             namespace: &namespace,
@@ -1274,7 +1263,6 @@ mod tests {
             schema: &arrow,
             iceberg_schema: Some(metadata.current_schema()),
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
@@ -1337,7 +1325,6 @@ mod tests {
             schema: &arrow_schema,
             iceberg_schema: Some(iceberg_schema.as_ref()),
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,

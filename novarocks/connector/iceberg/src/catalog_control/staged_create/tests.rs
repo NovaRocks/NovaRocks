@@ -1437,10 +1437,7 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
                 None,
                 vec!["id".into()],
                 properties.into(),
-                BTreeMap::from([(
-                    Arc::from(novarocks_connector_types::CONNECTOR_MV_APPLY_KEY_COLUMN_PROPERTY),
-                    Arc::from("hidden_key"),
-                )]),
+                BTreeMap::new(),
                 original.policy,
                 admission,
                 original.context,

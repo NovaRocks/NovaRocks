@@ -677,3 +677,80 @@ fn keyed_writes_keep_large_records_and_reject_dangling_roots() {
         ConnectorErrorKind::CorruptData
     );
 }
+
+/// Use a complete reference graph and a real keyed envelope. The application
+/// payload stays opaque at the ordinary DML admission boundary.
+pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdentity>)> {
+    let document = |name: &str, version, references| {
+        ConnectorDocumentVersion::try_new(
+            "novarocks.mv",
+            name,
+            ConnectorDocumentFormat::try_new("novarocks.mv", name, version).unwrap(),
+            references,
+            Bytes::from_static(b"application"),
+        )
+        .unwrap()
+    };
+    let interpretation = document("interpretation", 5, vec![]);
+    let mapping = document("mapping", 1, vec![]);
+    let binding = |version, mapping_id| {
+        document(
+            "binding",
+            version,
+            vec![
+                ("interpretation".into(), interpretation.identity()),
+                ("mapping".into(), mapping_id),
+            ],
+        )
+    };
+    let graph = |root: ConnectorDocumentVersion| {
+        let mut props = super::calculation_test_support::properties(&[
+            interpretation.clone(),
+            mapping.clone(),
+            root.clone(),
+        ]);
+        props.insert(root_key("novarocks.mv"), root.identity().to_hex());
+        props
+    };
+    let current = binding(5, mapping.identity());
+    let id = current.identity();
+    let mut dangling = graph(current.clone());
+    dangling.insert(root_key("novarocks.mv"), GOLDEN_ID.into());
+    let publication = record(Some(id));
+    let pair = HashMap::from([
+        (
+            record_key(&publication.owner, &publication.name),
+            encode_record(&publication).unwrap(),
+        ),
+        (
+            "refresh-state".into(),
+            r#"{"view-version-id":1,"refresh-start-timestamp-ms":1,"source-states":[]}"#.into(),
+        ),
+    ]);
+    vec![
+        (metadata(graph(current)), Some(id)),
+        (
+            with_snapshots(metadata(dangling.clone()), vec![pair]),
+            Some(id),
+        ),
+        (metadata(dangling), None),
+        (metadata(graph(binding(5, interpretation.identity()))), None),
+        (metadata(graph(binding(6, mapping.identity()))), None),
+    ]
+}
+
+#[test]
+fn managed_binding_requires_matching_documents_or_a_complete_snapshot_pair() {
+    assert_eq!(mv_binding_root(&metadata(HashMap::new())).unwrap(), None);
+    for (table, proof) in mv_write_guard_cases() {
+        if let Some(identity) = proof {
+            assert_eq!(mv_binding_root(&table).unwrap(), Some(identity));
+        } else {
+            let error = mv_binding_root(&table).unwrap_err();
+            assert_eq!(
+                crate::document_storage::observation::keyed_read_error(error).kind(),
+                ConnectorErrorKind::CorruptData
+            );
+        }
+    }
+}

@@ -35,4 +35,7 @@ pub(crate) use view::{project_full_view, project_view};
 mod tests;
 
 #[cfg(test)]
+pub(crate) use tests::mv_write_guard_cases;
+
+#[cfg(test)]
 mod calculation_test_support;

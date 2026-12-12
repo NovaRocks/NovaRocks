@@ -281,7 +281,6 @@ fn planning_semantic_kind_follows_external_rename_by_source_id() {
             schema: &schema,
             iceberg_schema: Some(metadata.current_schema()),
             metadata_columns: &[],
-            hidden_columns: &[],
             nominal_declarations: &document.nominals,
             table_metadata: Some(&metadata),
             namespace: &namespace,

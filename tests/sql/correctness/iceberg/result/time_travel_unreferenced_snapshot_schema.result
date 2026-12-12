@@ -12,3 +12,18 @@ id	value
 -- types	bigint	integer	bigint
 id	value	added
 3	10	9
+
+-- query 8
+-- types	varchar	varchar
+column_name	data_type
+id	bigint
+value	integer
+added	bigint
+
+-- query 10
+-- types	bigint	integer	bigint
+id	value	added
+1	10	NULL
+2	20	8
+3	10	9
+4	40	11
