@@ -32,7 +32,7 @@ use novarocks_functions::{
     FunctionArgumentType, FunctionBindingError, FunctionBindingRequest, FunctionIntrinsicRowError,
     FunctionKind, FunctionResultType, KernelEvaluationControl, KernelFailure, PreparedPureKernel,
     PureCallPreparation, PureKernelAbi, ScalarEvaluationInstance, ScopedExpressionEffects,
-    SelectedValues, Selection, largeint, testkit,
+    SelectedValues, Selection, largeint,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -76,7 +76,7 @@ fn evaluate<'a>(
     value_type: FunctionValueType,
     expected_row_error: FunctionIntrinsicRowError,
 ) -> SelectedValues<'a> {
-    let catalog = testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = super::legacy_catalogue::shared_installed_builtin_owner_catalogue();
     let operator = OperatorFunction::Negation.function_id();
     let value_arguments = [value_argument(value_type.clone())];
     let bound = catalog
@@ -154,7 +154,7 @@ fn check_negation(
     compare_values: Option<ValueComparator>,
     additional_selection: Option<&[usize]>,
 ) -> ScalarReport {
-    let catalogue = testkit::shared_installed_builtin_owner_catalogue();
+    let catalogue = super::legacy_catalogue::shared_installed_builtin_owner_catalogue();
     let operator = OperatorFunction::Negation;
     let bindings = [value_argument(value_type.clone())];
     let name = format!("negation on {}", value_type.data_type());
@@ -429,7 +429,7 @@ fn negation_preserves_decimal_precision_scale_nullability_and_carrier() {
 
 #[test]
 fn negation_rejects_hidden_names_unsupported_types_and_exact_overload_changes() {
-    let catalog = testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = super::legacy_catalogue::shared_installed_builtin_owner_catalogue();
     let metadata = catalog.metadata();
     let operator = OperatorFunction::Negation;
     let id = operator.function_id();
@@ -490,7 +490,7 @@ fn negation_rejects_hidden_names_unsupported_types_and_exact_overload_changes() 
             request(&unknown),
             &Control
         ),
-        Err(FunctionBindingError::AmbiguousOverload)
+        Err(FunctionBindingError::AmbiguousOverload { .. })
     ));
 
     for carrier in [

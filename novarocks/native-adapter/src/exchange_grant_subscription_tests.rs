@@ -1458,7 +1458,8 @@ fn real_unit_receiver_fixture(
     .unwrap();
     let mut functions =
         novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut()).unwrap();
+    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
+        .unwrap();
     let execution = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {

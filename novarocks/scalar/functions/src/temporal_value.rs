@@ -822,6 +822,36 @@ pub fn gregorian_epoch_day(year: i64, month: i64, day: i64) -> Result<i64, Liter
     ))
 }
 
+const MILLIS_PER_DAY: i64 = 86_400_000;
+
+/// Shift civil milliseconds by whole months, clipping the day when necessary.
+pub fn shift_gregorian_month_millis(millis: i64, months: i64) -> Option<i64> {
+    let day = i32::try_from(millis.div_euclid(MILLIS_PER_DAY)).ok()?;
+    let (year, month, day_of_month) = crate::datetime_value::date32_to_gregorian(day);
+    let month = (i64::from(year) * 12 + i64::from(month) - 1).checked_add(months)?;
+    let first = gregorian_month_start(month)?;
+    let next = gregorian_month_start(month.checked_add(1)?)?;
+    let clipped_day = i64::from(day_of_month).min(next - first);
+    let shifted_day = first.checked_add(clipped_day - 1)?;
+    shifted_day
+        .checked_mul(MILLIS_PER_DAY)?
+        .checked_add(millis.rem_euclid(MILLIS_PER_DAY))
+}
+
+/// The first epoch day of a zero-based proleptic Gregorian month ordinal.
+pub fn gregorian_month_start(month: i64) -> Option<i64> {
+    gregorian_epoch_day(month.div_euclid(12), month.rem_euclid(12) + 1, 1).ok()
+}
+
+/// Start of the local Gregorian month containing civil milliseconds.
+pub fn start_of_gregorian_month_millis(millis: i64) -> Option<i64> {
+    let day = i32::try_from(millis.div_euclid(MILLIS_PER_DAY)).ok()?;
+    let (year, month, _) = crate::datetime_value::date32_to_gregorian(day);
+    gregorian_epoch_day(i64::from(year), i64::from(month), 1)
+        .ok()?
+        .checked_mul(MILLIS_PER_DAY)
+}
+
 pub fn date_epoch_day(year: i64, month: i64, day: i64) -> Result<i32, LiteralError> {
     gregorian_epoch_day(year, month, day)
         .and_then(|days| i32::try_from(days).map_err(|_| LiteralError::Range))

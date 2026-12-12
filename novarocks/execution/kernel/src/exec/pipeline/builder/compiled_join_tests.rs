@@ -946,7 +946,7 @@ pub(super) fn compile(
     pipeline_dop: usize,
     result: bool,
 ) -> Arc<LocalProgram> {
-    let catalog = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     try_compile(package, &catalog, pipeline_dop, result)
         .unwrap_or_else(|error| panic!("join fragment compiles: {error}"))
 }

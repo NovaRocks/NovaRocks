@@ -17,12 +17,20 @@
 
 use std::{sync::Arc, time::Duration};
 
-use novarocks_functions::{
-    CallArgumentUses, CallEffectInput, EngineFunctionCatalog, FunctionArgument,
-    FunctionBindingRequest, FunctionKind, KernelEvaluationControl, KernelFailure,
-    PreparedPureKernel, PureCallPreparation, ResolvedFunctionBinding, ScalarEvaluationInstance,
-    ScopedExpressionEffects, builtin::catalogue::build_builtin_engine_function_catalog,
-};
+use crate::legacy_catalogue::build_builtin_engine_function_catalog;
+use novarocks_functions::CallArgumentUses;
+use novarocks_functions::CallEffectInput;
+use novarocks_functions::EngineFunctionCatalog;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::PreparedPureKernel;
+use novarocks_functions::PureCallPreparation;
+use novarocks_functions::ResolvedFunctionBinding;
+use novarocks_functions::ScalarEvaluationInstance;
+use novarocks_functions::ScopedExpressionEffects;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, PureCompileControl,

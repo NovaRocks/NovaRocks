@@ -17,7 +17,9 @@
 
 //! Exact scalar control owners prepare control contracts, never ordinary kernels.
 
-use super::{binding_control, catalogue::BuiltinScalarResolver};
+use super::catalogue::BuiltinScalarResolver;
+use crate::binding_control;
+
 use crate::{
     CallEffectInput, FunctionArgument, FunctionBindingDeclaration, FunctionBindingError,
     FunctionBindingRequest, FunctionBindingResolver, FunctionBindingSelection,

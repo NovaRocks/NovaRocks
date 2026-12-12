@@ -36,6 +36,7 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 tokio-util.workspace = true
 novarocks-rpc-codec.workspace = true
 prost.workspace = true

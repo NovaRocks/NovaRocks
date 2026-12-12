@@ -22,10 +22,10 @@ use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::CompiledFilterConjunctionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
-use novarocks_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source};

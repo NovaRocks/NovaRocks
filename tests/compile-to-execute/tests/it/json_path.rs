@@ -20,12 +20,14 @@ use arrow::array::{
 };
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::testkit::{CountingAllocator, PassThroughCallHost};
 use novarocks_expression::{CompiledExpressionInstance, EvaluationInput};
-use novarocks_functions::{
-    KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
-    Selection, testkit::installed_builtin_owner_catalogue,
-};
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::ScalarInvocationActivation;
+use novarocks_functions::ScalarInvocationScope;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::{

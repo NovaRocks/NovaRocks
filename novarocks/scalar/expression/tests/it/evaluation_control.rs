@@ -22,6 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
@@ -36,10 +37,11 @@ use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits,
     ValueAddress, ValueId,
 };
-use novarocks_functions::{
-    KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
-    Selection, testkit::installed_builtin_owner_catalogue,
-};
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::ScalarInvocationActivation;
+use novarocks_functions::ScalarInvocationScope;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, OperatorFunction,
     SemanticParameters,
@@ -595,7 +597,8 @@ fn dynamic_scalar_booleans_keep_ordered_errors_and_try_scope() {
     )
     .unwrap();
     let parameters = SemanticParameters::default();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let context = TextContext {
         functions: &functions,
         constant_policy: SQL_LITERAL_POLICY,
@@ -688,7 +691,8 @@ fn try_any_match_keeps_actual_body_resource_refusal_and_skips_undemanded_tail() 
         },
     ];
     let parameters = SemanticParameters::default();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let context = TextContext {
         functions: &functions,
         constant_policy: SQL_LITERAL_POLICY,

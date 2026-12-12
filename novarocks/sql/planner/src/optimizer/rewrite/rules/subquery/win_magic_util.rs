@@ -610,7 +610,7 @@ mod tests {
         use novarocks_functions::{FunctionArgument, FunctionBindingRequest, FunctionKind};
         use novarocks_scalar_types::DecimalOverflowPolicy;
 
-        let catalog = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
         let control = crate::optimizer::test_optimizer_control();
         let call = |operator: OperatorFunction, left: TypedExpr, right: TypedExpr| {
             let arguments = [&left, &right].map(|operand| FunctionArgument::Value {

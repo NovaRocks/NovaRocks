@@ -239,7 +239,7 @@ async fn open_application(input: StateStoreHostInput) -> CoordinatorApplicationH
         CoordinatorExecutionConfig::new_for_test(
             std::num::NonZeroUsize::new(1).unwrap(),
             std::sync::Arc::new(
-                novarocks_sql::compiler::build_builtin_engine_function_catalog()
+                novarocks_builtin_functions::build_builtin_engine_function_catalog()
                     .expect("builtin function catalog"),
             ),
             crate::application::test_constant_policy(),

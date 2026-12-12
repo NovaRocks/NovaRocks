@@ -619,10 +619,12 @@ fn valid_binding_with_many_outputs_and_source_fields_roundtrips() {
 fn keyed_aggregate_publication_checks_state_format() {
     use crate::persistence::aggregate_bindings::validate_published_aggregate_contracts;
     use arrow_schema::DataType;
-    use novarocks_functions::{
-        FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType,
-        PersistentAggregateContract, builtin::catalogue::builtin_engine_function_catalog,
-    };
+    use novarocks_builtin_functions::builtin_engine_function_catalog;
+    use novarocks_functions::FunctionArgument;
+    use novarocks_functions::FunctionBindingRequest;
+    use novarocks_functions::FunctionKind;
+    use novarocks_functions::FunctionValueType;
+    use novarocks_functions::PersistentAggregateContract;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
     struct Control;

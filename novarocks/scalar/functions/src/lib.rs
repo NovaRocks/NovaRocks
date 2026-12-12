@@ -59,11 +59,17 @@ pub mod approx_percentile_aggregate_core;
 pub mod approx_percentile_core;
 mod arithmetic;
 pub mod array_projection;
+pub mod authoring;
 mod binding;
+mod binding_control;
 pub mod bit_array;
 pub mod bit_numeric;
 pub mod bitmap_value;
 pub mod builtin;
+mod overload_selection;
+mod scalar_construction;
+mod scalar_type_recipe;
+pub mod signature;
 pub use builtin::regexp_count::f10::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow};
 pub mod calendar_julian;
 pub mod calendar_numeric;
@@ -72,6 +78,7 @@ mod call_contract;
 mod carrier_map_tests;
 pub mod carrier_text;
 mod cast;
+pub mod character_value;
 mod comparison;
 pub mod constant_diagnostic;
 pub mod control_values;
@@ -233,7 +240,6 @@ const fn function_volatility_tag(volatility: FunctionVolatility) -> u8 {
 pub struct ResolvedFunctionSignature {
     pub return_type: DataType,
     pub argument_types: Vec<DataType>,
-    pub enforce_argument_binding: bool,
 }
 
 /// Stable identity of one exact aggregate overload.
@@ -483,10 +489,10 @@ pub enum FunctionResolutionError {
     HiddenFunction,
     NoMatchingSignature {
         candidates: usize,
-        binding_enforced: bool,
     },
     AmbiguousSignature {
-        candidates: usize,
+        arguments: Box<[String]>,
+        candidates: Box<[String]>,
     },
     BadSignature(String),
     ResultType(novarocks_scalar_types::ValueTypeError),
@@ -502,9 +508,14 @@ impl fmt::Display for FunctionResolutionError {
                 formatter,
                 "no matching signature among {candidates} registered candidates"
             ),
-            Self::AmbiguousSignature { candidates } => write!(
+            Self::AmbiguousSignature {
+                arguments,
+                candidates,
+            } => write!(
                 formatter,
-                "could not choose among {candidates} applicable overloads"
+                "could not choose among applicable overloads for arguments ({}): {}",
+                arguments.join(", "),
+                candidates.join(", "),
             ),
             Self::BadSignature(message) => write!(formatter, "bad signature: {message}"),
             Self::ResultType(cause) => cause.fmt(formatter),
@@ -1250,7 +1261,6 @@ impl FunctionSignatureResolver for ExactAggregateResolver {
         Ok(ResolvedFunctionSignature {
             return_type: selected.output_type.clone(),
             argument_types: selected.argument_types.to_vec(),
-            enforce_argument_binding: true,
         })
     }
 }
@@ -1285,10 +1295,7 @@ impl AggregateSignatureResolver for ExactAggregateResolver {
                     novarocks_scalar_types::arrow_data_types_exact(expected, actual)
                 })
         {
-            return Err(FunctionResolutionError::NoMatchingSignature {
-                candidates: 1,
-                binding_enforced: true,
-            });
+            return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
         }
         Ok(selected.into())
     }
@@ -1307,7 +1314,6 @@ impl FunctionSignatureResolver for LegacyAggregateSignatureResolver {
         Ok(ResolvedFunctionSignature {
             return_type: resolved.output_type,
             argument_types: resolved.argument_types,
-            enforce_argument_binding: true,
         })
     }
 }
@@ -1339,6 +1345,17 @@ pub enum FunctionCatalogError {
     DuplicateDefinition {
         name: Box<str>,
         kind: FunctionKind,
+    },
+    ConflictingScalarPart {
+        name: Box<str>,
+        first_bundle: &'static str,
+        second_bundle: &'static str,
+    },
+    DuplicateScalarPartSignature {
+        name: Box<str>,
+        signature: Box<str>,
+        first_bundle: &'static str,
+        second_bundle: &'static str,
     },
     InvalidStableIdentity {
         subject: &'static str,
@@ -1391,6 +1408,23 @@ impl fmt::Display for FunctionCatalogError {
             Self::DuplicateDefinition { name, kind } => {
                 write!(formatter, "duplicate {kind:?} function definition `{name}`")
             }
+            Self::ConflictingScalarPart {
+                name,
+                first_bundle,
+                second_bundle,
+            } => write!(
+                formatter,
+                "conflicting facts for scalar function `{name}` from bundles `{first_bundle}` and `{second_bundle}`"
+            ),
+            Self::DuplicateScalarPartSignature {
+                name,
+                signature,
+                first_bundle,
+                second_bundle,
+            } => write!(
+                formatter,
+                "duplicate scalar signature `{signature}` for `{name}` from bundles `{first_bundle}` and `{second_bundle}`"
+            ),
             Self::InvalidStableIdentity { subject, value } => {
                 write!(formatter, "invalid {subject} identity `{value}`")
             }
@@ -1563,7 +1597,6 @@ fn select_exact_aggregate_overload<'a>(
         .find(|overload| overload.argument_types.as_ref() == argument_types)
         .ok_or(FunctionResolutionError::NoMatchingSignature {
             candidates: overloads.len(),
-            binding_enforced: true,
         })
 }
 
@@ -1571,6 +1604,8 @@ fn select_exact_aggregate_overload<'a>(
 pub struct EngineFunctionCatalogBuilder {
     definitions: BTreeMap<(Box<str>, FunctionKind), FunctionDefinition>,
     identities: BTreeSet<FunctionId>,
+    partial_scalars: authoring::registration::PartialScalarRegistry,
+    partial_scalar_finish_error: Option<FunctionCatalogError>,
 }
 
 impl EngineFunctionCatalogBuilder {
@@ -1578,7 +1613,57 @@ impl EngineFunctionCatalogBuilder {
         Self::default()
     }
 
+    /// Add one builtin contributor's ordered overloads.
+    pub fn register_partial_scalar(
+        &mut self,
+        bundle: &'static str,
+        part: authoring::ScalarPartialDefinition,
+    ) -> Result<(), FunctionCatalogError> {
+        if let Some(error) = &self.partial_scalar_finish_error {
+            return Err(error.clone());
+        }
+        self.partial_scalars.register(bundle, part)
+    }
+
+    /// Finish builtin author registration before adding Provider definitions
+    /// or enumerating the actual checked installations.
+    pub fn finish_partial_scalars(&mut self) -> Result<(), FunctionCatalogError> {
+        if let Some(error) = &self.partial_scalar_finish_error {
+            return Err(error.clone());
+        }
+        self.install_partial_scalars().inspect_err(|error| {
+            // A failed finish consumed the staged authors. A later seal must
+            // surface that original failure before exposing the catalogue.
+            self.partial_scalar_finish_error = Some(error.clone());
+        })
+    }
+
+    fn install_partial_scalars(&mut self) -> Result<(), FunctionCatalogError> {
+        let definitions = std::mem::take(&mut self.partial_scalars).into_definitions()?;
+        let mut staged = Self::new();
+        for definition in definitions {
+            self.registration_key(&definition)?;
+            staged.register(definition)?;
+        }
+        self.definitions.append(&mut staged.definitions);
+        self.identities.append(&mut staged.identities);
+        Ok(())
+    }
+
     pub fn register(&mut self, definition: FunctionDefinition) -> Result<(), FunctionCatalogError> {
+        let key = self.registration_key(&definition)?;
+        if let Some(binding) = &definition.binding {
+            self.identities
+                .insert(binding.declaration.function_id().clone());
+        }
+        self.definitions.insert(key, definition);
+        Ok(())
+    }
+
+    fn registration_key(
+        &self,
+        definition: &FunctionDefinition,
+    ) -> Result<(Box<str>, FunctionKind), FunctionCatalogError> {
         let key = (definition.canonical_name.clone(), definition.kind);
         if self.definitions.contains_key(&key) {
             return Err(FunctionCatalogError::DuplicateDefinition {
@@ -1593,12 +1678,7 @@ impl EngineFunctionCatalogBuilder {
                 identity: binding.declaration.function_id().clone(),
             });
         }
-        if let Some(binding) = &definition.binding {
-            self.identities
-                .insert(binding.declaration.function_id().clone());
-        }
-        self.definitions.insert(key, definition);
-        Ok(())
+        Ok(key)
     }
 
     pub fn definition(&self, name: &str, kind: FunctionKind) -> Option<&FunctionDefinition> {
@@ -1611,7 +1691,8 @@ impl EngineFunctionCatalogBuilder {
         self.definitions.values()
     }
 
-    pub fn seal(self) -> Result<EngineFunctionCatalog, FunctionCatalogError> {
+    pub fn seal(mut self) -> Result<EngineFunctionCatalog, FunctionCatalogError> {
+        self.finish_partial_scalars()?;
         if self.definitions.is_empty() {
             return Err(FunctionCatalogError::EmptyCatalog);
         }
@@ -2145,15 +2226,11 @@ mod tests {
             argument_types: &[DataType],
         ) -> Result<ResolvedFunctionSignature, FunctionResolutionError> {
             if argument_types != [DataType::Int64] {
-                return Err(FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                });
+                return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
             }
             Ok(ResolvedFunctionSignature {
                 return_type: DataType::Int64,
                 argument_types: argument_types.to_vec(),
-                enforce_argument_binding: true,
             })
         }
     }
@@ -2356,10 +2433,7 @@ mod tests {
         );
         assert!(matches!(
             catalog.resolve_aggregate_user("typed_sum", &[DataType::UInt64]),
-            Err(FunctionResolutionError::NoMatchingSignature {
-                candidates: 2,
-                binding_enforced: true
-            })
+            Err(FunctionResolutionError::NoMatchingSignature { candidates: 2 })
         ));
     }
 
@@ -2371,10 +2445,7 @@ mod tests {
             argument_types: &[DataType],
         ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
             let [element_type] = argument_types else {
-                return Err(FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                });
+                return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
             };
             let list_type =
                 DataType::List(Arc::new(Field::new("item", element_type.clone(), true)));
@@ -2655,10 +2726,7 @@ mod tests {
             argument_types: &[DataType],
         ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
             if argument_types != [DataType::Int64] {
-                return Err(FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                });
+                return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
             }
             Ok(ResolvedAggregateSignature {
                 overload: AggregateOverloadIdentity::try_new("sum/T/v1").unwrap(),

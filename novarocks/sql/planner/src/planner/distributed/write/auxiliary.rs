@@ -645,7 +645,7 @@ fn validate_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::build_builtin_engine_function_catalog;
+    use novarocks_builtin_functions::build_builtin_engine_function_catalog;
     use novarocks_connector_api::connector::{
         StatisticsArtifactIdentity, StatisticsRequiredAggregation,
     };

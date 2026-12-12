@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 fn writer_function_catalogues() -> (EngineFunctionCatalog, Arc<PureEngineFunctionCatalog>) {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    novarocks_functions::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
+    novarocks_builtin_functions::contribute_builtin_functions(&mut builder).unwrap();
     builder
         .register(iceberg_theta_registration().unwrap().definition().clone())
         .unwrap();

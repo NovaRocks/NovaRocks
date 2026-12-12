@@ -1812,7 +1812,7 @@ mod tests {
         use novarocks_functions::{
             EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
         };
-        let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+        let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
         let definition = actual
             .definition("__array_literal", FunctionKind::Scalar)
             .unwrap();
@@ -1853,7 +1853,7 @@ mod tests {
     > {
         compiled_programs_with_functions(
             sql,
-            &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         )
     }
 
@@ -2031,7 +2031,7 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2244,7 +2244,7 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2343,7 +2343,7 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2521,7 +2521,7 @@ mod tests {
         let settings = SessionOptimizerSettings::default();
         let catalog = PlannerMemoryCatalog::default();
         let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = novarocks_sql::compiler::build_builtin_engine_function_catalog()
+        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
             .expect("real builtin SQL catalogue");
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
         let decimal = semantics.sql_mode().decimal_overflow_policy();
@@ -2539,7 +2539,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &snapshot,
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
@@ -3241,7 +3241,7 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

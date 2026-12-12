@@ -319,7 +319,7 @@ fn analyze_mutation_query(
     };
     let catalog = novarocks_sql::planning::catalog::PlannerMemoryCatalog::default();
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-    let functions = novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let assignment = match query.body.as_ref() {
         ast::SetExpr::Select(select) => {
             select
@@ -352,7 +352,7 @@ fn analyze_mutation_query(
         SqlPlanningEnvironment::Distributed,
         &snapshot,
         &functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
         crate::application::test_constant_policy(),
         SqlCompileControl::unbounded(),

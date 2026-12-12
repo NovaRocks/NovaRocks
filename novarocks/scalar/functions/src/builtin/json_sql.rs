@@ -17,7 +17,7 @@
 
 //! Exact SQL entry points for the shared versioned JSON value.
 
-use super::signature::{Signature, TypeSpec};
+use crate::signature::{Signature, TypeSpec};
 use crate::{FunctionBindingError, FunctionId, FunctionValueType};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{CompileCheckpoints, ValueKind, ValueLogicalType};

@@ -12,3 +12,10 @@ C3A9	varchar(1)	3	612020
 -- types	varchar	varchar
 char_concat_type	null_char_concat_type
 char(65536)	char(65536)
+
+-- query 12
+-- types	integer	varchar	varchar
+id	text_hex	byte_hex
+1	E4B8ADCC8161	61FF00
+2	E4B8ADC3A92020	AA
+3	NULL	NULL

@@ -1086,12 +1086,18 @@ fn write_json(root: &Path, name: &str, value: &Value) -> Result<()> {
 mod tests {
     use arrow_array::{ArrayRef, Int64Array};
     use arrow_schema::DataType;
-    use novarocks_functions::{
-        AggregateMaintenanceContract, AggregateMaintenanceError, AggregateMaintenanceValue,
-        AggregateNumericResult, AggregateStateInconsistency, FunctionArgument,
-        FunctionBindingRequest, FunctionKind, FunctionValueType, KernelEvaluationControl,
-        KernelFailure, builtin::catalogue::builtin_engine_function_catalog,
-    };
+    use novarocks_builtin_functions::builtin_engine_function_catalog;
+    use novarocks_functions::AggregateMaintenanceContract;
+    use novarocks_functions::AggregateMaintenanceError;
+    use novarocks_functions::AggregateMaintenanceValue;
+    use novarocks_functions::AggregateNumericResult;
+    use novarocks_functions::AggregateStateInconsistency;
+    use novarocks_functions::FunctionArgument;
+    use novarocks_functions::FunctionBindingRequest;
+    use novarocks_functions::FunctionKind;
+    use novarocks_functions::FunctionValueType;
+    use novarocks_functions::KernelEvaluationControl;
+    use novarocks_functions::KernelFailure;
     use novarocks_scalar_types::{
         CompileControlError, CompilePhase, DecimalOverflowPolicy, PureCompileControl,
     };

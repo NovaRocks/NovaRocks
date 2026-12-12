@@ -741,13 +741,13 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            crate::functions::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .unwrap()
                 .validate_bound(&changed, request, control)
                 .is_err()
         );
         assert!(
-            crate::functions::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .unwrap()
                 .validate_bound(&original, request, control)
                 .is_ok()
@@ -1093,7 +1093,7 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            crate::functions::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .unwrap()
                 .validate_bound(&selection, request, control)
                 .is_ok()
@@ -1122,7 +1122,7 @@ mod scalar_domain_tests {
                 }
             }
             assert!(
-                crate::functions::build_builtin_engine_function_catalog()
+                novarocks_builtin_functions::build_builtin_engine_function_catalog()
                     .unwrap()
                     .validate_bound(&changed, request, control)
                     .is_err(),
@@ -1440,7 +1440,7 @@ mod scalar_domain_tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {
@@ -1829,13 +1829,13 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            crate::functions::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .unwrap()
                 .validate_bound(&changed, request, control)
                 .is_err()
         );
         assert!(
-            crate::functions::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .unwrap()
                 .validate_bound(&original, request, control)
                 .is_ok()
@@ -2078,7 +2078,7 @@ mod scalar_domain_tests {
             expected_result_type: None,
         };
         assert!(
-            crate::functions::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .unwrap()
                 .validate_bound(&selection, request, control)
                 .is_ok()
@@ -2107,7 +2107,7 @@ mod scalar_domain_tests {
                 }
             }
             assert!(
-                crate::functions::build_builtin_engine_function_catalog()
+                novarocks_builtin_functions::build_builtin_engine_function_catalog()
                     .unwrap()
                     .validate_bound(&changed, request, control)
                     .is_err(),

@@ -61,7 +61,7 @@ impl PureCompileControl for Control {
     }
 }
 fn functions_for_names(names: &[&str]) -> PureEngineFunctionCatalog {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = vec![];
     for &name in names {
@@ -93,7 +93,7 @@ fn runtime_config_and_functions(
     ExecutionRuntimeConfig,
     Arc<novarocks_execution::runtime::function_set::SealedExecutionFunctionSet>,
 ) {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut functions = ExecutionFunctionSetBuilder::new();
     for &name in names {
         functions

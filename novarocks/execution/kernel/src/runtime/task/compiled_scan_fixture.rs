@@ -551,7 +551,8 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
     .unwrap();
     let package = Arc::new(packages.remove(&FRAGMENT).unwrap());
     let validated = validate_fragment_providers(package, &providers(), &FixtureControl).unwrap();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     Arc::new(
         compile_fragment(validated, &functions, options(dop), &FixtureControl)
             .unwrap_or_else(|error| panic!("the scan fixture compiles: {error}")),

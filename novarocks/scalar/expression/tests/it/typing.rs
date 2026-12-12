@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::{
     testkit::{HarnessControl, constant_policy},
     typing::{
@@ -22,9 +23,8 @@ use novarocks_expression::{
         TypedLiteral, TypingContext, TypingError, finish_call, type_node,
     },
 };
-use novarocks_functions::{
-    FunctionBindingError, FunctionResultType, testkit::installed_builtin_owner_catalogue,
-};
+use novarocks_functions::FunctionBindingError;
+use novarocks_functions::FunctionResultType;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
     FunctionIntrinsicRowError, FunctionValueType, OperatorFunction, PureCompileControl,
@@ -110,7 +110,7 @@ fn negation_requires_an_exact_numeric_operand_and_keeps_the_original_overload() 
             &mut work
         ),
         Err(TypingError::Binding(
-            FunctionBindingError::AmbiguousOverload
+            FunctionBindingError::AmbiguousOverload { .. }
         ))
     ));
     for ty in [DataType::Utf8, DataType::UInt32] {

@@ -28,7 +28,10 @@ use novarocks_scalar_types::{
 
 use crate::datetime_value::date32_to_gregorian;
 use crate::temporal_arithmetic::Value;
-use crate::temporal_value::{gregorian_epoch_day, round_time, round_timestamp};
+use crate::temporal_value::{
+    gregorian_epoch_day, round_time, round_timestamp, shift_gregorian_month_millis,
+    start_of_gregorian_month_millis,
+};
 use crate::temporal_zone_rules::{TemporalZoneSource, joda_local_to_utc, utc_to_local};
 
 const MILLIS_PER_DAY: i64 = 86_400_000;
@@ -242,21 +245,7 @@ fn shift_millis(millis: i64, unit: Unit, amount: i64) -> Option<i64> {
         Unit::Year => 12,
         _ => return None,
     };
-    let day = i32::try_from(millis.div_euclid(MILLIS_PER_DAY)).ok()?;
-    let (year, month, day_of_month) = date32_to_gregorian(day);
-    let month = (i64::from(year) * 12 + i64::from(month) - 1)
-        .checked_add(amount.checked_mul(month_stride)?)?;
-    let first = month_start(month)?;
-    let next = month_start(month.checked_add(1)?)?;
-    let clipped_day = i64::from(day_of_month).min(next - first);
-    let shifted_day = first.checked_add(clipped_day - 1)?;
-    shifted_day
-        .checked_mul(MILLIS_PER_DAY)?
-        .checked_add(millis.rem_euclid(MILLIS_PER_DAY))
-}
-
-fn month_start(month: i64) -> Option<i64> {
-    gregorian_epoch_day(month.div_euclid(12), month.rem_euclid(12) + 1, 1).ok()
+    shift_gregorian_month_millis(millis, amount.checked_mul(month_stride)?)
 }
 
 pub(super) fn truncate(
@@ -330,7 +319,8 @@ fn truncate_time(picos: i64, unit: Unit) -> Result<i64, ShiftError> {
 
 fn truncate_millis(millis: i64, unit: Unit) -> Option<i64> {
     let step = match unit {
-        Unit::Week | Unit::Month | Unit::Quarter | Unit::Year => {
+        Unit::Month => return start_of_gregorian_month_millis(millis),
+        Unit::Week | Unit::Quarter | Unit::Year => {
             let day = millis.div_euclid(MILLIS_PER_DAY);
             if unit == Unit::Week {
                 // Epoch Thursday is three days after the start of its ISO week.
@@ -340,7 +330,6 @@ fn truncate_millis(millis: i64, unit: Unit) -> Option<i64> {
             }
             let (year, month, _) = date32_to_gregorian(i32::try_from(day).ok()?);
             let start = match unit {
-                Unit::Month => month,
                 Unit::Quarter => (month - 1) / 3 * 3 + 1,
                 _ => 1,
             };
@@ -447,49 +436,6 @@ fn calendar_difference(unit: Unit, first: i64, second: i64) -> Result<i64, Shift
     };
     let shifted = shift_millis(first, field, candidate).ok_or(ShiftError::Arithmetic)?;
     Ok((candidate - i64::from(shifted > second)) / divisor)
-}
-
-pub(super) fn last_day(value: Value) -> Result<i32, ShiftError> {
-    use TemporalValue as V;
-    let millis = match value {
-        Value::Date(days) => return month_end(i64::from(days)),
-        Value::Temporal(V::Timestamp(stamp)) => stamp.floor_millis(),
-        Value::Temporal(V::TimestampWithTimeZone { instant, zone }) => {
-            let at = instant
-                .floor_millis()
-                .checked_add(1)
-                .ok_or(ShiftError::Arithmetic)?;
-            let at = stamp_from_millis(at, ShiftError::Arithmetic)?;
-            let local = utc_to_local(zone, TemporalZoneSource::Joda, at)
-                .map_err(|_| ShiftError::Arithmetic)?;
-            let millis = local.floor_millis();
-            let floor = truncate_millis(millis, Unit::Month).ok_or(ShiftError::Arithmetic)?;
-            let ceiling = if millis == floor {
-                floor
-            } else {
-                shift_millis(floor, Unit::Month, 1).ok_or(ShiftError::Arithmetic)?
-            };
-            let local = stamp_from_millis(ceiling, ShiftError::Arithmetic)?;
-            let utc =
-                joda_local_to_utc(zone, local, Some(at)).map_err(|_| ShiftError::Arithmetic)?;
-            let next = utc_to_local(zone, TemporalZoneSource::Joda, utc)
-                .map_err(|_| ShiftError::Arithmetic)?;
-            let previous = next
-                .floor_millis()
-                .checked_sub(MILLIS_PER_DAY)
-                .ok_or(ShiftError::Arithmetic)?;
-            return checked_date(previous / MILLIS_PER_DAY);
-        }
-        _ => return Err(ShiftError::ForeignValue),
-    };
-    month_end(millis.div_euclid(MILLIS_PER_DAY))
-}
-
-fn month_end(day: i64) -> Result<i32, ShiftError> {
-    let (year, month, _) = date32_to_gregorian(checked_date(day)?);
-    let next =
-        month_start(i64::from(year) * 12 + i64::from(month)).ok_or(ShiftError::Arithmetic)?;
-    checked_date(next - 1)
 }
 
 fn stamp_from_millis(millis: i64, reason: ShiftError) -> Result<TemporalMicros, ShiftError> {

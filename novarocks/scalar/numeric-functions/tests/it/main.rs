@@ -15,4 +15,4 @@
 // specific language governing permissions and limitations
 // under the License.
 
-pub use novarocks_functions::testkit::installed_builtin_owner_catalogue;
+mod binary_runtime;

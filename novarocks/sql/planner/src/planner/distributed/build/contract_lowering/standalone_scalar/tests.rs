@@ -67,7 +67,7 @@ fn emit(
     lower_required_constant_unit(
         expression,
         functions(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         policy(),
         control,
     )
@@ -296,7 +296,7 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
     let result = lower_required_constant_unit(
         &expression,
         functions(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         small,
         &baseline_control,
     );
@@ -315,7 +315,7 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
         match lower_required_constant_unit(
             &expression,
             functions(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             small,
             &control,
         ) {
@@ -425,7 +425,7 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
 
     // Keep the real declaration and resolver, withhold just its installed
     // implementation, and leave the rest of the original catalogue intact.
-    let installed = crate::functions::builtin_engine_function_catalog();
+    let installed = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
     for original in installed.definitions() {
         let definition =
@@ -459,7 +459,7 @@ fn standalone_runtime_dead_branch_still_admits_its_actual_static_call_source() {
         lower_required_constant_unit(
             &expression,
             declared.snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             policy(),
             &Control::default(),
         ),

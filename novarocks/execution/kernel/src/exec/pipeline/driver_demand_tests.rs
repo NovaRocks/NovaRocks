@@ -496,7 +496,7 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
     for program in compiler_results_with_declared_read_fields(
         &source,
         &[Field::new("raw", DataType::Utf8, true)],
-        &novarocks_sql_testkit::installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
     )
     .into_values()
     {

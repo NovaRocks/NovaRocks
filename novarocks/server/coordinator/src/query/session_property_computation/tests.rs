@@ -125,8 +125,7 @@ impl Fixture {
             window: self.window.clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions: Arc::new(
-                novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                    .unwrap(),
+                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
             ),
             policy: crate::application::test_constant_policy(),
         }
@@ -190,8 +189,7 @@ fn scoped_query_cpu_uses_real_parser_and_checked_root_retention() {
             window: window.clone(),
             catalog: Arc::new(RwLock::new(Default::default())),
             functions: Arc::new(
-                novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                    .unwrap(),
+                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
             ),
             policy: crate::application::test_constant_policy(),
         },
@@ -327,9 +325,8 @@ pub(crate) fn capture_catalog_read_settings(
     let interpreter =
         crate::query_execution::required_constant_eval::test_required_constant_interpreter();
     let catalog = Arc::new(RwLock::new(Default::default()));
-    let functions: Arc<dyn SqlFunctionCatalog> = Arc::new(
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap(),
-    );
+    let functions: Arc<dyn SqlFunctionCatalog> =
+        Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
     let control = SqlCompileControl::unbounded();
     let scope = fixture.root.owner.scope();
     let prepare_query = |source: &str, live: &SessionSqlState| {

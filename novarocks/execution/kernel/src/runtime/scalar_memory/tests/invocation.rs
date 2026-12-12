@@ -27,6 +27,7 @@ use arrow::{
     datatypes::{DataType, Field},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::{
     CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluationInput, StaticExprKind,
     evaluator_view::{UnitStateTemplate, state_template},
@@ -39,7 +40,7 @@ use novarocks_functions::{
     json_value::{JsonWork, format},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source_with_declared_fields};
+use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 use std::sync::Arc;
 

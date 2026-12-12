@@ -18,6 +18,7 @@
 use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array};
 use arrow::datatypes::Field;
 use arrow::record_batch::RecordBatch;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression::{CompiledExpressionInstance, EvaluationInput, StaticExprKind};
 use novarocks_expression_types::RootOrdinal;
@@ -26,7 +27,7 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_scalar_types::ControlShape;
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source_with_single_field};
+use novarocks_sql_testkit::sql_source_with_single_field;
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_nullable_source;
 use std::sync::Arc;
 use std::time::Duration;

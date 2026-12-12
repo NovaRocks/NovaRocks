@@ -17,6 +17,8 @@
 
 use std::{sync::Arc, time::Duration};
 
+use crate::legacy_catalogue::build_builtin_engine_function_catalog;
+use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array, ListArray, MapArray,
     StringArray, StructArray,
@@ -26,21 +28,35 @@ use arrow_array::{
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
 use novarocks_function_types::kernel_failure::ARRAY_ELEMENT_COMPARISON_INDETERMINATE;
-use novarocks_functions::testkit::{
-    CallBinding, CallCase,
-    scalar::{
-        ArgumentKind, CheckFailure, CheckIssue, CheckOperation, Coverage, ExpectedRow, RunShape,
-        ScalarCase, ScalarReport, check_scalar,
-    },
-    shared_installed_builtin_owner_catalogue,
-};
-use novarocks_functions::{
-    CallArgumentUses, CallEffectInput, DataFailureReason, EvaluatedArgument, FunctionArgument,
-    FunctionBindingRequest, FunctionKind, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
-    PreparedPureKernel, PureCallPreparation, PurePreparationSource, RowDataError,
-    ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
-    builtin::catalogue::build_builtin_engine_function_catalog,
-};
+use novarocks_functions::CallArgumentUses;
+use novarocks_functions::CallEffectInput;
+use novarocks_functions::DataFailureReason;
+use novarocks_functions::EvaluatedArgument;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::KernelDiagnostic;
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::PreparedPureKernel;
+use novarocks_functions::PureCallPreparation;
+use novarocks_functions::PurePreparationSource;
+use novarocks_functions::RowDataError;
+use novarocks_functions::ScalarEvaluationInstance;
+use novarocks_functions::ScopedExpressionEffects;
+use novarocks_functions::Selection;
+use novarocks_functions::testkit::CallBinding;
+use novarocks_functions::testkit::CallCase;
+use novarocks_functions::testkit::scalar::ArgumentKind;
+use novarocks_functions::testkit::scalar::CheckFailure;
+use novarocks_functions::testkit::scalar::CheckIssue;
+use novarocks_functions::testkit::scalar::CheckOperation;
+use novarocks_functions::testkit::scalar::Coverage;
+use novarocks_functions::testkit::scalar::ExpectedRow;
+use novarocks_functions::testkit::scalar::RunShape;
+use novarocks_functions::testkit::scalar::ScalarCase;
+use novarocks_functions::testkit::scalar::ScalarReport;
+use novarocks_functions::testkit::scalar::check_scalar;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,

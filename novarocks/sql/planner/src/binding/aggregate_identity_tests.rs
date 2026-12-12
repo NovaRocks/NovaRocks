@@ -114,7 +114,7 @@ fn fixture() -> Fixture {
         crate::analysis::function_argument(&argument, policy(), &Control::default()).unwrap(),
         crate::analysis::function_argument(&order.expr, policy(), &Control::default()).unwrap(),
     ];
-    let resolved = crate::functions::builtin_engine_function_catalog()
+    let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
         .resolve_aggregate_binding("array_agg", 1, &request, &Control::default())
         .unwrap();
     assert_eq!(resolved.logical_argument_count, 1);

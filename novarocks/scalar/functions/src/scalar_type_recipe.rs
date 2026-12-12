@@ -16,8 +16,8 @@
 //! The original TypeSpec realization decision, consumed by either its pure
 //! constructor or exact selected-type comparison. Binding/pass authorization
 //! remains with the original resolver; this value is not a selection proof.
-use super::scalar_construction::{Failure, ScalarConstruction, pure_value};
-use super::signature::{Bindings, TypeSpec, realize};
+use crate::scalar_construction::{Failure, ScalarConstruction, pure_value};
+use crate::signature::{Bindings, TypeSpec, realize};
 use crate::{FunctionBindingError, FunctionValueType};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
@@ -26,7 +26,7 @@ use novarocks_scalar_types::{
 };
 
 #[derive(Clone, Copy)]
-pub(super) struct ScalarTypeRecipe<'a> {
+pub(crate) struct ScalarTypeRecipe<'a> {
     spec: &'a TypeSpec,
     bindings: &'a Bindings,
     nullable: bool,
@@ -36,11 +36,12 @@ enum RealizationRule<'a> {
     Source(&'a FunctionValueType),
     Scalar(DataType, ValueLogicalType),
     Character(CharacterType),
+    Temporal(novarocks_scalar_types::TemporalType),
     List(&'a TypeSpec),
     Map(&'a TypeSpec, &'a TypeSpec),
 }
 impl<'a> ScalarTypeRecipe<'a> {
-    pub(super) fn new(spec: &'a TypeSpec, bindings: &'a Bindings, nullable: bool) -> Self {
+    pub(crate) fn new(spec: &'a TypeSpec, bindings: &'a Bindings, nullable: bool) -> Self {
         Self {
             spec,
             bindings,
@@ -99,6 +100,18 @@ impl<'a> ScalarTypeRecipe<'a> {
                     }
                 }
             }
+            TypeSpec::Timestamp(name) | TypeSpec::TimestampWithTimeZone(name) => {
+                use novarocks_scalar_types::TemporalType;
+                let precision = self.bindings.timestamp_precision(name).ok_or_else(|| {
+                    Failure::Rule(format!("timestamp precision variable {name} is unbound"))
+                })?;
+                let ty = if matches!(self.spec, TypeSpec::TimestampWithTimeZone(_)) {
+                    TemporalType::TimestampWithTimeZone(precision)
+                } else {
+                    TemporalType::Timestamp(precision)
+                };
+                RealizationRule::Temporal(ty)
+            }
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),
             spec => RealizationRule::Scalar(
@@ -121,7 +134,7 @@ impl<'a> ScalarTypeRecipe<'a> {
         })
     }
 
-    pub(super) fn materialize_with_construction<E>(
+    pub(crate) fn materialize_with_construction<E>(
         self,
         creation: &mut ScalarConstruction<'_, E>,
     ) -> Result<FunctionValueType, Failure<E>> {
@@ -130,19 +143,20 @@ impl<'a> ScalarTypeRecipe<'a> {
             RealizationRule::Scalar(carrier, domain) => {
                 creation.value(carrier, self.nullable, domain)?
             }
+            RealizationRule::Temporal(ty) => creation.temporal(ty, self.nullable)?,
             RealizationRule::Character(character) => creation.character(
                 character,
                 self.bindings.ordinary_string_layout(),
                 self.nullable,
             )?,
-            RealizationRule::List(item) => super::signature::declared_list_with_construction(
+            RealizationRule::List(item) => crate::signature::declared_list_with_construction(
                 &self
                     .child(item, true)
                     .materialize_with_construction(creation)?,
                 self.nullable,
                 creation,
             )?,
-            RealizationRule::Map(key, value) => super::signature::declared_map_with_construction(
+            RealizationRule::Map(key, value) => crate::signature::declared_map_with_construction(
                 &self
                     .child(key, false)
                     .materialize_with_construction(creation)?,
@@ -157,7 +171,7 @@ impl<'a> ScalarTypeRecipe<'a> {
         result.validate()?;
         Ok(result)
     }
-    pub(super) fn matches_value_observed(
+    pub(crate) fn matches_value_observed(
         self,
         actual: BorrowedTypedValueBinding<'_>,
         work: &mut CompileCheckpoints<'_>,
@@ -176,6 +190,9 @@ impl<'a> ScalarTypeRecipe<'a> {
             RealizationRule::Scalar(carrier, domain) => {
                 Self::matches_scalar(actual, &carrier, domain, work)
             }
+            RealizationRule::Temporal(ty) => Ok(actual.value_type().kind()
+                == &ValueKind::Temporal(ty)
+                && actual.data_type() == &ty.carrier()),
             RealizationRule::Character(character) => Ok(actual.value_type().kind()
                 == &ValueKind::BoundedCharacter(character)
                 && actual.data_type() == &self.bindings.ordinary_string_layout()),
@@ -232,11 +249,11 @@ impl<'a> ScalarTypeRecipe<'a> {
             carrier,
             || work.step().map_err(crate::kernel_control::compile_failure),
         )
-        .map_err(super::binding_control::type_error)
+        .map_err(crate::binding_control::type_error)
     }
     /// Exact builtin result-domain overrides apply only to the original scalar
     /// carrier rule, never an inferred domain from an observed Arrow array.
-    pub(super) fn matches_nominal_result_observed(
+    pub(crate) fn matches_nominal_result_observed(
         self,
         actual: BorrowedTypedValueBinding<'_>,
         domain: ValueLogicalType,

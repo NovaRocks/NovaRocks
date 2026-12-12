@@ -953,7 +953,7 @@ mod tests {
                 value_type: FunctionValueType::new(input_type, false),
                 constant: None,
             }];
-            let catalog = crate::functions::builtin_engine_function_catalog();
+            let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
             let bound = catalog
                 .resolve_bound_trusted(
                     name,

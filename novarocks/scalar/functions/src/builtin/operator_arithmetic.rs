@@ -144,6 +144,7 @@ pub(super) fn arithmetic_types(
     use ArithmeticSignature::{BigInt, Double, Integer, Real, SmallInt, TinyInt};
     use NumericArgument::{Decimal, Null, Number};
 
+    let ambiguous = || crate::signature::ambiguous_overload([left, right]);
     let left = NumericArgument::from_type(left)?;
     let right = NumericArgument::from_type(right)?;
 
@@ -151,12 +152,12 @@ pub(super) fn arithmetic_types(
     // retains competing interval signatures for these arities and widths.
     let signature = match (left, right) {
         (Null, Null) if operator == Modulo => TinyInt,
-        (Null, Null) => return Err(FunctionBindingError::AmbiguousOverload),
+        (Null, Null) => return Err(ambiguous()),
         (Null, Number(Double)) if matches!(operator, Divide | Multiply) => {
-            return Err(FunctionBindingError::AmbiguousOverload);
+            return Err(ambiguous());
         }
         (Number(Double | BigInt), Null) | (Null, Number(BigInt)) if operator == Multiply => {
-            return Err(FunctionBindingError::AmbiguousOverload);
+            return Err(ambiguous());
         }
         (Number(Double), _) | (_, Number(Double)) => Double,
         (Number(Real), _) | (_, Number(Real)) => Real,

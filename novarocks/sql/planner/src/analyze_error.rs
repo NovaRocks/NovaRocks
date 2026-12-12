@@ -950,8 +950,11 @@ impl AnalyzeError {
             error @ (novarocks_functions::FunctionBindingError::UnknownFunction
             | novarocks_functions::FunctionBindingError::HiddenFunction
             | novarocks_functions::FunctionBindingError::NoMatchingOverload
-            | novarocks_functions::FunctionBindingError::AmbiguousOverload) => Self {
-                kind: if error == novarocks_functions::FunctionBindingError::AmbiguousOverload {
+            | novarocks_functions::FunctionBindingError::AmbiguousOverload { .. }) => Self {
+                kind: if matches!(
+                    error,
+                    novarocks_functions::FunctionBindingError::AmbiguousOverload { .. }
+                ) {
                     AnalyzeErrorKind::AmbiguousFunctionCall
                 } else {
                     AnalyzeErrorKind::UnknownFunction

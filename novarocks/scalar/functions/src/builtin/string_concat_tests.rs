@@ -623,9 +623,9 @@ fn string_concat_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
         );
         // The previously declared one-spec variadic profile licensed zero
         // arguments. Its identity cannot be reused for the corrected prefix.
-        let old_signature = super::super::signature::Signature::variadic(
-            vec![super::super::signature::TypeSpec::Utf8],
-            super::super::signature::TypeSpec::Utf8,
+        let old_signature = crate::signature::Signature::variadic(
+            vec![crate::signature::TypeSpec::Utf8],
+            crate::signature::TypeSpec::Utf8,
         )
         .canonical();
         let (old_declaration, _) = super::super::catalogue::scalar_definition_parts(

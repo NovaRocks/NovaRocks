@@ -56,7 +56,8 @@ fn syntax(
         catalog: &NoRelations,
         current_database: "db",
         functions: crate::functions::test_function_catalog_snapshot(),
-        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sealed_functions:
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         sql_semantics: &crate::sql_mode::SqlSemanticSettings::default(),
         constant_policy: crate::constant::test_constant_policy(),
         control: &SqlCompileControl::unbounded(),
@@ -173,7 +174,8 @@ fn required_materialized_value_keeps_its_pool_and_nonzero_ordinal() {
         catalog: &NoRelations,
         current_database: "db",
         functions: crate::functions::test_function_catalog_snapshot(),
-        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sealed_functions:
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         sql_semantics: &crate::sql_mode::SqlSemanticSettings::default(),
         constant_policy: policy,
         control: &control,
@@ -255,7 +257,8 @@ fn required_preparation_does_not_fold_and_preserves_original_publication_source(
         catalog: &NoRelations,
         current_database: "db",
         functions: crate::functions::test_function_catalog_snapshot(),
-        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sealed_functions:
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         sql_semantics: &crate::sql_mode::SqlSemanticSettings::default(),
         constant_policy: crate::constant::test_constant_policy(),
         control: &control,

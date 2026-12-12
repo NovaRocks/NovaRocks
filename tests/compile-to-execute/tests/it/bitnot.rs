@@ -60,7 +60,7 @@ fn programs(
     novarocks_physical_plan::FragmentId,
     Arc<novarocks_local_program::LocalProgram>,
 > {
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     programs_with_catalogue(source, &functions)
 }
 fn scalar_call_root(

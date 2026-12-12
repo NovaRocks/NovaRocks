@@ -20,6 +20,7 @@
 use arrow::array::{Array, ArrayRef, BooleanArray, Int8Array, Int16Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::testkit::{
     CallbackControl, CountingAllocator, PassThroughCallHost, callback_causes,
@@ -30,7 +31,7 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, signed_inlist_source};
+use novarocks_sql_testkit::signed_inlist_source;
 use novarocks_test_compile_to_execute::programs::{compiled_signed_inlist_root, membership_use};
 
 use novarocks_scalar_types::ControlShape;

@@ -17,11 +17,14 @@
 
 use std::collections::BTreeSet;
 
+use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_schema::DataType;
-use novarocks_functions::{
-    FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType, FunctionValueType,
-    FunctionVisibility, testkit::shared_installed_builtin_owner_catalogue,
-};
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::FunctionResultType;
+use novarocks_functions::FunctionValueType;
+use novarocks_functions::FunctionVisibility;
 
 use super::scalar_rows::Control;
 

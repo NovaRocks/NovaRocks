@@ -27,7 +27,9 @@ use std::sync::Arc;
 
 use crate::FunctionValueType;
 use arrow_schema::{DataType, Field};
-use novarocks_scalar_types::{CharacterKind, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{
+    CharacterKind, TemporalPrecision, TemporalType, ValueKind, ValueLogicalType,
+};
 
 /// Literal parameters of a Trino character declaration. Widths are SQL
 /// type facts, independent of the Utf8 carrier and the current value.
@@ -81,6 +83,8 @@ pub enum TypeSpec {
     Bitmap,
     Date,
     Datetime,
+    Timestamp(&'static str),
+    TimestampWithTimeZone(&'static str),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
     /// `DataType::Decimal128(_, _)`. (We don't yet propagate decimal scale
     /// derivation through the registry — the legacy `infer_*` path is still
@@ -128,39 +132,13 @@ pub enum TypeSpec {
     AnyType,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ArgumentBindingPolicy {
-    Legacy,
-    CoerceAndEnforce,
-}
-
-impl ArgumentBindingPolicy {
-    pub fn is_enforced(self) -> bool {
-        matches!(self, Self::CoerceAndEnforce)
-    }
-}
-
-/// A single function signature record.
-///
-/// `args` is the parameter list. If `variadic` is true, the last element of
-/// `args` is repeated to absorb extra positional arguments (matches the
-/// `concat(str, str, ...)` style).
-///
-/// `widening` opts the signature into the resolver's widening-cast match
-/// pass. Default-off: only the `coalesce` / `if` / `ifnull` / `case` /
-/// `nvl` family — whose return type is the wider type of all
-/// argument types — should enable this. Structural polymorphic
-/// signatures like `array_append(List<T>, T) -> List<T>` must stay
-/// `widening: false` so a call like `array_append(List<Int64>, Utf8)`
-/// is correctly rejected (instead of silently widening `T` to `Utf8`
-/// and producing `List<Utf8>`).
+/// Parameters and result of a declared function overload. For variadic
+/// signatures, the final parameter is repeated for extra arguments.
 #[derive(Clone, Debug)]
 pub struct Signature {
     pub args: Vec<TypeSpec>,
     pub ret: TypeSpec,
     pub variadic: bool,
-    pub widening: bool,
-    pub argument_binding: ArgumentBindingPolicy,
 }
 
 impl Signature {
@@ -169,8 +147,6 @@ impl Signature {
             args,
             ret,
             variadic: false,
-            widening: false,
-            argument_binding: ArgumentBindingPolicy::Legacy,
         }
     }
 
@@ -179,28 +155,10 @@ impl Signature {
             args,
             ret,
             variadic: true,
-            widening: false,
-            argument_binding: ArgumentBindingPolicy::Legacy,
         }
     }
 
-    /// Mark this signature as widening: type variables `Any(name)` will be
-    /// merged via `wider_type` when they appear at multiple positions with
-    /// conflicting concrete types. Use this only for functions like
-    /// `coalesce` / `if` / `ifnull` / `case` whose semantics genuinely
-    /// produce the wider type — not for structural polymorphism like
-    /// `array_append(List<T>, T)`.
-    pub fn with_widening(mut self) -> Self {
-        self.widening = true;
-        self
-    }
-
-    pub fn with_argument_coercion(mut self) -> Self {
-        self.argument_binding = ArgumentBindingPolicy::CoerceAndEnforce;
-        self
-    }
-
-    pub(super) fn public_signature(
+    pub(crate) fn public_signature(
         &self,
         result_domain: Option<novarocks_scalar_types::ValueLogicalType>,
     ) -> crate::FunctionPublicSignature {
@@ -240,17 +198,12 @@ impl Signature {
         }
         value.push_str(")->");
         self.ret.write_canonical(&mut value);
-        value.push_str(if self.widening { ";widen" } else { ";strict" });
-        value.push_str(match self.argument_binding {
-            ArgumentBindingPolicy::Legacy => ";legacy",
-            ArgumentBindingPolicy::CoerceAndEnforce => ";coerce",
-        });
         value
     }
 }
 
 impl TypeSpec {
-    pub(super) fn is_generic(&self) -> bool {
+    pub(crate) fn is_generic(&self) -> bool {
         match self {
             Self::Any(_)
             | Self::AnyType
@@ -258,6 +211,8 @@ impl TypeSpec {
             | Self::Decimal256Of(_)
             | Self::AnyDecimal128
             | Self::Character(_, CharacterWidth::Argument(_))
+            | Self::Timestamp(_)
+            | Self::TimestampWithTimeZone(_)
             | Self::MapWithUninhabitedKey { .. } => true,
             Self::List(item) => item.is_generic(),
             Self::Map(key, value) => key.is_generic() || value.is_generic(),
@@ -283,6 +238,7 @@ impl TypeSpec {
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
+            Self::Timestamp(_) | Self::TimestampWithTimeZone(_) => self.write_canonical(output),
             Self::AnyDecimal128 | Self::Decimal128Of(_) | Self::Decimal256Of(_) => {
                 output.push_str("decimal(p,s)");
             }
@@ -360,6 +316,15 @@ impl TypeSpec {
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
+            Self::Timestamp(name) | Self::TimestampWithTimeZone(name) => {
+                output.push_str("timestamp(");
+                output.push_str(name);
+                output.push(')');
+                if matches!(self, Self::TimestampWithTimeZone(_)) {
+                    output.push_str(" with time zone");
+                }
+            }
+
             Self::AnyDecimal128 => output.push_str("decimal128"),
             Self::List(item) => {
                 output.push_str("list<");
@@ -512,7 +477,7 @@ fn names_a_type(spec: &TypeSpec) -> bool {
     }
 }
 
-pub(super) fn integral_decimal_precision(precision: u8, scale: i8) -> Option<u8> {
+pub(crate) fn integral_decimal_precision(precision: u8, scale: i8) -> Option<u8> {
     if (1..=38).contains(&precision) && (0..=precision as i8).contains(&scale) {
         Some(precision - scale as u8 + u8::from(scale > 0))
     } else {
@@ -547,6 +512,10 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Binary | TypeSpec::Bitmap => DataType::Binary,
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
+        TypeSpec::Timestamp(_) | TypeSpec::TimestampWithTimeZone(_) => {
+            return Err("timestamp precision requires complete SQL value types".into());
+        }
+
         TypeSpec::LargeInt => {
             DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH)
         }
@@ -606,24 +575,14 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
     })
 }
 
-use super::scalar_construction::{
+use crate::scalar_construction::{
     Failure as ConstructionFailure, ScalarConstruction, semantic_option,
 };
 
-/// How `Any(name)` is bound when the same variable shows up at multiple
-/// positions in one signature.
-///
-/// `Strict` requires every occurrence to bind to the same concrete type
-/// — used by the polymorphic match pass.
-///
-/// `Widening` merges conflicting bindings via [`novarocks_scalar_types::wider_type`]
-/// — used by the widening-cast match pass, which is what makes a call
-/// like `coalesce(Int8, Int64)` match the signature
-/// `coalesce(Any("T"), Any("T"), ...) -> Any("T")` and yield `Int64`.
-#[derive(Clone, Copy, Debug)]
+/// Use strict type identity for exact passes and Trino coercion in the final pass.
+#[derive(Clone, Copy)]
 pub(crate) enum BindMode {
     Strict,
-    Widening,
     TrinoCoercion,
 }
 
@@ -632,12 +591,13 @@ pub(crate) enum BindMode {
 pub(crate) struct Bindings {
     entries: Vec<(&'static str, FunctionValueType)>,
     character_widths: Vec<(&'static str, Option<u32>)>,
+    timestamp_precisions: Vec<(&'static str, TemporalPrecision)>,
     ordinary_views: bool,
     ordinary_offsets: bool,
 }
 
 impl Bindings {
-    pub(super) fn observe_ordinary_view(&mut self, value: &FunctionValueType) {
+    pub(crate) fn observe_ordinary_view(&mut self, value: &FunctionValueType) {
         // Explicit input binding keeps a real retained declaration. A type
         // variable keeps its complete signature separately from this hint.
         let data_type = value.data_type();
@@ -659,16 +619,45 @@ impl Bindings {
         }
     }
 
-    pub(super) fn default_ordinary_views(&mut self) {
+    pub(crate) fn default_ordinary_views(&mut self) {
         self.ordinary_views |= !self.ordinary_offsets;
     }
 
-    pub(super) fn ordinary_string_layout(&self) -> DataType {
+    pub(crate) fn ordinary_string_layout(&self) -> DataType {
         if self.ordinary_views {
             DataType::Utf8View
         } else {
             DataType::Utf8
         }
+    }
+
+    fn bind_timestamp_precision<E>(
+        &mut self,
+        name: &'static str,
+        precision: TemporalPrecision,
+        mode: BindMode,
+        creation: &mut ScalarConstruction<'_, E>,
+    ) -> Result<bool, ConstructionFailure<E>> {
+        if let Some((_, bound)) = self
+            .timestamp_precisions
+            .iter_mut()
+            .find(|(n, _)| *n == name)
+        {
+            if matches!(mode, BindMode::TrinoCoercion) {
+                *bound = (*bound).max(precision);
+                return Ok(true);
+            }
+            return Ok(*bound == precision);
+        }
+        creation.push(&self.timestamp_precisions)?;
+        self.timestamp_precisions.push((name, precision));
+        Ok(true)
+    }
+
+    pub(crate) fn timestamp_precision(&self, name: &str) -> Option<TemporalPrecision> {
+        self.timestamp_precisions
+            .iter()
+            .find_map(|(bound, precision)| (*bound == name).then_some(*precision))
     }
 
     fn bind_character_width<E>(
@@ -690,7 +679,7 @@ impl Bindings {
         Ok(true)
     }
 
-    pub(super) fn character_width(&self, width: CharacterWidth) -> Result<Option<u64>, String> {
+    pub(crate) fn character_width(&self, width: CharacterWidth) -> Result<Option<u64>, String> {
         let lookup = |name: &str| {
             self.character_widths
                 .iter()
@@ -744,12 +733,7 @@ impl Bindings {
         if let Some(existing) = self.lookup_value(name) {
             let merged = match mode {
                 BindMode::TrinoCoercion => creation.trino_common(&existing, ty)?,
-                BindMode::Strict | BindMode::Widening => merge_value_types_with_construction(
-                    &existing,
-                    ty,
-                    matches!(mode, BindMode::Widening),
-                    creation,
-                )?,
+                BindMode::Strict => merge_value_types_with_construction(&existing, ty, creation)?,
             };
             let Some(merged) = merged else {
                 return Ok(false);
@@ -777,9 +761,10 @@ impl Bindings {
     /// conflicting bind.
     #[cfg(test)]
     pub(crate) fn bind(&mut self, name: &'static str, dt: &DataType) -> bool {
-        self.bind_with_construction(
+        self.bind_value_with_construction(
             name,
-            dt,
+            &FunctionValueType::new(dt.clone(), true),
+            BindMode::Strict,
             &mut ScalarConstruction::<std::convert::Infallible>::new(
                 novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
                 None,
@@ -787,31 +772,7 @@ impl Bindings {
         )
         .expect("pure carrier binding")
     }
-    fn bind_with_construction<E>(
-        &mut self,
-        name: &'static str,
-        dt: &DataType,
-        creation: &mut ScalarConstruction<'_, E>,
-    ) -> Result<bool, ConstructionFailure<E>> {
-        if let Some(existing) = self.lookup(name) {
-            let Some(merged) = merge_undecided_types_with_construction(&existing, dt, creation)?
-            else {
-                return Ok(false);
-            };
-            if merged != existing {
-                return self.replace_with_construction(name, &merged, creation);
-            }
-            return Ok(true);
-        }
-        let Some(value) =
-            semantic_option(creation.value(dt.clone(), true, ValueLogicalType::Physical))?
-        else {
-            return Ok(false);
-        };
-        creation.push(&self.entries)?;
-        self.entries.push((name, value));
-        Ok(true)
-    }
+
     fn bind_null_with_construction<E>(
         &mut self,
         name: &'static str,
@@ -824,49 +785,6 @@ impl Bindings {
             self.entries.push((name, value));
         }
         Ok(())
-    }
-    fn replace_with_construction<E>(
-        &mut self,
-        name: &str,
-        dt: &DataType,
-        creation: &mut ScalarConstruction<'_, E>,
-    ) -> Result<bool, ConstructionFailure<E>> {
-        for entry in self.entries.iter_mut() {
-            if entry.0 == name {
-                let Some(value) = semantic_option(creation.value(
-                    dt.clone(),
-                    entry.1.nullable(),
-                    ValueLogicalType::Physical,
-                ))?
-                else {
-                    return Ok(false);
-                };
-                entry.1 = value;
-            }
-        }
-        Ok(true)
-    }
-    fn bind_widening_with_construction<E>(
-        &mut self,
-        name: &'static str,
-        dt: &DataType,
-        creation: &mut ScalarConstruction<'_, E>,
-    ) -> Result<bool, ConstructionFailure<E>> {
-        if let Some(existing) = self.lookup(name) {
-            if existing == DataType::Null {
-                return self.replace_with_construction(name, dt, creation);
-            }
-            let widened = creation.wider(&existing, dt)?;
-            return self.replace_with_construction(name, &widened, creation);
-        }
-        let Some(value) =
-            semantic_option(creation.value(dt.clone(), true, ValueLogicalType::Physical))?
-        else {
-            return Ok(false);
-        };
-        creation.push(&self.entries)?;
-        self.entries.push((name, value));
-        Ok(true)
     }
 }
 
@@ -955,150 +873,10 @@ fn merge_undecided_fields_with_construction<E>(
     Ok(Some(Arc::new(field)))
 }
 
-/// Polymorphic match: try to unify each `spec` against `dt`, recording any
-/// type-variable bindings into `bindings`. Returns `false` on the first
-/// concrete mismatch.
-///
-/// Anchor variants behave like `anchor_matches`; `Any(name)` binds the
-/// variable; container variants recurse.
-///
-/// `mode` selects how `Any(name)` handles a repeated occurrence:
-/// `BindMode::Strict` rejects different concrete types,
-/// `BindMode::Widening` merges them via `wider_type`. The resolver runs
-/// this twice: once strict (pass 2) and once widening (pass 3, "cast
-/// match") for the few functions like `coalesce` / `if` / `ifnull` /
-/// `case` whose return type is the widening of all argument types.
-pub(crate) fn unify(
-    spec: &TypeSpec,
-    dt: &DataType,
-    bindings: &mut Bindings,
-    mode: BindMode,
-) -> bool {
-    unify_with_construction(
-        spec,
-        dt,
-        bindings,
-        mode,
-        &mut ScalarConstruction::<std::convert::Infallible>::new(
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            None,
-        ),
-    )
-    .expect("pure carrier unification")
-}
-pub(super) fn unify_with_construction<E>(
-    spec: &TypeSpec,
-    dt: &DataType,
-    bindings: &mut Bindings,
-    mode: BindMode,
-    creation: &mut ScalarConstruction<'_, E>,
-) -> Result<bool, ConstructionFailure<E>> {
-    Ok(match spec {
-        // A NULL literal is a value of whatever type the variable turns out to
-        // be, so it does not decide one. Binding `T` to NULL would make every
-        // other position disagree with it and refuse the call - which is how
-        // `f(NULL, x)` came to be a type error while `f(x, NULL)` was not.
-        TypeSpec::Any(name) if matches!(dt, DataType::Null) => {
-            bindings.bind_null_with_construction(name, creation)?;
-            true
-        }
-        TypeSpec::Any(name) => match mode {
-            BindMode::Strict => bindings.bind_with_construction(name, dt, creation)?,
-            BindMode::Widening => bindings.bind_widening_with_construction(name, dt, creation)?,
-            BindMode::TrinoCoercion => unreachable!("Trino signatures consume full value types"),
-        },
-        // A named decimal binds like a type variable but only over decimals,
-        // so the exact precision and scale travel to the return type.
-        TypeSpec::Decimal128Of(name) | TypeSpec::Decimal256Of(name) => match dt {
-            DataType::Decimal128(..) | DataType::Decimal256(..)
-                if matches!(
-                    (spec, dt),
-                    (TypeSpec::Decimal128Of(_), DataType::Decimal128(..))
-                        | (TypeSpec::Decimal256Of(_), DataType::Decimal256(..))
-                ) =>
-            {
-                match mode {
-                    BindMode::Strict => bindings.bind_with_construction(name, dt, creation)?,
-                    BindMode::Widening => {
-                        bindings.bind_widening_with_construction(name, dt, creation)?
-                    }
-                    BindMode::TrinoCoercion => {
-                        unreachable!("Trino signatures consume full value types")
-                    }
-                }
-            }
-            DataType::Null => {
-                bindings.bind_null_with_construction(name, creation)?;
-                true
-            }
-            _ => false,
-        },
-        // A NULL literal is a value of whatever list or map the position
-        // turns out to hold, exactly as it is for a bare type variable. It
-        // decides nothing, so any variable inside the spec is left open for a
-        // later position to decide -- `arrays_overlap(a, NULL)` takes its
-        // element type from `a`.
-        TypeSpec::MapWithUninhabitedKey { map, value } => {
-            super::map_lookup_core::has_uninhabited_map_key_carrier(dt)
-                && bindings.bind_with_construction(map, dt, creation)?
-                && match dt {
-                    DataType::Map(entries, _) => match entries.data_type() {
-                        DataType::Struct(fields) => bindings.bind_with_construction(
-                            value,
-                            fields[1].data_type(),
-                            creation,
-                        )?,
-                        _ => false,
-                    },
-                    _ => false,
-                }
-        }
-        TypeSpec::List(inner_spec) if matches!(dt, DataType::Null) => {
-            bind_nothing_with_construction(inner_spec, bindings, creation)?;
-            true
-        }
-        TypeSpec::Map(key_spec, value_spec) if matches!(dt, DataType::Null) => {
-            bind_nothing_with_construction(key_spec, bindings, creation)?;
-            bind_nothing_with_construction(value_spec, bindings, creation)?;
-            true
-        }
-        TypeSpec::List(inner_spec) => match dt {
-            DataType::List(field) | DataType::LargeList(field) => {
-                unify_with_construction(inner_spec, field.data_type(), bindings, mode, creation)?
-            }
-            _ => false,
-        },
-        TypeSpec::Map(key_spec, value_spec) => match dt {
-            DataType::Map(entries, _) => {
-                let DataType::Struct(fields) = entries.data_type() else {
-                    return Ok(false);
-                };
-                if fields.len() != 2 {
-                    return Ok(false);
-                }
-                unify_with_construction(key_spec, fields[0].data_type(), bindings, mode, creation)?
-                    && unify_with_construction(
-                        value_spec,
-                        fields[1].data_type(),
-                        bindings,
-                        mode,
-                        creation,
-                    )?
-            }
-            _ => false,
-        },
-        // For anchor specs, fall back to the no-bindings matcher.
-        _ => anchor_matches(spec, dt),
-    })
-}
-
-/// Merge the actual value identities; NULL remains undecided. Carrier widening
-/// is used only after every already-decided logical domain agrees, or the
-/// exact value conversion owner admits the selected common-domain targets. This API
-pub(super) fn merge_value_types_with_construction<E>(
+/// Strict matching leaves NULL undecided and keeps every decided domain.
+fn merge_value_types_with_construction<E>(
     left: &FunctionValueType,
     right: &FunctionValueType,
-    widening: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<Option<FunctionValueType>, ConstructionFailure<E>> {
     if left.validate().is_err() || right.validate().is_err() {
@@ -1110,43 +888,15 @@ pub(super) fn merge_value_types_with_construction<E>(
     if right.data_type() == &DataType::Null {
         return semantic_option(creation.nullable(left, left.nullable() || right.nullable()));
     }
-    let (logical_type, domain_carrier) = if left.logical_type() == right.logical_type() {
-        (left.logical_type(), None)
-    } else if widening {
-        match (left.logical_type(), right.logical_type()) {
-            (ValueLogicalType::LargeInt, ValueLogicalType::Physical)
-                if matches!(
-                    right.data_type(),
-                    DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-                ) =>
-            {
-                (ValueLogicalType::LargeInt, Some(left.data_type().clone()))
-            }
-            (ValueLogicalType::Physical, ValueLogicalType::LargeInt)
-                if matches!(
-                    left.data_type(),
-                    DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-                ) =>
-            {
-                (ValueLogicalType::LargeInt, Some(right.data_type().clone()))
-            }
-            _ => return Ok(None),
-        }
-    } else {
-        return Ok(None);
-    };
-    if !widening && !semantic_domains_agree(left.value_type(), right.value_type()) {
+    let logical_type = left.logical_type();
+    if logical_type != right.logical_type()
+        || !semantic_domains_agree(left.value_type(), right.value_type())
+    {
         return Ok(None);
     }
-    let data_type = if let Some(carrier) = domain_carrier {
-        carrier
-    } else if let Some(merged) =
+    let Some(data_type) =
         merge_undecided_types_with_construction(left.data_type(), right.data_type(), creation)?
-    {
-        merged
-    } else if widening {
-        creation.wider(left.data_type(), right.data_type())?
-    } else {
+    else {
         return Ok(None);
     };
     let Some(result) = semantic_option(creation.common(data_type, left, right))? else {
@@ -1156,9 +906,9 @@ pub(super) fn merge_value_types_with_construction<E>(
         return Ok(None);
     }
     Ok(
-        (super::value_conversion::assignment_domains_authorized_with_construction(
+        (crate::builtin::value_conversion::assignment_domains_authorized_with_construction(
             left, &result, creation,
-        )? && super::value_conversion::assignment_domains_authorized_with_construction(
+        )? && crate::builtin::value_conversion::assignment_domains_authorized_with_construction(
             right, &result, creation,
         )?)
         .then_some(result),
@@ -1218,9 +968,9 @@ pub(crate) fn declared_list(
             None,
         ),
     )
-    .map_err(super::scalar_construction::pure_value)
+    .map_err(crate::scalar_construction::pure_value)
 }
-pub(super) fn declared_list_with_construction<E>(
+pub(crate) fn declared_list_with_construction<E>(
     item: &FunctionValueType,
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
@@ -1229,7 +979,7 @@ pub(super) fn declared_list_with_construction<E>(
     declared_list_exact_with_construction(&item, nullable, creation)
 }
 
-pub(super) fn declared_list_exact_with_construction<E>(
+pub(crate) fn declared_list_exact_with_construction<E>(
     item: &FunctionValueType,
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
@@ -1254,9 +1004,9 @@ pub(crate) fn declared_map(
             None,
         ),
     )
-    .map_err(super::scalar_construction::pure_value)
+    .map_err(crate::scalar_construction::pure_value)
 }
-pub(super) fn declared_map_with_construction<E>(
+pub(crate) fn declared_map_with_construction<E>(
     key: &FunctionValueType,
     value: &FunctionValueType,
     nullable: bool,
@@ -1266,7 +1016,7 @@ pub(super) fn declared_map_with_construction<E>(
     declared_map_exact_values_with_construction(key, &value, nullable, creation)
 }
 
-pub(super) fn declared_map_exact_values_with_construction<E>(
+pub(crate) fn declared_map_exact_values_with_construction<E>(
     key: &FunctionValueType,
     value: &FunctionValueType,
     nullable: bool,
@@ -1301,9 +1051,9 @@ pub(crate) fn declared_struct(
             None,
         ),
     )
-    .map_err(super::scalar_construction::pure_value)
+    .map_err(crate::scalar_construction::pure_value)
 }
-pub(super) fn declared_struct_with_construction<E>(
+pub(crate) fn declared_struct_with_construction<E>(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
@@ -1311,7 +1061,7 @@ pub(super) fn declared_struct_with_construction<E>(
     declared_struct_fields_with_construction(fields, nullable, false, creation)
 }
 
-pub(super) fn declared_struct_fields_with_construction<E>(
+pub(crate) fn declared_struct_fields_with_construction<E>(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
     exact_children: bool,
@@ -1352,7 +1102,7 @@ pub(super) fn declared_struct_fields_with_construction<E>(
 /// Bind one actual argument against the existing declaration vocabulary.
 /// Coercion targets were admitted by the carrier resolver; logical identities
 /// are checked independently and never inferred from those target carriers.
-pub(super) fn unify_value_with_construction<E>(
+pub(crate) fn unify_value_with_construction<E>(
     spec: &TypeSpec,
     ty: &FunctionValueType,
     bindings: &mut Bindings,
@@ -1363,6 +1113,22 @@ pub(super) fn unify_value_with_construction<E>(
         return Ok(false);
     }
     Ok(match spec {
+        TypeSpec::Timestamp(name) | TypeSpec::TimestampWithTimeZone(name) => {
+            let zoned = matches!(spec, TypeSpec::TimestampWithTimeZone(_));
+            let coercion = matches!(mode, BindMode::TrinoCoercion);
+            let precision = match ty.value_type().kind() {
+                ValueKind::Temporal(TemporalType::Timestamp(precision)) if !zoned || coercion => {
+                    *precision
+                }
+                ValueKind::Temporal(TemporalType::TimestampWithTimeZone(precision)) if zoned => {
+                    *precision
+                }
+                ValueKind::Scalar(DataType::Date32) if coercion => TemporalPrecision::WHOLE_SECONDS,
+                ValueKind::Scalar(DataType::Null) if coercion => TemporalPrecision::DEFAULT,
+                _ => return Ok(false),
+            };
+            bindings.bind_timestamp_precision(name, precision, mode, creation)?
+        }
         TypeSpec::Character(kind, width) => {
             let actual_width = match ty.value_type().kind() {
                 ValueKind::BoundedCharacter(actual)
@@ -1393,7 +1159,7 @@ pub(super) fn unify_value_with_construction<E>(
         TypeSpec::Any(name) => bindings.bind_value_with_construction(name, ty, mode, creation)?,
         TypeSpec::AnyType => true,
         TypeSpec::MapWithUninhabitedKey { map, value } => {
-            if !super::map_lookup_core::has_uninhabited_map_key(ty) {
+            if !has_uninhabited_map_key(ty) {
                 false
             } else {
                 let actual_value = creation.child(ty, 1)?;
@@ -1509,7 +1275,9 @@ pub(super) fn unify_value_with_construction<E>(
                     ty.nullable(),
                     creation,
                 ))? {
-                    Some(target) => super::value_conversion::recipe_family(ty, &target).is_ok(),
+                    Some(target) => {
+                        crate::builtin::value_conversion::allows_assignment_coercion(ty, &target)
+                    }
                     None => false,
                 }
             }
@@ -1536,20 +1304,141 @@ pub(super) fn unify_value_with_construction<E>(
         _ => ty.logical_type() == ValueLogicalType::Physical,
     })
 }
-pub(super) fn realize_value_with_construction<E>(
+pub(crate) fn realize_value_with_construction<E>(
     spec: &TypeSpec,
     bindings: &Bindings,
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
-    super::scalar_type_recipe::ScalarTypeRecipe::new(spec, bindings, nullable)
+    crate::scalar_type_recipe::ScalarTypeRecipe::new(spec, bindings, nullable)
         .materialize_with_construction(creation)
+}
+
+/// This existing frozen Map has an uninhabited key. Its value type remains
+/// independent and complete, including nominal domains and nullability. It
+/// cannot contain an entry without violating the ordinary non-null key rule.
+/// This is a complete-type fact, independent of literal origin or row bytes.
+pub fn has_uninhabited_map_key(value: &crate::FunctionValueType) -> bool {
+    use novarocks_scalar_types::{ValueKind, ValueLogicalType};
+    if value.logical_type() != ValueLogicalType::Physical
+        || !has_uninhabited_map_key_carrier(value.data_type())
+    {
+        return false;
+    }
+    let ValueKind::Map { key, .. } = value.value_type().kind() else {
+        return false;
+    };
+    !key.nullable() && matches!(key.kind(), ValueKind::Scalar(DataType::Null))
+}
+
+/// Signature-carrier constraint only; executable selection also checks the
+/// complete semantic declaration through `has_uninhabited_map_key`.
+pub(crate) fn has_uninhabited_map_key_carrier(value: &DataType) -> bool {
+    let DataType::Map(entries, _) = value else {
+        return false;
+    };
+    let DataType::Struct(fields) = entries.data_type() else {
+        return false;
+    };
+    fields.len() == 2
+        && !entries.is_nullable()
+        && fields[0].data_type() == &DataType::Null
+        && !fields[0].is_nullable()
+}
+
+/// Report ambiguity from a dedicated binder without supplying guessed overloads.
+pub fn ambiguous_overload<'a>(
+    arguments: impl IntoIterator<Item = &'a FunctionValueType>,
+) -> crate::FunctionBindingError {
+    crate::FunctionBindingError::AmbiguousOverload {
+        arguments: arguments.into_iter().map(render_value_type).collect(),
+        candidates: Box::new([]),
+    }
+}
+
+pub(crate) fn render_value_type(ty: &FunctionValueType) -> String {
+    render_kind(ty.value_type().kind())
+}
+
+fn render_kind(kind: &ValueKind) -> String {
+    match kind {
+        ValueKind::Scalar(carrier) => match carrier {
+            DataType::Null => "unknown".into(),
+            DataType::Boolean => "boolean".into(),
+            DataType::Int8 => "tinyint".into(),
+            DataType::Int16 => "smallint".into(),
+            DataType::Int32 => "integer".into(),
+            DataType::Int64 => "bigint".into(),
+            DataType::Float32 => "real".into(),
+            DataType::Float64 => "double".into(),
+            DataType::Date32 => "date".into(),
+            DataType::Decimal128(p, s) | DataType::Decimal256(p, s) => format!("decimal({p},{s})"),
+            other => other.to_string(),
+        },
+        ValueKind::String => "varchar".into(),
+        ValueKind::Binary => "varbinary".into(),
+        ValueKind::BoundedCharacter(ty) => {
+            let name = match ty.kind() {
+                CharacterKind::Char => "char",
+                CharacterKind::Varchar => "varchar",
+            };
+            format!("{name}({})", ty.length())
+        }
+        ValueKind::Temporal(ty) => match ty {
+            TemporalType::Timestamp(precision) => format!("timestamp({})", precision.digits()),
+            TemporalType::TimestampWithTimeZone(precision) => {
+                format!("timestamp({}) with time zone", precision.digits())
+            }
+            TemporalType::Time(precision) => format!("time({})", precision.digits()),
+            TemporalType::TimeWithTimeZone(precision) => {
+                format!("time({}) with time zone", precision.digits())
+            }
+            TemporalType::Interval(qualifier) if qualifier.is_year_month() => {
+                "interval year to month".into()
+            }
+            TemporalType::Interval(_) => "interval day to second".into(),
+        },
+        ValueKind::List(item) | ValueKind::FixedSizeList { item, .. } => {
+            format!("array({})", render_kind(item.kind()))
+        }
+        ValueKind::Map { key, value } => {
+            format!(
+                "map({}, {})",
+                render_kind(key.kind()),
+                render_kind(value.kind())
+            )
+        }
+        ValueKind::Struct(fields) => format!(
+            "row({})",
+            fields
+                .iter()
+                .map(|field| render_kind(field.value_type().kind()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        ValueKind::Nominal(ty) => format!("{ty:?}").to_ascii_lowercase(),
+        ValueKind::Union(_) => "union".into(),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use arrow_schema::TimeUnit;
+
+    fn unify(spec: &TypeSpec, ty: &DataType, bindings: &mut Bindings, mode: BindMode) -> bool {
+        unify_value_with_construction(
+            spec,
+            &FunctionValueType::new(ty.clone(), true),
+            bindings,
+            mode,
+            &mut ScalarConstruction::<std::convert::Infallible>::new(
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+                None,
+            ),
+        )
+        .unwrap()
+    }
 
     fn list_of(item: DataType) -> DataType {
         DataType::List(Arc::new(Field::new("item", item, true)))
@@ -1626,8 +1515,8 @@ mod tests {
     }
 
     #[test]
-    fn unify_widening_merges_conflicting_bindings() {
-        // `coalesce(T, T)` called with `(Int8, Int64)` in widening mode
+    fn unify_trino_coercion_merges_compatible_bindings() {
+        // `coalesce(T, T)` called with `(Int8, Int64)` under Trino coercion
         // binds T to the wider type (Int64).
         let arg_spec = TypeSpec::Any("T");
         let mut b = Bindings::default();
@@ -1635,13 +1524,13 @@ mod tests {
             &arg_spec,
             &DataType::Int8,
             &mut b,
-            BindMode::Widening
+            BindMode::TrinoCoercion
         ));
         assert!(unify(
             &arg_spec,
             &DataType::Int64,
             &mut b,
-            BindMode::Widening
+            BindMode::TrinoCoercion
         ));
         assert_eq!(b.lookup("T"), Some(DataType::Int64));
     }

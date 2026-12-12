@@ -545,7 +545,8 @@ fn catalog(owner: Arc<Owner>) -> PureEngineFunctionCatalog {
         None
     };
     if let Some(name) = additional_builtin {
-        let builtin = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let builtin =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         let metadata = builtin.metadata();
         let definition = metadata.definition(name, FunctionKind::Scalar).unwrap();
         let declaration = definition.binding_declaration().unwrap();

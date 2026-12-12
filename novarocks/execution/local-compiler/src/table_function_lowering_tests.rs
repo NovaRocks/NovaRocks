@@ -104,8 +104,7 @@ fn admission() -> FragmentPackageAdmission {
 
 /// The sealed builtin UNNEST owner with its actually installed TableV1 kernel.
 fn unnest_catalog() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(
@@ -133,8 +132,7 @@ fn unnest_catalog() -> PureEngineFunctionCatalog {
 
 /// A sealed catalog with no table kernel at all: only RAND is installed.
 fn rand_catalog() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(

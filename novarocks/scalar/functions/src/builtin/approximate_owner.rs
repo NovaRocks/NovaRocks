@@ -23,8 +23,9 @@ use super::{
     approx_histogram_kernel::{
         ApproxHistogramKernel, FREQUENCY_STATE_FORMAT, PERCENTILE_STATE_FORMAT,
     },
-    binding_control,
 };
+use crate::binding_control;
+
 use crate::aggregate_types::{AggregateTypeArguments, AggregateTypeRecipe};
 use crate::kernel_control::{compile_failure, invalid};
 use crate::*;
@@ -728,7 +729,6 @@ impl<K: Send + Sync> ApproximateOwner<K> {
             })
             .ok_or(FunctionResolutionError::NoMatchingSignature {
                 candidates: family.overloads().len(),
-                binding_enforced: true,
             })?;
         let as_resolution =
             |error: FunctionBindingError| FunctionResolutionError::BadSignature(error.to_string());

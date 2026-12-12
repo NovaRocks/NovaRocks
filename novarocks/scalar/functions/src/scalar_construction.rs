@@ -23,22 +23,22 @@ use novarocks_scalar_types::{
     ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
 };
 use std::{alloc::Layout, sync::Arc};
-pub(super) type Failure<E> = ValueConstructionFailure<E>;
-pub(super) struct ScalarConstruction<'a, E> {
+pub(crate) type Failure<E> = ValueConstructionFailure<E>;
+pub(crate) struct ScalarConstruction<'a, E> {
     observer: Option<&'a mut dyn FnMut(ValueConstructionRequest) -> Result<(), E>>,
     storage: ValueTypeStorageLifetime,
 }
 impl<'a, E> ScalarConstruction<'a, E> {
-    pub(super) fn new(
+    pub(crate) fn new(
         storage: ValueTypeStorageLifetime,
         observer: Option<&'a mut dyn FnMut(ValueConstructionRequest) -> Result<(), E>>,
     ) -> Self {
         Self { storage, observer }
     }
-    pub(super) fn storage(&self) -> ValueTypeStorageLifetime {
+    pub(crate) fn storage(&self) -> ValueTypeStorageLifetime {
         self.storage.clone()
     }
-    pub(super) fn observer(
+    pub(crate) fn observer(
         &mut self,
     ) -> Option<&mut dyn FnMut(ValueConstructionRequest) -> Result<(), E>> {
         match &mut self.observer {
@@ -46,7 +46,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
             None => None,
         }
     }
-    pub(super) fn exact(
+    pub(crate) fn exact(
         &mut self,
         make: impl FnOnce() -> Result<Layout, layout::LayoutResourceError>,
     ) -> Result<(), Failure<E>> {
@@ -55,7 +55,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         }
         Ok(())
     }
-    pub(super) fn array<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
+    pub(crate) fn array<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
         if len != 0 {
             self.exact(|| {
                 Layout::array::<T>(len).map_err(|_| layout::LayoutResourceError::Arithmetic)
@@ -63,14 +63,14 @@ impl<'a, E> ScalarConstruction<'a, E> {
         }
         Ok(())
     }
-    pub(super) fn arc_slice<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
+    pub(crate) fn arc_slice<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
         self.exact(|| {
             layout::arc_layout(
                 Layout::array::<T>(len).map_err(|_| layout::LayoutResourceError::Arithmetic)?,
             )
         })
     }
-    pub(super) fn collected_vec<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
+    pub(crate) fn collected_vec<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
         if let Some(observer) = self.observer() {
             let upper = vec::original_fresh_push_requests::<T, Failure<E>>(len, &mut || {
                 observer(ValueConstructionRequest::Work(1)).map_err(Failure::Observer)
@@ -82,11 +82,11 @@ impl<'a, E> ScalarConstruction<'a, E> {
         }
         Ok(())
     }
-    pub(super) fn collected_box<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
+    pub(crate) fn collected_box<T>(&mut self, len: usize) -> Result<(), Failure<E>> {
         self.collected_vec::<T>(len)?;
         self.array::<T>(len)
     }
-    pub(super) fn fields_from_values(&mut self, len: usize) -> Result<(), Failure<E>> {
+    pub(crate) fn fields_from_values(&mut self, len: usize) -> Result<(), Failure<E>> {
         if let Some(observer) = self.observer() {
             for _ in 0..len {
                 observer(ValueConstructionRequest::Work(1)).map_err(Failure::Observer)?;
@@ -99,7 +99,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         self.collected_vec::<Arc<Field>>(len)?;
         self.arc_slice::<Arc<Field>>(len)
     }
-    pub(super) fn push<T>(&mut self, values: &Vec<T>) -> Result<(), Failure<E>> {
+    pub(crate) fn push<T>(&mut self, values: &Vec<T>) -> Result<(), Failure<E>> {
         if let Some(observer) = self.observer() {
             let facts = vec::push_growth(values)?;
             if let Some(layout) = facts.requested_backing {
@@ -108,7 +108,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         }
         Ok(())
     }
-    pub(super) fn field(
+    pub(crate) fn field(
         &mut self,
         name: &str,
         ty: DataType,
@@ -119,7 +119,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         self.exact(|| layout::arc_layout(Layout::new::<Field>()))?;
         Ok(Arc::new(field))
     }
-    pub(super) fn field_owned(
+    pub(crate) fn field_owned(
         &mut self,
         name: String,
         ty: DataType,
@@ -129,7 +129,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         self.exact(|| layout::arc_layout(Layout::new::<Field>()))?;
         Ok(Arc::new(Field::new(name, ty, nullable)))
     }
-    pub(super) fn publish_facts<T: novarocks_scalar_types::TypedFact>(
+    pub(crate) fn publish_facts<T: novarocks_scalar_types::TypedFact>(
         &mut self,
         facts: Vec<T>,
     ) -> Result<novarocks_scalar_types::TypedFactSlice<T>, Failure<E>> {
@@ -144,7 +144,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
             self.storage(),
         ))
     }
-    pub(super) fn publish_arguments(
+    pub(crate) fn publish_arguments(
         &mut self,
         arguments: Vec<crate::FunctionArgumentType>,
     ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, Failure<E>> {
@@ -155,7 +155,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
     /// piece is nonempty), alloc::fmt constructs that String, and String's two
     /// writes use the original RawVec reserve geometry. This is a cumulative
     /// temporary operation upper, not a general diagnostic-format model.
-    pub(super) fn col_name(&mut self, index: usize) -> Result<String, Failure<E>> {
+    pub(crate) fn col_name(&mut self, index: usize) -> Result<String, Failure<E>> {
         if let Some(observer) = self.observer() {
             let ordinal = index
                 .checked_add(1)
@@ -178,10 +178,10 @@ impl<'a, E> ScalarConstruction<'a, E> {
         }
         Ok(format!("col{}", index + 1))
     }
-    pub(super) fn cloned_data_type(&mut self, ty: &DataType) -> Result<DataType, Failure<E>> {
+    pub(crate) fn cloned_data_type(&mut self, ty: &DataType) -> Result<DataType, Failure<E>> {
         novarocks_scalar_types::clone_data_type_with_construction(ty, self.observer())
     }
-    pub(super) fn value(
+    pub(crate) fn value(
         &mut self,
         ty: DataType,
         nullable: bool,
@@ -196,7 +196,24 @@ impl<'a, E> ScalarConstruction<'a, E> {
             self.observer(),
         )
     }
-    pub(super) fn character(
+    pub(crate) fn temporal(
+        &mut self,
+        temporal: novarocks_scalar_types::TemporalType,
+        nullable: bool,
+    ) -> Result<FunctionValueType, Failure<E>> {
+        let storage = self.storage();
+        let value = ValueTypeRef::try_new_with_construction(
+            ValueKind::Temporal(temporal),
+            nullable,
+            storage.clone(),
+            self.observer(),
+        )?;
+        let layout =
+            ValueLayout::try_new_with_construction(&temporal.carrier(), storage, self.observer())?;
+        Ok(FunctionValueType::try_from_value(value, layout)?)
+    }
+
+    pub(crate) fn character(
         &mut self,
         character: CharacterType,
         carrier: DataType,
@@ -212,7 +229,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let layout = ValueLayout::try_new_with_construction(&carrier, storage, self.observer())?;
         Ok(FunctionValueType::try_from_value(value, layout)?)
     }
-    pub(super) fn nullable(
+    pub(crate) fn nullable(
         &mut self,
         source: &FunctionValueType,
         nullable: bool,
@@ -220,7 +237,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let storage = self.storage();
         source.with_nullable_with_construction(nullable, storage, self.observer())
     }
-    pub(super) fn child(
+    pub(crate) fn child(
         &mut self,
         source: &FunctionValueType,
         index: usize,
@@ -228,14 +245,14 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let storage = self.storage();
         source.child_at_with_construction(index, storage, self.observer())
     }
-    pub(super) fn wider(
+    pub(crate) fn wider(
         &mut self,
         left: &DataType,
         right: &DataType,
     ) -> Result<DataType, Failure<E>> {
         novarocks_scalar_types::wider_type_with_construction(left, right, self.observer())
     }
-    pub(super) fn trino_common(
+    pub(crate) fn trino_common(
         &mut self,
         left: &FunctionValueType,
         right: &FunctionValueType,
@@ -248,7 +265,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
             self.observer(),
         )
     }
-    pub(super) fn common(
+    pub(crate) fn common(
         &mut self,
         carrier: DataType,
         left: &FunctionValueType,
@@ -264,7 +281,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         )
     }
 }
-pub(super) fn semantic_option<T, E>(
+pub(crate) fn semantic_option<T, E>(
     result: Result<T, Failure<E>>,
 ) -> Result<Option<T>, Failure<E>> {
     match result {
@@ -273,7 +290,7 @@ pub(super) fn semantic_option<T, E>(
         Err(error) => Err(error),
     }
 }
-pub(super) fn pure_string(error: Failure<std::convert::Infallible>) -> String {
+pub(crate) fn pure_string(error: Failure<std::convert::Infallible>) -> String {
     match error {
         Failure::Rule(error) => error,
         Failure::ValueType(error) => {
@@ -286,7 +303,7 @@ pub(super) fn pure_string(error: Failure<std::convert::Infallible>) -> String {
     }
 }
 
-pub(super) fn pure_value(
+pub(crate) fn pure_value(
     error: Failure<std::convert::Infallible>,
 ) -> novarocks_scalar_types::ValueTypeError {
     match error {
@@ -303,7 +320,7 @@ pub(super) fn pure_value(
 }
 
 #[derive(Debug)]
-pub(super) enum OwnerFailure<E> {
+pub(crate) enum OwnerFailure<E> {
     Binding(crate::FunctionBindingError),
     Construction(Failure<E>),
 }
@@ -318,7 +335,7 @@ impl<E> From<Failure<E>> for OwnerFailure<E> {
     }
 }
 impl OwnerFailure<std::convert::Infallible> {
-    pub(super) fn into_pure(self) -> crate::FunctionBindingError {
+    pub(crate) fn into_pure(self) -> crate::FunctionBindingError {
         match self {
             Self::Binding(error) => error,
             Self::Construction(error) => crate::FunctionBindingError::from(pure_value(error)),
@@ -332,9 +349,9 @@ impl<E> From<novarocks_scalar_types::ValueTypeError> for OwnerFailure<E> {
     }
 }
 
-pub(super) use crate::FunctionBindingConstructionResource as ConstructionResource;
+pub(crate) use crate::FunctionBindingConstructionResource as ConstructionResource;
 #[derive(Debug)]
-pub(super) enum ResolutionFailure<H> {
+pub(crate) enum ResolutionFailure<H> {
     Resolution(crate::FunctionResolutionError),
     Creator(H),
     Resource(ConstructionResource),
@@ -350,7 +367,7 @@ impl<H> From<novarocks_scalar_types::CompileControlError> for ResolutionFailure<
     }
 }
 impl ResolutionFailure<std::convert::Infallible> {
-    pub(super) fn into_pure(self) -> crate::FunctionResolutionError {
+    pub(crate) fn into_pure(self) -> crate::FunctionResolutionError {
         match self {
             Self::Resolution(error) => error,
             Self::Creator(never) => match never {},
@@ -358,7 +375,7 @@ impl ResolutionFailure<std::convert::Infallible> {
         }
     }
 }
-pub(super) fn borrow_creator<'borrow, H>(
+pub(crate) fn borrow_creator<'borrow, H>(
     port: &'borrow mut Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
 ) -> Option<&'borrow mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>> {
     match port {
@@ -453,7 +470,7 @@ fn with_scope_creation<T, H, F: ScopedFailure<H>>(
         Failure::BTree(error) => F::resource(ConstructionResource::BTree(error)),
     })
 }
-pub(super) fn with_resolution_creation<T, H>(
+pub(crate) fn with_resolution_creation<T, H>(
     creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     body: impl FnOnce(
@@ -462,7 +479,7 @@ pub(super) fn with_resolution_creation<T, H>(
 ) -> Result<T, ResolutionFailure<H>> {
     with_scope_creation(creation, work, body)
 }
-pub(super) fn with_binding_creation<T, H>(
+pub(crate) fn with_binding_creation<T, H>(
     creation: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     body: impl FnOnce(
@@ -472,12 +489,12 @@ pub(super) fn with_binding_creation<T, H>(
     with_scope_creation(creation, work, body)
 }
 
-pub(super) fn into_binding_creation<H>(
+pub(crate) fn into_binding_creation<H>(
     error: ResolutionFailure<H>,
 ) -> crate::FunctionBindingCreationFailure<H> {
     match error {
         ResolutionFailure::Resolution(error) => crate::FunctionBindingCreationFailure::Binding(
-            super::catalogue::binding_resolution_error(error),
+            crate::overload_selection::binding_resolution_error(error),
         ),
         ResolutionFailure::Creator(error) => crate::FunctionBindingCreationFailure::Creator(error),
         ResolutionFailure::Resource(error) => {
@@ -486,7 +503,7 @@ pub(super) fn into_binding_creation<H>(
     }
 }
 
-pub(super) fn binding_owner_failure<H>(
+pub(crate) fn binding_owner_failure<H>(
     error: OwnerFailure<crate::FunctionBindingCreationFailure<H>>,
 ) -> Failure<crate::FunctionBindingCreationFailure<H>> {
     match error {

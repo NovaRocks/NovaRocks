@@ -104,8 +104,7 @@ fn admission() -> FragmentPackageAdmission {
 /// A sealed subset of the real builtin catalogue holding exactly the named
 /// definitions, each installed record read from the definition's own owner.
 fn catalog() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = Vec::new();
     for (name, kind) in [
@@ -260,8 +259,7 @@ fn install_pure_unit(builder: &mut FragmentBuilder, node: NodeId) {
 }
 
 fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPackage> {
-    let complete =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let complete = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut pools = ConstantPools::empty();
     let mut builder = FragmentBuilder::new(FragmentId::new(47));
     let columns = (0..3)

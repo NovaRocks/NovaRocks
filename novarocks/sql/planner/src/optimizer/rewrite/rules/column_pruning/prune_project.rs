@@ -471,7 +471,7 @@ mod tests {
             let argument =
                 crate::optimizer::scalar::function_argument(&arena, true_lit, control).unwrap();
             let selected = crate::functions::bind_assert_true(
-                crate::functions::builtin_engine_function_catalog(),
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
                 &[argument],
                 control,
             )

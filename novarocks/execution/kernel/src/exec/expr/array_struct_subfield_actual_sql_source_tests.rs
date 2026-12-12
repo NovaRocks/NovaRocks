@@ -46,7 +46,7 @@ fn sources() -> [novarocks_sql::compiler::SqlAuthoredPhysicalPlan; 2] {
 }
 #[test]
 fn array_struct_subfield_actual_required_sql_full_binding_source() {
-    let catalog = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
     let definition = catalog
         .definition(
             "__array_struct_subfield",
@@ -126,7 +126,7 @@ fn array_struct_subfield_actual_required_sql_compiler_closure() {
     for source in sources() {
         let results = super::filter_conjunction_actual_sql_compiler_tests::compiler_results(
             &source,
-            &super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue(),
+            &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
         );
         assert!(!results.is_empty());
         for (fragment, program) in results {

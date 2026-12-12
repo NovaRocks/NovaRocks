@@ -50,7 +50,7 @@ const CONSTANT_SHAPE: EvaluationShape = EvaluationShape {
     input_rows: 1,
 };
 fn fixture() -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
-    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
 }
 
 fn parameters() -> SemanticParameters {
@@ -611,7 +611,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
                 type_text(source),
                 Err(TextError::Typing {
                     cause: TypingError::Binding(
-                        novarocks_functions::FunctionBindingError::AmbiguousOverload
+                        novarocks_functions::FunctionBindingError::AmbiguousOverload { .. }
                     ),
                     ..
                 })

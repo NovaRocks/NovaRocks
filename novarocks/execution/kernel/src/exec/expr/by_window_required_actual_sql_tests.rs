@@ -78,8 +78,7 @@ fn inspect(source: &SqlAuthoredPhysicalPlan) -> usize {
 fn compile(sql: &str, fields: &[Field]) {
     let source = sql_source_with_declared_fields(sql, fields);
     assert_eq!(inspect(&source), 2);
-    let functions =
-        super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = compiler_results_with_declared_read_fields(&source, fields, &functions)
         .into_iter()
         .map(|(id, result)| (id, result.unwrap()))

@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true

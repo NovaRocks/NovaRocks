@@ -352,7 +352,7 @@ mod tests {
         source.analyze(
             facts,
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
         )
     }
@@ -415,7 +415,7 @@ mod tests {
         let progress = source
             .begin_analysis(
                 crate::functions::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 policy,
             )
             .unwrap();

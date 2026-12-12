@@ -31,19 +31,13 @@ use crate::{
     InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
     PureImplementationId, PureKernelAbi,
 };
+#[cfg(test)]
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 
-struct FixtureCompileControl;
-
-impl PureCompileControl for FixtureCompileControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
 pub fn rng_subset() -> PureEngineFunctionCatalog {
-    let actual = crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
-    let definition = actual
+    let mut bundle = EngineFunctionCatalogBuilder::new();
+    crate::builtin::catalogue::contribute_legacy_builtin_functions(&mut bundle).unwrap();
+    let definition = bundle
         .definition("rand", FunctionKind::Scalar)
         .unwrap()
         .clone();
@@ -78,15 +72,6 @@ pub fn rng_subset() -> PureEngineFunctionCatalog {
         .unwrap()
 }
 
-// Use the same checked installation and declaration closure as Server.
-pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog> {
-    static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
-        std::sync::OnceLock::new();
-    std::sync::Arc::clone(
-        SHARED.get_or_init(|| std::sync::Arc::new(installed_builtin_owner_catalogue())),
-    )
-}
-
 /// Compose the original ABS adapter with one narrower support rule for a
 /// compatibility test. The process declarations remain the same.
 pub fn catalogue_with_restricted_i32_abs(
@@ -105,6 +90,27 @@ pub fn catalogue_with_restricted_i32_abs(
     builder.seal_bound().unwrap()
 }
 
+#[cfg(test)]
+struct FixtureCompileControl;
+
+#[cfg(test)]
+impl PureCompileControl for FixtureCompileControl {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+// Use the same checked installation and declaration closure as Server.
+pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog> {
+    static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
+        std::sync::OnceLock::new();
+    std::sync::Arc::clone(
+        SHARED.get_or_init(|| std::sync::Arc::new(installed_builtin_owner_catalogue())),
+    )
+}
+
+#[cfg(test)]
 pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
     let metadata = crate::builtin::catalogue::builtin_engine_function_catalog();
     let control = FixtureCompileControl;

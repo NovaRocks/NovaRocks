@@ -1524,7 +1524,9 @@ mod tests {
         );
 
         let mut builder = EngineFunctionCatalogBuilder::new();
-        for definition in crate::functions::builtin_engine_function_catalog().definitions() {
+        for definition in
+            novarocks_builtin_functions::builtin_engine_function_catalog().definitions()
+        {
             if definition.canonical_name() != "sum" || definition.kind() != FunctionKind::Aggregate
             {
                 builder.register(definition.clone()).unwrap();
@@ -2211,7 +2213,7 @@ mod tests {
         let argument =
             crate::optimizer::scalar::function_argument(&memo.scalars, guard, control).unwrap();
         let selected = crate::functions::bind_assert_true(
-            crate::functions::builtin_engine_function_catalog(),
+            novarocks_builtin_functions::builtin_engine_function_catalog(),
             &[argument],
             control,
         )

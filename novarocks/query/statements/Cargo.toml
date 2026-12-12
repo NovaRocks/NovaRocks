@@ -42,9 +42,9 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
-novarocks-functions.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-sql = { workspace = true }

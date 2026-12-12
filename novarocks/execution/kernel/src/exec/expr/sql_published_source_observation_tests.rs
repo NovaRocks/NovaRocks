@@ -1,13 +1,13 @@
 //! Actual SQL completion and actual public DML lowering publication probes.
 //! Test receipt storage is explicit; this is not FE host admission or MEM proof.
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
     ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId, ConnectorWriteFieldToken,
 };
-use novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog;
 use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
 use novarocks_sql::binding::SqlTableBindingAllocator;
@@ -105,7 +105,7 @@ fn query(
         session,
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         super::test_support::constant_policy(),
         control.clone(),
         PipelineDopDomain {
@@ -138,7 +138,7 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
         SqlPlanningEnvironment::Distributed,
         &catalog,
         &functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
         super::test_support::constant_policy(),
         control.clone(),

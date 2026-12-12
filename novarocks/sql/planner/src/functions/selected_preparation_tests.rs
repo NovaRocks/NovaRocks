@@ -227,7 +227,8 @@ fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment(
         ),
         Err(FunctionSpecializationFailure::MissingPureImplementation(_))
     ));
-    let installed = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let installed =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let selected = Arc::new(source.selected.clone());
     let uses = [Some(ExpressionUseId::new(0))];
     let parameters = SemanticParameters::try_new([]).unwrap();

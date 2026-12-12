@@ -3305,7 +3305,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
@@ -3332,7 +3332,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
@@ -3363,7 +3363,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
         );
@@ -3491,7 +3491,7 @@ mod tests {
                     functions: crate::functions::builtin_sql_function_catalog(),
 
                     sealed_functions:
-                        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                     constant_policy: crate::constant::test_constant_policy(),
                     control: SqlCompileControl::unbounded(),
                 },
@@ -4593,7 +4593,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             effective.clone(),
             constant_policy,
             control.clone(),
@@ -4616,7 +4616,7 @@ mod tests {
                 optimizer_settings: crate::planning::dml::dml_change_stream_optimizer_settings(),
             },
             crate::compiler::SqlPlanningEnvironment::NotApplicable,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy,
             control.clone(),
         )

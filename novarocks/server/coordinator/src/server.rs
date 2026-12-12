@@ -1653,7 +1653,7 @@ mod tests {
 
     fn builtin_function_catalog() -> Arc<novarocks_functions::EngineFunctionCatalog> {
         Arc::new(
-            novarocks_sql::compiler::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .expect("builtin function catalog"),
         )
     }

@@ -336,9 +336,8 @@ fn compile_json_path_root(
     fields: &[Field],
     function: &str,
 ) -> (Arc<LocalProgram>, ProgramRootRef) {
-    use novarocks_sql_testkit::{
-        installed_builtin_owner_catalogue, sql_source_with_declared_fields,
-    };
+    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+    use novarocks_sql_testkit::sql_source_with_declared_fields;
     use novarocks_test_compile_to_execute::{
         compiler_results::compiler_results_with_declared_read_fields, programs::compiled_roots,
     };
@@ -654,7 +653,8 @@ fn nonterminal_json_wildcard_refunds_temporary_backing_and_preserves_a_reported_
 #[test]
 fn runtime_in_releases_dynamic_candidate_batches_before_requesting_the_next() {
     use arrow::{array::Int64Array, record_batch::RecordBatch};
-    use novarocks_sql_testkit::{installed_builtin_owner_catalogue, signed_inlist_source};
+    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+    use novarocks_sql_testkit::signed_inlist_source;
     use novarocks_test_compile_to_execute::programs::compiled_signed_inlist_root;
 
     let _isolated = JSON_TEST_OWNER
@@ -829,7 +829,7 @@ fn observe_preparation(
     let compiler = Arc::new(CompiledPackageInterpreter::new(
         FragmentDecodeResourceModel::try_new(&control).unwrap(),
         decode_limits(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         Arc::new(providers),
     ));
     observe_original_native_preparation(binding, memory, runtime, compiler, package, topology)

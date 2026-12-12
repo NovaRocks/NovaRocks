@@ -942,7 +942,7 @@ pub(super) fn seal_fixture_node(
 }
 
 pub(super) fn functions() -> PureEngineFunctionCatalog {
-    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
         .as_ref()
         .clone()
 }

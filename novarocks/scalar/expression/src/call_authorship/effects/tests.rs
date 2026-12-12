@@ -31,7 +31,8 @@ use novarocks_scalar_types::{DecimalOverflowPolicy, EvaluationDemand, FunctionVa
 
 #[test]
 fn missing_or_foreign_guarded_child_summary_is_refused() {
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let policy = constant_policy();
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let ty = FunctionValueType::new(DataType::Boolean, false);

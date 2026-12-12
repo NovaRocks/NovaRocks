@@ -41,8 +41,7 @@ pub enum Shape {
     Decimal,
 }
 fn catalogue(shape: Shape) -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut manifest = vec![];
     for (name, overloads, abi) in [

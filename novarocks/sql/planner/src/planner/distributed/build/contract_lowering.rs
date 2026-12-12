@@ -14997,7 +14997,7 @@ mod tests {
                         version(),
                         dop(),
                         catalog.snapshot(),
-                        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                         policy.into(),
                         control,
                     ) {
@@ -15013,7 +15013,8 @@ mod tests {
                     dop(),
                     None,
                     catalog.snapshot(),
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
+                    ),
                     policy.into(),
                     control,
                 )?;
@@ -15111,7 +15112,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &control,
             ));
@@ -15169,7 +15170,8 @@ mod tests {
                     version(),
                     dop(),
                     crate::functions::builtin_sql_function_catalog().snapshot(),
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
+                    ),
                     crate::constant::test_constant_policy(),
                     &control
                 )),
@@ -15202,7 +15204,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &control
             )),
@@ -15241,7 +15243,7 @@ mod tests {
             version(),
             dop(),
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -15666,7 +15668,7 @@ mod tests {
             version(),
             dop(),
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )?
@@ -15735,7 +15737,7 @@ mod tests {
                 targets,
             },
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -15799,7 +15801,7 @@ mod tests {
                 targets,
             },
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -15890,7 +15892,7 @@ mod tests {
                     targets,
                 },
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -15961,7 +15963,7 @@ mod tests {
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -16019,7 +16021,7 @@ mod tests {
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -16429,7 +16431,7 @@ mod tests {
                 targets,
             },
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -16635,7 +16637,7 @@ mod tests {
                     targets,
                 },
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -16915,7 +16917,7 @@ mod tests {
                     targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
                 },
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -17016,7 +17018,7 @@ mod tests {
                 targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
             },
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -17608,7 +17610,7 @@ mod tests {
             dop(),
             None,
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -18456,7 +18458,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18487,7 +18489,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18522,7 +18524,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18560,7 +18562,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             ),
@@ -18588,7 +18590,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -18615,7 +18617,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -18670,7 +18672,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -18699,7 +18701,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -19770,7 +19772,7 @@ mod tests {
             dop(),
             None,
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -20026,7 +20028,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded()
             )
@@ -20191,7 +20193,7 @@ mod tests {
                 dop(),
                 None,
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &control,
             )
@@ -20246,7 +20248,7 @@ mod tests {
             dop(),
             None,
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -20283,7 +20285,7 @@ mod tests {
             dop(),
             None,
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             &control,
         )
@@ -21204,7 +21206,7 @@ mod tests {
             version(),
             dop(),
             crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
             &control,
         )
@@ -21308,7 +21310,7 @@ mod tests {
                 version(),
                 dop(),
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 &control,
             )

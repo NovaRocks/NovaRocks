@@ -1334,7 +1334,8 @@ mod tests {
         };
 
         let parameters = SemanticParameters::try_new([]).unwrap();
-        let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         let context = TextContext {
             functions: &functions,
             constant_policy: constant_policy(),

@@ -312,7 +312,7 @@ mod tests {
             .analyze(
                 &[fact],
                 crate::functions::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
             )
             .unwrap();

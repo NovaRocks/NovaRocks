@@ -972,7 +972,7 @@ fn window_wide_rebound_gate_observes_original_nested_source_and_terminal_control
 #[test]
 fn complete_window_metadata_refuses_before_missing_names_or_catalog_lookup() {
     use novarocks_sql_parser::{ast::*, build};
-    let functions = crate::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let source = crate::planning::catalog::PlannerMemoryCatalog::default();
     let control = crate::compiler::SqlCompileControl::unbounded();
     for profile in 0..11 {
@@ -1098,7 +1098,7 @@ fn typeof_keeps_original_window_resolution() {
     let source = SourceCatalog {
         offset_nullable: false,
     };
-    let functions = crate::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     for window in ["missing_window", "(missing_window)", "(GROUPS CURRENT ROW)"] {
         let direct = format!("SELECT CAST(row_number() OVER {window} AS INT)");
         let inspected = format!("SELECT typeof(CAST(row_number() OVER {window} AS INT))");

@@ -680,6 +680,7 @@ pub struct ResolvedFunctionBinding {
 pub struct FunctionBindingResolverOwner(BindingResolverOwnerKind);
 #[derive(Clone)]
 enum BindingResolverOwnerKind {
+    AuthoredScalar(Arc<crate::authoring::registration::AuthoredScalar>),
     FixedScalar(Arc<crate::builtin::catalogue::BuiltinScalarResolver>),
     DynamicScalar(Arc<crate::builtin::catalogue::BuiltinDynamicScalarResolver>),
     Unnest(Arc<crate::builtin::UnnestOwner>),
@@ -708,6 +709,12 @@ impl FunctionBindingResolverOwner {
     pub fn original(resolver: Arc<dyn FunctionBindingResolver>) -> Self {
         Self(BindingResolverOwnerKind::Original(resolver))
     }
+    pub(crate) fn authored_scalar(
+        owner: Arc<crate::authoring::registration::AuthoredScalar>,
+    ) -> Self {
+        Self(BindingResolverOwnerKind::AuthoredScalar(owner))
+    }
+
     pub(crate) fn fixed_scalar(
         resolver: Arc<crate::builtin::catalogue::BuiltinScalarResolver>,
     ) -> Self {
@@ -845,6 +852,8 @@ impl FunctionBindingResolverOwner {
                 .map_err(Into::into),
             Some(creation) => {
                 match &self.0 {
+                    BindingResolverOwnerKind::AuthoredScalar(owner) => owner
+                        .validate_selected_with_creator_in(selected, request, creation, control),
                     BindingResolverOwnerKind::FixedScalar(owner) => owner
                         .validate_selected_with_creator_in(selected, request, creation, control),
                     BindingResolverOwnerKind::DynamicScalar(owner) => owner
@@ -908,6 +917,7 @@ impl FunctionBindingResolverOwner {
     }
     fn pure_author(&self) -> &(dyn FunctionBindingResolver + 'static) {
         match &self.0 {
+            BindingResolverOwnerKind::AuthoredScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::FixedScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::DynamicScalar(owner) => owner.as_ref(),
             BindingResolverOwnerKind::Unnest(owner) => owner.as_ref(),
@@ -1110,7 +1120,7 @@ impl FunctionBindingResolver for ParametricAggregateBindingResolver {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
         let result = (|| {
             let expected = self.select_exact_observed(&selected.overload, request, &mut work)?;
-            if crate::builtin::binding_control::same_selection(&expected, selected, &mut work)? {
+            if crate::binding_control::same_selection(&expected, selected, &mut work)? {
                 Ok(())
             } else {
                 Err(invalid_binding(
@@ -1255,7 +1265,8 @@ impl FunctionDefinition {
 impl EngineFunctionCatalogBuilder {
     /// Final-plan consumers require every entry to have an explicit identity.
     /// An incomplete migration cannot silently invent identities or semantics.
-    pub fn seal_bound(self) -> Result<EngineFunctionCatalog, FunctionCatalogError> {
+    pub fn seal_bound(mut self) -> Result<EngineFunctionCatalog, FunctionCatalogError> {
+        self.finish_partial_scalars()?;
         for definition in self.definitions.values() {
             if definition.binding.is_none() {
                 return Err(FunctionCatalogError::MissingBindingDeclaration {

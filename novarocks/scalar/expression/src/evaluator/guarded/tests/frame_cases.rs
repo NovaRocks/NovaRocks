@@ -61,7 +61,8 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
             value_type: FunctionValueType::new(carrier, true),
         })
         .collect::<Vec<_>>();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

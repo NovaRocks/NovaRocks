@@ -394,9 +394,57 @@ impl ArrayStructureOwner {
     }
 }
 
-/// The fixed reverse owner dispatches here only after checking the selected
-/// array overload. VARCHAR and VARBINARY retain their existing prepare path.
-pub(super) fn prepare_reverse(
+pub(super) fn register_reverse(
+    builder: &mut crate::EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    use crate::FunctionSemantics;
+    use crate::authoring::{
+        ScalarFunctionFacts, ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
+        ScalarResultType, Signature, TypeSpec,
+    };
+
+    let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+    let effects = effects();
+    builder.register_partial_scalar(
+        "legacy-builtin",
+        ScalarPartialDefinition {
+            facts: ScalarFunctionFacts {
+                name: "reverse",
+                visibility: FunctionVisibility::Public,
+                description: "",
+                semantics: FunctionSemantics::from_effects(&effects),
+            },
+            overloads: vec![ScalarOverload {
+                signature: Signature::new(vec![array.clone()], array),
+                effects,
+                implementation_id: PureImplementationId::try_new(
+                    "builtin.scalar/reverse/array-selected-v1",
+                )?,
+                support_version: "string-reverse-profile-v1",
+                result_type: Some(|_, _, _| {
+                    Ok(ScalarResultType::Argument {
+                        index: 0,
+                        nullable: true,
+                    })
+                }),
+                refine_effects: None,
+                implementation: ScalarImplementation::Batch(Box::new(prepare_authored_reverse)),
+            }],
+        },
+    )
+}
+
+fn prepare_authored_reverse(
+    contract: Arc<ScalarCallContract>,
+    control: &dyn PureCompileControl,
+) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
+        .map_err(compile_failure)?;
+    let prepared = prepare_reverse(contract, || work.step().map_err(compile_failure));
+    work.finish_result(prepared, compile_failure)
+}
+
+fn prepare_reverse(
     contract: Arc<ScalarCallContract>,
     observe: impl FnMut() -> Result<(), KernelFailure>,
 ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {

@@ -53,7 +53,7 @@ pub(super) fn analyze_local_definition(
     preparation
         .analyze_view_definition(
             novarocks_sql::compiler::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::completed_plan_fixture::test_constant_policy(),
             None,
         )
@@ -307,7 +307,7 @@ pub(super) fn analyze_snapshot_query(
         SqlPlanningEnvironment::Distributed,
         &catalog,
         builtin_sql_function_catalog(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         None,
         crate::completed_plan_fixture::test_constant_policy(),
         SqlCompileControl::unbounded(),

@@ -28,6 +28,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-scalar-types.workspace = true

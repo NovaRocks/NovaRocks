@@ -446,17 +446,18 @@ mod tests {
         )
         .unwrap();
         let captured = source.capture(&[fact]).unwrap();
-        let actual =
-            super::super::analyze_mv_refresh_input(super::super::SqlMvRefreshAnalysisContext {
+        let actual = super::super::analyze_mv_refresh_input(
+            super::super::SqlMvRefreshAnalysisContext {
                 query: Box::new(query("SELECT 1 AS amount FROM ice.sales.orders")),
                 current_database: "sales".into(),
                 catalog: &captured,
                 functions: crate::functions::builtin_sql_function_catalog(),
                 sealed_functions:
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 constant_policy: crate::constant::test_constant_policy(),
                 control: SqlCompileControl::unbounded(),
-            });
+            },
+        );
         assert!(actual.is_ok());
         // The same value-only provider cannot supply an unrequested namespace.
         assert!(
@@ -494,7 +495,7 @@ mod view_definition_tests {
         assert!(source.needs().is_empty());
         source.analyze_view_definition(
             crate::functions::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             None,
         )
@@ -619,7 +620,7 @@ mod view_definition_tests {
         assert!(matches!(
             source.analyze_view_definition(
                 crate::functions::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 None,
             ),

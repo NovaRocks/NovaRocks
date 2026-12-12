@@ -60,7 +60,8 @@ pub fn ordered_value_program(
     truth_only: bool,
 ) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut builder = unit_draft();
     let flag = FunctionValueType::new(DataType::Boolean, true);
     let right_type = if matches!(source_kind, Source::JsonParseRight) {
