@@ -626,7 +626,6 @@ fn edge(
 
 fn result_port(fragment: FragmentId, node: NodeId, output: &[ValueId]) -> ResultPort {
     ResultPort {
-        scalar_schema: None,
         fragment,
         output: novarocks_physical_plan::OutputPort {
             node,
@@ -3773,7 +3772,6 @@ fn hash_left_mark_preserves_probe_occurrences_and_reuses_null_aware_key_facts() 
         );
         plan.add_fragment(fragment).unwrap();
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: SINGLE,
             output: novarocks_physical_plan::OutputPort {
                 node: join,

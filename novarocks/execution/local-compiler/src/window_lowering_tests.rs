@@ -733,7 +733,6 @@ fn package(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Arc<FragmentPa
     let fragment = fragment.with_calls_observed(frozen, &Control).unwrap();
     let output = fragment.nodes()[&WINDOW].output.clone();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output

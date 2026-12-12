@@ -715,7 +715,6 @@ fn without_actual_canonical_source_at(
         control,
     )?;
     let result_port = ResultPort {
-        scalar_schema: None,
         fragment: root.fragment,
         output: OutputPort {
             node: root.node,

@@ -936,7 +936,7 @@ fn emit_decode(
             }
             let columns = required(columns, "root result node is absent", w)?;
             w.flush()?;
-            let value = novarocks_rpc_codec::root_result::decode_semantic_root_contract(
+            let value = novarocks_rpc_codec::root_result::decode_root_contract(
                 contract,
                 columns,
                 novarocks_rpc_codec::FieldPath::root("fragment.sink.root_result"),
@@ -1234,13 +1234,7 @@ pub(crate) fn root_projection_request_bytes() -> Result<usize, Error> {
     let nodes = mul(P::SCHEMA_TYPE_NODES, 2)?;
     let per_node = add(
         size_of::<wire::RenderField>(),
-        add(
-            size_of::<wire::ScalarField>(),
-            add(
-                size_of::<wire::NamedRenderField>(),
-                add(size_of::<wire::NamedScalarField>(), size_of::<usize>() * 4)?,
-            )?,
-        )?,
+        add(size_of::<wire::NamedRenderField>(), size_of::<usize>() * 4)?,
     )?;
     add(
         mul(P::SCHEMA_BACKING_BYTES, 2)?,

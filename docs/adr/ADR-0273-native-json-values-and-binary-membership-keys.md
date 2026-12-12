@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0287
     scope: "Item 1 format version and retained numeric presentation facts."
     link: "ADR-0287-native-variant-value-and-relation-contract.md"
+  - id: ADR-0324
+    scope: "Only the InternalScalar JSON receiver in decision 2. Functions, constants, Exchange and client presentation remain active."
+    link: "ADR-0324-select-root-formats-by-consumer.md"
 partially-supersedes:
   - id: ADR-0220
     scope: "Items 2 and 3 on JSON representation and 483 equality, and the JSON normalization and depth details in item 7."

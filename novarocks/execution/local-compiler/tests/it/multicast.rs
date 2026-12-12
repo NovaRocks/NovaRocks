@@ -240,7 +240,6 @@ fn consumer_input(cut: &OutboundFragmentCut) -> FragmentPackageInput {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: cut.destination_fragment,
         output: builder.construction_node(RECEIVER).unwrap().output.clone(),
         fields: fields.into(),

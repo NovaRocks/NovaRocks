@@ -12,8 +12,7 @@ doctest = false
 
 [dependencies]
 novarocks-failure-types.workspace = true
-novarocks-json-value-format.workspace = true
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["docs/testing/mem-1-m07/profile-v1.json"]
+runtime-inputs = []
 env-inputs = []

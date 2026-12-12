@@ -32,24 +32,6 @@ pub use root::{
     RootProfileId, RootProfileV1,
 };
 
-mod scalar;
-pub use scalar::{
-    NamedScalarField, ScalarField, ScalarOpaqueType, ScalarProfileV1, ScalarSchema,
-    ScalarTimestampUnit, ScalarValueType,
-};
-
-mod scalar_leaf;
-pub use scalar_leaf::{
-    BorrowedScalarLeaf, SCALAR_LEAF_HEADER_BYTES, ScalarLeafCursor, ScalarLeafError,
-    ScalarLeafHeader, ScalarLeafTurn,
-};
-
-mod scalar_visit;
-pub use scalar_visit::{BorrowedScalarRecord, ScalarRecordEvent, ScalarVisitError};
-
-mod scalar_record;
-pub use scalar_record::{SCALAR_RECORD_MAX_BYTES, ScalarRecord, ScalarRecordWriter, ScalarValue};
-
 mod character_type;
 pub use character_type::{CharacterKind, CharacterType};
 

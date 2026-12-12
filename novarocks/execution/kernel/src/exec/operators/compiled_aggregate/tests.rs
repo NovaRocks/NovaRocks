@@ -120,7 +120,6 @@ fn processor_for_key_count(
     .with_semantic_parameters(parameters.clone());
     plan.add_fragment(definition).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment,
         fields: output
             .columns

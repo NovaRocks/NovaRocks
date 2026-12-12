@@ -866,7 +866,6 @@ fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<Frag
     let parameters = SemanticParameters::try_new([]).unwrap();
     let root = &fixture.fragment.nodes()[&fixture.fragment.root()];
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fixture.fragment.id(),
         output: root.output.clone(),
         fields: root

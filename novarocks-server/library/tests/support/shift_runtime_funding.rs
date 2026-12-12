@@ -309,7 +309,6 @@ fn source_for_arguments(
         .unwrap();
     let id = fragment.id();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: fragment.nodes()[&project].output.clone(),
         fields: Box::from([ResultField {

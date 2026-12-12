@@ -1475,7 +1475,6 @@ mod schema_prepare_tests {
         builder.add_fragment(fragment).unwrap();
         builder
             .set_result_port(ResultPort {
-                scalar_schema: None,
                 fragment: FragmentId::new(1),
                 fields: vec![ResultField {
                     name: "result".into(),

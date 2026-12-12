@@ -111,7 +111,6 @@ fn zero_program() -> Arc<LocalProgram> {
     .with_semantic_parameters(parameters.clone());
     plan.add_fragment(definition).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment,
         fields: Box::default(),
         output,

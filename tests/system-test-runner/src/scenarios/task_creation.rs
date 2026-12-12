@@ -2023,7 +2023,6 @@ pub(super) fn compiled_fragment(
         FragmentSink::Result | FragmentSink::RootResult(_)
     )
     .then(|| ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&root].output.clone(),
         fields: vec![ResultField {

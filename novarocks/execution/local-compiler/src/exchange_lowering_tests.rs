@@ -431,7 +431,6 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
             });
         }
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: CONSUMER,
             output: OutputPort {
                 node: consumer_root,
@@ -1250,7 +1249,6 @@ fn full_outer_exchange_input_packages(
         plan.add_edge(edge).unwrap();
     }
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: CONSUMER,
         output: OutputPort {
             node: join,

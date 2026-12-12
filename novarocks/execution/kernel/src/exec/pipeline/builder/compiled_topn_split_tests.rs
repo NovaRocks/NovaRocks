@@ -500,7 +500,6 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
     ))
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FINAL,
         output,
         fields: Box::from([

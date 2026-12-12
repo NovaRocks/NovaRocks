@@ -146,7 +146,6 @@ pub enum RootChannelError {
     Backing(novarocks_execution_types::failure::SharedFailureCause),
     Observable(novarocks_execution::runtime::observable::ObservableCapacityError),
     Execution(novarocks_execution::runtime::task::ExecutionFailure),
-    Contract(novarocks_result_types::RootContractError),
     Record(novarocks_execution_types::root_result::RootResultError),
     Lifetime(novarocks_execution_types::root_lifetime::RootLifetimeError),
     ForeignBuilder,
@@ -229,7 +228,6 @@ impl std::error::Error for RootChannelError {
             Self::Backing(cause) => Some(cause),
             Self::Observable(cause) => Some(cause),
             Self::Execution(cause) => Some(cause),
-            Self::Contract(cause) => Some(cause),
             Self::Record(cause) => Some(cause),
             Self::Lifetime(cause) => Some(cause),
             _ => None,
@@ -247,7 +245,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootChannelError 
             Self::Backing(cause) => return cause.failure_fact(),
             Self::Observable(cause) => return cause.failure_fact(),
             Self::Execution(cause) => return cause.failure_fact(),
-            Self::Contract(cause) => return cause.failure_fact(),
             Self::Record(cause) => return cause.failure_fact(),
             Self::Lifetime(cause) => return cause.failure_fact(),
             Self::Closed => return FailureFact::stop_observation(R::RootChannelClosed.reason()),
@@ -1273,9 +1270,6 @@ impl RootResultChannel {
         let observation = binding
             .filter(|_| memory.is_some())
             .map(|binding| binding.observation().clone());
-        spec.contract
-            .validate_purpose()
-            .map_err(RootChannelError::Contract)?;
         let fixed =
             ResultSupportGeometry::V1.root_fixed_schema_cursor_driver_capacity_bytes as usize;
         // Admit the sealed owner/queue layouts before constructing any of the
@@ -1283,7 +1277,6 @@ impl RootResultChannel {
         let layout = Self::core_metadata_layout(spec.task)?;
         let schema_bytes = match spec.contract.output() {
             novarocks_result_types::FrozenRootOutput::ClientRows(schema) => schema.backing_bytes(),
-            novarocks_result_types::FrozenRootOutput::ScalarValue(schema) => schema.backing_bytes(),
             _ => 0,
         };
         let metadata_bytes = schema_bytes

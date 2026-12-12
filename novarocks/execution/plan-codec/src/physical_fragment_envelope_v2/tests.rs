@@ -1063,20 +1063,13 @@ fn caller_envelope_original_token_control_and_wide_source_quantum_are_exact() {
 }
 
 #[test]
-fn package_envelope_preserves_the_unbound_scalar_root_declaration() {
+fn package_envelope_preserves_the_internal_root_declaration() {
     use novarocks_result_types::{
-        FrozenRootOutput, RootOutputContract, RootProfileId, ScalarField, ScalarSchema,
-        ScalarValueType,
+        FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
     };
     let expected = RootOutputContract::new(
         RootProfileId::V1,
-        FrozenRootOutput::ScalarValue(
-            ScalarSchema::try_new(ScalarField {
-                nullable: false,
-                value_type: ScalarValueType::SignedInteger(64),
-            })
-            .unwrap(),
-        ),
+        FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1),
     );
     let mut raw = encoded(&fragment(p::FragmentSink::Noop, false)).0;
     raw.sink = Some(wire::FragmentSink {

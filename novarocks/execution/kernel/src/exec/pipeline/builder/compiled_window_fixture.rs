@@ -1011,7 +1011,6 @@ pub(super) fn package_typed(
         .unwrap_or_else(|error| panic!("frozen window calls validate: {error}"));
     let output = fragment.nodes()[&WINDOW].output.clone();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output

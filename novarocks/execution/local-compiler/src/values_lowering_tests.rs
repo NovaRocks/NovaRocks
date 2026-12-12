@@ -301,7 +301,9 @@ fn build_with_tail(
                 )
             };
             ResultField {
-                domain: novarocks_physical_plan::ResultValueDomain::Plain,
+                domain: novarocks_physical_plan::ResultValueDomain::from_logical_type(
+                    fragment.values()[&value].ty.logical_type(),
+                ),
                 name: name.into(),
                 alias,
                 value,
@@ -310,7 +312,6 @@ fn build_with_tail(
         })
         .collect();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output,
         fields,

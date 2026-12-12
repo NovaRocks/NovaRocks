@@ -3077,7 +3077,6 @@ mod conditional_compiled_selection {
             .unwrap();
         let (fragment, constants) = fragment.into_parts();
         let result = ResultPort {
-            scalar_schema: None,
             fragment: fragment_id,
             output: fragment.nodes()[&output].output.clone(),
             fields: fields.into_boxed_slice(),

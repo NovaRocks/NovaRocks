@@ -608,7 +608,6 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FragmentId::new(2),
         output: OutputPort {
             node: finish,

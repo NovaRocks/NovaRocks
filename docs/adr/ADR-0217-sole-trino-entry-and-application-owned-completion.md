@@ -5,8 +5,9 @@ domain: [distributed-query-lifecycle, runtime-role, sql-language, error-contract
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0308]
+partially-superseded-by: [ADR-0308, ADR-0324]
 partially-superseded-scope:
+  ADR-0324: "Only the references to retaining Scalar as an internal output in the background and option 5. Trino presentation, counts and typed artifacts remain active."
   ADR-0308: "Once Finished wins, the successful terminal page can wait for convergence statistics within the original deadline. Application outcome authorities remain intact."
 partially-supersedes:
   - id: ADR-0102

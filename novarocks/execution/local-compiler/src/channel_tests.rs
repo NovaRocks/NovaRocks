@@ -540,7 +540,6 @@ fn package_with_outputs(
         ]);
     }
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: fragment.nodes()[&limit].output.clone(),
         fields: result_fields.into_boxed_slice(),

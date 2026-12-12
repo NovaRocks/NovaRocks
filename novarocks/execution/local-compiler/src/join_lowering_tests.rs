@@ -457,7 +457,6 @@ fn publish(
 ) -> Arc<FragmentPackage> {
     let root = &fragment.nodes()[&fragment.root()];
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: root.output.clone(),
         fields: root

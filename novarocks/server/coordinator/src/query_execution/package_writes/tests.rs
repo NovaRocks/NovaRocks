@@ -530,7 +530,6 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
     })
     .expect("edge");
     plan.set_result_port(p::ResultPort {
-        scalar_schema: None,
         fragment: finish_fragment,
         output: p::OutputPort {
             node: finish,

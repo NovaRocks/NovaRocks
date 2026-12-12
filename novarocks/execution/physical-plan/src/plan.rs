@@ -122,6 +122,7 @@ pub enum ResultValueDomain {
     Percentile,
 }
 
+// Design: ADR-0324 (docs/adr/ADR-0324-select-root-formats-by-consumer.md)
 impl ResultValueDomain {
     pub fn matches_storage(self, data_type: &arrow_schema::DataType) -> bool {
         use arrow_schema::DataType as D;
@@ -135,18 +136,17 @@ impl ResultValueDomain {
         }
     }
 
-    pub fn matches_scalar(self, value_type: &novarocks_result_types::ScalarValueType) -> bool {
-        use novarocks_result_types::{ScalarOpaqueType as O, ScalarValueType as S};
-        match (self, value_type) {
-            (Self::Json, S::Json)
-            | (Self::Variant, S::Variant)
-            | (Self::Hll, S::Opaque(O::Hll))
-            | (Self::Bitmap, S::Opaque(O::Bitmap))
-            | (Self::Object, S::Opaque(O::Object))
-            | (Self::Percentile, S::Opaque(O::Percentile)) => true,
-            (Self::Plain, S::Json | S::Variant | S::Opaque(_)) => false,
-            (Self::Plain, _) => true,
-            _ => false,
+    /// The top-level domain is independent of storage and nested child domains.
+    pub fn from_logical_type(logical: novarocks_scalar_types::ValueLogicalType) -> Self {
+        use novarocks_scalar_types::ValueLogicalType as V;
+        match logical {
+            V::Physical | V::LargeInt | V::Uuid | V::Number => Self::Plain,
+            V::Json => Self::Json,
+            V::Variant => Self::Variant,
+            V::Hll => Self::Hll,
+            V::Bitmap => Self::Bitmap,
+            V::Object => Self::Object,
+            V::Percentile => Self::Percentile,
         }
     }
 }
@@ -162,10 +162,6 @@ pub struct ResultField {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResultPort {
-    /// Exact one-column scalar projection, when the SQL owner has proved the
-    /// complete declared identity against the final root carrier. Absence
-    /// means that typed scalar preparation must fail; it is never inferred.
-    pub scalar_schema: Option<novarocks_result_types::ScalarSchema>,
     pub fragment: FragmentId,
     pub output: OutputPort,
     pub fields: Box<[ResultField]>,

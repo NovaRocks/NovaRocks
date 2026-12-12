@@ -126,7 +126,6 @@ fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment,
         output: builder.construction_node(output).unwrap().output.clone(),
         fields: Box::from([ResultField {

@@ -37,7 +37,6 @@ pub fn encode_kind(value: RootOutputKind) -> wire::RootOutputKind {
         RootOutputKind::ClientRows => Kind::ClientRows(true),
         RootOutputKind::CountOnly => Kind::CountOnly(true),
         RootOutputKind::InternalFacts(domain) => Kind::InternalFacts(match domain {
-            InternalResultDomain::ScalarValueV1 => wire::InternalResultDomain::ScalarValueV1,
             InternalResultDomain::StatisticsArtifactV1 => {
                 wire::InternalResultDomain::StatisticsArtifactV1
             }
@@ -61,9 +60,6 @@ pub fn decode_kind(
         Some(Kind::CountOnly(true)) => Ok(RootOutputKind::CountOnly),
         Some(Kind::InternalFacts(domain)) => {
             let domain = match wire::InternalResultDomain::try_from(*domain) {
-                Ok(wire::InternalResultDomain::ScalarValueV1) => {
-                    InternalResultDomain::ScalarValueV1
-                }
                 Ok(wire::InternalResultDomain::StatisticsArtifactV1) => {
                     InternalResultDomain::StatisticsArtifactV1
                 }
@@ -88,43 +84,6 @@ pub fn decode_kind(
         )),
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn purposes_are_closed_and_profiles_explicit() {
-        for kind in [
-            RootOutputKind::ClientRows,
-            RootOutputKind::CountOnly,
-            RootOutputKind::InternalFacts(InternalResultDomain::ScalarValueV1),
-            RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
-            RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1),
-            RootOutputKind::InternalFacts(InternalResultDomain::DeleteVerificationV1),
-        ] {
-            assert_eq!(
-                decode_kind(&encode_kind(kind), FieldPath::root("kind")).unwrap(),
-                kind
-            );
-        }
-        for value in [
-            wire::RootOutputKind { kind: None },
-            wire::RootOutputKind {
-                kind: Some(wire::root_output_kind::Kind::ClientRows(false)),
-            },
-            wire::RootOutputKind {
-                kind: Some(wire::root_output_kind::Kind::InternalFacts(2)),
-            },
-            wire::RootOutputKind {
-                kind: Some(wire::root_output_kind::Kind::InternalFacts(100)),
-            },
-        ] {
-            assert!(decode_kind(&value, FieldPath::root("kind")).is_err());
-        }
-        assert!(decode_profile(0, FieldPath::root("profile")).is_err());
-        assert!(decode_profile(2, FieldPath::root("profile")).is_err());
-    }
-}
-
 use novarocks_result_types::{
     ClientPresentationFamily, ClientRenderSchema, NamedRenderField, OpaqueRenderType, RenderColumn,
     RenderField, RenderPresentation, RenderTimeUnit, RenderType, RootProfileV1, TrinoJsonFacts,
@@ -1030,12 +989,6 @@ pub fn encode_root_contract(value: &RootOutputContract) -> wire::RootOutputContr
     wire::RootOutputContract {
         profile_id: value.profile().get(),
         output_kind: Some(encode_kind(value.kind())),
-        scalar_schema: match value.output() {
-            FrozenRootOutput::ScalarValue(schema) => {
-                Some(crate::scalar_result::encode_scalar_schema(schema))
-            }
-            _ => None,
-        },
         client_schema: match value.output() {
             FrozenRootOutput::ClientRows(schema) => Some(encode_client_schema(schema)),
             _ => None,
@@ -1047,39 +1000,6 @@ pub fn decode_root_contract(
     input_columns: usize,
     path: FieldPath,
 ) -> Result<RootOutputContract, ProtocolError> {
-    decode_root_contract_with_scalar_decoder(
-        value,
-        input_columns,
-        path,
-        crate::scalar_result::decode_scalar_schema,
-    )
-}
-
-/// Decode the task-independent package declaration. Local compilation supplies
-/// the sole physical source slot; RPC transport retains its strict decoder.
-pub fn decode_semantic_root_contract(
-    value: &wire::RootOutputContract,
-    input_columns: usize,
-    path: FieldPath,
-) -> Result<RootOutputContract, ProtocolError> {
-    decode_root_contract_with_scalar_decoder(
-        value,
-        input_columns,
-        path,
-        crate::scalar_result::decode_semantic_result_scalar_schema,
-    )
-}
-
-fn decode_root_contract_with_scalar_decoder(
-    value: &wire::RootOutputContract,
-    input_columns: usize,
-    path: FieldPath,
-    decode_scalar: fn(
-        &wire::ScalarSchema,
-        usize,
-        FieldPath,
-    ) -> Result<novarocks_result_types::ScalarSchema, ProtocolError>,
-) -> Result<RootOutputContract, ProtocolError> {
     let profile = decode_profile(value.profile_id, path.clone().field("profile_id"))?;
     let kind = decode_kind(
         value
@@ -1088,29 +1008,12 @@ fn decode_root_contract_with_scalar_decoder(
             .ok_or_else(|| invalid(path.clone(), "root output purpose is required"))?,
         path.clone().field("output_kind"),
     )?;
-    let output = match (
-        kind,
-        value.client_schema.as_ref(),
-        value.scalar_schema.as_ref(),
-    ) {
-        (RootOutputKind::ClientRows, Some(schema), None) => FrozenRootOutput::ClientRows(
+    let output = match (kind, value.client_schema.as_ref()) {
+        (RootOutputKind::ClientRows, Some(schema)) => FrozenRootOutput::ClientRows(
             decode_client_schema(schema, input_columns, path.clone().field("client_schema"))?,
         ),
-        (
-            RootOutputKind::InternalFacts(InternalResultDomain::ScalarValueV1),
-            None,
-            Some(schema),
-        ) => FrozenRootOutput::ScalarValue(decode_scalar(
-            schema,
-            input_columns,
-            path.clone().field("scalar_schema"),
-        )?),
-        (RootOutputKind::InternalFacts(domain), None, None)
-            if domain != InternalResultDomain::ScalarValueV1 =>
-        {
-            FrozenRootOutput::InternalFacts(domain)
-        }
-        (RootOutputKind::CountOnly, None, None) => FrozenRootOutput::CountOnly,
+        (RootOutputKind::InternalFacts(domain), None) => FrozenRootOutput::InternalFacts(domain),
+        (RootOutputKind::CountOnly, None) => FrozenRootOutput::CountOnly,
         _ => {
             return Err(invalid(
                 path,
@@ -1119,70 +1022,4 @@ fn decode_root_contract_with_scalar_decoder(
         }
     };
     Ok(RootOutputContract::new(profile, output))
-}
-
-#[cfg(test)]
-mod root_contract_binding_tests {
-    use super::*;
-    use novarocks_result_types::{ScalarField, ScalarSchema, ScalarValueType};
-
-    fn scalar() -> RootOutputContract {
-        RootOutputContract::new(
-            RootProfileId::V1,
-            FrozenRootOutput::ScalarValue(
-                ScalarSchema::try_new(ScalarField {
-                    nullable: true,
-                    value_type: ScalarValueType::SignedInteger(64),
-                })
-                .unwrap(),
-            ),
-        )
-    }
-
-    #[test]
-    fn package_root_defers_scalar_slot_binding_and_rpc_transport_requires_it() {
-        let expected = scalar();
-        let unbound = encode_root_contract(&expected);
-        let path = FieldPath::root("root");
-        assert_eq!(
-            decode_semantic_root_contract(&unbound, 1, path.clone()).unwrap(),
-            expected
-        );
-        assert!(decode_root_contract(&unbound, 1, path.clone()).is_err());
-        let FrozenRootOutput::ScalarValue(schema) = expected.output() else {
-            panic!("scalar root");
-        };
-        let bound = RootOutputContract::new(
-            RootProfileId::V1,
-            FrozenRootOutput::ScalarValue(schema.clone().bind_slots(&[37]).unwrap()),
-        );
-        let encoded = encode_root_contract(&bound);
-        assert_eq!(
-            decode_root_contract(&encoded, 1, path.clone()).unwrap(),
-            bound
-        );
-        assert!(decode_semantic_root_contract(&encoded, 1, path).is_err());
-    }
-
-    #[test]
-    fn semantic_root_keeps_the_exact_width_profile_and_purpose_guards() {
-        let valid = encode_root_contract(&scalar());
-        for width in [0, 2] {
-            assert!(decode_semantic_root_contract(&valid, width, FieldPath::root("root")).is_err());
-        }
-        let mut invalid_profile = valid.clone();
-        invalid_profile.profile_id = 0;
-        let mut wrong_purpose = valid.clone();
-        wrong_purpose.output_kind = Some(encode_kind(RootOutputKind::CountOnly));
-        let mut missing_tree = valid;
-        missing_tree
-            .scalar_schema
-            .as_mut()
-            .unwrap()
-            .field_nodes
-            .clear();
-        for invalid in [invalid_profile, wrong_purpose, missing_tree] {
-            assert!(decode_semantic_root_contract(&invalid, 1, FieldPath::root("root")).is_err());
-        }
-    }
 }
