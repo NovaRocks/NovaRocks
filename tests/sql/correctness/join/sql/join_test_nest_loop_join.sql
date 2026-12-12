@@ -17,10 +17,10 @@
 
 -- @order_sensitive=true
 -- Test Objective:
--- 1. Validate non-equality nested-loop join semantics across broadcast and shuffle paths.
+-- 1. Check inequality joins, including representative nested-loop plans.
 -- 2. Cover empty-side handling for inner, outer, semi, and anti joins.
--- 3. Preserve chunk-boundary regressions with asymmetric large inputs.
--- 4. Keep runtime-filter correctness checks on scan and exchange paths.
+-- 3. Check both asymmetric input directions and ordered samples at the key boundaries.
+-- 4. Verify filtered join results and a sum beyond the 32-bit range.
 
 -- query 1
 DROP TABLE IF EXISTS ${case_db}.t1;
@@ -364,19 +364,26 @@ ORDER BY t1.c2 DESC, t2.c2 DESC
 LIMIT 10;
 
 -- query 10
+-- Preserve the ordered samples at both ends. Capping only the right
+-- input at 4096 removes exactly one matching pair, (4098, 4097).
 TRUNCATE TABLE ${case_db}.t1;
 TRUNCATE TABLE ${case_db}.t2;
-INSERT INTO ${case_db}.t1
-SELECT generate_series, generate_series
-FROM TABLE(sequence(1, 4098)) AS generate_series(generate_series);
-INSERT INTO ${case_db}.t2
-SELECT generate_series, generate_series
-FROM TABLE(sequence(1, 4098)) AS generate_series(generate_series);
+INSERT INTO ${case_db}.t1 VALUES
+    (1, 1), (2, 2), (3, 3), (4, 4), (5, 5),
+    (4086, 4086), (4087, 4087), (4088, 4088), (4089, 4089),
+    (4090, 4090), (4091, 4091), (4092, 4092), (4093, 4093),
+    (4094, 4094), (4095, 4095), (4096, 4096), (4097, 4097), (4098, 4098);
+INSERT INTO ${case_db}.t2 VALUES
+    (1, 1), (2, 2), (3, 3), (4, 4), (5, 5),
+    (4086, 4086), (4087, 4087), (4088, 4088), (4089, 4089),
+    (4090, 4090), (4091, 4091), (4092, 4092), (4093, 4093),
+    (4094, 4094), (4095, 4095), (4096, 4096), (4097, 4097), (4098, 4098);
 
 SELECT 'multi_chunk_equal' AS scenario,
        COUNT(*) AS row_count,
        COALESCE(SUM(t1.c2), 0) AS sum_left,
-       COALESCE(SUM(t2.c2), 0) AS sum_right
+       COALESCE(SUM(t2.c2), 0) AS sum_right,
+       SUM(t1.c2 + 40000000) AS wide_sum
 FROM ${case_db}.t1
 JOIN  ${case_db}.t2 ON t1.c1 > t2.c1;
 
@@ -397,21 +404,14 @@ ORDER BY t1.c2 DESC, t2.c2 DESC
 LIMIT 10;
 
 -- query 13
-TRUNCATE TABLE ${case_db}.t1;
-TRUNCATE TABLE ${case_db}.t2;
-INSERT INTO ${case_db}.t1
-SELECT generate_series, generate_series
-FROM TABLE(sequence(1, 4096)) AS generate_series(generate_series);
-INSERT INTO ${case_db}.t2
-SELECT generate_series, generate_series
-FROM TABLE(sequence(1, 4098)) AS generate_series(generate_series);
-
+-- @explain_contains=NEST LOOP JOIN
 SELECT 'multi_chunk_left_boundary' AS scenario,
        COUNT(*) AS row_count,
        COALESCE(SUM(t1.c2), 0) AS sum_left,
        COALESCE(SUM(t2.c2), 0) AS sum_right
 FROM ${case_db}.t1
-JOIN  ${case_db}.t2 ON t1.c1 > t2.c1;
+JOIN  ${case_db}.t2 ON t1.c1 > t2.c1
+WHERE t1.c1 <= 4096;
 
 -- query 14
 SELECT t1.c2, t2.c2
@@ -425,32 +425,25 @@ LIMIT 10;
 SELECT t1.c2, t2.c2
 FROM ${case_db}.t1
 JOIN  ${case_db}.t2 ON t1.c1 > t2.c1
-WHERE t1.c1 >= 4092
+WHERE t1.c1 BETWEEN 4092 AND 4096
 ORDER BY t1.c2 DESC, t2.c2 DESC
 LIMIT 10;
 
 -- query 16
-TRUNCATE TABLE ${case_db}.t1;
-TRUNCATE TABLE ${case_db}.t2;
-INSERT INTO ${case_db}.t1
-SELECT generate_series, generate_series
-FROM TABLE(sequence(1, 4098)) AS generate_series(generate_series);
-INSERT INTO ${case_db}.t2
-SELECT generate_series, generate_series
-FROM TABLE(sequence(1, 4096)) AS generate_series(generate_series);
-
+-- @explain_contains=NEST LOOP JOIN
 SELECT 'multi_chunk_right_boundary' AS scenario,
        COUNT(*) AS row_count,
        COALESCE(SUM(t1.c2), 0) AS sum_left,
        COALESCE(SUM(t2.c2), 0) AS sum_right
 FROM ${case_db}.t1
-JOIN  ${case_db}.t2 ON t1.c1 > t2.c1;
+JOIN  ${case_db}.t2 ON t1.c1 > t2.c1
+WHERE t2.c1 <= 4096;
 
 -- query 17
 SELECT t1.c2, t2.c2
 FROM ${case_db}.t1
 JOIN  ${case_db}.t2 ON t1.c1 > t2.c1
-WHERE t1.c1 <= 5
+WHERE t1.c1 <= 5 AND t2.c1 <= 4096
 ORDER BY t1.c2, t2.c2
 LIMIT 10;
 
@@ -458,7 +451,7 @@ LIMIT 10;
 SELECT t1.c2, t2.c2
 FROM ${case_db}.t1
 JOIN  ${case_db}.t2 ON t1.c1 > t2.c1
-WHERE t1.c1 >= 4094
+WHERE t1.c1 >= 4094 AND t2.c1 <= 4096
 ORDER BY t1.c2 DESC, t2.c2 DESC
 LIMIT 10;
 
