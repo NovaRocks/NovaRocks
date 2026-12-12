@@ -362,24 +362,32 @@ impl PreparedListing {
         let prepared = (|| -> Result<_> {
             let preparation_root = root.join("real-rest-preparation");
             std::fs::create_dir(&preparation_root)?;
-            let manifest_path = fixture
-                .rest_fixture()
-                .runtime_env_file()?
-                .parent()
-                .context("private fixture publication parent missing")?
-                .join("manifest.json");
-            let manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+            let preparation_root = preparation_root.canonicalize()?;
+            let rest = fixture.rest_fixture();
+            let endpoints = rest.endpoints();
+            let runtime = rest.runtime_identity()?;
+            let image = runtime
+                .images
+                .get("rest")
+                .context("private REST image was not observed")?;
+            let mut binding = json!({
+                "owner_mode":"task-private",
+                "fixture_id":rest.fixture_id()?,
+                "compose_project":endpoints.compose_project,
+                "rest_uri":endpoints.rest_uri,
+                "warehouse":endpoints.rest_warehouse,
+                "server_default_warehouse":endpoints.rest_warehouse,
+                "rest_image_id":image.image_id,
+            });
+            let owner_receipt = preparation_root.join("private-rest-receipt.json");
+            write_json(&owner_receipt, &binding)?;
+            binding["owner_receipt_path"] = json!(owner_receipt);
+            binding["owner_receipt_sha256"] = json!(hash(&owner_receipt)?);
             let mut freeze: Value = serde_json::from_str(include_str!(
                 "../../fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json"
             ))?;
             freeze["frozen_before_execution"] = json!(true);
-            freeze["binding"] = json!({
-                "owner_mode":"task-private","owner_manifest_path":manifest_path,"owner_manifest_sha256":hash(&manifest_path)?,
-                "fixture_id":manifest["env_id"],"compose_project":manifest["compose_project"],
-                "rest_uri":manifest["iceberg_rest"]["uri"],"warehouse":manifest["iceberg_rest"]["warehouse"],
-                "server_default_warehouse":manifest["iceberg_rest"]["server_default_warehouse"],
-                "rest_image_id":manifest["runtime"]["catalog"]["images"]["rest"]["image_id"]
-            });
+            freeze["binding"] = binding;
             let producer_freeze = preparation_root.join("producer-freeze-bound.json");
             write_json(&producer_freeze, &freeze)?;
             producer(

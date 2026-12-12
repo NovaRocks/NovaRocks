@@ -345,6 +345,7 @@ impl Scenario for RoleDirectories {
         )?;
         let schema = prepared.scope.clone();
         let table = format!("ice_rest.{schema}.physical_rows");
+        let stock_port = port(&stock, "coordinator_host_port")?;
         let mut schema_owner = register(
             &prepared.root,
             "role-directories-shared-schema",
@@ -418,10 +419,9 @@ impl Scenario for RoleDirectories {
             migrated.shutdown()?;
             context
                 .action("Observed migrated NovaRocks FE and three BE exits before the stock scan");
-            let host_port = port(&stock, "coordinator_host_port")?;
             let client = TrinoClient::new(ClientConfig {
                 host: "127.0.0.1".into(),
-                port: host_port,
+                port: stock_port,
                 user: "root".into(),
                 source: "novarocks-cfg3d".into(),
             })?;
@@ -463,7 +463,7 @@ impl Scenario for RoleDirectories {
             }
             let stock_errors = object_errors::observe(
                 &RawTrinoClient::new(
-                    host_port,
+                    stock_port,
                     "root",
                     deadline,
                     &prepared.root.join("stock-object-errors-http"),
@@ -533,8 +533,9 @@ impl Scenario for RoleDirectories {
         })();
         let cleanup = (|| -> Result<()> {
             let deadline = Instant::now() + Duration::from_secs(30);
-            let mut cleanup = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-            cleanup.execute(format!("DROP SCHEMA IF EXISTS ice_rest.{schema} CASCADE"))?;
+            let mut cleanup = SqlSession::new("root", stock_port, deadline)?;
+            cleanup.execute(format!("DROP TABLE IF EXISTS {table}"))?;
+            cleanup.execute(format!("DROP SCHEMA IF EXISTS ice_rest.{schema}"))?;
             Ok(())
         })();
         let settled = schema_owner.settle(&cleanup);

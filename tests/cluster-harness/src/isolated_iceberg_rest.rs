@@ -296,7 +296,7 @@ impl IsolatedIcebergRestFixture {
         Ok(fixture)
     }
 
-    fn assert_owned_paths(&self) -> Result<()> {
+    pub fn fixture_id(&self) -> Result<&str> {
         let name = self
             .workspace_root
             .file_name()
@@ -307,7 +307,7 @@ impl IsolatedIcebergRestFixture {
                 && self.endpoints.compose_project == format!("nr-{name}"),
             "private REST fixture project differs from its workspace identity"
         );
-        Ok(())
+        Ok(name)
     }
 
     fn open(&mut self, mut images: BTreeMap<&str, String>) -> Result<()> {
@@ -833,7 +833,7 @@ impl IsolatedIcebergRestFixture {
         if let Some(identities) = &self.vended_s3_identities {
             return Ok(identities.clone());
         }
-        self.assert_owned_paths()?;
+        self.fixture_id()?;
         let initial = self.new_sts_identity("ccai")?;
         let rotated = self.new_sts_identity("ccar")?;
         ensure!(
@@ -860,7 +860,7 @@ impl IsolatedIcebergRestFixture {
     /// scenario saturated the machine that cluster was about to start on.
     /// Creating a table is a catalog fact, and the catalog states it directly.
     pub fn provision_empty_table(&self, namespace: &str, table: &str) -> Result<()> {
-        self.assert_owned_paths()?;
+        self.fixture_id()?;
         ensure!(
             self.active,
             "refusing to provision a table in an isolated fixture that is no longer active"
