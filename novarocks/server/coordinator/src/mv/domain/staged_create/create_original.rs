@@ -2260,7 +2260,6 @@ mod original_stage_tests {
                 binding,
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         plan_from_statement(context, &statement, "iceberg", "db")
     }
@@ -2519,7 +2518,6 @@ mod original_stage_tests {
                 },
                 properties: Arc::clone(&properties),
             },
-            primary_key: None,
         };
         let (plan, _) = plan_from_statement(&context, &statement, "iceberg", "db");
         let expected_outputs = plan
@@ -2644,7 +2642,6 @@ mod original_stage_tests {
                 },
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
@@ -2761,7 +2758,6 @@ mod original_stage_tests {
                 },
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(

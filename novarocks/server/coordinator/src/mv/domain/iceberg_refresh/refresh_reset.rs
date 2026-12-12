@@ -161,7 +161,6 @@ pub(super) async fn reset_to_current_view(
             },
             properties: properties.into(),
         },
-        primary_key: None,
     };
     let plan = finish_mv_create_preparation(
         shape,

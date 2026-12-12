@@ -372,7 +372,6 @@ fn create_command() -> MvCreateCommand {
             )
             .expect("valid persisted query"),
             base_table_refs: Vec::new(),
-            primary_key_columns: Vec::new(),
             storage_engine: "iceberg".to_string(),
             target_catalog: Some("iceberg".to_string()),
             target_namespace: Some("db".to_string()),

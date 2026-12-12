@@ -69,20 +69,24 @@ ALTER MATERIALIZED VIEW orders_policy_mv_${uuid0} SET PROPERTIES gc_enabled = fa
 ALTER MATERIALIZED VIEW orders_policy_mv_${uuid0} SET PROPERTIES gc_enabled = false, refresh_deployment = 'deployment';
 
 -- query 12
+-- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
+ALTER MATERIALIZED VIEW orders_policy_mv_${uuid0} SET PROPERTIES gc_enabled = false, primary_key = DEFAULT;
+
+-- query 13
 -- The rejected statements must leave the supported GC setting intact.
 -- @result_contains=gc_enabled = TRUE
 SHOW CREATE MATERIALIZED VIEW orders_policy_mv_${uuid0};
 
--- query 13
+-- query 14
 -- @skip_result_check=true
 ALTER MATERIALIZED VIEW orders_policy_mv_${uuid0} SET PROPERTIES gc_enabled = false;
 REFRESH MATERIALIZED VIEW orders_policy_mv_${uuid0};
 
--- query 14
+-- query 15
 -- @result_contains=gc_enabled = FALSE
 SHOW CREATE MATERIALIZED VIEW orders_policy_mv_${uuid0};
 
--- query 15
+-- query 16
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS unexpected_view;

@@ -21,7 +21,7 @@ CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.z_source (k1 INT NOT NULL, v1 BIGINT) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.z_source VALUES ROW(1, 10);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW a_mv WITH (primary_key = ARRAY['k1']) AS SELECT k1, v1 FROM z_source;
+CREATE MATERIALIZED VIEW a_mv AS SELECT k1, v1 FROM z_source;
 REFRESH MATERIALIZED VIEW a_mv;
 
 -- query 2

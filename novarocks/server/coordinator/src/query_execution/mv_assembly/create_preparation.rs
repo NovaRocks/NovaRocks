@@ -645,7 +645,6 @@ mod tests {
                 binding: owner,
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         let source = MvRefreshPreparationOriginal::for_create(
             MvCreatePreparationInput {
