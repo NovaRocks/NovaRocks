@@ -30,10 +30,11 @@ object VariantFixture {
   var spark: org.apache.spark.sql.SparkSession = _
   var namespace = ""
   var tableName = ""
-  def initialize(session: org.apache.spark.sql.SparkSession, ns: String, name: String, readOnly: Boolean = false): Unit = {
+  var tableLocation = ""
+  def initialize(session: org.apache.spark.sql.SparkSession, ns: String, name: String, readOnly: Boolean, location: String): Unit = {
     require(ns.matches("[a-zA-Z0-9_]+") && name.matches("[a-zA-Z0-9_]+"))
     require(IcebergBuild.version() == "1.11.0", "IRU-9 fixture requires pinned Iceberg 1.11.0")
-    spark = session; namespace = ns; tableName = name
+    spark = session; namespace = ns; tableName = name; tableLocation = location
     if (!readOnly) {
       spark.sql(s"CREATE NAMESPACE IF NOT EXISTS ice_rest.$ns")
     }
@@ -41,7 +42,7 @@ object VariantFixture {
   def load(): Table = Spark3Util.loadIcebergCatalog(spark,"ice_rest").loadTable(TableIdentifier.of(namespace,tableName))
   def create(schema: Schema, spec: PartitionSpec = PartitionSpec.unpartitioned(), properties: Map[String,String] = Map.empty): Table = {
     Spark3Util.loadIcebergCatalog(spark,"ice_rest").createTable(
-      TableIdentifier.of(namespace,tableName),schema,spec,null,
+      TableIdentifier.of(namespace,tableName),schema,spec,Option(tableLocation).filter(_.nonEmpty).orNull,
       (Map("format-version"->"3","write.metadata.metrics.default"->"full") ++ properties).asJava)
   }
   def row(schema: Schema, values: Seq[Any]): Record = {

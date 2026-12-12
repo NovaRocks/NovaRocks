@@ -434,6 +434,14 @@ class Probe:
         self.containers = []
         self.namespace_intent = False
         self.image = args.trino_image
+        if shutil.which("docker") and not re.fullmatch(r"sha256:[0-9a-f]{64}", self.image):
+            backend = runtime.Docker(timeout=min(90, self.timeout()))
+            info = backend.inspect("image", self.image, absent_ok=True)
+            if info:
+                identity = info.get("Id")
+                if not isinstance(identity, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+                    raise ProbeFailure("reference image has no exact Docker image ID")
+                self.image = identity
         self.oracle = None
         self.sequence = 0
         self.ledger()
@@ -754,6 +762,7 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         artifact = self.root / label
         fixture = self.repository / "tests/sql/fixtures/iceberg-variant/run.sh"
         result = self.command([fixture, "--mode", mode, "--namespace", self.namespace, "--table", table,
+                               "--location", f"{self.scope}/{table}",
                                "--output", artifact / "fixture"], label + "-producer")
         marker = f"IRU9_{mode.upper()}_OK rows=" + ("24" if mode == "unshredded" else "3 bounds=absent")
         if marker.encode() not in result.stdout.splitlines():

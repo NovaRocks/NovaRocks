@@ -30,7 +30,8 @@ tests/sql/fixtures/iceberg-variant/run.sh \
 ```
 
 Modes `unshredded`, `shredded`, `bounds`, `nested`, `uuid`, and `write-target`
-create one new table. `observe` prints sorted IDs through `IcebergGenerics`.
+create one new table. A creating mode accepts `--location` when its caller owns
+an explicit S3 table location. `observe` prints sorted IDs through `IcebergGenerics`.
 `unchanged` compares both the current snapshot and the physical object-store
 `data/` listing with facts saved before the rejected operations. The shredded
 mode supplies an explicit `VariantShreddingFunction`; its manifest omits Variant
