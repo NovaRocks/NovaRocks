@@ -22,7 +22,6 @@
 //! `TableUpdate`s plus an `AssertRefSnapshotId` requirement.
 
 use crate::iceberg::{TableIdent, TableRequirement, TableUpdate};
-use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefActionPlan {
@@ -39,14 +38,12 @@ pub enum RefAction {
         snapshot_id: i64,
         replace: bool,
         if_not_exists: bool,
-        expected_table_uuid: Option<Uuid>,
     },
     CreateTag {
         name: String,
         snapshot_id: i64,
         replace: bool,
         if_not_exists: bool,
-        expected_table_uuid: Option<Uuid>,
     },
     DropBranch {
         name: String,
@@ -55,13 +52,6 @@ pub enum RefAction {
     DropTag {
         name: String,
         if_exists: bool,
-    },
-    /// Internal MV publication primitive. SQL never constructs this action.
-    FastForwardBranch {
-        source_branch: String,
-        target_branch: String,
-        source_snapshot_id: i64,
-        expected_target_snapshot_id: Option<i64>,
     },
 }
 
@@ -105,7 +95,6 @@ pub fn lower_ref_action(
             name,
             snapshot_id,
             policy,
-            expected_table_uuid,
         } => {
             if name.eq_ignore_ascii_case("main") {
                 return Err(ConnectorError::new(
@@ -114,22 +103,6 @@ pub fn lower_ref_action(
                 ));
             }
             assert_kind(metadata, &name, kind)?;
-            let expected_table_uuid = expected_table_uuid
-                .as_deref()
-                .map(Uuid::parse_str)
-                .transpose()
-                .map_err(|error| {
-                    ConnectorError::new(
-                        ConnectorErrorKind::InvalidRequest,
-                        format!("Iceberg ref create has an invalid expected table UUID: {error}"),
-                    )
-                })?;
-            if expected_table_uuid.is_some_and(|uuid| uuid != metadata.uuid()) {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "Iceberg ref create target table incarnation changed",
-                ));
-            }
             let snapshot_id = match snapshot_id.or_else(|| metadata.current_snapshot_id()) {
                 Some(snapshot_id) if metadata.snapshot_by_id(snapshot_id).is_some() => snapshot_id,
                 Some(snapshot_id) => {
@@ -158,14 +131,12 @@ pub fn lower_ref_action(
                     snapshot_id,
                     replace,
                     if_not_exists,
-                    expected_table_uuid,
                 },
                 ConnectorRefKind::Tag => RefAction::CreateTag {
                     name: name.to_string(),
                     snapshot_id,
                     replace,
                     if_not_exists,
-                    expected_table_uuid,
                 },
             }
         }
@@ -189,12 +160,6 @@ pub fn lower_ref_action(
                 },
             }
         }
-        ConnectorRefAction::FastForwardBranch { .. } => {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::Internal,
-                "guarded MV publication bypassed its provider commit path",
-            ));
-        }
     };
     Ok(RefActionPlan {
         catalog: catalog.to_string(),
@@ -205,7 +170,7 @@ pub fn lower_ref_action(
 }
 
 impl RefActionPlan {
-    /// Lower against the exact locked observation. Publication belongs to the journal.
+    /// Lower against the exact request observation. Publication belongs to the journal.
     pub(crate) fn prepare(
         &self,
         loaded: &crate::iceberg::table::Table,
@@ -234,18 +199,13 @@ impl RefActionPlan {
                 snapshot_id,
                 replace,
                 if_not_exists,
-                expected_table_uuid,
             }
             | RefAction::CreateTag {
                 name,
                 snapshot_id,
                 replace,
                 if_not_exists,
-                expected_table_uuid,
             } => {
-                if expected_table_uuid.is_some_and(|uuid| uuid != metadata.uuid()) {
-                    return Err(invalid("Iceberg ref target table UUID changed".into()));
-                }
                 let branch = matches!(&self.action, RefAction::CreateBranch { .. });
                 let existing = metadata.refs().get(name);
                 if existing.is_some_and(|reference| reference.is_branch() != branch) {
@@ -307,73 +267,6 @@ impl RefActionPlan {
                     }],
                 )
             }
-            RefAction::FastForwardBranch {
-                source_branch,
-                target_branch,
-                source_snapshot_id,
-                expected_target_snapshot_id,
-            } => {
-                let source = metadata.refs().get(source_branch).ok_or_else(|| {
-                    missing(format!(
-                        "Iceberg source branch '{source_branch}' does not exist"
-                    ))
-                })?;
-                if !source.is_branch() || source.snapshot_id != *source_snapshot_id {
-                    return Err(invalid(format!(
-                        "Iceberg source branch '{source_branch}' changed"
-                    )));
-                }
-                if metadata.snapshot_by_id(*source_snapshot_id).is_none() {
-                    return Err(missing(format!(
-                        "Iceberg source snapshot {source_snapshot_id} does not exist"
-                    )));
-                }
-                let target = metadata.refs().get(target_branch);
-                if target.is_some_and(|reference| !reference.is_branch()) {
-                    return Err(invalid(format!(
-                        "Iceberg target '{target_branch}' is not a branch"
-                    )));
-                }
-                let head = if target_branch == "main" {
-                    metadata.current_snapshot_id()
-                } else {
-                    Some(
-                        target
-                            .ok_or_else(|| {
-                                missing(format!(
-                                    "Iceberg target branch '{target_branch}' does not exist"
-                                ))
-                            })?
-                            .snapshot_id,
-                    )
-                };
-                if head != *expected_target_snapshot_id {
-                    return Err(ConnectorMutationFailure::new(
-                        Kind::Conflict,
-                        "Iceberg target branch changed before publication",
-                    ));
-                }
-                (
-                    vec![TableUpdate::SetSnapshotRef {
-                        ref_name: target_branch.clone(),
-                        reference: crate::ref_snapshot::moved_reference(
-                            target,
-                            *source_snapshot_id,
-                            true,
-                        ),
-                    }],
-                    vec![
-                        TableRequirement::RefSnapshotIdMatch {
-                            r#ref: source_branch.clone(),
-                            snapshot_id: Some(*source_snapshot_id),
-                        },
-                        TableRequirement::RefSnapshotIdMatch {
-                            r#ref: target_branch.clone(),
-                            snapshot_id: *expected_target_snapshot_id,
-                        },
-                    ],
-                )
-            }
         };
         requirements.insert(
             0,
@@ -399,6 +292,7 @@ mod tests {
     use crate::iceberg::table::Table;
     use std::collections::HashMap;
     use std::sync::Arc;
+    use uuid::Uuid;
 
     fn metadata() -> TableMetadata {
         let schema = Schema::builder()
@@ -484,20 +378,12 @@ mod tests {
             snapshot_id: 7,
             replace: false,
             if_not_exists: false,
-            expected_table_uuid: None,
         };
         let create_tag = RefAction::CreateTag {
             name: "v1".into(),
             snapshot_id: 7,
             replace: false,
             if_not_exists: false,
-            expected_table_uuid: None,
-        };
-        let fast_forward = RefAction::FastForwardBranch {
-            source_branch: "main".into(),
-            target_branch: "dev".into(),
-            source_snapshot_id: 11,
-            expected_target_snapshot_id: Some(7),
         };
         let drop_tag = RefAction::DropTag {
             name: "v1".into(),
@@ -507,32 +393,7 @@ mod tests {
             name: "dev".into(),
             if_exists: false,
         };
-        for (index, action) in [
-            create_branch,
-            create_tag,
-            fast_forward,
-            drop_tag,
-            drop_branch,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if index == 2 {
-                loaded = table(
-                    loaded
-                        .metadata()
-                        .clone()
-                        .into_builder(None)
-                        .set_ref(
-                            "main",
-                            SnapshotReference::new(11, SnapshotRetention::branch(None, None, None)),
-                        )
-                        .unwrap()
-                        .build()
-                        .unwrap()
-                        .metadata,
-                );
-            }
+        for action in [create_branch, create_tag, drop_tag, drop_branch] {
             let change = plan(action).prepare(&loaded).unwrap();
             let uuids = change
                 .requirements
@@ -554,27 +415,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["main"]
         );
-        assert_eq!(loaded.metadata().current_snapshot_id(), Some(11));
-    }
-    #[tokio::test]
-    async fn ref_create_with_another_incarnation_uuid_is_not_dispatched() {
-        let loaded = table(metadata());
-        let error = plan(RefAction::CreateBranch {
-            name: "dev".into(),
-            snapshot_id: 7,
-            replace: false,
-            if_not_exists: false,
-            expected_table_uuid: Some(Uuid::from_u128(8)),
-        })
-        .prepare(&loaded)
-        .err()
-        .expect("preparation must refuse");
-        assert_eq!(
-            error.kind(),
-            novarocks_connector_api::connector::ConnectorMutationFailureKind::InvalidRequest
-        );
-        assert!(error.message().contains("table UUID"));
-        assert!(!loaded.metadata().refs().contains_key("dev"));
+        assert_eq!(loaded.metadata().current_snapshot_id(), Some(7));
     }
     #[tokio::test]
     async fn pure_ref_replacement_preserves_policy_and_exact_cas() {
@@ -602,7 +443,6 @@ mod tests {
                         snapshot_id: 11,
                         replace,
                         if_not_exists,
-                        expected_table_uuid: Some(Uuid::from_u128(7)),
                     }
                 } else {
                     RefAction::CreateTag {
@@ -610,7 +450,6 @@ mod tests {
                         snapshot_id: 11,
                         replace,
                         if_not_exists,
-                        expected_table_uuid: Some(Uuid::from_u128(7)),
                     }
                 }
             };

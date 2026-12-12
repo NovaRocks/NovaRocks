@@ -235,31 +235,6 @@ pub enum ExternalMutationOutcome<T> {
     },
 }
 
-/// Exact publication identity that the provider validates against the source
-/// snapshot summary immediately before publication.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ConnectorRefreshPublicationGuard {
-    publication_id: super::LakePublicationId,
-}
-
-impl ConnectorRefreshPublicationGuard {
-    pub const fn new(publication_id: super::LakePublicationId) -> Self {
-        Self { publication_id }
-    }
-
-    pub const fn publication_id(&self) -> super::LakePublicationId {
-        self.publication_id
-    }
-
-    /// Stable redacted identity suitable for bounded provider evidence.
-    pub fn digest(&self) -> [u8; 32] {
-        let mut hasher = Sha256::new();
-        hasher.update(b"novarocks.connector.refresh-publication-guard.v2");
-        hasher.update(self.publication_id.to_bytes());
-        hasher.finalize().into()
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorRefAction {
     Create {
@@ -267,30 +242,11 @@ pub enum ConnectorRefAction {
         name: Arc<str>,
         snapshot_id: Option<i64>,
         policy: CreateOrReplacePolicy,
-        /// Optional immutable table identity captured at planning. Internal
-        /// staged publication supplies this so a DROP/recreate cannot receive
-        /// a branch created for the prior table incarnation.
-        expected_table_uuid: Option<Arc<str>>,
     },
     Drop {
         kind: ConnectorRefKind,
         name: Arc<str>,
         policy: DropPolicy,
-    },
-    /// Internal publication primitive. SQL grammar does not expose this action.
-    FastForwardBranch {
-        source_branch: Arc<str>,
-        target_branch: Arc<str>,
-        /// Provider-produced version of the staged write. Application owners
-        /// persist and forward this fact without decoding it; the provider
-        /// verifies that it still names the source branch snapshot before the
-        /// guarded CAS publication.
-        committed_version: ConnectorCommittedVersion,
-        expected_target_snapshot_id: Option<i64>,
-        /// Immutable target identity captured with the staged write. The
-        /// provider validates it before and within the publication commit.
-        expected_table_uuid: Arc<str>,
-        guard: ConnectorRefreshPublicationGuard,
     },
 }
 

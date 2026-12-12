@@ -26,7 +26,7 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationSession,
     ConnectorControlPlanningPin, ConnectorRefAction, ConnectorRequestContext,
-    ExternalMutationFinalization, MvStorageObservationPort,
+    MvStorageObservationPort,
 };
 use novarocks_connector_types::{
     ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue,
@@ -226,44 +226,7 @@ impl PreparedRefMutation {
             },
             connector_context.clone(),
         );
-        match outcome {
-            crate::connector::mutation::ResolvedCatalogMutation::KnownCommitted(completed) => {
-                if let ExternalMutationFinalization::Failed(failure) = completed.finalization {
-                    return Err((
-                    novarocks_query::engine_error::EngineError::commit_known_committed_finalize_failed(
-                        failure.to_string(),
-                    )
-                    .to_string()).into());
-                }
-            }
-            crate::connector::mutation::ResolvedCatalogMutation::KnownUncommitted {
-                failure,
-                cleanup,
-            } => {
-                return Err(
-                    (novarocks_query::engine_error::EngineError::commit_known_uncommitted(
-                        crate::connector::mutation::known_uncommitted_message(failure, &cleanup),
-                    )
-                    .to_string())
-                    .into(),
-                );
-            }
-            crate::connector::mutation::ResolvedCatalogMutation::CommitUnknown {
-                failure, ..
-            } => {
-                return Err((novarocks_query::engine_error::EngineError::commit_unknown(
-                    failure.to_string(),
-                )
-                .to_string())
-                .into());
-            }
-            crate::connector::mutation::ResolvedCatalogMutation::ContractFailure {
-                error, ..
-            } => {
-                return Err((error.to_string()).into());
-            }
-        }
-
+        crate::connector::mutation::present_catalog_mutation_command_result(outcome)?;
         Ok(StatementResult::Ok)
     }
 }
@@ -407,7 +370,6 @@ fn create_ref(
         name,
         snapshot_id,
         policy,
-        expected_table_uuid: None,
     }
 }
 
@@ -445,6 +407,249 @@ fn resolve_table_parts(name: &ObjectName) -> Result<(String, String, String), St
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::connector::mutation::{ResolvedCatalogMutation, original_catalog_command_outcome};
+    use novarocks_connector_api::connector::{
+        ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
+        ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
+        ConnectorMutationFailure, ConnectorMutationFailureKind as FailureKind, ConnectorStopOwner,
+        ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
+        ExternalMutationOutcome,
+    };
+    use novarocks_connector_types::{
+        ConnectorError, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+    };
+    use novarocks_query::api::StatementExternalEffectDisposition as Disposition;
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    type MutationOutcome = ExternalMutationOutcome<ConnectorCatalogMutationReceipt>;
+    type MutationResponse =
+        Box<dyn FnOnce(&ConnectorCatalogMutationRequest) -> MutationOutcome + Send>;
+
+    struct RefMutationFixture {
+        descriptor: ConnectorInstanceDescriptor,
+        incarnation: ProviderBindingEpoch,
+        response: Mutex<Option<MutationResponse>>,
+    }
+
+    impl ConnectorCatalogMutation for RefMutationFixture {
+        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+            &self.descriptor
+        }
+
+        fn incarnation(&self) -> ProviderBindingEpoch {
+            self.incarnation
+        }
+
+        fn execute(
+            &self,
+            request: ConnectorCatalogMutationRequest,
+        ) -> Result<MutationOutcome, ConnectorError> {
+            assert!(matches!(
+                request.operation,
+                ConnectorCatalogMutationOperation::AlterRef { .. }
+            ));
+            let respond = self
+                .response
+                .lock()
+                .unwrap()
+                .take()
+                .expect("one ref dispatch");
+            Ok(respond(&request))
+        }
+
+        fn reconcile(
+            &self,
+            _: ConnectorCatalogMutationReconcileRequest,
+        ) -> Result<MutationOutcome, ConnectorError> {
+            panic!("ref command must not reconcile or replay a dispatched mutation")
+        }
+    }
+
+    fn execute_ref(
+        response: impl FnOnce(&ConnectorCatalogMutationRequest) -> MutationOutcome + Send + 'static,
+    ) -> Result<StatementResult, CommandError> {
+        let instance = ConnectorInstanceId::parse("ice").unwrap();
+        let binding = Arc::new(novarocks_catalog::test_support::test_control_binding_for(
+            instance.clone(),
+            8,
+        ));
+        let provider = Arc::new(RefMutationFixture {
+            descriptor: binding.descriptor().clone(),
+            incarnation: binding.incarnation(),
+            response: Mutex::new(Some(Box::new(response))),
+        });
+        let session = ConnectorCatalogMutationSession::new(
+            provider.descriptor.clone(),
+            binding.control_runtime_id(),
+            provider.incarnation,
+            provider.clone(),
+            || {},
+        )
+        .unwrap();
+        let command = PreparedRefMutation {
+            binding: RefMutationBinding {
+                _planning: ConnectorControlPlanningPin::new(binding, || {}),
+                mutation: session,
+                table: ConnectorTableIdentity {
+                    instance_id: instance,
+                    namespace: "db".into(),
+                    table: "orders".into(),
+                },
+            },
+            action: create_ref(
+                ConnectorRefKind::Tag,
+                "release".into(),
+                Some(7),
+                false,
+                false,
+            ),
+        };
+        let stop = ConnectorStopOwner::new();
+        let context = ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(5),
+            stop.view(),
+            4096,
+            4096,
+        )
+        .unwrap();
+        let result = command.execute(&context);
+        assert!(
+            provider.response.lock().unwrap().is_none(),
+            "ref dispatch must run"
+        );
+        result
+    }
+
+    #[test]
+    fn ref_command_preserves_definite_rejections_and_cleanup() {
+        for kind in [
+            FailureKind::AlreadyExists,
+            FailureKind::NotFound,
+            FailureKind::Conflict,
+        ] {
+            let failure = ConnectorMutationFailure::new(kind, "original ref rejection");
+            let cleanup = ConnectorMutationFailure::new(FailureKind::Internal, "original cleanup");
+            let (original_failure, original_cleanup) = (failure.clone(), cleanup.clone());
+            let result = execute_ref(move |_| ExternalMutationOutcome::KnownUncommitted {
+                failure,
+                cleanup: ExternalMutationFinalization::Failed(cleanup),
+            });
+            let Err(error) = result else {
+                panic!("expected ref rejection")
+            };
+            assert_eq!(
+                error.external_effect_disposition(),
+                Some(Disposition::KnownUncommitted)
+            );
+            assert!(matches!(
+                original_catalog_command_outcome(&error),
+                ResolvedCatalogMutation::KnownUncommitted {
+                    failure,
+                    cleanup: ExternalMutationFinalization::Failed(cleanup),
+                } if failure == &original_failure && cleanup == &original_cleanup
+            ));
+        }
+    }
+
+    #[test]
+    fn ref_command_preserves_unknown_evidence_after_one_dispatch() {
+        let descriptor = ConnectorInstanceDescriptor {
+            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        };
+        let failure = ConnectorMutationFailure::new(FailureKind::Unavailable, "response lost");
+        let original_failure = failure.clone();
+        let original_evidence = Arc::new(Mutex::new(None));
+        let observed = original_evidence.clone();
+        let result = execute_ref(move |request| {
+            let evidence = ExternalMutationEvidence::try_new(
+                1,
+                descriptor,
+                request.target.incarnation,
+                request.operation_id,
+                request.operation.kind(),
+                bytes::Bytes::from_static(b"original ref evidence"),
+            )
+            .unwrap();
+            *observed.lock().unwrap() = Some(evidence.clone());
+            ExternalMutationOutcome::CommitUnknown { failure, evidence }
+        });
+        let Err(error) = result else {
+            panic!("expected unknown ref outcome")
+        };
+        assert_eq!(
+            error.external_effect_disposition(),
+            Some(Disposition::CommitUnknown)
+        );
+        assert!(matches!(
+            original_catalog_command_outcome(&error),
+            ResolvedCatalogMutation::CommitUnknown { failure, evidence }
+                if failure == &original_failure && Some(evidence) == original_evidence.lock().unwrap().as_ref()
+        ));
+    }
+
+    fn committed(
+        request: &ConnectorCatalogMutationRequest,
+        effect: ExternalMutationEffect,
+        finalization: ExternalMutationFinalization,
+    ) -> MutationOutcome {
+        ExternalMutationOutcome::KnownCommitted {
+            effect,
+            finalization,
+            cleanup: ExternalMutationFinalization::Complete,
+            receipt: ConnectorCatalogMutationReceipt::try_new(
+                ConnectorInstanceDescriptor {
+                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+                    instance_id: request.target.instance_id.clone(),
+                },
+                request.target.incarnation,
+                request.operation_id,
+                request.operation.kind(),
+                None,
+            )
+            .unwrap(),
+        }
+    }
+
+    #[test]
+    fn ref_command_retains_applied_finalization_failure_and_success_shape() {
+        let failure =
+            ConnectorMutationFailure::new(FailureKind::Internal, "necessary finalization failed");
+        let original = failure.clone();
+        let result = execute_ref(move |request| {
+            committed(
+                request,
+                ExternalMutationEffect::Applied,
+                ExternalMutationFinalization::Failed(failure),
+            )
+        });
+        let Err(error) = result else {
+            panic!("expected ref finalization failure")
+        };
+        assert_eq!(
+            error.external_effect_disposition(),
+            Some(Disposition::KnownCommitted)
+        );
+        assert!(matches!(
+            original_catalog_command_outcome(&error),
+            ResolvedCatalogMutation::KnownCommitted(completed) if completed.effect == ExternalMutationEffect::Applied
+                && matches!(&completed.finalization, ExternalMutationFinalization::Failed(failure) if failure == &original)
+        ));
+        for effect in [
+            ExternalMutationEffect::Applied,
+            ExternalMutationEffect::NoOp,
+        ] {
+            assert!(matches!(
+                execute_ref(move |request| committed(
+                    request,
+                    effect,
+                    ExternalMutationFinalization::Complete
+                )),
+                Ok(StatementResult::Ok)
+            ));
+        }
+    }
 
     #[test]
     fn semantic_create_ref_preserves_anchor_and_policy() {
@@ -568,7 +773,6 @@ mod tests {
             name: Arc::from("Release-v1"),
             snapshot_id,
             policy,
-            expected_table_uuid: None,
         };
         assert_eq!(
             project_sql("ALTER TABLE ice.db.orders EXECUTE create_tag('Release-v1')").unwrap(),

@@ -172,8 +172,8 @@ pub use mutation::{
     ConnectorCatalogMutationResolver, ConnectorCatalogMutationSession,
     ConnectorDropTableDataDisposition, ConnectorManagedDropFence,
     ConnectorMaterializedViewMutation, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorRefAction, ConnectorRefreshPublicationGuard, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization, ExternalMutationOutcome,
+    ConnectorRefAction, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationFinalization, ExternalMutationOutcome,
 };
 pub use mv_storage_observation::{
     MAX_MV_OBSERVATION_FIELDS, MAX_MV_OBSERVATION_PARTITION_FIELDS, MAX_MV_OBSERVATION_REFS,

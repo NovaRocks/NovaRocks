@@ -135,9 +135,6 @@ impl ConnectorControlRoleBindingFactory for IcebergControlRoleBindingFactory {
             factory: self.clone(),
             activity: crate::activity::CatalogActivity::new(identity.clone()),
             identity,
-            coordination: Arc::new(
-                crate::catalog::table_coordination::IcebergTableCoordination::default(),
-            ),
         })
     }
 }
@@ -146,7 +143,6 @@ struct IcebergCatalogControlFactory {
     factory: IcebergControlRoleBindingFactory,
     identity: novarocks_connector_api::connector::CatalogScopeIdentity,
     activity: Arc<crate::activity::CatalogActivity>,
-    coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
 }
 
 impl novarocks_connector_api::connector::ProviderCatalogControlFactory
@@ -174,7 +170,6 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory
             .resources
             .clone()
             .with_activity(activity.clone());
-        let coordination = Arc::clone(&self.coordination);
         let identity = self.identity.clone();
         let deployment = self
             .factory
@@ -215,13 +210,7 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory
                 // The activity guard drops last, after the job's permit.
                 let _worker = worker;
                 let _permit = permit;
-                materialize_control_blocking(
-                    resources,
-                    coordination,
-                    properties,
-                    worker_context,
-                    deployment,
-                )
+                materialize_control_blocking(resources, properties, worker_context, deployment)
             })
             .await
             .map_err(|error| {
@@ -239,7 +228,6 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory
 
 fn materialize_control_blocking(
     resources: IcebergMetadataResources,
-    coordination: Arc<crate::catalog::table_coordination::IcebergTableCoordination>,
     properties: NormalizedCatalogProperties,
     context: MaterializationContext,
     deployment: Option<Arc<IcebergControlCatalogDeployment>>,
@@ -257,7 +245,6 @@ fn materialize_control_blocking(
     let observation_slot = resources.planning_binding().test_observation().cloned();
     let factory = IcebergConnectorFactory::new(resources)
         .with_role_deployment(deployment)
-        .with_table_coordination(coordination)
         .with_read_control_installer(Arc::new(
             move |_handle, metadata, splits, encoder, request_factory| {
                 let read = ConnectorControlReadBinding::new(

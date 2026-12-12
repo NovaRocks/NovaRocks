@@ -20,7 +20,7 @@
 use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
     AggregateScopedRepairKind, AppendOnlyAggregateKind, PreparedAggregateRepairToSlice,
 };
-use novarocks_connector_types::{ConnectorProviderBindingKey, ConnectorWriteOperationId};
+use novarocks_connector_types::ConnectorProviderBindingKey;
 use novarocks_mv::product::MvRefreshAttemptIdentity;
 use std::sync::Arc;
 
@@ -206,14 +206,6 @@ impl PreparedMvRefreshWrite {
         self
     }
 
-    pub fn operation_id(&self) -> ConnectorWriteOperationId {
-        match &self.artifact {
-            PreparedMvRefreshWriteArtifact::FirstRefresh(write) => write.operation_id(),
-            PreparedMvRefreshWriteArtifact::Incremental(write) => write.operation_id(),
-            PreparedMvRefreshWriteArtifact::AggregateDelta(write) => write.request.operation_id,
-        }
-    }
-
     pub fn publication_intent(&self) -> &MvRefreshPublicationIntent {
         match &self.artifact {
             PreparedMvRefreshWriteArtifact::FirstRefresh(write) => write.publication_intent(),
@@ -354,15 +346,11 @@ mod tests {
 
     #[test]
     fn refresh_attempt_is_lifecycle_owned() {
-        attempt().validate().expect("complete attempt identity");
         let attempt = attempt();
+        attempt.validate().expect("complete attempt identity");
         assert_eq!(
             attempt.write_operation_id().to_bytes(),
             attempt.publication_id.to_bytes()
-        );
-        assert_eq!(
-            attempt.staging_branch(),
-            format!("__novarocks_mv_publication_{}", attempt.publication_id)
         );
     }
 }

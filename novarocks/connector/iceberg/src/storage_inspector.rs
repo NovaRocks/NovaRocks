@@ -38,7 +38,6 @@ use novarocks_connector_types::{
     ProviderSourceType,
 };
 
-use crate::commit::MV_PUBLICATION_ID_PROP;
 use crate::iceberg::spec::{FormatVersion, TableMetadata, Transform};
 use crate::scan_model::IcebergTableInfo;
 use crate::source_type::project_source_type;
@@ -47,6 +46,8 @@ mod binding;
 pub(crate) mod storage_mapping;
 
 pub(crate) const MV_DESCRIPTOR_PACKAGE_ID_PROP: &str = "novarocks.mv.descriptor.package-id";
+const MV_PUBLICATION_ID_PROP: &str = "novarocks.mv.publication_id";
+
 const MAX_TARGET_FIELDS: usize = 4_096;
 const MAX_PARTITION_FIELDS: usize = 4_096;
 const MAX_TARGET_REFS: usize = 1_024;

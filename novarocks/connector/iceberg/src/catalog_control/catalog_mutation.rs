@@ -215,31 +215,6 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         ) {
             return execute_drop_table(self, &request);
         }
-        if let ConnectorCatalogMutationOperation::AlterRef {
-            table,
-            action:
-                ConnectorRefAction::FastForwardBranch {
-                    source_branch,
-                    target_branch,
-                    committed_version,
-                    expected_target_snapshot_id,
-                    expected_table_uuid,
-                    guard,
-                },
-        } = &request.operation
-        {
-            return execute_guarded_publication(
-                self,
-                &request,
-                table,
-                source_branch,
-                target_branch,
-                committed_version,
-                *expected_target_snapshot_id,
-                expected_table_uuid,
-                guard,
-            );
-        }
         execute_existing_publication(self, &request)
     }
 
@@ -404,7 +379,6 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
                     }
                     novarocks_connector_types::ConnectorRefKind::Tag => CatalogOperation::DropTag,
                 },
-                ConnectorRefAction::FastForwardBranch { .. } => CatalogOperation::FastForwardBranch,
             },
             table_target(table),
         ),
@@ -551,6 +525,7 @@ fn publish_existing_frozen(
     })
 }
 
+// Design: ADR-0321 (docs/adr/ADR-0321-use-catalog-commit-conditions-for-iceberg-refs.md)
 fn execute_existing_publication(
     provider: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
@@ -580,13 +555,12 @@ fn execute_existing_publication(
                         &request.operation,
                         ConnectorCatalogMutationOperation::AlterRef { .. }
                     );
-                    let (guard, loaded) = if is_ref {
-                        let (guard, loaded) = provider.runtime().coordinate_table_for_request(
+                    let loaded = if is_ref {
+                        provider.runtime().observe_table_classified_for_request(
                             &table.namespace,
                             &table.table,
                             &request.context,
-                        )?;
-                        (Some(guard), loaded)
+                        )
                     } else if matches!(
                         &request.operation,
                         ConnectorCatalogMutationOperation::SetTableProperties {
@@ -594,31 +568,22 @@ fn execute_existing_publication(
                             ..
                         }
                     ) {
-                        (
-                            None,
-                            provider
-                                .runtime()
-                                .observe_table_classified_for_request_with_snapshots(
-                                    &table.namespace,
-                                    &table.table,
-                                    &request.context,
-                                    crate::catalog::SnapshotLoading::Refs,
-                                )
-                                .map_err(|(kind, message)| ConnectorError::new(kind, message))?,
-                        )
+                        provider
+                            .runtime()
+                            .observe_table_classified_for_request_with_snapshots(
+                                &table.namespace,
+                                &table.table,
+                                &request.context,
+                                crate::catalog::SnapshotLoading::Refs,
+                            )
                     } else {
-                        (
-                            None,
-                            provider
-                                .runtime()
-                                .load_table_classified_for_request(
-                                    &table.namespace,
-                                    &table.table,
-                                    &request.context,
-                                )
-                                .map_err(|(kind, message)| ConnectorError::new(kind, message))?,
+                        provider.runtime().load_table_classified_for_request(
+                            &table.namespace,
+                            &table.table,
+                            &request.context,
                         )
-                    };
+                    }
+                    .map_err(|(kind, message)| ConnectorError::new(kind, message))?;
                     let metadata = loaded.table.metadata();
                     let change = match &request.operation {
                         ConnectorCatalogMutationOperation::AlterSchema { changes, .. } => {
@@ -695,13 +660,13 @@ fn execute_existing_publication(
                         },
                     )?;
                     let seed = receipt(provider, request.operation_id, request.operation.kind())?;
-                    Ok((guard, frozen, external_evidence, seed, table.clone()))
+                    Ok((frozen, external_evidence, seed, table.clone()))
                 };
                 prepare()
             },
             |error: &crate::catalog::publication_dispatch::PreparationFailure| error.0.clone(),
         );
-    let (_guard, frozen, external_evidence, seed, table) = match prepared {
+    let (frozen, external_evidence, seed, table) = match prepared {
         Ok(prepared) => prepared,
         Err(crate::catalog::publication_dispatch::PreparationFailure(failure)) => {
             return Ok(ExternalMutationOutcome::KnownUncommitted {
@@ -3248,151 +3213,6 @@ fn guarded_property_commit_conflict(kind: crate::iceberg::ErrorKind) -> bool {
     )
 }
 
-fn execute_guarded_publication(
-    provider: &IcebergMetadata,
-    request: &ConnectorCatalogMutationRequest,
-    table: &ConnectorTableIdentity,
-    source_branch: &str,
-    target_branch: &str,
-    committed_version: &novarocks_connector_types::ConnectorCommittedVersion,
-    expected_target_snapshot_id: Option<i64>,
-    expected_table_uuid: &str,
-    guard: &novarocks_connector_api::connector::ConnectorRefreshPublicationGuard,
-) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    use crate::commit::model::{AttemptToken, OperationToken, RequestShape};
-    let prepared = provider
-        .runtime()
-        .resources()
-        .catalog_runtime()
-        .observe_preparation(
-            || {
-                let prepare = || -> crate::catalog::publication_dispatch::PreparationResult<_> {
-                    ensure_owner(provider, &table.instance_id)?;
-                    let source_snapshot_id = committed_version.snapshot_id().ok_or_else(|| {
-                        invalid("Guarded Iceberg publication requires a committed snapshot ID")
-                    })?;
-                    if source_branch.eq_ignore_ascii_case("main")
-                        || !target_branch.eq_ignore_ascii_case("main")
-                    {
-                        return Err(invalid(
-                            "Guarded Iceberg publication must publish a staging branch to main",
-                        )
-                        .into());
-                    }
-                    ensure_mv_publication_staging_ref(source_branch, guard.publication_id())?;
-                    let (coordination, loaded) = provider.runtime().coordinate_table_for_request(
-                        &table.namespace,
-                        &table.table,
-                        &request.context,
-                    )?;
-                    let expected_uuid =
-                        uuid::Uuid::parse_str(expected_table_uuid).map_err(|error| {
-                            invalid(format!("Invalid guarded publication table UUID: {error}"))
-                        })?;
-                    let plan = crate::commit::MvRefreshPublishPlan {
-                        namespace: table.namespace.to_string(),
-                        table: table.table.to_string(),
-                        target_table_uuid: expected_uuid,
-                        staging_branch: source_branch.to_owned(),
-                        expected_main_snapshot_id: expected_target_snapshot_id,
-                        staging_snapshot_id: source_snapshot_id,
-                        marker: crate::commit::MvPublicationSnapshotMarker {
-                            publication_id: guard.publication_id(),
-                        },
-                    };
-                    let change = plan
-                        .prepare(&loaded.table)
-                        .map_err(crate::catalog::publication_dispatch::PreparationFailure)?;
-                    let frozen = crate::commit::staging::freeze_existing_change(
-                        loaded.table.identifier().clone(),
-                        target_branch,
-                        loaded.table.metadata(),
-                        loaded.table.metadata_location().ok_or_else(|| {
-                            invalid(
-                                "Guarded publication requires an authoritative metadata location",
-                            )
-                        })?,
-                        RequestShape::RefRetention,
-                        AttemptToken::new(OperationToken::from_mutation(request.operation_id), 0),
-                        change,
-                        &request.context,
-                    )
-                    .map_err(|error| invalid(error.to_string()))?;
-                    let external_evidence = evidence(
-                        provider,
-                        request.operation_id,
-                        request.operation.kind(),
-                        IcebergMutationEvidenceTarget::GuardedFastForward {
-                            namespace: table.namespace.to_string(),
-                            table: table.table.to_string(),
-                            table_uuid: expected_uuid.to_string(),
-                            before_metadata_location: loaded
-                                .table
-                                .metadata_location()
-                                .map(str::to_owned),
-                            source_branch: source_branch.to_owned(),
-                            target_branch: target_branch.to_owned(),
-                            source_snapshot_id,
-                            expected_target_snapshot_id,
-                            guard_digest: guard.digest(),
-                        },
-                    )?;
-                    let seed = guarded_publication_receipt(
-                        provider,
-                        request.operation_id,
-                        request.operation.kind(),
-                        None,
-                        source_snapshot_id,
-                    )?;
-                    Ok((coordination, frozen, external_evidence, seed))
-                };
-                prepare()
-            },
-            |error: &crate::catalog::publication_dispatch::PreparationFailure| error.0.clone(),
-        );
-    let (_coordination, frozen, external_evidence, seed) = match prepared {
-        Ok(prepared) => prepared,
-        Err(crate::catalog::publication_dispatch::PreparationFailure(failure)) => {
-            return Ok(ExternalMutationOutcome::KnownUncommitted {
-                failure,
-                cleanup: ExternalMutationFinalization::Complete,
-            });
-        }
-    };
-    let outcome = publish_existing_frozen(
-        provider,
-        request,
-        frozen,
-        external_evidence,
-        seed,
-        CatalogOperation::FastForwardBranch,
-    )?;
-    if matches!(&outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
-        provider
-            .runtime()
-            .control_state()
-            .invalidate_table_cache(&table.namespace, &table.table);
-    }
-    Ok(outcome)
-}
-
-fn ensure_mv_publication_staging_ref(
-    staging_ref: &str,
-    publication_id: novarocks_connector_types::LakePublicationId,
-) -> Result<(), ConnectorError> {
-    let expected = format!(
-        "{}{}",
-        crate::commit::MV_PUBLICATION_STAGING_REF_PREFIX,
-        publication_id
-    );
-    if staging_ref != expected {
-        return Err(invalid(
-            "Iceberg MV staging ref does not match the exact publication identity",
-        ));
-    }
-    Ok(())
-}
-
 fn mutation_evidence(
     provider: &IcebergMetadata,
     operation_id: ConnectorMutationOperationId,
@@ -3465,11 +3285,6 @@ fn mutation_evidence(
                     snapshot_id.or_else(|| loaded.table.metadata().current_snapshot_id()),
                 ),
                 ConnectorRefAction::Drop { name, .. } => (name.to_string(), None),
-                ConnectorRefAction::FastForwardBranch {
-                    target_branch,
-                    committed_version,
-                    ..
-                } => (target_branch.to_string(), committed_version.snapshot_id()),
             };
             IcebergMutationEvidenceTarget::Ref {
                 namespace: table.namespace.to_string(),
@@ -3927,27 +3742,6 @@ fn committed_metadata_receipt(
     }
 }
 
-fn guarded_publication_receipt(
-    provider: &IcebergMetadata,
-    operation_id: ConnectorMutationOperationId,
-    operation_kind: &str,
-    metadata_location: Option<&str>,
-    published_snapshot_id: i64,
-) -> Result<ConnectorCatalogMutationReceipt, ConnectorError> {
-    let committed_version = ConnectorCommittedVersion::try_new(
-        Bytes::from(format!("iceberg/mv-publication/v1/{published_snapshot_id}")),
-        Some(published_snapshot_id),
-    )?;
-    ConnectorCatalogMutationReceipt::try_new_with_committed_version(
-        provider.descriptor().clone(),
-        provider.incarnation(),
-        operation_id,
-        operation_kind,
-        metadata_location.map(|location| Bytes::copy_from_slice(location.as_bytes())),
-        Some(committed_version),
-    )
-}
-
 fn known_uncommitted(
     error: ConnectorError,
 ) -> ExternalMutationOutcome<ConnectorCatalogMutationReceipt> {
@@ -4205,9 +3999,7 @@ mod tests {
 
     #[test]
     fn hms_catalog_mutation_variants_refuse_before_catalog_or_file_io() {
-        use novarocks_connector_api::connector::{
-            ConnectorRefreshPublicationGuard, ConnectorRequestInitiation,
-        };
+        use novarocks_connector_api::connector::ConnectorRequestInitiation;
         use novarocks_connector_types::ConnectorNamespaceIdentity;
         use novarocks_connector_types::{
             ConnectorRefKind, ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity,
@@ -4340,26 +4132,6 @@ mod tests {
                 },
                 CatalogOperation::AlterProperties,
             ),
-            (
-                ConnectorCatalogMutationOperation::AlterRef {
-                    table: table.clone(),
-                    action: ConnectorRefAction::FastForwardBranch {
-                        source_branch: "staging".into(),
-                        target_branch: "main".into(),
-                        committed_version: ConnectorCommittedVersion::try_new(
-                            Bytes::from_static(b"version"),
-                            Some(1),
-                        )
-                        .unwrap(),
-                        expected_target_snapshot_id: None,
-                        expected_table_uuid: "table-uuid".into(),
-                        guard: ConnectorRefreshPublicationGuard::new(
-                            novarocks_connector_types::testkit::lake_publication_id(),
-                        ),
-                    },
-                },
-                CatalogOperation::FastForwardBranch,
-            ),
         ];
         for policy in [
             CreateOrReplacePolicy::FailIfExists,
@@ -4407,7 +4179,6 @@ mod tests {
                         name: "ref".into(),
                         snapshot_id: Some(1),
                         policy: CreateOrReplacePolicy::FailIfExists,
-                        expected_table_uuid: None,
                     },
                 },
                 create,
@@ -7470,6 +7241,150 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_same_name_ref_creates_dispatch_once_and_conflict_at_the_catalog() {
+        use crate::iceberg::spec::{ManifestListWriter, TableMetadataBuilder};
+        use crate::iceberg::{TableIdent, io::FileIO};
+        use crate::rest_protocol::wire::CommitTableRequest;
+        use crate::testkit::rest_catalog::{RestTestCatalog, hold_request};
+
+        let path = "/v1/namespaces/refs/tables/orders";
+        let (intercept, held) =
+            hold_request(move |request| request.method == "POST" && request.path() == path);
+        let warehouse = RestTestCatalog::with_interceptor(intercept);
+        let (executor, provider) = provider_with_properties(&warehouse.catalog_properties());
+        let table = executor.block_on(async {
+            let location = format!("{}/refs/orders", warehouse.warehouse());
+            let manifest = format!("{location}/snap-7.avro");
+            ManifestListWriter::v2(
+                FileIO::new_with_fs()
+                    .new_output(&manifest)
+                    .unwrap()
+                    .writer()
+                    .await
+                    .unwrap(),
+                7,
+                None,
+                1,
+            )
+            .close()
+            .await
+            .unwrap();
+            let metadata = TableMetadataBuilder::new(
+                schema(),
+                crate::iceberg::spec::PartitionSpec::unpartition_spec(),
+                crate::iceberg::spec::SortOrder::unsorted_order(),
+                location,
+                crate::iceberg::spec::FormatVersion::V2,
+                HashMap::new(),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+            let snapshot = Snapshot::builder()
+                .with_snapshot_id(7)
+                .with_sequence_number(1)
+                .with_timestamp_ms(metadata.last_updated_ms())
+                .with_manifest_list(manifest)
+                .with_summary(Summary {
+                    operation: Operation::Append,
+                    additional_properties: HashMap::new(),
+                })
+                .with_schema_id(metadata.current_schema_id())
+                .build();
+            let metadata = metadata
+                .into_builder(None)
+                .add_snapshot(snapshot)
+                .unwrap()
+                .set_ref("main", crate::ref_snapshot::moved_reference(None, 7, true))
+                .unwrap()
+                .build()
+                .unwrap()
+                .metadata;
+            warehouse
+                .register_external_table(
+                    &TableIdent::from_strs(["refs", "orders"]).unwrap(),
+                    &metadata,
+                )
+                .await
+        });
+        let request = || ConnectorCatalogMutationRequest {
+            operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            target: ConnectorProviderBindingKey {
+                instance_id: provider.descriptor().instance_id.clone(),
+                incarnation: provider.incarnation(),
+            },
+            operation: ConnectorCatalogMutationOperation::AlterRef {
+                table: ConnectorTableIdentity {
+                    instance_id: provider.descriptor().instance_id.clone(),
+                    namespace: "refs".into(),
+                    table: "orders".into(),
+                },
+                action: ConnectorRefAction::Create {
+                    kind: ConnectorRefKind::Branch,
+                    name: "release".into(),
+                    snapshot_id: None,
+                    policy: CreateOrReplacePolicy::FailIfExists,
+                },
+            },
+            context: context(),
+        };
+        let earlier = request();
+        let later = request();
+        let winner = later.operation_id;
+        assert_ne!(earlier.operation_id, winner);
+        std::thread::scope(|scope| {
+            let mut held = held;
+            let waiting = scope.spawn(|| provider.execute(earlier).unwrap());
+            executor.block_on(held.reached());
+            let applied = provider.execute(later).unwrap();
+            held.release();
+            let conflict = waiting.join().unwrap();
+            assert!(matches!(applied, ExternalMutationOutcome::KnownCommitted {
+                effect: ExternalMutationEffect::Applied, receipt, ..
+            } if receipt.operation_id() == winner));
+            assert!(
+                matches!(conflict, ExternalMutationOutcome::KnownUncommitted {
+                failure, ..
+            } if failure.kind() == ConnectorMutationFailureKind::Conflict)
+            );
+        });
+
+        let requests = warehouse.requests_to("POST", path);
+        assert_eq!(requests.len(), 2);
+        let responses = warehouse.responses_to("POST", path);
+        assert_eq!(
+            responses
+                .iter()
+                .map(|(_, status)| *status)
+                .collect::<Vec<_>>(),
+            [200, 409]
+        );
+        for request in requests {
+            let commit: CommitTableRequest = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(
+                commit.requirements,
+                [
+                    TableRequirement::UuidMatch {
+                        uuid: table.metadata().uuid()
+                    },
+                    TableRequirement::RefSnapshotIdMatch {
+                        r#ref: "release".into(),
+                        snapshot_id: None
+                    },
+                ]
+            );
+            assert!(
+                matches!(commit.updates.as_slice(), [TableUpdate::SetSnapshotRef { ref_name, reference }]
+                if ref_name == "release" && reference.snapshot_id == 7 && reference.is_branch())
+            );
+        }
+        let (_, current) = executor.block_on(warehouse.load_table("refs", "orders"));
+        assert_eq!(current.refs().len(), 2);
+        assert_eq!(current.refs()["release"].snapshot_id, 7);
+    }
+
+    #[test]
     fn ref_unknown_cannot_be_reconciled_from_absence_or_a_coincidentally_matching_ref() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         for present_after in [false, true] {
@@ -7541,7 +7456,6 @@ mod tests {
                         name: "release".into(),
                         snapshot_id: Some(7),
                         policy: CreateOrReplacePolicy::FailIfExists,
-                        expected_table_uuid: None,
                     },
                 },
                 context: context(),
@@ -8128,33 +8042,6 @@ mod tests {
     }
 
     #[test]
-    fn guarded_publication_receipt_carries_the_actual_published_snapshot() {
-        let (_executor, _warehouse, provider) = provider();
-
-        let receipt = guarded_publication_receipt(
-            &provider,
-            novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            "alter-ref",
-            Some("file:///warehouse/guarded/orders/metadata/v1.metadata.json"),
-            42,
-        )
-        .expect("receipt");
-
-        assert_eq!(
-            receipt.provider_version(),
-            Some(&Bytes::from_static(
-                b"file:///warehouse/guarded/orders/metadata/v1.metadata.json"
-            ))
-        );
-        assert_eq!(
-            receipt
-                .committed_version()
-                .and_then(ConnectorCommittedVersion::snapshot_id),
-            Some(42)
-        );
-    }
-
-    #[test]
     fn partition_facts_build_stable_provider_owned_spec() {
         let spec = crate::table_properties::bind_create_table_partitioning(
             Arc::new(schema()),
@@ -8417,45 +8304,28 @@ mod tests {
     #[test]
     fn mv_commit_unknown_reconcile_fails_before_any_catalog_read() {
         let (_executor, _warehouse, provider) = provider();
-        let targets = [
-            IcebergMutationEvidenceTarget::MvMetadataOnlyStage {
-                namespace: "missing".to_string(),
-                table: "mv".to_string(),
-                table_uuid: uuid::Uuid::from_u128(1).to_string(),
-                staging_branch: "__novarocks_mv_publication_01890f3c-4e70-7cc0-8000-000000000001"
-                    .to_string(),
-                staging_snapshot_id: 7,
-                provenance_hash: "provenance".to_string(),
-            },
-            IcebergMutationEvidenceTarget::GuardedFastForward {
-                namespace: "missing".to_string(),
-                table: "mv".to_string(),
-                table_uuid: uuid::Uuid::from_u128(1).to_string(),
-                before_metadata_location: None,
-                source_branch: "__novarocks_mv_publication_01890f3c-4e70-7cc0-8000-000000000001"
-                    .to_string(),
-                target_branch: "main".to_string(),
-                source_snapshot_id: 7,
-                expected_target_snapshot_id: None,
-                guard_digest: [3; 32],
-            },
-        ];
-        for target in targets {
-            let operation_id =
-                novarocks_connector_types::testkit::connector_mutation_operation_id();
-            let evidence =
-                evidence(&provider, operation_id, "mv-publication", target).expect("MV evidence");
-            let outcome = provider
-                .reconcile(ConnectorCatalogMutationReconcileRequest {
-                    evidence,
-                    context: context(),
-                })
-                .expect("wire-only reconciliation stays unresolved");
-            assert!(matches!(
-                outcome,
-                ExternalMutationOutcome::CommitUnknown { .. }
-            ));
-        }
+        let target = IcebergMutationEvidenceTarget::MvMetadataOnlyStage {
+            namespace: "missing".to_string(),
+            table: "mv".to_string(),
+            table_uuid: uuid::Uuid::from_u128(1).to_string(),
+            staging_branch: "__novarocks_mv_publication_01890f3c-4e70-7cc0-8000-000000000001"
+                .to_string(),
+            staging_snapshot_id: 7,
+            provenance_hash: "provenance".to_string(),
+        };
+        let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
+        let evidence =
+            evidence(&provider, operation_id, "mv-publication", target).expect("MV evidence");
+        let outcome = provider
+            .reconcile(ConnectorCatalogMutationReconcileRequest {
+                evidence,
+                context: context(),
+            })
+            .expect("wire-only reconciliation stays unresolved");
+        assert!(matches!(
+            outcome,
+            ExternalMutationOutcome::CommitUnknown { .. }
+        ));
     }
 
     #[test]

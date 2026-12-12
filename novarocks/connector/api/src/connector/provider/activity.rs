@@ -29,7 +29,6 @@ pub enum CatalogActivityPhase {
     MaterializationWorker,
     Bridge,
     PreDispatch,
-    TableCoordination,
     /// Prepared mechanism in flight, including its local filesystem steps.
     Dispatch,
     /// Whole evidence interval, overlapping Dispatch; no socket-write completion claim.
@@ -39,12 +38,11 @@ pub enum CatalogActivityPhase {
     AuthorizationInitializer,
 }
 impl CatalogActivityPhase {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::MaterializationWaiting,
         Self::MaterializationWorker,
         Self::Bridge,
         Self::PreDispatch,
-        Self::TableCoordination,
         Self::Dispatch,
         Self::Evidence,
         Self::Finalization,
