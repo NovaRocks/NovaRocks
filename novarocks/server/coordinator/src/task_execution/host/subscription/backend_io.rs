@@ -34,10 +34,12 @@ use novarocks_attempt::{
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor::Actor;
+use novarocks_native_adapter::task_protocol::status_subscription_refusing_process;
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
 use novarocks_rpc_codec::operation::{
     RevisionStatusSubscription, encode_revision_status_subscription,
 };
+use novarocks_rpc_codec::rpc::RpcMethod;
 use std::{alloc::Layout, future::Future, sync::Arc};
 
 /// The original failure object and the phase that observed it.
@@ -52,6 +54,7 @@ pub(crate) enum BackendSubscriptionFailure {
         actual: WorkerProcessId,
     },
     Channel(ChannelAcquisitionError),
+    ForeignProcess(tonic::Status),
     Open(tonic::Status),
     Read(tonic::Status),
 }
@@ -60,6 +63,7 @@ impl BackendSubscriptionFailure {
     pub(super) fn kind(&self) -> ObservationFailureKind {
         match self {
             Self::WrongClient { .. } => ObservationFailureKind::ProtocolViolation,
+            Self::ForeignProcess(_) => ObservationFailureKind::ProcessMismatch,
             Self::Channel(error) => ObservationFailureKind::RecoverableTransport {
                 observed_connection_loss: error.observed_connection_loss(),
             },
@@ -111,26 +115,34 @@ impl BackendCoveredSubscriptionIo {
             ));
         }
         let wire = encode_revision_status_subscription(request);
-        let mut grpc = self
-            .client
-            .grpc_for_covered_subscription()
-            .await
-            .map_err(|error| {
-                retain(
-                    self.failures.as_ref(),
-                    self.key,
-                    BackendSubscriptionFailure::Channel(error),
-                )
-            })?;
+        let (mut grpc, acquired) =
+            self.client
+                .grpc_for_covered_subscription()
+                .await
+                .map_err(|error| {
+                    retain(
+                        self.failures.as_ref(),
+                        self.key,
+                        BackendSubscriptionFailure::Channel(error),
+                    )
+                })?;
         let stream = grpc
             .subscribe_task_status(tonic::Request::new(wire))
             .await
             .map_err(|error| {
-                retain(
-                    self.failures.as_ref(),
-                    self.key,
-                    BackendSubscriptionFailure::Open(error),
-                )
+                let original = if status_subscription_refusing_process(&error)
+                    .is_some_and(|id| id != expected)
+                {
+                    // A transport reconnect can reach the replacement before
+                    // the Control probe confirms it. Release the exact cached
+                    // channel that occupied a position on the replacement.
+                    self.client
+                        .invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &acquired);
+                    BackendSubscriptionFailure::ForeignProcess(error)
+                } else {
+                    BackendSubscriptionFailure::Open(error)
+                };
+                retain(self.failures.as_ref(), self.key, original)
             })?
             .into_inner();
         Ok(Box::new(BackendCoveredSubscriptionStream {
@@ -237,6 +249,77 @@ pub(in crate::task_execution::host) fn backend_subscription_io_backing_bytes()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback};
+    use crate::task_execution::host::subscriptions::SubscriptionFailureRecord;
+    use novarocks_coordination_types::AttemptActionId;
+    use novarocks_execution_types::{AttemptId, ParticipationRef, QueryExecutionId, QueryId};
+    use novarocks_native_adapter::rpc_lane::coordinator_lane_connections;
+    use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+    use std::num::NonZeroU64;
+
+    #[tokio::test]
+    async fn covered_foreign_process_retires_only_the_channel_that_opened_on_it() {
+        let peer = Loopback::start().await;
+        let old = novarocks_cluster_types::testkit::worker_process_id();
+        let replacement = WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7()).unwrap();
+        assert_ne!(old, replacement);
+        let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+        let old_client = Client::for_backend(peer.descriptor(old), data_runtime.clone());
+        let replacement_client = Client::for_backend(peer.descriptor(replacement), data_runtime);
+        let (_, original) = old_client.grpc_for_covered_subscription().await.unwrap();
+        let (_, successor) = replacement_client
+            .grpc_for_covered_subscription()
+            .await
+            .unwrap();
+        let query =
+            QueryExecutionId::new(QueryId::new(71, 73), AttemptId::new(1).unwrap()).unwrap();
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let participation = ParticipationRef::new(query, coordinator, old);
+
+        for (round, expected_kind) in [
+            (1, ObservationFailureKind::RpcRejected),
+            (2, ObservationFailureKind::ProcessMismatch),
+        ] {
+            // Rotate to the original slot before each opening.
+            for _ in 1..coordinator_lane_connections(CoordinatorRpcLane::Observation) {
+                old_client.grpc_for_covered_subscription().await.unwrap();
+            }
+            if expected_kind == ObservationFailureKind::ProcessMismatch {
+                peer.expect_covered_foreign_process(replacement);
+            } else {
+                peer.expect_covered_rejection(tonic::Code::FailedPrecondition);
+            }
+            let generation = NonZeroU64::new(round).unwrap();
+            let key = StreamKey {
+                participation,
+                generation,
+            };
+            let failures = SubscriptionFailureRecord::new(AttemptActionId::new(generation), key);
+            let io = BackendCoveredSubscriptionIo {
+                key,
+                client: old_client.clone(),
+                failures: failures.clone(),
+            };
+            let outcome = io
+                .open_original(RevisionStatusSubscription {
+                    participation,
+                    generation,
+                    resume_revision: 0,
+                })
+                .await;
+            let Err(failure) = outcome else {
+                panic!("the old request was refused");
+            };
+            assert_eq!(failure.kind, expected_kind);
+            assert_eq!(failure.cause.original, failures.reference());
+            assert_eq!(
+                original.is_retired(),
+                expected_kind == ObservationFailureKind::ProcessMismatch
+            );
+            assert!(!successor.is_retired());
+        }
+        assert_eq!(peer.subscription_requests().len(), 2);
+    }
 
     #[test]
     fn backend_covered_failures_preserve_original_retry_and_connection_evidence() {

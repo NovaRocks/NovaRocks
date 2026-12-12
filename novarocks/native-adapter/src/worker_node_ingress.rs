@@ -864,6 +864,9 @@ pub(crate) fn request_status(error: WorkerRequestError) -> Status {
         WorkerRequestError::OwnerFailed => {
             Status::internal("the original Worker request owner failed")
         }
+        WorkerRequestError::ForeignProcess(actual) => {
+            crate::task_protocol::status_subscription_foreign_process(actual)
+        }
         WorkerRequestError::HandoffRefused(original) => {
             tracing::warn!(stage = original.stage(), "Worker request handoff refused");
             let mut status = Status::internal("the original Worker handoff was refused");
@@ -877,8 +880,7 @@ fn request_error(operation: TaskOperationId, error: WorkerRequestError) -> Resul
         WorkerRequestError::OwnerFailed => {
             Ok(verdict(operation, OperationOutcome::OwnerFailed, None))
         }
-        original @ (WorkerRequestError::HandoffRefused(_)
-        | WorkerRequestError::StartupIncomplete) => Err(request_status(original)),
+        original => Err(request_status(original)),
     }
 }
 

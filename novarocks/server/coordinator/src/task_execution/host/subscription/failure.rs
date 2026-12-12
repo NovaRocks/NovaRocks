@@ -117,7 +117,9 @@ impl std::error::Error for OriginalSubscriptionFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.original {
             SubscriptionError::Rpc(
-                BackendSubscriptionFailure::Open(status) | BackendSubscriptionFailure::Read(status),
+                BackendSubscriptionFailure::ForeignProcess(status)
+                | BackendSubscriptionFailure::Open(status)
+                | BackendSubscriptionFailure::Read(status),
             ) => Some(status),
             SubscriptionError::Decode(error) => Some(error),
             SubscriptionError::Rpc(BackendSubscriptionFailure::Channel(error)) => Some(error),

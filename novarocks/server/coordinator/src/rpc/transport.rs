@@ -390,11 +390,11 @@ impl Client {
     }
 
     /// The admitted covered subscription uses the original authenticated
-    /// status lane. Its generation and lifetime stay with the caller.
+    /// status lane. Retain its cache generation through the opening reply.
     pub(crate) async fn grpc_for_covered_subscription(
         &self,
-    ) -> Result<AuthenticatedNovaRocksGrpcClient, ChannelAcquisitionError> {
-        self.grpc_with_channel_error(RpcMethod::SubscribeTaskStatus)
+    ) -> Result<(AuthenticatedNovaRocksGrpcClient, CachedRpcChannel), ChannelAcquisitionError> {
+        self.grpc_with_channel_identity(RpcMethod::SubscribeTaskStatus)
             .await
     }
 
