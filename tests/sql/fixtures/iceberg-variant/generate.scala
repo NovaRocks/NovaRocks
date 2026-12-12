@@ -31,7 +31,8 @@ object VariantFixture {
   var namespace = ""
   var tableName = ""
   var tableLocation = ""
-  def initialize(session: org.apache.spark.sql.SparkSession, ns: String, name: String, readOnly: Boolean, location: String): Unit = {
+  def initialize(session: org.apache.spark.sql.SparkSession, ns: String, name: String,
+      readOnly: Boolean = false, location: String = ""): Unit = {
     require(ns.matches("[a-zA-Z0-9_]+") && name.matches("[a-zA-Z0-9_]+"))
     require(IcebergBuild.version() == "1.11.0", "IRU-9 fixture requires pinned Iceberg 1.11.0")
     spark = session; namespace = ns; tableName = name; tableLocation = location
