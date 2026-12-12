@@ -15,7 +15,6 @@ WORKSPACE_ROOT="$(cd "$SCRIPT_DIR/../../../.." && pwd)"
 mode="" namespace="" table="" output=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --fixture-budget-secs) export NOVA_FIXTURE_BUDGET_SECS="$2"; shift 2 ;;
     --mode) mode="$2"; shift 2 ;;
     --namespace) namespace="$2"; shift 2 ;;
     --table) table="$2"; shift 2 ;;

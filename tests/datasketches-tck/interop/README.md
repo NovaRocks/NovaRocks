@@ -58,16 +58,15 @@ Run the explicit suite with `1FE+3BE`:
 ```shell
 # Prepare the shared project as described in docker/iceberg-rest/README.md.
 source docker/iceberg-rest/runtime/local/env.sh
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite trino-reference --mode verify \
+docker/fixture-inputs/provision.sh --consumer image:trino
+cargo run --locked --profile dev --manifest-path tests/sql/runner/Cargo.toml -- \
+  --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite trino-reference --include-explicit --mode verify \
   --cluster-mode cross-process --cluster-size 3 --query-timeout 300 -j 1
 ```
 
-The runner prepares the declared image only when selected cases need it, freezes
-its exact image ID once, and passes it to the shell steps. The builder checks the
-CLI version only when creating the local alias. Existing aliases are reused
-without a version or capability precheck. Actual supply failures remain failures.
-The default SQL suite set does not require this reference image.
+The developer provisions the declared image. The runner passes its declared
+alias to selected shell steps. Provisioning checks the CLI version when creating
+the local alias. The default SQL selection uses no Trino reference image.
 
 For manual use, obtain a reference with:
 
@@ -75,14 +74,9 @@ For manual use, obtain a reference with:
 docker/fixture-inputs/provision.sh --consumer image:trino --result /absolute/new/reference.json
 ```
 
-Pass `images.trino.image_id` from that result as `NOVA_TRINO_REFERENCE_IMAGE`.
-The scripts do not select or validate a reference version. The result file is
-separate from command diagnostics; failed preparation does not publish a result.
-
-The SQL runner's isolated REST publication uses its original `runtime.catalog` network and generated warehouse, with explicit schema/table locations and actual data-file prefix checks. Shared publications continue to use `runtime.machine`, the original run identity and scratch scope. Both paths use the original `trino_run.py` owner for exact-container start, execution and cleanup.
-
-The caller must also supply the original `NOVA_FIXTURE_RUN_CONTEXT`. Shared REST
-namespaces use the original run identity and scratch scope. Temporary containers
-retain the publication's exact network, image command and original deadline;
-operations and cleanup address exact container IDs. Reference input preparation
-does not create a persistent Trino service or change the worktree publication.
+Pass `images.trino.alias` from that result as `NOVA_TRINO_REFERENCE_IMAGE`.
+Use the generated fixture environment to supply the Compose network and REST
+warehouse. Each run uses its own namespace, and the helpers check observed data
+files against the selected warehouse. `trino_run.py` starts the temporary
+reference container with `--pull never` and uses its exact container ID for
+execution and cleanup.

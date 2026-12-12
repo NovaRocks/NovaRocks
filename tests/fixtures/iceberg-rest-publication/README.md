@@ -221,4 +221,8 @@ changing them does not constitute a same-SHA acceptance receipt. Run
 each of the four explicit scenario names individually with `--only` and a
 fresh artifact root when collecting final evidence.
 
-共享 MinIO 模式须事先供给 fixture image，并设置 `UEA7_SKIP_BUILD=1`；运行期不构建或下载替代输入。它继承原 `NOVA_FIXTURE_RUN_CONTEXT`，按实际 image Config argv 启动容器内期限 guard，迟到启动拒绝，原期限到达后 PID 1 自主退出。共享数据只写原 scratch scope，artifact 记录实际 container image ID、原 context、machine version/generation；root 凭据只写临时 0600 env-file，启动成功即删除，失败 evidence 不复制它。默认 local-Hadoop 模式仍沿原独立 owner。
+共享 MinIO 模式须事先供给 fixture image，按 [Iceberg fixture 文档](../../../docker/iceberg-rest/README.md)
+启动服务，再设置 `UEA7_USE_SHARED_MINIO=1` 和 `UEA7_SKIP_BUILD=1`。脚本在共享
+网络上以 `--pull never` 启动测试容器，在本次唯一对象前缀内写入与清理，记录
+实际容器和镜像 ID 并确认前缀为空。root 凭据通过临时 0600 env-file 传入，
+启动后删除。默认 local-Hadoop 模式使用自己的独立存储。

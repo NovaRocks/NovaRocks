@@ -93,7 +93,6 @@ require_value() {
 parse_args() {
   while (($#)); do
     case "$1" in
-      --fixture-budget-secs) require_value "$1" "${2:-}"; export NOVA_FIXTURE_BUDGET_SECS="$2"; shift 2 ;;
       --suite)
         require_value "$1" "${2:-}"
         suite="${2:-}"

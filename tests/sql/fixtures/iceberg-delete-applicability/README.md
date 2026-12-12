@@ -12,12 +12,11 @@ NOVA_ENV_REST_ENV_FILE=/absolute/path/to/resolved/env.sh \
 
 环境入口优先使用调用者传入的 `NOVA_ENV_REST_ENV_FILE`，否则解析工作树的
 `docker/iceberg-rest/runtime/local/env.sh`。脚本先固定其真实路径，再透传给
-`spark-shell.sh`；隔离 suite 的入口沿用所选项目的配置。环境须先由
-机器层显式准备。共享运行默认采用带创建时间的 `nr_scratch_*` namespace，
-嵌套调用继承 `NOVA_FIXTURE_RUN_CONTEXT` 的身份和原截止时间；显式 `--namespace`
-必须属于同一 run，实际 REST namespace location 位于该 run 的 scratch root。
-私有 publication 保持原 owner 与命名语义。原生 Spark/JVM 由容器内进程组 owner
-监护，超时和取消均确认实际退出，共享 Spark 服务保持运行。
+`spark-shell.sh`。先按 [Iceberg fixture 文档](../../../../docker/iceberg-rest/README.md)
+准备使用的 Compose 服务。SQL 用例使用本次调用独有的 namespace，手工调用省略
+`--namespace` 时生成唯一名称。Spark 检查实际表位置属于选定 REST warehouse
+下的该 namespace。原生 Spark/JVM 由容器内进程组 owner 监护，超时和取消均确认
+实际退出，共享 Spark 服务保持运行。
 
 `--mode positive` 仅运行同次 `RowDelta.addRows + addDeletes` 的 position、
 equality、DV 正向控制，供 `spark_rest_delete_applicability.sql` 使用。
@@ -53,7 +52,7 @@ Parquet schema、table/scan schema、partition 常量 Java 类及实际行 Java 
   校验原 list、manifest、数据对象的实际 SHA-256 未变。三个阶段各写新的
   `--output` 目录。
 
-两个 compatibility SQL case 使用本次 runner 原 scratch namespace 与清理 owner。
+两个 compatibility SQL case 使用本次 runner 的唯一 namespace 与清理 owner。
 lineage 收据包含实际对象地址、原始 list/header/entries、SHA-256 导出、Spark
 观测和独立预期。Java 生成与检查阶段的完成只证明各自的执行结果。
 
