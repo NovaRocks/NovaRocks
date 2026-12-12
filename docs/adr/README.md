@@ -83,7 +83,7 @@ code-anchors:
 ### test-capabilities
 
 - [ADR-0314](ADR-0314-dispatch-system-scenarios-from-native-declarations.md) — System 场景怎样声明条件、统一派发，以及怎样在启动前检查整次选集和绑定独立参照
-- [ADR-0306](ADR-0306-resolve-sql-execution-conditions-per-case.md) — SQL 用例怎样声明有效条件、先验证完整选集并按实际 fixture 与控制代次调度（active，部分替代 ADR-0300、ADR-0304；语句终页取证由 ADR-0311 补充）
+- [ADR-0306](ADR-0306-resolve-sql-execution-conditions-per-case.md) — SQL 用例怎样声明有效条件、先验证完整选集并按实际 fixture 与控制代次调度（active，环境选择由 ADR-0321 部分替代，语句终页取证由 ADR-0311 补充）
 - [ADR-0304](ADR-0304-verify-declared-features-in-development.md) — 开发为何按功能和原生自有输入验证，以及同次调用证据与联合全量怎样分工（active，部分替代 ADR-0186）
 - [ADR-0300](ADR-0300-declare-functional-test-membership-at-native-owners.md) — SQL 与 System 如何共用功能词表并在原生入口校验成员归属（active）
 - [ADR-0311](ADR-0311-fund-complete-exchange-unit-byte-ranges.md) — 累计字节授信、输出缓冲留存背压与实际消费交付（active，部分替代 Exchange ADR-0306 的规则 3、4 及 ADR-0209 的位置授予）
@@ -806,19 +806,20 @@ statement family。边界层只能传递或编码 owner 的事实，测试只能
 
 ### test-fixtures
 
-领域哲学：输入版本与 recipe 由 `versions.json` 唯一声明；普通入口直接消费已有环境，只有实际需要且缺失的输入由同一 builder 创建。数据集消费保持 check-only；运行 owner、准确资源身份和真实退出独立保留。
+领域哲学：输入版本与 recipe 由 `versions.json` 唯一声明；普通入口直接消费已有环境，只有实际需要且缺失的输入由同一 builder 创建。消费者使用准备好的端点与只读发布。独占项目、角色退出与普通 schema 清理各有明确归属。
 
+- [ADR-0321](ADR-0321-consume-documented-sql-fixture-inputs.md) — SQL fixture 为何使用文档化的共享和独占项目，以及 READY 怎样绑定和解除登记（active）
 - [ADR-0299](ADR-0299-separate-development-images-from-task-work-disks.md) — ECS 开发镜像为何只捕获预装工具的系统盘，任务如何独立选择工作盘容量，以及镜像与模板如何取得 SQL 资格（active）
 - [ADR-0292](ADR-0292-install-catalogs-and-credentials-per-native-role.md) — 共享 fixture 如何生成独立角色文件及保留静态真实 listing 证明（active，部分替代 ADR-0283）
 - [ADR-0283](ADR-0283-bind-test-catalogs-before-fe-startup.md) — 测试 catalog 为何在 FE 启动前绑定，schema scope 如何决定清理，以及动态 REST 覆盖何时可退役（active；补充 ADR-0191）
-- [ADR-0155](ADR-0155-fixture-provisioning-and-offline-verification.md) — fixture 输入为何由 `versions.json` 唯一声明，普通入口不检查，缺失时由同一 builder 创建（active）
+- [ADR-0155](ADR-0155-fixture-provisioning-and-offline-verification.md) — fixture 输入为何由 `versions.json` 唯一声明，由显式供给者创建缺失输入（active，调用方由 ADR-0321 部分替代）
 - [ADR-0231](ADR-0231-reference-inputs-declared-once-and-bound-per-run.md) — 参照构件为何统一声明、仅在创建时核对、由运行入口按最终选择冻结引用并记录来源（active）
-- [ADR-0191](ADR-0191-machine-shared-fixture-and-bounded-scratch.md) — 每个daemon为何只有一组共享fixture服务，维护显式、scratch有界、原owner确认实际writer退出（active；替代ADR-0165运行层，保留ADR-0155供给与ADR-0173 check-only消费）
-- [ADR-0199](ADR-0199-readonly-observation-and-mutation-settlement.md) — 只读观察失败为何与变更结算分开，由原owner显式处置准确观察而保留原失败及未知退出（active；补充ADR-0191，原writer退出与scratch屏障保留）
-- [ADR-0202](ADR-0202-benchmark-ready-after-complete-data.md) — 标准数据为何只在完整后普通发布 READY，删除条件覆盖与原地重建而保留准确只读消费（active；部分替代 ADR-0173 的条件发布与 rebuild）
-- [ADR-0173](ADR-0173-prepared-dataset-consumption-is-check-only.md) — 已有数据消费者为何仅check准确READY绑定，而实际producer核验与数据写入保留给显式供给（active；部分替代ADR-0165条9；条件发布与原地 rebuild 由 ADR-0202 替代）
+- [ADR-0202](ADR-0202-benchmark-ready-after-complete-data.md) — 标准数据为何只在完整后普通发布 READY，删除条件覆盖与原地重建而保留准确只读消费（active，发布规则保留，消费者第 5 条由 ADR-0321 部分替代）
+- [ADR-0173](ADR-0173-prepared-dataset-consumption-is-check-only.md) — 已有数据消费者为何仅check准确READY绑定，而实际producer核验与数据写入保留给显式供给（active，只读绑定保留，消费者深检和私有接入由 ADR-0321 部分替代）
 
 #### 历史
 
+- [ADR-0191](ADR-0191-machine-shared-fixture-and-bounded-scratch.md) — 机器 fixture 运行和结算协议（superseded → ADR-0321）
+- [ADR-0199](ADR-0199-readonly-observation-and-mutation-settlement.md) — 机器 fixture 运行和结算协议（superseded → ADR-0321）
 - ADR-0165 — fixture运行实例按输入版本化及显式绑定/删除的历史模型（superseded → ADR-0191；已有READY消费裁决继续由ADR-0173承载）
 - ADR-0141 — fixture 镜像为何只从本机镜像库按 digest 解析、不可变性校验为何移入显式预检（superseded → ADR-0155）

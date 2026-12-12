@@ -54,7 +54,10 @@ FE 和各 BE 的 REST catalog 使用原生内网端点 `https://oss-<region>-int
 
 开发机部署的 `instance_ram_role` 为 `novarocks-ecs`。FE/BE 产品身份分别需要角色前缀范围内的 `oss:GetObject`、`oss:PutObject`、`oss:DeleteObject`、`oss:AbortMultipartUpload`，以及桶资源上按 `oss:Prefix` 限定的 `oss:ListObjects`。开发机 fixture 清理由同一实例角色按任务前缀保留所需权限，包括列举未结束的分段上传。G16 的 `foundation.ros.json` 管理其自身的角色。[产品角色策略示例](../../../docs/guides/deployment/catalogs.md#原生阿里云-oss)
 
-`fixture.json` 记录可信 `preparation_sha`、候选提交、实际发布目录、两个端点和各角色的存储配置。安装器从可信准备包启动机器服务，随后以开发账号运行候选 checkout 的 `docker/iceberg-rest/up.sh`，由候选发布角色文件。若预制镜像和可信准备包仍使用旧版检查程序，选择含新版检查的准备提交通过冷启动路径验证。预制镜像资格仍取自原来的合格回执。
+`fixture.json` 记录准备提交、实际安装器提交、候选提交、普通配置目录、
+S3 兼容端点、原生 OSS 端点及各角色存储配置。热机激活使用候选安装器和 profile，
+冷机保留获授权准备包的真实来源。冒烟先列举 `--suite iceberg-rest-object-store --include-explicit`，
+随后以相同选择运行 1FE+3BE，保存写删、查询 3/5、四个角色和真实退出。
 
 ## GitHub 手动 Rust CI（后续接入）
 

@@ -35,7 +35,7 @@ CREATE SCHEMA ice_rest.uea4g_ivm_${uuid0};
 -- @result_contains=UEA4G_IVM_STAGE_0_OK
 shell: set -eu
 uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/current/env.sh}")"
+export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/local/env.sh}")"
 uea_receipts="$uea_workspace/reports/uea4g/ivm-delete-applicability/${uuid0}"
 mkdir -p "$uea_receipts"
 uea_scala="$uea_receipts/stage-0.scala"
@@ -82,7 +82,7 @@ ORDER BY source, id, p, value;
 -- @result_contains=UEA4G_IVM_STAGE_1_OK
 shell: set -eu
 uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/current/env.sh}")"
+export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/local/env.sh}")"
 uea_receipts="$uea_workspace/reports/uea4g/ivm-delete-applicability/${uuid0}"
 mkdir -p "$uea_receipts"
 uea_scala="$uea_receipts/stage-1.scala"
@@ -158,7 +158,7 @@ ORDER BY source, id, p, value;
 -- @result_contains=UEA4G_IVM_STAGE_2_OK
 shell: set -eu
 uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/current/env.sh}")"
+export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/local/env.sh}")"
 uea_receipts="$uea_workspace/reports/uea4g/ivm-delete-applicability/${uuid0}"
 mkdir -p "$uea_receipts"
 uea_scala="$uea_receipts/stage-2.scala"
@@ -224,7 +224,7 @@ ORDER BY source, id, p, value;
 -- @result_contains=UEA4G_IVM_STAGE_3_OK
 shell: set -eu
 uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/current/env.sh}")"
+export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/local/env.sh}")"
 uea_receipts="$uea_workspace/reports/uea4g/ivm-delete-applicability/${uuid0}"
 mkdir -p "$uea_receipts"
 uea_scala="$uea_receipts/stage-3.scala"
@@ -286,7 +286,7 @@ ORDER BY source, id, p, value;
 -- @result_contains=UEA4G_IVM_STAGE_4_OK
 shell: set -eu
 uea_workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/current/env.sh}")"
+export NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${NOVA_ENV_REST_ENV_FILE:-$uea_workspace/docker/iceberg-rest/runtime/local/env.sh}")"
 uea_receipts="$uea_workspace/reports/uea4g/ivm-delete-applicability/${uuid0}"
 mkdir -p "$uea_receipts"
 uea_scala="$uea_receipts/stage-4.scala"

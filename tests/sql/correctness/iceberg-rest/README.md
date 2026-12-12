@@ -49,9 +49,8 @@ original REST coverage across its current directories, prepare and bind the
 fixture, then pass the exact members below to the runner.
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 
 mkdir -p logs
 attempt="$(mktemp -d "$PWD/logs/iceberg-rest-verify.XXXXXX")"

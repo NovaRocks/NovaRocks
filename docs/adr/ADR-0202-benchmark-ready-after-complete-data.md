@@ -5,6 +5,10 @@ domain: [test-fixtures]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0321
+    scope: "Consumer check-only invocation in rule 5."
+    link: "ADR-0321-consume-documented-sql-fixture-inputs.md"
 partially-supersedes: [ADR-0173]
 date: 2026-10-28
 provenance:

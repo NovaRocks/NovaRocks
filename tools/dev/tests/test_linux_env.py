@@ -418,7 +418,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(build_args[build_args.index("--store") + 1], str(builder.fixture_store))
         self.assertEqual(build_env["HOME"], str(self.home))
         self.assertNotIn("NOVA_ENV_OBJECT_STORE_CONFIG", build_env)
-        self.assertFalse(any(args[0].endswith(("fixture-runtime.sh", "up.sh")) for args, _ in self.commands.calls))
+        self.assertFalse(any(args[0] == "/bin/bash" and "fixture-compose" in args for args, _ in self.commands.calls))
         for path in (builder.env_path, builder.object_store_path):
             self.assertFalse(path.exists(), path)
 
@@ -482,7 +482,7 @@ class EnvironmentTests(unittest.TestCase):
         installer.check()
         self.assertEqual(tree, {str(path): path.read_bytes() for path in self.root.rglob("*") if path.is_file()})
         for args, _ in self.commands.calls:
-            self.assertFalse(args[0].endswith(("provision.sh", "up.sh")))
+            self.assertFalse(args[0].endswith("provision.sh") or "up" in args)
             self.assertNotIn(args[0], ("curl", "apt-get", "locale-gen", "systemctl", "dockerd"))
             self.assertNotIn("install", args)
 
@@ -794,7 +794,7 @@ class EnvironmentTests(unittest.TestCase):
         self.installer.check()
         for args, _ in self.commands.calls:
             self.assertNotIn(args[0], ("curl", "apt-get", "locale-gen", "systemctl", "dockerd"))
-            self.assertFalse(args[0].endswith(("provision.sh", "up.sh")))
+            self.assertFalse(args[0].endswith("provision.sh") or "up" in args)
             self.assertNotIn("install", args)
             self.assertNotIn("restart", args)
 

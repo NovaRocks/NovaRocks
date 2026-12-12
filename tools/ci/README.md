@@ -211,12 +211,18 @@ preparation when its recorded source matches the current checkout.
 `run` freezes the resolved base, declaration, members, modes and settings under
 `runs/<run-id>/`. Each selected runner checks its effective inputs in read-only
 preflight before either runner or a cluster-owning stage starts. Each side with
-active members executes one invocation in compatible batches, sharing the side's
-`--fixture-budget-secs` budget (default 3600 seconds). An inherited absolute
-deadline and cleanup reserve remain in effect. The System selection saves the
+active members executes one invocation in compatible batches. The System selection saves the
 original feature and input matches, including paused members, and independently
 records the active dispatch arguments. Preflight, execution and resume use the
 same frozen dispatch arguments and batch order.
+
+
+On a dedicated local-full CI machine, `--reset-exclusive-fixture` enables one
+exclusive Compose reset before an invocation whose native declarations include
+an MV isolation member. The two SQL suite loops use their actual selection
+arguments. Other invocations consume the supplied endpoints. The shared
+project uses ordinary `up -d --wait --no-recreate` and persists across runs.
+See the [fixture setup](../../docker/iceberg-rest/README.md).
 
 `resume` reads the frozen selection while its run and preparation are current.
 It retains a completed side. After the old invocation and resources settle, it

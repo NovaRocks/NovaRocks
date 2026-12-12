@@ -2,9 +2,9 @@
 id: ADR-0199
 title: "Readonly observations and mutation settlement have separate obligations"
 domain: [test-fixtures]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0321
 date: 2026-10-28
 provenance:
   - "mechanism: explicit owner disposition of failed readonly control observations"

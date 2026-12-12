@@ -6690,15 +6690,7 @@ pub fn run_correctness(build: build_information::BuildInformation) -> Result<()>
         println!("{}", build_information::value(&build));
         return Ok(());
     }
-    let exit_code = match run_cli(Cli::parse()) {
-        Err(error)
-            if error.is::<novarocks_cluster_harness::fixture_run::FixtureBudgetRejected>() =>
-        {
-            eprintln!("{error:#}");
-            75
-        }
-        result => result?,
-    };
+    let exit_code = run_cli(Cli::parse())?;
     if exit_code != 0 {
         std::process::exit(exit_code);
     }
@@ -6873,6 +6865,7 @@ struct CheckedRunInputs {
     >,
 }
 
+// Design: ADR-0321 (docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)
 fn check_selected_run_inputs(
     cli: &Cli,
     root: &Path,
@@ -7516,7 +7509,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let multiple_launches = batches.len() > 1;
     let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
     let mut run_record =
-        results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names, None)?;
+        results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names)?;
     if let Some(selected) = &feature_selection {
         run_record["selection"]["functional"] = serde_json::to_value(&selected.report)?;
     }
@@ -7597,6 +7590,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
             let mut suite_facts = BTreeMap::new();
             let namespace_catalogs = namespace_guard::CatalogFacts::default();
             let mut publication_catalog_fixture = None;
+            let mut proxy_start_attempted = false;
             let fixture_primary = (|| -> Result<i32> {
                 let fixture_endpoints = (if variant.exclusive() {
                     &exclusive
@@ -7701,6 +7695,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     None
                 };
                 let publication_downstream = runner_config.values.get("iceberg_rest_uri").cloned();
+                proxy_start_attempted = variant.publication_proxy;
                 publication_catalog_fixture = start_publication_catalog_fixture(
                     &mut runner_config,
                     variant.publication_proxy,
@@ -8725,8 +8720,16 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 }))?;
             }
             results_writer.write(serde_json::json!({
-                "kind": "fixture", "start": if variant.publication_proxy {"ok"} else {"not_needed"},
-                "error": null,
+                "kind": "fixture", "start": if publication_catalog_fixture.is_some() {
+                    "ok"
+                } else if proxy_start_attempted {
+                    "failed"
+                } else {
+                    "not_needed"
+                },
+                "error": if proxy_start_attempted && publication_catalog_fixture.is_none() {
+                    fixture_primary.as_ref().err().map(|error| format!("{error:#}"))
+                } else { None },
                 "shutdown": {"status": if fixture_failures.is_empty() {"ok"} else {"failed"}, "errors": fixture_failures},
                 "resources": [],
             }))?;

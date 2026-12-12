@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import copy
 import gzip
-import http.client
 import json
 import os
 from pathlib import Path
@@ -39,10 +38,7 @@ import zlib
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import fixture_run
-import fixture_runtime
-from machine_runtime import MachineOwner
-from scratch import MAX_REST_BYTES, _DeadlineConnection, canonical_s3, contains, RunStorageScope, ScratchSweeper
+from trino_fixture import RuntimeFailure, env_values
 
 
 class ContractFailure(RuntimeError):
@@ -94,20 +90,10 @@ def normalized(value):
 
 
 class Catalog:
-    def __init__(self, label: str, endpoint: dict, *, budget=None, machine=None):
+    def __init__(self, label: str, endpoint: dict):
         self.label = label
         self.uri = endpoint["uri"].rstrip("/")
         self.warehouse = endpoint["warehouse"].rstrip("/")
-        self.budget, self.machine = budget, machine
-        self.shared = budget is not None
-        self.storage = RunStorageScope.from_record(budget.identity, machine) if self.shared else None
-        self.cleanup_mode, self.unsafe_scope = False, False
-        self.namespace_root = None
-        if self.shared:
-            parsed = urllib.parse.urlparse(self.uri)
-            if (parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost"}
-                    or parsed.port is None or parsed.query or parsed.fragment):
-                raise EnvironmentFailure(f"{label}: shared probe requires the published local HTTP endpoint")
         # Generated fixture endpoints are local; ambient/system proxies must
         # not redirect their health and contract requests.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -125,39 +111,14 @@ class Catalog:
         data = None if payload is None else json.dumps(payload).encode()
         request = urllib.request.Request(self.uri + "/" + path, data=data, method=method,
                                          headers={"Accept": "application/json", "Content-Type": "application/json"})
-        if self.shared:
-            self.budget.check(work=not self.cleanup_mode)
-            deadline = self.budget.deadline - (0 if self.cleanup_mode else self.budget.cleanup_grace_seconds)
-            parsed = urllib.parse.urlparse(request.full_url)
-            owner = self.owner(cleanup=self.cleanup_mode)
-            with owner.operation_snapshot(deadline=deadline,
-                                      expected_generation=self.machine["generation"]):
-                connection = _DeadlineConnection(parsed.port, deadline, time.monotonic)
-                response = None
-                try:
-                    target = parsed.path + ("?" + parsed.query if parsed.query else "")
-                    connection.request(method, target, body=data, headers=dict(request.header_items()))
-                    response = connection.getresponse()
-                    status, content = response.status, response.read(MAX_REST_BYTES + 1)
-                    self.budget.check(work=not self.cleanup_mode)
-                    require(len(content) <= MAX_REST_BYTES, f"{self.label}: REST response exceeds the byte bound")
-                except (OSError, urllib.error.URLError, http.client.HTTPException) as error:
-                    if method not in {"GET", "HEAD"}:
-                        self.unsafe_scope = True
-                    raise EnvironmentFailure(f"{self.label}: REST request unavailable within the original deadline") from error
-                finally:
-                    if response is not None:
-                        response.close()
-                    connection.close()
-        else:
-            try:
-                with self.opener.open(request, timeout=15) as response:
-                    status, content = response.status, response.read()
-            except urllib.error.HTTPError as error:
-                with error:
-                    status, content = error.code, error.read()
-            except (OSError, urllib.error.URLError) as error:
-                raise EnvironmentFailure(f"{self.label}: REST request unavailable") from error
+        try:
+            with self.opener.open(request, timeout=15) as response:
+                status, content = response.status, response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                status, content = error.code, error.read()
+        except (OSError, urllib.error.URLError) as error:
+            raise EnvironmentFailure(f"{self.label}: REST request unavailable") from error
         if status not in expected:
             raise HTTPStatusFailure(status, f"{self.label}: {method} {path.split('?')[0]} returned HTTP {status}, expected {expected}")
         if status == 404 and absent_ok:
@@ -169,61 +130,20 @@ class Catalog:
         except (ValueError, UnicodeError) as error:
             raise ContractFailure(f"{self.label}: REST response is not JSON") from error
         require(isinstance(result, dict), f"{self.label}: REST response must be an object")
-        if self.shared and "metadata" in result:
-            self.validate_metadata(result)
         return result
-
-    def scoped_location(self, value):
-        try:
-            require(isinstance(value, str) and self.storage.belongs(value),
-                    f"{self.label}: actual location escaped the original run storage ranges")
-            return value
-        except (ContractFailure, fixture_runtime.RuntimeFailure):
-            self.unsafe_scope = True
-            raise ContractFailure(f"{self.label}: actual location is outside the original run storage ranges")
-
-    def validate_metadata(self, result):
-        metadata = result.get("metadata")
-        require(isinstance(metadata, dict) and self.namespace_name is not None,
-                f"{self.label}: shared metadata has no admitted namespace")
-        self.scoped_location(metadata.get("location"))
-        self.scoped_location(result.get("metadata-location"))
-
-    def validate_namespace(self, result):
-        require(isinstance(result, dict) and result.get("namespace") == [self.namespace_name]
-                and self.storage.owns_namespace(self.namespace_name),
-                f"{self.label}: namespace differs from the original run")
-
-    def owner(self, *, cleanup=False):
-        record = self.machine
-        return MachineOwner(record["control_root"], daemon=record["daemon_id"],
-                            timeout=max(0.001, self.budget.remaining_seconds(work=not cleanup)))
-
-    def mc(self, script, *, cleanup=False):
-        self.budget.check(work=not cleanup)
-        deadline = self.budget.deadline - (0 if cleanup else self.budget.cleanup_grace_seconds)
-        owner = self.owner(cleanup=cleanup)
-        with owner.operation_snapshot(deadline=deadline,
-                                  expected_generation=self.machine["generation"]) as current:
-            return owner.backend.run_mc(current, script, deadline=deadline, binary=True)
 
     def create_namespace(self, namespace: str) -> None:
         self.namespace_name = namespace
         base = "v1/" + (urllib.parse.quote(self.prefix, safe="/") + "/" if self.prefix else "") + "namespaces"
         self.namespace_path = base + "/" + urllib.parse.quote(namespace, safe="")
-        properties = {}
-        if self.shared:
-            require(self.storage.owns_namespace(namespace), f"{self.label}: namespace is outside the original run")
-        created = self.request("POST", base, {"namespace": [namespace], "properties": properties}, expected=(200, 201))
-        if self.shared:
-            self.validate_namespace(created)
-            self.validate_namespace(self.request("GET", self.namespace_path))
+        created = self.request("POST", base, {"namespace": [namespace], "properties": {}}, expected=(200, 201))
+        require(created.get("namespace") == [namespace], f"{self.label}: namespace response does not match the probe request")
 
     def create_view(self, name: str, view_version: dict) -> dict:
         path = self.namespace_path + "/views/" + name
         self.resources.append(path)
         result = self.request("POST", self.namespace_path + "/views", {
-            "name": name, **({} if self.shared else {"location": self.warehouse + "/" + view_version["default-namespace"][0] + "/" + name}),
+            "name": name, "location": self.warehouse + "/" + view_version["default-namespace"][0] + "/" + name,
             "schema": schema(), "view-version": view_version, "properties": {},
         }, expected=(200, 201))
         require("metadata" in result, f"{self.label}: create view {name} omitted metadata")
@@ -255,7 +175,7 @@ class Catalog:
         self.resources.append(table_path)
         table = self.request("POST", self.namespace_path + "/tables", {
             "name": "ordinary_table", "schema": schema(), "properties": {"format-version": "2"},
-            **({} if self.shared else {"location": self.warehouse + "/" + namespace + "/ordinary_table"}),
+            "location": self.warehouse + "/" + namespace + "/ordinary_table",
         }, expected=(200, 201))["metadata"]
         require(self.request("GET", table_path).get("metadata") == table,
                 f"{self.label}: create/load table disagree")
@@ -316,52 +236,37 @@ class Catalog:
             }, expected=(400,))
 
     def cleanup(self) -> None:
-        if not self.shared:
-            paths = list(reversed(self.resources)) + ([self.namespace_path] if self.namespace_path else [])
-            for path in paths:
-                try:
-                    self.request("DELETE", path, expected=(200, 204, 404))
-                except (ContractFailure, EnvironmentFailure):
-                    print(f"WARNING: {self.label}: cleanup failed for {path}", file=sys.stderr)
-            return
-        if self.namespace_path is None:
-            return
-        self.cleanup_mode = True
-        require(not self.unsafe_scope, f"{self.label}: unknown actual scope prevents cleanup")
-        namespace = self.request("GET", self.namespace_path, expected=(200,404), absent_ok=True)
-        if namespace is not None:
-            self.validate_namespace(namespace)
-        # Recheck every actual child before deleting any metadata. A timeout or
-        # unknown POST outcome never authorizes deleting a foreign location.
-        for path in reversed(self.resources):
-            loaded = self.request("GET", path, expected=(200,404), absent_ok=True)
-            if loaded is not None:
-                require("metadata" in loaded, f"{self.label}: cleanup child omitted actual metadata")
-                self.validate_metadata(loaded)
-        for path in [*reversed(self.resources), self.namespace_path]:
-            self.request("DELETE", path, expected=(200,204,404))
-        # Catalog deletion is local to this probe. Its original run owner (or
-        # TTL) retains files until the complete run-wide catalog barrier passes.
+        paths = list(reversed(self.resources)) + ([self.namespace_path] if self.namespace_path else [])
+        errors = []
+        for path in paths:
+            try:
+                if "/tables/" in path:
+                    loaded = self.request("GET", path, expected=(200, 404), absent_ok=True)
+                    if loaded is None:
+                        continue
+                    table = path.rsplit("/", 1)[-1]
+                    expected_location = f"{self.warehouse}/{self.namespace_name}/{table}"
+                    require(loaded["metadata"].get("location") == expected_location,
+                            f"{self.label}: purge refused for a different table location")
+                    path += "?purgeRequested=true"
+                self.request("DELETE", path, expected=(200, 204, 404))
+            except (ContractFailure, EnvironmentFailure) as error:
+                errors.append(str(error))
+        if errors:
+            raise EnvironmentFailure(f"{self.label}: cleanup failed: " + "; ".join(errors))
 
 
 def isolated_compose(manifest: dict) -> list[str]:
     project = manifest.get("compose_project", "")
-    if manifest.get("shared_docker") is not False or not isinstance(project, str) or not project.startswith("nr-isolated-rest-"):
-        raise EnvironmentFailure("lifecycle requires an isolated nr-isolated-rest-* fixture")
+    if manifest.get("shared_docker") is not False or not isinstance(project, str) or not (project == "nr-fixture-exclusive" or project.startswith("nr-isolated-rest-")):
+        raise EnvironmentFailure("lifecycle requires an exclusive Compose fixture")
     paths = [manifest.get("compose_file"), manifest.get("compose_env")]
     if any(not isinstance(path, str) or not Path(path).is_absolute() or not Path(path).is_file() for path in paths):
         raise EnvironmentFailure("lifecycle requires the saved Compose file and environment")
     return ["docker", "compose", "--project-name", project, "--file", paths[0], "--env-file", paths[1]]
 
 
-def docker(command: list[str], *, binary: bool = False, budget=None) -> str | bytes:
-    if budget is not None:
-        budget.check(work=True)
-        result = fixture_run.communicate(command, timeout=budget.remaining_seconds(work=True),
-                                         environment=fixture_runtime.controlled_environment(), capture=True)
-        if result.returncode:
-            raise EnvironmentFailure("lifecycle Docker operation failed")
-        return result.stdout if binary else result.stdout.decode()
+def docker(command: list[str], *, binary: bool = False) -> str | bytes:
     allowed = {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "DOCKER_CONTEXT", "DOCKER_HOST",
                "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_CONFIG", "XDG_CONFIG_HOME"}
     try:
@@ -400,18 +305,15 @@ def lifecycle(manifest: dict, client: Catalog, response: dict) -> None:
         raise ContractFailure("rest-mv: view metadata location is not in object storage")
     script = ('mc alias set store http://minio:9000 "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >/dev/null && '
               'mc cat ' + shlex.quote("store/" + location.removeprefix("s3://")))
-    content = (client.mc(script) if client.shared is True else
-               docker(command + ["run", "--rm", "--no-deps", "mc", "-c", script], binary=True))
+    namespace_root = client.warehouse + "/" + client.namespace_name + "/"
+    require(location.startswith(namespace_root), "rest-mv: view metadata escaped the probe namespace")
+    content = docker(command + ["run", "--rm", "--no-deps", "mc", "-c", script], binary=True)
     persisted = metadata_json(content, location)
     require(persisted == metadata, "rest-mv: object metadata and REST response disagree")
     # storage_contract already checked the two JSON pointer samples against metadata.
     recreate = command + ["up", "-d", "--no-deps", "--force-recreate", "rest-mv"]
-    if client.shared is True:
-        docker(recreate, budget=client.budget)
-        deadline = client.budget.deadline - client.budget.cleanup_grace_seconds
-    else:
-        docker(recreate)
-        deadline = time.monotonic() + 120
+    docker(recreate)
+    deadline = time.monotonic() + 120
     while True:
         try:
             client.request("GET", "v1/config?" + urllib.parse.urlencode({"warehouse": client.warehouse}))
@@ -426,7 +328,7 @@ def lifecycle(manifest: dict, client: Catalog, response: dict) -> None:
     require(reloaded == metadata, "rest-mv: view UUID or version history changed after container recreation")
 
 
-def run_probe(manifest: dict, mode: str, *, expect_dropped: bool = False, env_file=None, budget_seconds=None) -> None:
+def run_probe(manifest: dict, mode: str, *, expect_dropped: bool = False) -> None:
     if not isinstance(manifest, dict) or manifest.get("ready") is not True:
         raise EnvironmentFailure("fixture manifest is not ready")
     if mode == "lifecycle":
@@ -440,31 +342,13 @@ def run_probe(manifest: dict, mode: str, *, expect_dropped: bool = False, env_fi
         uri = urllib.parse.urlparse(endpoint["uri"])
         if uri.scheme not in ("http", "https") or not uri.netloc or uri.username or uri.password:
             raise EnvironmentFailure(f"fixture manifest has an invalid {key} URI")
-    owns_run = os.environ.get("NOVA_FIXTURE_RUN_CONTEXT") in (None, "null")
-    budget, machine = None, manifest.get("runtime", {}).get("machine")
-    if machine is not None:
-        if env_file is None:
-            publication = manifest.get("runtime", {}).get("publication_dir")
-            if not isinstance(publication, str) or not Path(publication).is_absolute():
-                raise EnvironmentFailure("shared probe requires its exact publication environment")
-            env_file = Path(publication) / "env.sh"
-        try:
-            _, admitted, budget = fixture_run.admit(Path(env_file), budget_seconds)
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            raise EnvironmentFailure("cannot read the exact shared probe publication") from error
-        if admitted != manifest or budget is None:
-            raise EnvironmentFailure("shared probe manifest differs from the exact admitted publication")
-        fixture_run.startup_sweep(Path(env_file), budget=budget)
-    elif manifest.get("shared_docker") is True:
-        raise EnvironmentFailure("shared probe publication has no machine binding")
-    namespace = (budget.identity.resource_name({"contract":"probe", "parity":"par", "lifecycle":"life"}[mode])
-                 if budget else "nr_probe_" + uuid.uuid4().hex[:12])
+    namespace = "nr_probe_" + uuid.uuid4().hex
     clients: list[Catalog] = []
     primary = None
     try:
         results = []
         for label, key in (("rest", "iceberg_rest"), ("rest-mv", "iceberg_rest_mv")):
-            client = Catalog(label, manifest[key], budget=budget, machine=machine) if budget else Catalog(label, manifest[key])
+            client = Catalog(label, manifest[key])
             clients.append(client)
             client.create_namespace(namespace)
             results.append(client.ordinary(namespace))
@@ -484,49 +368,46 @@ def run_probe(manifest: dict, mode: str, *, expect_dropped: bool = False, env_fi
         for client in reversed(clients):
             try:
                 client.cleanup()
-            except (ContractFailure, EnvironmentFailure, fixture_runtime.RuntimeFailure) as error:
+            except (ContractFailure, EnvironmentFailure) as error:
                 failures.append(error)
-        if budget is not None and owns_run and not failures:
-            try:
-                owner = MachineOwner(machine["control_root"], daemon=machine["daemon_id"],
-                                     timeout=max(0.001, budget.remaining_seconds()))
-                with owner.operation_snapshot(deadline=budget.deadline,
-                                          expected_generation=machine["generation"]) as current:
-                    scope = RunStorageScope.from_record(budget.identity, current)
-                    report = ScratchSweeper(current, owner.backend).cleanup_run(scope, [], budget.deadline)
-                    print(json.dumps(report, sort_keys=True), file=sys.stderr)
-                    require(report.get("complete") is True, "run-wide catalog barrier or object cleanup failed: " + ",".join(str(error.get("code")) for error in report.get("errors", [])))
-            except (ContractFailure, EnvironmentFailure, fixture_runtime.RuntimeFailure) as error:
-                failures.append(error)
-        if budget is not None and not owns_run and not failures:
-            print(json.dumps({"complete":False,"objects_reclaimed":False,"cleanup_owner":"original-run-or-ttl","run_id":budget.identity.run_id}), file=sys.stderr)
         if failures:
             detail = "; ".join(str(error) for error in failures)
-            raise EnvironmentFailure("shared probe cleanup failed: " + detail) from primary
+            raise EnvironmentFailure("probe cleanup failed: " + detail) from primary
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("contract", "lifecycle", "parity"))
-    parser.add_argument("--manifest", required=True, type=Path)
+    parser.add_argument("--env-file", required=True, type=Path)
     parser.add_argument("--expect-dropped", action="store_true")
-    parser.add_argument("--fixture-budget-secs", type=int)
     args = parser.parse_args(argv)
     try:
-        try:
-            manifest = json.loads(args.manifest.read_text())
-        except (OSError, ValueError) as error:
-            raise EnvironmentFailure("cannot read fixture manifest") from error
-        run_probe(manifest, args.mode, expect_dropped=args.expect_dropped,
-                  env_file=args.manifest.resolve().with_name("env.sh"), budget_seconds=args.fixture_budget_secs)
-    except fixture_runtime.RuntimeFailure as error:
+        values = env_values(args.env_file)
+        project = values["NOVA_ENV_COMPOSE_PROJECT"]
+        manifest = {
+            "ready": True,
+            "shared_docker": project != "nr-fixture-exclusive" and not project.startswith("nr-isolated-rest-"),
+            "compose_project": project,
+            "compose_file": values["NOVA_ENV_COMPOSE_FILE"],
+            "compose_env": values["NOVA_ENV_COMPOSE_ENV"],
+            "iceberg_rest": {
+                "uri": values["NOVAROCKS_ICEBERG_REST_URI"],
+                "warehouse": values["NOVA_ENV_REST_SERVER_WAREHOUSE_URI"],
+            },
+            "iceberg_rest_mv": {
+                "uri": values["NOVAROCKS_ICEBERG_REST_MV_URI"],
+                "warehouse": values["NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI"],
+            },
+        }
+        run_probe(manifest, args.mode, expect_dropped=args.expect_dropped)
+    except RuntimeFailure as error:
         print(f"REST MV ENVIRONMENT ERROR: {error}", file=sys.stderr)
-        return 75 if error.code in {"RunBudgetRejected", "FixturePrerequisiteMissing", "MachineUnavailable"} else 2
+        return 2
     except ContractFailure as error:
         print(f"REST MV CONTRACT FAILED: {error}", file=sys.stderr)
         return 1
     except (EnvironmentFailure, KeyError, TypeError, ValueError) as error:
-        if isinstance(error.__cause__, (ContractFailure, EnvironmentFailure, fixture_runtime.RuntimeFailure)):
+        if isinstance(error.__cause__, (ContractFailure, EnvironmentFailure)):
             print(f"REST MV PRIMARY FAILED: {error.__cause__}", file=sys.stderr)
         detail = str(error) if isinstance(error, EnvironmentFailure) else "malformed fixture response or manifest"
         print(f"REST MV ENVIRONMENT ERROR: {detail}", file=sys.stderr)

@@ -1237,7 +1237,6 @@ pub(crate) fn run_record(
     root: &Path,
     config: Option<&Path>,
     suites: &[String],
-    fixture_root: Option<&Path>,
 ) -> Result<Value> {
     let git = |args: &[&str]| -> Result<String> {
         let result = std::process::Command::new("git")
@@ -1260,7 +1259,7 @@ pub(crate) fn run_record(
         "platform":execution_platform()?,
         "runner":{"path":runner},
         "server":{"path":binary,"launched":if binary.is_none(){"external"}else{"novarocks-bin"}},
-        "config":{"path":config,"sha256":optional_hash(config)?},"fixture_root":fixture_root,
+        "config":{"path":config,"sha256":optional_hash(config)?},
         "topology":{"cluster_mode":match cli.cluster_mode {crate::ClusterMode::AllInOne=>"all-in-one",crate::ClusterMode::CrossProcess=>"cross-process"},"cluster_size":cli.cluster_size.unwrap_or(1),"launch_profile":match cli.cluster_launch_profile.unwrap_or(novarocks_cluster_harness::LaunchProfile::FaultScenario){novarocks_cluster_harness::LaunchProfile::FaultScenario=>"fault-scenario",novarocks_cluster_harness::LaunchProfile::Performance=>"performance"}},
         "mode":crate::mode_name(cli.mode),
         "convert_legacy":cli.convert_legacy,
@@ -1272,29 +1271,6 @@ pub(crate) fn run_record(
             "target_session_sql":cli.target_session_sql.iter().map(|sql|json!({"sha256":digest(sql.as_bytes())})).collect::<Vec<_>>(),"dry_run":cli.dry_run,"query_timeout_secs":cli.query_timeout},
         "selection":{"suites":suites,"group":cli.selection_group,"only":cli.only.as_deref().unwrap_or("").split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),"skip":cli.skip.as_deref().unwrap_or("").split(',').filter(|s|!s.is_empty()).collect::<Vec<_>>(),"sql_glob":cli.sql_glob,"limit":cli.limit,"fail_fast":cli.fail_fast,"jobs":cli.jobs}}),
     )
-}
-
-pub(crate) fn fixture_start<T>(
-    writer: &ResultsWriter,
-    root: Option<&Path>,
-    before: &novarocks_cluster_harness::resource_registration::RegistrationSnapshot,
-    start: impl FnOnce() -> Result<T>,
-) -> Result<T> {
-    match start() {
-        Ok(fixture) => Ok(fixture),
-        Err(error) => {
-            let resources = match root {
-                Some(root) => novarocks_cluster_harness::resource_registration::collect(
-                    root,
-                    before,
-                    std::process::id(),
-                )?,
-                None => Vec::new(),
-            };
-            writer.write(json!({"kind":"fixture","start":"failed","error":format!("{error:#}"),"shutdown":{"status":"not_called","errors":[]},"resources":resources}))?;
-            Err(error)
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1820,68 +1796,6 @@ mod lifecycle_tests {
         let records = rows(dir.path());
         assert_eq!(records[0]["failure"]["class"], "load");
         assert_eq!(records[1]["inputs_stable"], false);
-    }
-    #[test]
-    fn fixture_start_failure_keeps_owner_cleanup_facts_without_an_end() {
-        use novarocks_cluster_harness::resource_registration::{list, register};
-        let dir = tempfile::tempdir().unwrap();
-        let writer =
-            ResultsWriter::create(dir.path(), dir.path().join("results.jsonl").to_str()).unwrap();
-        let old = register(dir.path(), "fixture", "old", "previous-invocation").unwrap();
-        let before = list(dir.path()).unwrap();
-        writer.write(json!({"kind":"run","schema":2})).unwrap();
-        let result: Result<()> = fixture_start(&writer, Some(dir.path()), &before, || {
-            assert_eq!(rows(dir.path()).len(), 1);
-            assert_eq!(rows(dir.path())[0]["kind"], "run");
-            let nested = dir.path().join("partially-started-fixture");
-            let mut failed = register(&nested, "fixture", "failed", "failed-project")?;
-            failed.settle(&Err(anyhow::anyhow!("cleanup failed")))?;
-            // Losing the creating handle makes no release claim.
-            drop(register(
-                &nested,
-                "fixture",
-                "unsettled",
-                "unsettled-project",
-            )?);
-            let foreign = register(&nested, "fixture", "foreign", "foreign-project")?;
-            let mut record: Value = serde_json::from_slice(&fs::read(foreign.path())?)?;
-            let foreign_pid = std::process::id().wrapping_add(1);
-            assert_ne!(foreign_pid, std::process::id());
-            record["pid"] = json!(foreign_pid);
-            fs::write(foreign.path(), serde_json::to_vec(&record)?)?;
-            anyhow::bail!("startup failed")
-        });
-        assert!(format!("{:#}", result.unwrap_err()).contains("startup failed"));
-        let records = rows(dir.path());
-        assert_eq!(records.len(), 2);
-        assert_eq!(records[1]["kind"], "fixture");
-        assert_eq!(records[1]["start"], "failed");
-        assert_eq!(records[1]["shutdown"]["status"], "not_called");
-        assert!(
-            records[1]["error"]
-                .as_str()
-                .unwrap()
-                .contains("startup failed")
-        );
-        let resources = records[1]["resources"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|resource| (resource["id"].as_str().unwrap(), resource))
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(resources.len(), 2);
-        assert_eq!(resources["failed"]["state"], "cleanup_failed");
-        assert_eq!(resources["failed"]["error"], "cleanup failed");
-        assert_eq!(resources["unsettled"]["state"], "unsettled");
-        assert_eq!(resources["unsettled"]["error"], Value::Null);
-        assert!(!resources.contains_key("old"));
-        assert!(!resources.contains_key("foreign"));
-        assert!(old.path().is_file());
-        assert!(
-            records
-                .iter()
-                .all(|record| record["kind"] != "selection" && record["kind"] != "end")
-        );
     }
     fn in_cli_test_process(name: &str, test: impl FnOnce(&Path)) {
         const CHILD: &str = "NOVAROCKS_RESULTS_RECORD_TEST_CHILD";
@@ -2564,22 +2478,8 @@ mod lifecycle_tests {
                         prepare_output.to_str().unwrap(),
                     ]))
                     .unwrap();
-                    // This test isolates its environment and the previous peer has joined.
-                    unsafe {
-                        std::env::remove_var(
-                            novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV,
-                        )
-                    };
                     assert_eq!(crate::run_cli(cli).unwrap(), 0);
                     let prepared = launch_dir.join("prepared.json");
-                    let value: Value =
-                        serde_json::from_slice(&fs::read(&prepared).unwrap()).unwrap();
-                    unsafe {
-                        std::env::set_var(
-                            novarocks_cluster_harness::fixture_run::RUN_CONTEXT_ENV,
-                            value["run_context"].to_string(),
-                        );
-                    }
                     let peer = TrinoSetupPeer::start();
                     let port = peer.port.to_string();
                     let proof = launch_dir.join("proof.json");
@@ -2687,7 +2587,7 @@ mod lifecycle_tests {
         ])
         .unwrap();
         let root = crate::resolve_repo_root().unwrap();
-        let record = run_record(&cli, &root, None, &["optimizer".into()], None).unwrap();
+        let record = run_record(&cli, &root, None, &["optimizer".into()]).unwrap();
         let platform = &record["platform"];
         for key in ["system", "machine", "release"] {
             assert!(!platform[key].as_str().unwrap().is_empty());
@@ -2731,7 +2631,7 @@ mod lifecycle_tests {
             "-28800",
         ])
         .unwrap();
-        let record = run_record(&cli, &root, None, &["optimizer".into()], None).unwrap();
+        let record = run_record(&cli, &root, None, &["optimizer".into()]).unwrap();
         assert_eq!(record["server"]["path"], Value::Null);
         assert_eq!(record["server"]["launched"], "external");
         assert_eq!(record["mode"], "record");

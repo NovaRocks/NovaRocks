@@ -21,7 +21,7 @@ in the script.
 Start the repository's pinned Iceberg REST fixture, then run:
 
 ```shell
-docker/iceberg-rest/up.sh
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
 tests/datasketches-tck/interop/spark/verify.sh
 ```
 
@@ -56,9 +56,8 @@ ids and the range `1..3`.
 Run the explicit suite with `1FE+3BE`:
 
 ```shell
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite trino-reference --mode verify \
   --cluster-mode cross-process --cluster-size 3 --query-timeout 300 -j 1

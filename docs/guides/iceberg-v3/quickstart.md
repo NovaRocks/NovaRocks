@@ -37,9 +37,8 @@ under the License.
 在仓库根目录启动本机 REST 与 MinIO fixture。发布目录提供导出的 FE、BE 角色配置和 `ice_rest` catalog。 [Catalog 接入](catalog.md#rest-本地测试)
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 ```
 
 ```bash

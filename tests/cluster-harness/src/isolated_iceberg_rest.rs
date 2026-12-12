@@ -173,6 +173,7 @@ pub struct IsolatedVendedS3Identities {
 }
 
 /// A per-scenario REST Catalog and object-store environment.
+// Design: ADR-0321 (docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)
 pub struct IsolatedIcebergRestFixture {
     repo_root: PathBuf,
     workspace_root: PathBuf,

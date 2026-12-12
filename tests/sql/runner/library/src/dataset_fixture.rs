@@ -94,6 +94,7 @@ struct DatasetTable {
     metadata_uri: String,
 }
 
+// Design: ADR-0321 (docs/adr/ADR-0321-consume-documented-sql-fixture-inputs.md)
 pub(crate) fn bind_prepared_dataset(
     requirement: &PreparedDatasetRequirement,
     resolved_path: &Path,

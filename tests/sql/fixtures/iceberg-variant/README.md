@@ -21,8 +21,7 @@ independent type matrix is a separate validation boundary described below.
 
 ```bash
 # Resolve the generated immutable fixture publication once before invoking consumers.
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+source docker/iceberg-rest/runtime/local/env.sh
 receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
 mkdir -p "$receipt_parent"
 out="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"

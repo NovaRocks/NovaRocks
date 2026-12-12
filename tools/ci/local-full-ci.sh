@@ -82,9 +82,7 @@ ci_list_stages() {
     {"name": "legacy branding tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "system scenario stage tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "Rust executor regression tests", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "SQL helper environment binding", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "shared benchmark environment guard", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "isolated fixture current link", "tier": "admission", "domain": ["tools/ci/**"]},
+    {"name": "documented fixture configuration", "tier": "admission", "domain": ["docker/iceberg-rest/**", "tools/ci/**"]},
     {"name": "shared benchmark fixture lifecycle", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "shared benchmark fixture contract", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "cargo fmt", "tier": "admission", "domain": ["**"]},
@@ -662,12 +660,8 @@ run_cargo_gates() {
   CI_STAGE_OUTPUT_ARGS=1 run_fail_fast_stage "Rust executor regression tests" "test-run-test.log" \
     env NOVA_CI_TEST_EVIDENCE_ROOT="$CI_RUN_DIR/executor-regression" \
     python3 tools/ci/tests/test-run-test.py
-  run_fail_fast_stage "SQL helper environment binding" "sql-helper-env-file.log" \
-    docker/iceberg-rest/tests/sql-helper-env-file-test.sh
-  run_fail_fast_stage "shared benchmark environment guard" "shared-benchmark-environment.log" \
-    docker/iceberg-rest/tests/shared-benchmark-environment-test.sh
-  run_fail_fast_stage "isolated fixture current link" "isolated-fixture-current-link.log" \
-    docker/iceberg-rest/tests/isolated-fixture-current-link-test.sh
+  run_fail_fast_stage "documented fixture configuration" "documented-fixture-configuration.log" \
+    python3 docker/iceberg-rest/tests/test_fixture_config.py
   run_fail_fast_stage "shared benchmark fixture lifecycle" "shared-benchmark-fixture-lifecycle.log" \
     tests/sql/fixtures/benchmarks/tests/bootstrap-lifecycle-test.sh
   run_fail_fast_stage "shared benchmark fixture contract" "shared-benchmark-fixture-contract.log" \

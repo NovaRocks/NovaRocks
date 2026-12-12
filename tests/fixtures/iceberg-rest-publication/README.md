@@ -49,7 +49,7 @@ exit. It still owns a private SQLite catalog, endpoint, namespace, and
 container; it never sends catalog requests to the shared REST service.
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 UEA7_USE_SHARED_MINIO=1 \
   tests/fixtures/iceberg-rest-publication/run-v07.sh
 ```
@@ -82,7 +82,7 @@ retry behavior; the SQL suite separately verifies NovaRocks's D/L/P/C graph
 and one target mutation per publication.
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 UEA7_USE_SHARED_MINIO=1 \
   tests/fixtures/iceberg-rest-publication/run-v11.sh
 ```
@@ -99,7 +99,7 @@ the original held request to encounter a JDBC conflict and prevent a second
 delegation after metadata refresh.
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 NOVAROCKS_BIN="$PWD/target/dev-opt/novarocks" \
   cargo run --locked --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \

@@ -29,7 +29,6 @@ mod root_observation_identity;
 
 pub use effective_launch_config::EffectiveLaunchConfigEvidence;
 pub mod delayed_s3;
-pub mod fixture_run;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
@@ -4202,7 +4201,6 @@ impl CrossProcessCluster {
                     test_sessions.as_ref(),
                     scenario_deadline,
                 )?,
-                payload_lifetime: None,
                 log_path: runtime_dir.path().join("fe.log"),
                 test_session: fe_declaration.as_deref(),
                 child_environment: &fe_environment,
@@ -4262,7 +4260,6 @@ impl CrossProcessCluster {
                         test_sessions.as_ref(),
                         scenario_deadline,
                     )?,
-                    payload_lifetime: None,
                     log_path: runtime_dir.path().join(format!("be_{i}.log")),
                     test_session: be_declarations[i].as_deref(),
                     child_environment: &be_environments[i],
@@ -5271,7 +5268,9 @@ impl CrossProcessCluster {
             .map_or(deadline, |plan| deadline.min(plan.deadline()));
         let deadline = self
             .scenario_deadline
-            .map_or(deadline, |scenario_deadline| deadline.min(scenario_deadline));
+            .map_or(deadline, |scenario_deadline| {
+                deadline.min(scenario_deadline)
+            });
         let controller_cleanup = self
             .test_sessions
             .as_mut()
@@ -6160,7 +6159,9 @@ impl TestClusterOwner for CrossProcessCluster {
             .map_or(deadline, |plan| deadline.min(plan.deadline()));
         let deadline = self
             .scenario_deadline
-            .map_or(deadline, |scenario_deadline| deadline.min(scenario_deadline));
+            .map_or(deadline, |scenario_deadline| {
+                deadline.min(scenario_deadline)
+            });
         let old_process_id = self.worker_process_id(index);
         let prior_log = self.be_processes[index]
             .log_contents()
@@ -6543,7 +6544,6 @@ struct ProcessLaunch<'a> {
     working_directory: Option<&'a Path>,
     marker: &'a str,
     startup_timeout: Duration,
-    payload_lifetime: Option<(Instant, Instant)>,
     log_path: PathBuf,
     test_session: Option<&'a Path>,
     child_environment: &'a BTreeMap<String, String>,
@@ -6561,7 +6561,6 @@ fn spawn_novarocks_process(
         working_directory,
         marker,
         startup_timeout,
-        payload_lifetime,
         log_path,
         test_session,
         child_environment,
@@ -6576,9 +6575,6 @@ fn spawn_novarocks_process(
     }
     apply_child_environment(&mut command, child_environment);
     apply_launch_profile(&mut command, launch_profile);
-    if let Some((work, complete)) = payload_lifetime {
-        command.terminate_at(work, complete);
-    }
     let result = ManagedProcess::spawn(
         "novarocks".to_string(),
         command,

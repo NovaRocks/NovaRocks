@@ -11,8 +11,8 @@ NOVA_ENV_REST_ENV_FILE=/absolute/path/to/resolved/env.sh \
 ```
 
 环境入口优先使用调用者传入的 `NOVA_ENV_REST_ENV_FILE`，否则解析工作树的
-`docker/iceberg-rest/runtime/current/env.sh`。脚本先固定其真实路径，再透传给
-`spark-shell.sh`；隔离 suite 的入口不会被 `runtime/current` 覆盖。环境须先由
+`docker/iceberg-rest/runtime/local/env.sh`。脚本先固定其真实路径，再透传给
+`spark-shell.sh`；隔离 suite 的入口沿用所选项目的配置。环境须先由
 机器层显式准备。共享运行默认采用带创建时间的 `nr_scratch_*` namespace，
 嵌套调用继承 `NOVA_FIXTURE_RUN_CONTEXT` 的身份和原截止时间；显式 `--namespace`
 必须属于同一 run，实际 REST namespace location 位于该 run 的 scratch root。
