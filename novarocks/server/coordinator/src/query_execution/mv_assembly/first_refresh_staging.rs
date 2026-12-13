@@ -301,9 +301,12 @@ mod tests {
     fn projection() -> StoredKeyedMvProjection {
         StoredKeyedMvProjection {
             mv_id: 17,
-            facts: ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), None)
-                .build()
-                .unwrap(),
+            facts: ProjectionFixture::repeated(
+                MvTarget::from_parts(Some("ice"), "sales", "mv"),
+                None,
+            )
+            .build()
+            .unwrap(),
         }
     }
 

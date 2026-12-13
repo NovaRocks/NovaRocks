@@ -15,12 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The atomic point of MV CREATE.
+//! Materialized view storage preparation and publication.
 //!
-//! A staged target is invisible: it has no catalog entry until it is
-//! published, and the publish carries the canonical definition, interpretation
-//! and configuration documents in the same commit. There is deliberately no
-//! visible empty table in between and no descriptor written afterwards.
+//! The public view owns the SQL and output declaration. The staged storage
+//! table publishes its binding, interpretation, mapping and configuration
+//! together before the public view can name it.
 //!
 //! The publish writes no data and initially carries no snapshot. Later slot
 //! changes may leave an empty parent snapshot; a missing P remains a first
@@ -44,7 +43,7 @@ use novarocks_mv::management::{
     ManagementDependencySet, ManagementEntrance, ManagementEntranceObligation, ManagementRequest,
     ManagementTimestamp, ProcessIncarnation,
 };
-use novarocks_mv::persistence::codec::{DefinitionDocument, InterpretationDocument};
+use novarocks_mv::persistence::codec::InterpretationDocument;
 use novarocks_mv::persistence::definition::MvAcceleratorSourceRevision;
 use novarocks_mv::persistence::publication_facts::MvPublicationInputs;
 use novarocks_mv::readiness::MvCurrentProjectionRequest;
@@ -494,29 +493,12 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             .await
             .map_err(current_metadata_cpu::CaptureFailure::into_projection)?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
-        let observed = if let Some(public) = self.public {
+        let public = self
+            .public
+            .ok_or_else(|| conflict("MV Current lacks its observed public view".into()))?;
+        let observed =
             current_for_captured_view(&lease, &binding, public, request.context().clone())?
-                .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?
-        } else {
-            #[cfg(test)]
-            let observed = crate::mv::domain::lake_rebuild::current_from_named_table(
-                &lease,
-                &binding.metadata,
-                request.context().clone(),
-            )
-            .map_err(MvProjectionError::from)?;
-            #[cfg(not(test))]
-            return Err(conflict("MV Current lacks its observed public view".into()));
-            #[cfg(test)]
-            {
-                if observed.view.object_id != binding.object_id {
-                    return Err(conflict(
-                        "MV Current differs from its captured object".into(),
-                    ));
-                }
-                observed
-            }
-        };
+                .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
         validate_current_publication_carrier(self.published, &observed).map_err(conflict)?;
         self.convergence
             .verify_marker(&observed)
@@ -548,10 +530,9 @@ pub(crate) struct AdmittedMvPublication {
     source_revision: MvAcceleratorSourceRevision,
     /// Logical cardinality of that same admitted P, not physical file totals.
     previous_logical_rows: Option<u64>,
-    definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
-    public_view: Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
+    public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     repartitioned: bool,
     replacement: Option<novarocks_mv::persistence::keyed_documents::MvKeyedVersions>,
     markers_remove:
@@ -572,13 +553,7 @@ impl AdmittedMvPublication {
         &self,
         intent: novarocks_mv::publication::MvRefreshPublicationIntent,
     ) -> Result<novarocks_mv::publication::MvRefreshPublicationIntent, String> {
-        match &self.public_view {
-            Some(public) => intent.with_public_target(public),
-            #[cfg(test)]
-            None => Ok(intent),
-            #[cfg(not(test))]
-            None => Err("MV refresh publication has no observed public view".into()),
-        }
+        intent.with_public_target(&self.public_view)
     }
 
     pub(crate) fn bind_content_pending(
@@ -829,7 +804,7 @@ impl AdmittedMvPublication {
         // Rebinding sources changes B's private definition revision. The
         // original public view observation instead proves which SQL was rebound.
         if self.replacement.is_some()
-            || self.public_view.as_ref() != Some(public_view)
+            || &self.public_view != public_view
             || !same_storage_generation
             || replacement_binding.digests().outputs != admitted_binding.digests().outputs
             || interpretation.target.object_id != self.interpretation.target.object_id
@@ -867,17 +842,15 @@ impl AdmittedMvPublication {
         let base_versions = self.replacement.as_ref().unwrap_or(&self.versions);
         let versions = if self.repartitioned {
             base_versions
-                .with_interpretation(&self.definition, &self.interpretation)
+                .with_interpretation(&self.interpretation)
                 .map_err(|error| error.to_string())?
         } else {
             base_versions.clone()
         };
-        let versions = match &self.public_view {
-            Some(public) => versions
-                .for_view_publication(&self.interpretation, public, inputs)
-                .map_err(|error| error.to_string())?,
-            None => versions,
-        };
+        let public = &self.public_view;
+        let versions = versions
+            .for_view_publication(&self.interpretation, public, inputs)
+            .map_err(|error| error.to_string())?;
         if self.replacement.is_none()
             && !self.repartitioned
             && (versions.definition_revision() != self.source_revision.definition_revision
@@ -886,10 +859,6 @@ impl AdmittedMvPublication {
         {
             return Err("MV publication D/L identities changed after admission".into());
         }
-        let public = self
-            .public_view
-            .as_ref()
-            .ok_or("MV publication has no original view version")?;
         let refresh_state = inputs
             .refresh_state(
                 &versions.binding_document,
@@ -1198,10 +1167,9 @@ struct MvPublicationAdmissionParts {
     incarnation: ProcessIncarnation,
     source_revision: MvAcceleratorSourceRevision,
     previous_logical_rows: Option<u64>,
-    definition: DefinitionDocument,
     interpretation: InterpretationDocument,
     versions: novarocks_mv::persistence::keyed_documents::MvKeyedVersions,
-    public_view: Option<novarocks_mv::persistence::keyed_documents::MvPublicViewObservation>,
+    public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     configuration_slot_update: Option<ConnectorDocumentPublicationSlotUpdate>,
 }
 
@@ -1218,7 +1186,6 @@ impl MvPublicationAdmissionParts {
             incarnation: self.incarnation,
             source_revision: self.source_revision,
             previous_logical_rows: self.previous_logical_rows,
-            definition: self.definition,
             interpretation: self.interpretation,
             versions: self.versions,
             public_view: self.public_view,
@@ -1412,10 +1379,9 @@ pub(crate) async fn admit_mv_publication_async_in(
                 .facts
                 .publication()
                 .map_or(Some(0), |publication| publication.logical_result_rows),
-            definition: input.projection.facts.definition().clone(),
             interpretation: input.projection.facts.interpretation().clone(),
             versions: input.projection.facts.versions().clone(),
-            public_view: input.projection.facts.public_view().cloned(),
+            public_view: input.projection.facts.public_view().clone(),
             configuration_slot_update: None,
         };
         receiving
@@ -1622,22 +1588,19 @@ mod tests {
         );
         let cause = failure.original_failure().unwrap().clone();
         receiving.refuse(failure);
-        let mut next = entrance
-            .request(
-                admission_blocker_request(&planning, &projection),
-                novarocks_mv::activity::MvActivityOwner::Create,
-            )
-            .unwrap();
-        assert!(next.try_acquire().unwrap().is_none());
+        let mut next = Box::pin(entrance.acquire_async(
+            admission_blocker_request(&planning, &projection),
+            std::future::pending(),
+        ));
+        assert!(futures::poll!(&mut next).is_pending());
         let mut target = None;
         let observed = receiving.take_admitted_in(&mut target).unwrap_err();
         assert_eq!(observed.original_failure(), Some(&cause));
         assert!(receiving.claim().is_err());
-        assert!(next.try_acquire().unwrap().is_none());
+        assert!(futures::poll!(&mut next).is_pending());
         drop(receiving);
         let actual_next = next
-            .try_acquire()
-            .unwrap()
+            .await
             .expect("lease exits only with its receiving owner");
         drop(actual_next);
     }

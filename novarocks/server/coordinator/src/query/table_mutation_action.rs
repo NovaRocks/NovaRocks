@@ -929,7 +929,7 @@ fn prepare_mutation_owned(
 }
 
 #[cfg(test)]
-mod tests {
+mod recovery_tests {
     use super::*;
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::{

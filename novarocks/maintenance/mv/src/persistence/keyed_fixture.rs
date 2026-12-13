@@ -35,11 +35,12 @@ pub struct KeyedProjectionFixture {
 impl KeyedProjectionFixture {
     pub fn new(target: crate::product::MvTarget, snapshot: Option<i64>) -> Self {
         let f = crate::persistence::test_support::MvDocumentFixture::new();
-        let (catalog, view) =
+        let (catalog, view, public) =
             crate::persistence::keyed_documents::keyed_view_fixture(snapshot, snapshot.is_some());
-        let observed =
-            crate::persistence::keyed_documents::decode_current_keyed_documents(view, catalog)
-                .expect("keyed fixture");
+        let observed = crate::persistence::keyed_documents::resolve_current_view_documents(
+            view, catalog, &public,
+        )
+        .expect("keyed fixture");
         Self {
             target,
             object_id: f.object_id,
@@ -57,27 +58,29 @@ impl KeyedProjectionFixture {
             .expect("fixture metadata"),
         }
     }
-    pub fn with_retraction_count(mut self) -> Self {
-        self.interpretation = crate::persistence::test_support::MvDocumentFixture::new()
-            .with_retraction_count()
-            .interpretation;
-        self
+    /// Two occurrences of one physical source for pin, dependency and paging tests.
+    pub fn repeated(target: crate::product::MvTarget, snapshot: Option<i64>) -> Self {
+        use crate::persistence::codec::SourceFieldReference;
+        let mut fixture = Self::new(target, snapshot);
+        fixture.definition.query.effective_sql =
+            "SELECT o.amount FROM ice.sales.orders o UNION ALL SELECT o2.amount FROM ice.sales.orders o2".into();
+        fixture.binding.occurrences =
+            vec![super::relation(7, 11, "o"), super::relation(8, 11, "o2")];
+        fixture.binding.outputs[0]
+            .source_fields
+            .push(SourceFieldReference {
+                occurrence_id: 8,
+                field_id: super::field_id(2),
+            });
+        if let Some(publication) = &mut fixture.publication {
+            let mut second = publication.inputs[0].clone();
+            second.relation_occurrence_id = 8;
+            publication.inputs.push(second);
+        }
+        fixture
     }
     pub fn build(
-        self,
-    ) -> Result<crate::persistence::keyed_documents::MvKeyedDocumentProjection, String> {
-        self.build_current(false)
-    }
-
-    pub fn build_view_backed(
-        self,
-    ) -> Result<crate::persistence::keyed_documents::MvKeyedDocumentProjection, String> {
-        self.build_current(true)
-    }
-
-    fn build_current(
         mut self,
-        view_backed: bool,
     ) -> Result<crate::persistence::keyed_documents::MvKeyedDocumentProjection, String> {
         use crate::persistence::{identity::ObjectIdentity, keyed_documents::*};
         self.definition = crate::persistence::codec::build_definition(
@@ -89,7 +92,7 @@ impl KeyedProjectionFixture {
             ObjectIdentity::try_new(self.object_id.as_bytes().to_vec())
                 .map_err(|e| e.to_string())?;
         let snapshot = self.metadata_version.snapshot_id();
-        let (_, mut view) = keyed_view_fixture(snapshot, false);
+        let (_, mut view, _) = keyed_view_fixture(snapshot, false);
         view.table = ConnectorTableIdentity {
             instance_id: ConnectorInstanceId::parse(
                 self.target
@@ -100,26 +103,22 @@ impl KeyedProjectionFixture {
             namespace: Arc::from(self.target.namespace()),
             table: Arc::from(self.target.name()),
         };
-        let public = if view_backed {
-            let public = fixture_public_view(&view.table, &self.definition);
-            if self.binding.view.is_none() {
-                prepare_fixture_view_binding(&mut self.binding, &public)?;
-            }
-            Some(public)
-        } else {
-            None
-        };
-        let versions = if view_backed {
-            build_view_keyed_versions(&self.interpretation, self.binding, self.mapping, None)
-        } else {
-            build_keyed_versions(
-                &self.definition,
-                &self.interpretation,
-                self.binding,
-                self.mapping,
-            )
+        let public = fixture_public_view(
+            &view.table,
+            &self.definition,
+            &self.binding,
+            &self.interpretation,
+        );
+        if self.binding.view.is_none() {
+            prepare_fixture_view_binding(&mut self.binding, &public)?;
+            self.binding.view.as_mut().unwrap().view_uuid = None;
         }
-        .map_err(|error| error.to_string())?;
+        let mut versions =
+            build_view_keyed_versions(&self.interpretation, self.binding, self.mapping, None)
+                .map_err(|error| error.to_string())?;
+        if let Some(p) = &self.publication {
+            versions = published_versions(&public, &self.interpretation, versions, &p.inputs)?;
+        }
         let catalog = novarocks_connector_types::CatalogHandle::new(
             view.table.instance_id.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([1; 32]),
@@ -128,6 +127,7 @@ impl KeyedProjectionFixture {
         view.object_id = self.object_id;
         view.metadata_version = self.metadata_version;
         view.current_snapshot_file_totals = self.file_totals;
+        view.before_first_data_publication = self.publication.is_none();
         view.versions = versions
             .versions()
             .into_iter()
@@ -146,7 +146,7 @@ impl KeyedProjectionFixture {
         if let Some(p) = self.publication.as_mut() {
             p.definition_revision = versions.definition_revision();
             p.interpretation_revision = versions.interpretation_revision();
-            if let Some(public) = &public {
+            {
                 p.refresh_state = Some(super::fixture_refresh_state(
                     &versions.binding_document,
                     &p.inputs,
@@ -159,18 +159,34 @@ impl KeyedProjectionFixture {
                 .map_err(|e| e.to_string())?
                 .records;
         }
-        let observed = match public {
-            Some(public) => resolve_current_view_documents(view, catalog, &public),
-            None => decode_current_keyed_documents(view, catalog),
-        }
-        .map_err(|error| error.to_string())?;
+        let observed = resolve_current_view_documents(view, catalog, &public)
+            .map_err(|error| error.to_string())?;
         MvKeyedDocumentProjection::try_from_current(observed)
     }
+}
+
+pub(crate) fn published_versions(
+    public: &novarocks_connector_types::ConnectorCurrentView,
+    interpretation: &crate::persistence::codec::InterpretationDocument,
+    versions: crate::persistence::keyed_documents::MvKeyedVersions,
+    inputs: &[crate::persistence::codec::PublicationInput],
+) -> Result<crate::persistence::keyed_documents::MvKeyedVersions, String> {
+    let observation = crate::persistence::keyed_documents::MvPublicViewObservation {
+        identity: public.identity.clone(),
+        version: public.version,
+        root_binding: versions.binding.identity(),
+    };
+    let inputs = super::fixture_inputs(&versions.binding_document, inputs);
+    versions
+        .for_view_publication(interpretation, &observation, &inputs)
+        .map_err(|error| error.to_string())
 }
 
 pub fn fixture_public_view(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
+    binding: &crate::persistence::codec::BindingDocument,
+    interpretation: &crate::persistence::codec::InterpretationDocument,
 ) -> novarocks_connector_types::ConnectorCurrentView {
     use novarocks_connector_types::{ConnectorIcebergViewVersion, ConnectorViewIdentity};
     use sha2::{Digest, Sha256};
@@ -190,12 +206,21 @@ pub fn fixture_public_view(
         uuid: Sha256::digest(locator.as_bytes())[..16].try_into().unwrap(),
         version_id: 1,
     };
-    fixture_view_with_observation(storage, definition, identity, version)
+    fixture_view_with_observation(
+        storage,
+        definition,
+        binding,
+        interpretation,
+        identity,
+        version,
+    )
 }
 
 fn fixture_view_with_observation(
     storage: &ConnectorTableIdentity,
     definition: &crate::persistence::codec::DefinitionDocument,
+    binding: &crate::persistence::codec::BindingDocument,
+    interpretation: &crate::persistence::codec::InterpretationDocument,
     identity: novarocks_connector_types::ConnectorViewIdentity,
     version: novarocks_connector_types::ConnectorIcebergViewVersion,
 ) -> novarocks_connector_types::ConnectorCurrentView {
@@ -204,6 +229,12 @@ fn fixture_view_with_observation(
         ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewMetadataValue,
     };
 
+    // L is canonicalized by output identity. V preserves the original SQL order.
+    let outputs = interpretation
+        .outputs
+        .iter()
+        .map(|field| (field.output_id.clone(), field))
+        .collect::<std::collections::HashMap<_, _>>();
     ConnectorCurrentView {
         identity: identity.clone(),
         version,
@@ -223,7 +254,40 @@ fn fixture_view_with_observation(
                 raw_sql: definition.query.effective_sql.clone().into(),
                 default_catalog: Some(definition.query.resolution.default_catalog.clone().into()),
                 default_namespace: definition.query.resolution.default_namespace.clone().into(),
-                columns: Vec::new().into(),
+                columns: binding
+                    .outputs
+                    .iter()
+                    .map(|output| {
+                        use novarocks_connector_types::{
+                            IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode,
+                            ProviderSourceType,
+                        };
+                        let field = outputs[&output.identity()];
+                        let ProviderSourceType::Iceberg(ty) = &field.source_type;
+                        let ty = match ty.nodes() {
+                            [IcebergSourceTypeNode::Primitive(Primitive::Long)] => "Int64",
+                            [IcebergSourceTypeNode::Primitive(Primitive::Int)] => "Int32",
+                            [IcebergSourceTypeNode::Primitive(Primitive::Double)] => "Float64",
+                            [
+                                IcebergSourceTypeNode::Primitive(Primitive::Decimal {
+                                    precision: 18,
+                                    scale: 2,
+                                }),
+                            ] => "Decimal128(18, 2)",
+                            [IcebergSourceTypeNode::Primitive(Primitive::String)] => "Utf8",
+                            other => panic!("unsupported fixture output {other:?}"),
+                        };
+                        let nullable = field.nullable;
+                        novarocks_connector_types::ConnectorViewColumn {
+                            name: output.name.clone().into(),
+                            value_type: novarocks_scalar_types::FunctionValueType::new(
+                                ty.parse().expect("fixture Arrow type"),
+                                nullable,
+                            ),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
             },
             version: "current view fixture".into(),
             iceberg_version: Some(version),
@@ -286,7 +350,7 @@ pub fn sample_keyed_projection(
     snapshot: Option<i64>,
 ) -> crate::persistence::keyed_documents::MvKeyedDocumentProjection {
     KeyedProjectionFixture::new(target, snapshot)
-        .build_view_backed()
+        .build()
         .expect("keyed projection")
 }
 
@@ -299,7 +363,7 @@ pub fn observed_current_keyed(
 ) -> crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments {
     use crate::persistence::keyed_documents::*;
     let source = facts.source_revision();
-    let (_, mut view) = keyed_view_fixture(facts.metadata_version().snapshot_id(), false);
+    let (_, mut view, _) = keyed_view_fixture(facts.metadata_version().snapshot_id(), false);
     view.owner.instance_id = source.target.instance_id.clone();
     view.table = source.target.clone();
     view.object_id = source.target_object_id.clone();
@@ -312,11 +376,8 @@ pub fn observed_current_keyed(
         .into_iter()
         .map(|v| (v.identity(), v))
         .collect();
-    view.roots.get_mut(MV_DOCUMENT_OWNER).unwrap().identity = facts
-        .public_view()
-        .map_or(facts.versions().binding.identity(), |public| {
-            public.root_binding
-        });
+    let public = facts.public_view();
+    view.roots.get_mut(MV_DOCUMENT_OWNER).unwrap().identity = public.root_binding;
     view.slots
         .get_mut(&configuration_slot_name().unwrap())
         .unwrap()
@@ -335,17 +396,14 @@ pub fn observed_current_keyed(
                 .records
         })
         .unwrap_or_default();
-    let observed = match facts.public_view() {
-        Some(public) => {
-            let current = fixture_view_with_observation(
-                &view.table,
-                facts.definition(),
-                public.identity.clone(),
-                public.version,
-            );
-            resolve_current_view_documents(view, catalog, &current)
-        }
-        None => resolve_current_keyed_documents(view, catalog),
-    };
+    let current = fixture_view_with_observation(
+        &view.table,
+        facts.definition(),
+        &facts.versions().binding_document,
+        facts.interpretation(),
+        public.identity.clone(),
+        public.version,
+    );
+    let observed = resolve_current_view_documents(view, catalog, &current);
     observed.expect("typed keyed Current fixture")
 }

@@ -143,8 +143,38 @@ def verify_annotation(before, after):
         assert before[name] == after[name], f"annotation changed {name}"
 
 
+def verify_property_rejection(uri, namespace, phase):
+    def names(kind):
+        result = read_json(uri, "v1", "namespaces", namespace, kind)
+        assert not result.get("next-page-token"), result
+        return sorted(entry["name"] for entry in result["identifiers"])
+
+    tables, views = names("tables"), names("views")
+    if phase == "empty":
+        assert tables == ["orders"] and not views, (tables, views)
+        return
+
+    receipt = capture(uri, namespace, "mv_rows")
+    assert tables == sorted(["orders", receipt["storage_pointer"]["name"]]), tables
+    assert views == ["mv_rows"], views
+    directory = Path(__file__).resolve().parents[4] / "logs" / "experiments" / "mv-replace"
+    path = directory / f"{namespace}.json"
+    if phase == "before":
+        directory.mkdir(parents=True, exist_ok=True)
+        with path.open("x") as stream:
+            json.dump(receipt, stream)
+    else:
+        assert phase == "after"
+        assert json.loads(path.read_text()) == receipt, receipt
+        path.unlink()
+
+
 def main():
     stage, *args = sys.argv[1:]
+    if stage == "property-rejection":
+        verify_property_rejection(*args)
+        print("MV_OBJECTS_VERIFIED")
+        return
     if stage == "strategy":
         uri, namespace, name, grace, when_stale = args
         view, _ = current_view(uri, namespace, name)

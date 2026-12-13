@@ -30,7 +30,6 @@ use crate::persistence::{
     identity::{DocumentRevision, NativeDataVersion, ObjectIdentity},
 };
 
-const STATE_RECORD_FORMAT_VERSION: u32 = 1;
 const VIEW_STATE_RECORD_FORMAT_VERSION: u32 = 3;
 
 pub(super) fn encode_binding(value: &AggregateStateBinding) -> proto::AggregateStateBinding {
@@ -421,15 +420,8 @@ pub fn encode_aggregate_state_payload(
     value: &AggregateStateRecord,
 ) -> Result<EncodedDocument, PersistenceCodecError> {
     validate_record(value)?;
-    let (format_version, reset_operation_id) = match value.generation {
-        AggregateStateGeneration::DefinitionDocument => (STATE_RECORD_FORMAT_VERSION, None),
-        AggregateStateGeneration::PublicView { reset_operation_id } => (
-            VIEW_STATE_RECORD_FORMAT_VERSION,
-            reset_operation_id.map(|operation| operation.to_vec()),
-        ),
-    };
     encode_message(proto::AggregateStateRecord {
-        format_version: Some(format_version),
+        format_version: Some(VIEW_STATE_RECORD_FORMAT_VERSION),
         operation: Some(value.operation.to_bytes().to_vec()),
         update: Some(match value.update {
             AggregateStateUpdate::Incremental => 1,
@@ -439,8 +431,8 @@ pub fn encode_aggregate_state_payload(
         layout: Some(encode_reference(value.layout)),
         from: value.from.as_deref().map(encode_endpoints),
         to: Some(encode_endpoints(&value.to)),
-        reset_operation_id,
-        view_version_id: value.view_version_id,
+        reset_operation_id: value.generation.reset_operation_id.map(|id| id.to_vec()),
+        view_version_id: Some(value.view_version_id),
     })
 }
 
@@ -451,22 +443,17 @@ pub fn decode_aggregate_state_payload(
     let dto = proto::AggregateStateRecord::decode(bytes)
         .map_err(PersistenceCodecError::ProtobufDecode)?;
     let version = required(dto.format_version, "aggregate_state.format_version")?;
-    let generation = match (version, dto.reset_operation_id) {
-        (STATE_RECORD_FORMAT_VERSION, None) => AggregateStateGeneration::DefinitionDocument,
-        (STATE_RECORD_FORMAT_VERSION, Some(_)) => {
-            return malformed("a retired state record cannot carry a reset operation");
-        }
-        (VIEW_STATE_RECORD_FORMAT_VERSION, value) => AggregateStateGeneration::PublicView {
-            reset_operation_id: value
-                .map(|value| fixed(Some(value), "aggregate_state.reset_operation_id"))
-                .transpose()?,
-        },
-        (version, _) => {
-            return Err(PersistenceCodecError::UnknownFormatVersion {
-                document: "aggregate state record",
-                version,
-            });
-        }
+    if version != VIEW_STATE_RECORD_FORMAT_VERSION {
+        return Err(PersistenceCodecError::UnknownFormatVersion {
+            document: "aggregate state record",
+            version,
+        });
+    }
+    let generation = AggregateStateGeneration {
+        reset_operation_id: dto
+            .reset_operation_id
+            .map(|value| fixed(Some(value), "aggregate_state.reset_operation_id"))
+            .transpose()?,
     };
     let update = match required(dto.update, "aggregate_state.update")? {
         1 => AggregateStateUpdate::Incremental,
@@ -475,7 +462,7 @@ pub fn decode_aggregate_state_payload(
     };
     let record = AggregateStateRecord {
         generation,
-        view_version_id: dto.view_version_id,
+        view_version_id: required(dto.view_version_id, "aggregate_state.view_version_id")?,
         operation: ConnectorMutationOperationId::from_bytes(fixed(
             dto.operation,
             "aggregate_state.operation",
@@ -534,10 +521,8 @@ fn validate_record(value: &AggregateStateRecord) -> Result<(), PersistenceCodecE
     if value.operation.to_bytes() == [0; 16] || value.binding.to_bytes() == [0; 32] {
         return malformed("aggregate state record lacks its operation or binding identity");
     }
-    match (value.generation, value.view_version_id) {
-        (AggregateStateGeneration::DefinitionDocument, None) => {}
-        (AggregateStateGeneration::PublicView { .. }, Some(version)) if version > 0 => {}
-        _ => return malformed("aggregate state record lacks its exact view calculation version"),
+    if value.view_version_id <= 0 {
+        return malformed("aggregate state record lacks its exact view calculation version");
     }
     validate_reference(value.layout)?;
     validate_endpoints(&value.to)?;
@@ -558,9 +543,10 @@ fn validate_record(value: &AggregateStateRecord) -> Result<(), PersistenceCodecE
     Ok(())
 }
 
+// Design: ADR-0326 (docs/adr/ADR-0326-mv-source-counts-follow-the-record-format.md)
 fn validate_endpoints(inputs: &[PublicationInput]) -> Result<(), PersistenceCodecError> {
-    if inputs.is_empty() || inputs.len() > u16::MAX as usize {
-        return malformed("aggregate endpoint vector violates binding occurrence count");
+    if inputs.is_empty() {
+        return malformed("aggregate endpoint vector is empty");
     }
     let mut occurrences = BTreeSet::new();
     for input in inputs {

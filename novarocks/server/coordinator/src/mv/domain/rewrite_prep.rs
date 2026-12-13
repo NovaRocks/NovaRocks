@@ -274,20 +274,14 @@ async fn freeze_mv_rewrite_definition_async(
     projection: StoredKeyedMvProjection,
     original_requests: &HashSet<String>,
 ) -> Result<SqlMvRewriteDefinitionFacts, MvRewriteDefinitionError> {
-    let indexed = projection
-        .facts
-        .public_view()
-        .ok_or("MV inventory has no public view identity")?;
+    let indexed = projection.facts.public_view();
     let catalog = catalog.ok_or("MV rewrite has no original catalog fact owner")?;
     let read = catalog
         .qualify_indexed_view_storage(indexed)
         .await?
         .ok_or("MV publication is ineligible for this read")?;
     let frozen = &read.current;
-    let public = frozen
-        .public_view
-        .as_ref()
-        .ok_or("MV candidate has no current public observation")?;
+    let public = &frozen.public_view;
     if frozen.view.object_id != projection.facts.source_revision().target_object_id
         || public.version.uuid != indexed.version.uuid
     {
@@ -547,7 +541,7 @@ mod tests {
         };
         use novarocks_mv::freshness::mv_read_binding_matches;
         use novarocks_mv::persistence::codec::{SourceEndpointVisibility, ViewBindingFacts};
-        use novarocks_mv::persistence::keyed_documents::resolve_current_keyed_documents;
+        use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents;
         use novarocks_mv::{
             persistence::{
                 codec::{InvalidDefinitionKind, Marker, MarkerScope},
@@ -581,11 +575,8 @@ mod tests {
                 ),
             }]),
         };
-        let mut fixture =
+        let fixture =
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
-        fixture.binding.dependencies.push(view_binding_dependency(
-            &SqlMvViewDependency::try_from_definition(&stored, 1).unwrap(),
-        ));
         let projection = fixture.build().unwrap();
         let catalog = CatalogHandle::new(
             ConnectorInstanceId::parse("ice").unwrap(),
@@ -593,6 +584,9 @@ mod tests {
         );
         let frozen = observed_current_keyed(&projection, catalog.clone());
         let mut published = frozen.versions.binding_document.clone();
+        published.dependencies.push(view_binding_dependency(
+            &SqlMvViewDependency::try_from_definition(&stored, 1).unwrap(),
+        ));
         published.view = Some(ViewBindingFacts {
             view_uuid: Some([1; 16]),
             reset_operation_id: None,
@@ -644,7 +638,13 @@ mod tests {
         .unwrap();
         let mut marked_view = frozen.view;
         marked_view.markers.insert(key, marker);
-        let marked = resolve_current_keyed_documents(marked_view, catalog).unwrap();
+        let public = novarocks_mv::persistence::test_support::fixture_public_view(
+            &marked_view.table,
+            projection.definition(),
+            projection.binding(),
+            projection.interpretation(),
+        );
+        let marked = resolve_current_view_documents(marked_view, catalog, &public).unwrap();
         assert!(marked.servable_publication().is_none());
     }
 

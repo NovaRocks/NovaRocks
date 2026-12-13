@@ -17,14 +17,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- Test Objective:
--- 1. Validate that CREATE MATERIALIZED VIEW with PRIMARY KEY is rejected for
---    Iceberg-target aggregate MVs (PRIMARY KEY is unsupported at the storage level).
--- 2. Confirm that omitting PRIMARY KEY is accepted (unchanged behavior).
--- Note: The per-column validations (missing column, nullable, empty PK, duplicate)
---   are superseded by the iceberg-target aggregate MV blanket rejection, which fires
---   before any column-level check.
--- MV is Iceberg-target (PROPERTIES('storage_engine'='iceberg')).
+-- Unknown properties must be rejected before creating or replacing any lake object.
 
 -- query 1
 -- @skip_result_check=true
@@ -41,46 +34,63 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
 USE ice_rest.ns_${uuid0};
 
 -- query 2
--- @expect_error=iceberg-backed aggregate materialized views do not support PRIMARY KEY
-CREATE MATERIALIZED VIEW mv_pk_missing WITH (primary_key = ARRAY['bogus']) AS SELECT customer, count(*) AS c
-FROM orders
-GROUP BY customer;
+-- @result_contains=MV_OBJECTS_VERIFIED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" property-rejection '${iceberg_rest_uri}' 'ns_${uuid0}' empty
 
 -- query 3
--- @expect_error=iceberg-backed aggregate materialized views do not support PRIMARY KEY
-CREATE MATERIALIZED VIEW mv_pk_nullable WITH (primary_key = ARRAY['customer']) AS SELECT customer, count(*) AS c
-FROM orders
-GROUP BY customer;
+-- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
+CREATE MATERIALIZED VIEW mv_rows WITH (primary_key = ARRAY['order_id']) AS SELECT order_id FROM orders;
 
 -- query 4
--- @expect_error=iceberg-backed aggregate materialized views do not support PRIMARY KEY
-CREATE MATERIALIZED VIEW mv_pk_nullable2 WITH (primary_key = ARRAY['amount']) AS SELECT customer, count(*) AS c
-FROM orders
-GROUP BY customer;
+-- @result_contains=MV_OBJECTS_VERIFIED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" property-rejection '${iceberg_rest_uri}' 'ns_${uuid0}' empty
 
 -- query 5
 -- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
-CREATE MATERIALIZED VIEW mv_pk_empty WITH (primary_key = ARRAY[])
-AS SELECT customer, count(*) AS c
-FROM orders
-GROUP BY customer;
+CREATE MATERIALIZED VIEW mv_groups WITH (PrImArY_KeY = ARRAY['order_id']) AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
 
 -- query 6
 -- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
-CREATE MATERIALIZED VIEW mv_pk_dupe WITH (primary_key = ARRAY['order_id', 'order_id'])
-AS SELECT customer, count(*) AS c
-FROM orders
-GROUP BY customer;
+CREATE MATERIALIZED VIEW mv_groups WITH (primary_key = DEFAULT) AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
 
 -- query 7
--- @skip_result_check=true
-CREATE MATERIALIZED VIEW mv_no_pk AS SELECT customer, count(*) AS c
-FROM orders
-GROUP BY customer;
+-- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
+CREATE MATERIALIZED VIEW mv_groups WITH (primary_key = ARRAY[]) AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
 
 -- query 8
+-- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
+CREATE MATERIALIZED VIEW mv_groups WITH (primary_key = ARRAY['order_id','order_id']) AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
+
+-- query 9
+-- @result_contains=MV_OBJECTS_VERIFIED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" property-rejection '${iceberg_rest_uri}' 'ns_${uuid0}' empty
+
+-- query 10
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW mv_rows AS SELECT order_id FROM orders;
+REFRESH MATERIALIZED VIEW mv_rows;
+
+-- query 11
+-- @result_contains=MV_OBJECTS_VERIFIED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" property-rejection '${iceberg_rest_uri}' 'ns_${uuid0}' before
+
+-- query 12
+-- @expect_trino_error=INVALID_MATERIALIZED_VIEW_PROPERTY,USER_ERROR
+CREATE OR REPLACE MATERIALIZED VIEW mv_rows WITH (primary_key = ARRAY['order_id']) AS SELECT order_id, customer FROM orders;
+
+-- query 13
+-- @result_contains=MV_OBJECTS_VERIFIED
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/materialized-view/mv_public_view_read_receipts.py" property-rejection '${iceberg_rest_uri}' 'ns_${uuid0}' after
+
+-- query 14
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW mv_groups AS SELECT customer, count(*) AS c FROM orders GROUP BY customer;
+REFRESH MATERIALIZED VIEW mv_groups;
+
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW mv_no_pk;
-DROP TABLE ice_rest.ns_${uuid0}.orders ;
+DROP MATERIALIZED VIEW IF EXISTS mv_groups;
+DROP MATERIALIZED VIEW IF EXISTS mv_rows;
+DROP TABLE ice_rest.ns_${uuid0}.orders;
 DROP SCHEMA ice_rest.ns_${uuid0};

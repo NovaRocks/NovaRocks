@@ -28,12 +28,10 @@ use novarocks_connector_types::{
 
 use crate::activity::{
     CanonicalMvTarget, MvActivityAdmissionError, MvActivityGate, MvActivityGateError,
-    MvActivityObservation, MvActivityOwner, MvActivityPermit, MvActivityTicket,
+    MvActivityObservation, MvActivityPermit, MvActivityTicket,
 };
 
-/// Single-use proof that the management owner admitted the exact same Current
-/// observation after effect closure and owner/incarnation validation.
-/// Historical reads and foreign-owner observations cannot construct it.
+/// Proof of the exact Current observation. Rebinding closes the old admission.
 #[derive(Debug)]
 pub struct MvCurrentManagementAdmission {
     target: ManagedMvTarget,
@@ -68,10 +66,7 @@ impl MvCurrentManagementAdmission {
 }
 
 use super::name_lifecycle::NameLifecycle;
-use super::observation::{
-    FreshCreateIntentObservation, ManagementObservationAuthorization,
-    ManagementObservationLiveness, PendingCreateIntentObservation,
-};
+use super::observation::{ManagementObservationAuthorization, ManagementObservationLiveness};
 use super::{
     CreateIntent, CreateIntentResponsibility, DeploymentOwner, EffectDisposition, EffectIdentity,
     EffectResponsibility, EffectScope, ManagedMvTarget, ManagementClock, ManagementContinuation,
@@ -162,23 +157,6 @@ impl ManagementRequest {
         }
     }
 
-    /// One automatic-maintenance action is one management effect. Its exact
-    /// current observation/dependencies and caller-frozen identity must be
-    /// reacquired for every action; it cannot be reused as an attempt-wide
-    /// composite lease.
-    pub fn for_automatic_maintenance(effect: AutomaticMaintenanceEffect) -> Self {
-        Self {
-            catalog: effect.target.catalog().clone(),
-            table: effect.target.table().clone(),
-            expected_object_id: Some(effect.target.object_id().clone()),
-            operation: ConnectorDocumentManagementOperation::SingleTargetUpdate,
-            expected_dependencies: Some(effect.dependencies),
-            effect_scope: effect.scope,
-            frozen_effect_identity: Some(effect.operation_id),
-            create_intent: None,
-        }
-    }
-
     pub const fn catalog(&self) -> &CatalogHandle {
         &self.catalog
     }
@@ -189,40 +167,6 @@ impl ManagementRequest {
 
     pub const fn operation(&self) -> ConnectorDocumentManagementOperation {
         self.operation
-    }
-}
-
-/// Typed exact input for one automatic durable action. The coordinator adapter
-/// supplies a newly observed target and dependencies for each action.
-#[derive(Clone, Debug)]
-pub struct AutomaticMaintenanceEffect {
-    target: ManagedMvTarget,
-    dependencies: ManagementDependencySet,
-    operation_id: EffectIdentity,
-    scope: EffectScope,
-}
-
-impl AutomaticMaintenanceEffect {
-    pub const fn new(
-        target: ManagedMvTarget,
-        dependencies: ManagementDependencySet,
-        operation_id: EffectIdentity,
-        scope: EffectScope,
-    ) -> Self {
-        Self {
-            target,
-            dependencies,
-            operation_id,
-            scope,
-        }
-    }
-
-    pub const fn target(&self) -> &ManagedMvTarget {
-        &self.target
-    }
-
-    pub const fn operation_id(&self) -> EffectIdentity {
-        self.operation_id
     }
 }
 
@@ -250,10 +194,6 @@ pub enum MvManagementPhase {
     AwaitingCreateBinding,
     /// The entrance is stopping and admits nothing further.
     Stopping,
-    /// A fresh Current observation found a different process incarnation.
-    IncarnationMismatch,
-    /// A fresh Current observation transferred this target to another deployment.
-    OwnerMismatch,
 }
 
 impl MvManagementPhase {
@@ -272,8 +212,6 @@ impl MvManagementPhase {
             Self::AwaitingEffectSettlement { .. } => "AWAITING_EFFECT_SETTLEMENT",
             Self::AwaitingCreateBinding => "AWAITING_CREATE_BINDING",
             Self::Stopping => "STOPPING",
-            Self::IncarnationMismatch => "INCARNATION_MISMATCH",
-            Self::OwnerMismatch => "OWNER_MISMATCH",
         }
     }
 }
@@ -307,8 +245,6 @@ struct TargetAdmissionState {
     pending_observation: Option<ManagementObservationAuthorization>,
     installed_observation: Option<ManagementObservationLiveness>,
     ready: bool,
-    incarnation_mismatch: bool,
-    owner_mismatch: bool,
 }
 
 impl TargetAdmissionState {
@@ -318,13 +254,7 @@ impl TargetAdmissionState {
             && self.unsettled.is_empty()
             && self.pending_slot_changes.is_empty()
             && self.pending_committed_effect.is_none()
-            && matches!(
-                self.pending_continuation.as_ref(),
-                None | Some(ManagementContinuation::SameOwner { .. })
-            )
             && self.pending_observation.is_none()
-            && !self.incarnation_mismatch
-            && !self.owner_mismatch
     }
 }
 
@@ -627,7 +557,7 @@ impl ManagementEntrance {
     }
 
     /// Installs only a state that completed effect closure, exact
-    /// re-observation and owner/incarnation registration.
+    /// re-observation for the original operation.
     pub fn install_observed_target_with_kind(
         &self,
         observation: &ManagementObservationState,
@@ -644,9 +574,6 @@ impl ManagementEntrance {
         }
         let mut state = lock(&self.inner.state);
         if let Some(current) = state.get(observation.target().table()) {
-            if current.incarnation_mismatch || current.owner_mismatch {
-                return Err(ManagementAdmissionError::ReadmissionIncomplete);
-            }
             let current_effects = current
                 .unsettled
                 .keys()
@@ -701,8 +628,6 @@ impl ManagementEntrance {
                 pending_observation: None,
                 installed_observation: Some(observation.liveness().clone()),
                 ready: true,
-                incarnation_mismatch: false,
-                owner_mismatch: false,
             },
         );
         Ok(admission)
@@ -749,8 +674,6 @@ impl ManagementEntrance {
                 pending_observation: None,
                 installed_observation: Some(liveness.clone()),
                 ready: true,
-                incarnation_mismatch: false,
-                owner_mismatch: false,
             },
         );
         if let Some(previous) = previous {
@@ -795,51 +718,6 @@ impl ManagementEntrance {
             None,
             Some(authorization),
         )
-    }
-
-    /// Retain D14 evidence from the exact non-aggregate readmission owner.
-    /// The keyed provider observation, rather than aggregate effect closure,
-    /// decides whether the incarnation slot is registered.
-    pub fn retain_unknown_incarnation_registration(
-        &self,
-        observation: &ManagementObservationState,
-        responsibility: &EffectResponsibility,
-        evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
-    ) -> Result<(), ManagementAdmissionError> {
-        use crate::persistence::keyed_documents::management_slot_name;
-        use novarocks_connector_api::connector::UnknownCommitIdentity;
-
-        if !matches!(
-            observation.phase(),
-            ManagementObservationPhase::RegistrationRequired(_)
-        ) || responsibility.target() != observation.target()
-            || responsibility.scope() != EffectScope::CATALOG_COMMIT
-            || responsibility.dispatching_incarnation() != self.incarnation()
-            || evidence.preselected_snapshot <= 0
-            || !matches!(&evidence.identity, UnknownCommitIdentity::SlotWriter { slot }
-                if management_slot_name().is_ok_and(|expected| slot == &expected))
-        {
-            return Err(ManagementAdmissionError::InvalidEffect);
-        }
-        let mut states = lock(&self.inner.state);
-        let state = states
-            .get_mut(observation.target().table())
-            .ok_or(ManagementAdmissionError::ReadmissionIncomplete)?;
-        if state.target != *observation.target()
-            || state.is_aggregate
-            || state.ready
-            || state.pending_observation.is_none()
-            || !matching_authorization(
-                state.pending_observation.as_ref(),
-                observation.authorization(),
-            )
-        {
-            return Err(ManagementAdmissionError::ReadmissionIncomplete);
-        }
-        state
-            .pending_slot_changes
-            .insert(responsibility.identity(), evidence);
-        Ok(())
     }
 
     /// Starts the mandatory exact re-observation after a successful external
@@ -911,14 +789,12 @@ impl ManagementEntrance {
                 pending_slot_changes: HashMap::new(),
                 latest_slot_change_conclusion: None,
                 pending_committed_effect: None,
-                pending_continuation: Some(ManagementContinuation::SameOwner {
+                pending_continuation: Some(ManagementContinuation {
                     previous_incarnation,
                 }),
                 pending_observation: None,
                 installed_observation: None,
                 ready: false,
-                incarnation_mismatch: false,
-                owner_mismatch: false,
             },
         );
         Ok(())
@@ -934,20 +810,19 @@ impl ManagementEntrance {
         let state = states.get(table)?;
         if state.is_aggregate
             || state.ready
-            || state.owner_mismatch
-            || state.incarnation_mismatch
             || !state.unsettled.is_empty()
             || state.pending_committed_effect.is_some()
             || state.pending_observation.is_some()
         {
             return None;
         }
-        match state.pending_continuation.as_ref()? {
-            ManagementContinuation::SameOwner {
-                previous_incarnation,
-            } => Some(previous_incarnation.clone()),
-            ManagementContinuation::OwnerHandover { .. } => None,
-        }
+        Some(
+            state
+                .pending_continuation
+                .as_ref()?
+                .previous_incarnation
+                .clone(),
+        )
     }
 
     /// Establish the conservative barrier used after process reconstruction.
@@ -964,15 +839,7 @@ impl ManagementEntrance {
         if recovery_barrier.responsibility().target() != &target {
             return Err(ManagementObservationError::EffectTargetMismatch);
         }
-        let previous_incarnation = match &continuation {
-            ManagementContinuation::SameOwner {
-                previous_incarnation,
-            }
-            | ManagementContinuation::OwnerHandover {
-                previous_incarnation,
-                ..
-            } => previous_incarnation,
-        };
+        let previous_incarnation = &continuation.previous_incarnation;
         if previous_incarnation == &self.inner.incarnation
             || recovery_barrier.responsibility().dispatching_incarnation() != previous_incarnation
             || recovery_barrier.responsibility().scope() != EffectScope::CATALOG_AND_OBJECT_DELETION
@@ -1007,8 +874,6 @@ impl ManagementEntrance {
                 pending_observation: Some(authorization.clone()),
                 installed_observation: None,
                 ready: false,
-                incarnation_mismatch: false,
-                owner_mismatch: false,
             },
         );
         ManagementObservationState::try_new(
@@ -1053,14 +918,10 @@ impl ManagementEntrance {
 
     /// Queue one normal mutation on the only management entrance.
     ///
-    /// The caller supplies its real activity owner so foreground, scheduler,
-    /// and maintenance work share one FIFO without being mislabeled as a
-    /// manual refresh. Domain dependencies are checked only after the ticket
-    /// reaches the head and owns the target activity lease.
+    /// Validate dependencies only after acquiring the target.
     pub fn request(
         &self,
         request: ManagementRequest,
-        owner: MvActivityOwner,
     ) -> Result<ManagementEntranceTicket, ManagementAdmissionError> {
         if is_name_operation(request.operation) {
             check_name_startup_grace(&self.inner)?;
@@ -1073,27 +934,13 @@ impl ManagementEntrance {
         let activity = self
             .inner
             .activity
-            .request(activity_target, owner)
+            .request(activity_target)
             .map_err(ManagementAdmissionError::from)?;
         Ok(ManagementEntranceTicket {
             entrance: Arc::downgrade(&self.inner),
             request: Some(request),
             activity,
         })
-    }
-
-    /// Blocking convenience for foreground callers. Worker adapters should
-    /// retain the ticket and use `try_acquire` so their event loop never
-    /// blocks behind another owner.
-    pub fn acquire(
-        &self,
-        request: ManagementRequest,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        let owner = activity_owner(request.operation);
-        self.request(request, owner)?
-            .acquire_waiting(cancelled)?
-            .ok_or(ManagementAdmissionError::Cancelled)
     }
 
     /// Async admission on the same management/activity FIFO. The caller lends
@@ -1103,8 +950,7 @@ impl ManagementEntrance {
         request: ManagementRequest,
         cancelled: impl Future<Output = ()>,
     ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        let owner = activity_owner(request.operation);
-        self.request(request, owner)?
+        self.request(request)?
             .acquire_waiting_async(cancelled)
             .await?
             .ok_or(ManagementAdmissionError::Cancelled)
@@ -1120,7 +966,7 @@ impl ManagementEntrance {
         if request.create_intent.is_none() {
             return Err(ManagementAdmissionError::InvalidRequest);
         }
-        let mut ticket = self.request(request, MvActivityOwner::Create)?;
+        let mut ticket = self.request(request)?;
         let activity = ticket
             .activity
             .acquire_waiting_async(cancelled)
@@ -1159,39 +1005,6 @@ impl ManagementEntrance {
         }
     }
 
-    /// Acquire one automatic action through the same FIFO as every other MV
-    /// management effect. The action carrier is intentionally consumed here so
-    /// callers must construct a fresh exact observation and operation identity
-    /// before attempting the next durable action.
-    pub fn acquire_automatic_maintenance(
-        &self,
-        effect: AutomaticMaintenanceEffect,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        self.request(
-            ManagementRequest::for_automatic_maintenance(effect),
-            MvActivityOwner::AutomaticMaintenance,
-        )?
-        .acquire_waiting(cancelled)?
-        .ok_or(ManagementAdmissionError::Cancelled)
-    }
-
-    /// The actual migrated automatic runner uses the same immutable effect
-    /// and activity owner as the temporary legacy entry above.
-    pub async fn acquire_automatic_maintenance_async(
-        &self,
-        effect: AutomaticMaintenanceEffect,
-        cancelled: impl Future<Output = ()>,
-    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
-        self.request(
-            ManagementRequest::for_automatic_maintenance(effect),
-            MvActivityOwner::AutomaticMaintenance,
-        )?
-        .acquire_waiting_async(cancelled)
-        .await?
-        .ok_or(ManagementAdmissionError::Cancelled)
-    }
-
     pub(crate) fn has_active_activity(&self) -> bool {
         self.inner.activity.has_active_activity()
     }
@@ -1220,12 +1033,6 @@ impl ManagementEntrance {
         let Some(current) = state.get(table) else {
             return MvManagementPhase::NotObserved;
         };
-        if current.owner_mismatch {
-            return MvManagementPhase::OwnerMismatch;
-        }
-        if current.incarnation_mismatch {
-            return MvManagementPhase::IncarnationMismatch;
-        }
         if !current.unsettled.is_empty() {
             return MvManagementPhase::AwaitingEffectSettlement {
                 unsettled: current.unsettled.len(),
@@ -1360,50 +1167,6 @@ impl ManagementEntrance {
             .map(|state| state.unsettled.values().cloned().collect())
             .unwrap_or_default()
     }
-
-    /// Issue the only capability that can turn an unbound staged CREATE into
-    /// an exact target. The caller must perform a fresh provider observation
-    /// and complete this token; a raw object id cannot resolve a lost staged
-    /// response.
-    pub fn begin_unbound_create_observation(
-        &self,
-        intent: &CreateIntent,
-    ) -> Result<PendingCreateIntentObservation, ManagementObservationError> {
-        match lock(&self.inner.unbound_create).get(intent.table()) {
-            Some(responsibility) if responsibility.intent() == intent => {
-                Ok(PendingCreateIntentObservation::for_intent(intent.clone()))
-            }
-            _ => Err(ManagementObservationError::ObservationNotAllowed),
-        }
-    }
-
-    /// Narrow a lost stage response to its observed exact object. Object
-    /// presence alone does not attribute the final CREATE publication.
-    pub fn resolve_unbound_create_as_unknown(
-        &self,
-        observation: FreshCreateIntentObservation,
-    ) -> Result<ManagedMvTarget, ManagementAdmissionError> {
-        let (intent, target) = observation.into_parts();
-        let mut unbound = lock(&self.inner.unbound_create);
-        let responsibility = unbound
-            .get(intent.table())
-            .filter(|responsibility| responsibility.intent() == &intent)
-            .ok_or(ManagementAdmissionError::ReadmissionIncomplete)?;
-        let exact = responsibility
-            .clone()
-            .late_bind(target.clone())
-            .map_err(|_| ManagementAdmissionError::TargetReplaced)?;
-        if !lock(&self.inner.names).bind_create(
-            target.catalog(),
-            target.table(),
-            exact.identity(),
-            target.object_id(),
-        ) {
-            return Err(ManagementAdmissionError::ReadmissionIncomplete);
-        }
-        unbound.remove(intent.table());
-        Ok(target)
-    }
 }
 
 /// A queued management request. Dropping it before acquisition removes the
@@ -1422,22 +1185,6 @@ impl ManagementEntranceTicket {
         let Some(activity) = self
             .activity
             .try_acquire()
-            .map_err(ManagementAdmissionError::from)?
-        else {
-            return Ok(None);
-        };
-        self.finish_acquire(activity).map(Some)
-    }
-
-    /// Wait for the target FIFO while honoring the caller-owned cancellation
-    /// probe. Worker callers normally use `try_acquire` instead.
-    pub fn acquire_waiting(
-        &mut self,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Option<ManagementEntranceObligation>, ManagementAdmissionError> {
-        let Some(activity) = self
-            .activity
-            .acquire_waiting(cancelled)
             .map_err(ManagementAdmissionError::from)?
         else {
             return Ok(None);
@@ -1557,17 +1304,6 @@ enum DispatchedEffect {
 }
 
 impl ManagementEntranceObligation {
-    /// Worker-owned admissions receive a shutdown cancellation view from the
-    /// shared activity gate. Foreground admissions deliberately return none;
-    /// their statement WorkScope remains the cancellation owner.
-    pub fn worker_cancellation(
-        &self,
-    ) -> Option<novarocks_query::cancellation::QueryCancellationView> {
-        self.activity
-            .as_ref()
-            .and_then(MvActivityPermit::cancellation)
-    }
-
     /// Must be called immediately before crossing the provider side-effect
     /// boundary. Dropping after this point conservatively records Unknown.
     pub fn mark_dispatched(
@@ -2076,8 +1812,6 @@ fn record_committed(
         pending_observation: None,
         installed_observation: None,
         ready: false,
-        incarnation_mismatch: false,
-        owner_mismatch: false,
     });
     if target.target != *responsibility.target()
         || !target.unsettled.is_empty()
@@ -2088,11 +1822,13 @@ fn record_committed(
     }
     target.ready = false;
     target.pending_committed_effect = Some(responsibility.identity());
-    target.pending_continuation = Some(ManagementContinuation::SameOwner {
+    target.pending_continuation = Some(ManagementContinuation {
         previous_incarnation: responsibility.dispatching_incarnation().clone(),
     });
     target.pending_observation = None;
-    target.installed_observation = None;
+    if let Some(observation) = target.installed_observation.take() {
+        observation.close();
+    }
     Ok(())
 }
 
@@ -2375,16 +2111,6 @@ fn validate_request_against_state(
     Ok(())
 }
 
-fn activity_owner(operation: ConnectorDocumentManagementOperation) -> MvActivityOwner {
-    match operation {
-        ConnectorDocumentManagementOperation::Create => MvActivityOwner::Create,
-        ConnectorDocumentManagementOperation::SingleTargetUpdate
-        | ConnectorDocumentManagementOperation::CarryMvViewVersion => MvActivityOwner::Alter,
-        ConnectorDocumentManagementOperation::Publication => MvActivityOwner::ManualRefresh,
-        ConnectorDocumentManagementOperation::Drop => MvActivityOwner::Drop,
-    }
-}
-
 fn record_unknown_effect(
     entrance: &Weak<EntranceInner>,
     responsibility: EffectResponsibility,
@@ -2420,8 +2146,6 @@ fn record_unknown_effect_with_evidence(
         pending_observation: None,
         installed_observation: None,
         ready: false,
-        incarnation_mismatch: false,
-        owner_mismatch: false,
     });
     if target.target != *responsibility.target()
         || target.pending_committed_effect.is_some()
@@ -2431,11 +2155,13 @@ fn record_unknown_effect_with_evidence(
     }
     target.ready = false;
     target.pending_committed_effect = None;
-    target.pending_continuation = Some(ManagementContinuation::SameOwner {
+    target.pending_continuation = Some(ManagementContinuation {
         previous_incarnation: responsibility.dispatching_incarnation().clone(),
     });
     target.pending_observation = None;
-    target.installed_observation = None;
+    if let Some(observation) = target.installed_observation.take() {
+        observation.close();
+    }
     if target.is_aggregate || target.observed_by_name {
         let super::EffectTerminalFact::CommitUnknown(mut unknown) = responsibility
             .clone()

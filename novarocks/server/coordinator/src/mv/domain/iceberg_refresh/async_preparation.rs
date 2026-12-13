@@ -339,10 +339,7 @@ async fn prepare_refresh_binding_candidate_with_replay(
     } else {
         None
     };
-    let public = stored
-        .facts
-        .public_view()
-        .ok_or_else(|| RefreshError::user("Refresh binding has no current public view"))?;
+    let public = stored.facts.public_view();
     let prior_view = stored
         .facts
         .binding()

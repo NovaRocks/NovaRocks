@@ -149,7 +149,6 @@ pub fn test_source_revision(
 pub struct CreateMvDefinitionRequest {
     pub query_definition: PersistedQueryDefinition,
     pub base_table_refs: Vec<String>,
-    pub primary_key_columns: Vec<String>,
     pub storage_engine: String,
     pub target_catalog: Option<String>,
     pub target_namespace: Option<String>,

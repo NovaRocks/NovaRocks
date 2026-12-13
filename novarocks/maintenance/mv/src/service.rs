@@ -20,9 +20,7 @@
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use crate::activity::{
-    MvActivityAdmissionError, MvActivityGate, MvActivityOwner, MvActivityPermit, MvActivityTicket,
-};
+use crate::activity::{MvActivityAdmissionError, MvActivityGate, MvActivityPermit};
 use crate::ports::{
     MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure,
     MvRefreshExecutionPort,
@@ -298,38 +296,14 @@ impl MvProductOperations {
         create_progress::create_immediate(self, operation, create, provider, catalog_registration)
     }
 
-    pub fn acquire_foreground(
-        &self,
-        target: MvTarget,
-        owner: MvActivityOwner,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<MvActivityPermit, MvActivityAdmissionError> {
-        self.activity_gate
-            .acquire_foreground(target, owner, cancelled)
-    }
-
-    /// Async migration entry on the same product FIFO. Legacy synchronous
-    /// consumers keep the original method until their actual Action migrates.
     pub async fn acquire_foreground_async(
         &self,
         target: MvTarget,
-        owner: MvActivityOwner,
         cancelled: impl std::future::Future<Output = ()>,
     ) -> Result<MvActivityPermit, MvActivityAdmissionError> {
         self.activity_gate
-            .acquire_foreground_async(target, owner, cancelled)
+            .acquire_foreground_async(target, cancelled)
             .await
-    }
-
-    /// Register background work with the shared product FIFO gate. The host
-    /// retains only its effect callback and must release the returned ticket or
-    /// lease; the product retains the state machine itself.
-    pub fn request_activity(
-        &self,
-        target: MvTarget,
-        owner: MvActivityOwner,
-    ) -> Result<MvActivityTicket, crate::activity::MvActivityGateError> {
-        self.activity_gate.request(target, owner)
     }
 }
 
@@ -455,73 +429,4 @@ impl MvProductOperations {
 }
 
 #[cfg(test)]
-#[path = "service_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-mod original_failure_tests {
-    use super::*;
-    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-
-    #[test]
-    fn committed_finalization_keeps_original_source_without_reclassifying_its_fact() {
-        let source =
-            SharedFailureCause::new(novarocks_scalar_types::CompileControlError::Cancelled);
-        let fact = source.failure_fact();
-        let error = known_committed_finalize_failure(
-            MvProviderFailure::new(
-                crate::ports::MvProviderFailureKind::Unavailable,
-                "original refusal",
-            )
-            .with_original_failure(source.clone()),
-        );
-        assert_eq!(
-            error.kind(),
-            MvProductErrorKind::KnownCommittedFinalizeFailed
-        );
-        assert_eq!(error.original_failure(), Some(&source));
-        assert_eq!(error.original_failure().unwrap().failure_fact(), fact);
-        assert_eq!(error.compile_control_error(), None);
-        assert_eq!(
-            std::error::Error::source(&error)
-                .and_then(|cause| cause.downcast_ref::<SharedFailureCause>()),
-            Some(&source),
-        );
-    }
-}
-
-#[cfg(test)]
-mod incremental_admission_tests {
-    use super::*;
-    use std::future::Future;
-    use std::task::{Context, Waker};
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn product_async_entry_uses_the_original_legacy_product_fifo() {
-        let service = MvKeyedProductService::default();
-        let target = MvTarget::from_parts(Some("ice"), "db", "mv");
-        let first = service
-            .acquire_foreground(target.clone(), MvActivityOwner::Create, || false)
-            .unwrap();
-        let mut waiting = Box::pin(service.acquire_foreground_async(
-            target.clone(),
-            MvActivityOwner::Alter,
-            std::future::pending(),
-        ));
-        assert!(
-            waiting
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-                .is_pending()
-        );
-        let mut later = service
-            .request_activity(target, MvActivityOwner::Drop)
-            .unwrap();
-        drop(first);
-        assert!(later.try_acquire().unwrap().is_none());
-        let lease = waiting.await.unwrap();
-        assert!(later.try_acquire().unwrap().is_none());
-        drop(lease);
-        drop(later.try_acquire().unwrap().unwrap());
-    }
-}

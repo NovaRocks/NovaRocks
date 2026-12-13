@@ -245,25 +245,6 @@ impl NameLifecycle {
         }
     }
 
-    pub(super) fn bind_create(
-        &mut self,
-        catalog: &CatalogHandle,
-        table: &ConnectorTableIdentity,
-        identity: EffectIdentity,
-        object_id: &ConnectorTableObjectId,
-    ) -> bool {
-        let Some(effect) = self.effects.get_mut(table).filter(|effect| {
-            effect.identity == identity
-                && &effect.catalog == catalog
-                && effect.operation == ConnectorDocumentManagementOperation::Create
-                && effect.unknown
-        }) else {
-            return false;
-        };
-        effect.object_id = Some(object_id.clone());
-        true
-    }
-
     pub(super) fn expire_create(&mut self, table: &ConnectorTableIdentity) {
         if self
             .effects

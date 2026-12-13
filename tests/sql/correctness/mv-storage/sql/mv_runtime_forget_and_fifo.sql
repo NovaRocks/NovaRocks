@@ -27,7 +27,7 @@ CREATE SCHEMA ice_rest.ns_${uuid0};
 CREATE TABLE ice_rest.ns_${uuid0}.orders (k1 INT NOT NULL, v1 BIGINT) WITH (format_version = 3);
 INSERT INTO ice_rest.ns_${uuid0}.orders VALUES ROW(1, 10), ROW(2, 20);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv WITH (primary_key = ARRAY['k1']) AS SELECT k1, v1 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v1 FROM orders;
 
 -- query 2
 -- ALTER and manual refresh must use the same canonical-target activity gate.

@@ -1363,9 +1363,7 @@ fn application_document_publication_for(
         None,
     )
     .expect("publication declaration");
-    let facts = fixture
-        .build_view_backed()
-        .expect("view-backed result storage");
+    let facts = fixture.build().expect("view-backed result storage");
     let mut p = facts.publication().expect("fixture publication").clone();
     p.publication_id = novarocks_mv::persistence::identity::PublicationIdentity::try_new(
         publication_id.to_bytes().to_vec(),

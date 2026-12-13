@@ -431,15 +431,17 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let (catalog, _) = keyed_view_fixture(Some(17), true);
+        let (catalog, _, _) = keyed_view_fixture(Some(17), true);
         let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
         let facts = KeyedProjectionFixture::new(target.clone(), Some(17))
-            .build_view_backed()
+            .build()
             .unwrap();
         let observed = observed_current_keyed(&facts, catalog.clone());
         let public = novarocks_mv::persistence::test_support::fixture_public_view(
             &observed.view.table,
             facts.definition(),
+            facts.binding(),
+            facts.interpretation(),
         );
         let descriptor = ConnectorInstanceDescriptor {
             provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
@@ -919,7 +921,7 @@ pub(crate) struct CurrentCaptureFixture {
 }
 impl CurrentCaptureFixture {
     pub(crate) fn new() -> Self {
-        let (catalog, _) = keyed_view_fixture(Some(17), true);
+        let (catalog, _, _) = keyed_view_fixture(Some(17), true);
         let target = MvTarget::from_parts(Some("ice"), "sales", "mv");
         let facts = KeyedProjectionFixture::new(target, Some(17))
             .build()

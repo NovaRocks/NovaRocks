@@ -27,7 +27,7 @@ fn projection() -> StoredKeyedMvProjection {
     )
     .unwrap();
     let (persisted_object, _) = persist_exact_connector_revision(&revision).unwrap();
-    let mut fixture = ProjectionFixture::new(
+    let mut fixture = ProjectionFixture::repeated(
         novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
         None,
     );

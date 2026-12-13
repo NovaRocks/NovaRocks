@@ -32,10 +32,10 @@ mod readmission;
 mod startup_isolation;
 
 pub use admission::{
-    AutomaticMaintenanceEffect, ManagementAdmissionError, ManagementCreateAdmission,
-    ManagementCreateNameObservationObligation, ManagementDependencySet, ManagementEntrance,
-    ManagementEntranceObligation, ManagementEntranceTicket, ManagementRequest,
-    MvCurrentManagementAdmission, MvManagementPhase, SlotChangeConvergence,
+    ManagementAdmissionError, ManagementCreateAdmission, ManagementCreateNameObservationObligation,
+    ManagementDependencySet, ManagementEntrance, ManagementEntranceObligation,
+    ManagementEntranceTicket, ManagementRequest, MvCurrentManagementAdmission, MvManagementPhase,
+    SlotChangeConvergence,
 };
 pub use audit::{
     MAX_MANAGEMENT_AUDIT_FIELD_BYTES, ManagementAuditAction, ManagementAuditOutcome,
@@ -55,10 +55,9 @@ pub use name_lifecycle::{
     PublicMvMutationObligation,
 };
 pub use observation::{
-    FreshCreateIntentObservation, FreshManagementObservation, ManagementContinuation,
-    ManagementObservationError, ManagementObservationFailure, ManagementObservationPhase,
-    ManagementObservationRequestId, ManagementObservationState, PendingCreateIntentObservation,
-    PendingManagementObservation, RegistrationRequirement,
+    FreshManagementObservation, ManagementContinuation, ManagementObservationError,
+    ManagementObservationFailure, ManagementObservationPhase, ManagementObservationRequestId,
+    ManagementObservationState, PendingManagementObservation,
 };
 pub use ownership::{
     CreateIntent, DeploymentOwner, ManagedMvTarget, ManagementOwnershipError, ProcessIncarnation,

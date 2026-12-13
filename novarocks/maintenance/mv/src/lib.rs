@@ -38,7 +38,6 @@ pub mod aggregate_refresh;
 pub mod candidate;
 pub mod dependency;
 mod dependency_validation;
-pub mod engine_properties;
 pub mod freshness;
 pub mod management;
 pub mod persistence;

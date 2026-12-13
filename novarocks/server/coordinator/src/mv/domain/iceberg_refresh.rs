@@ -30,9 +30,6 @@ use crate::mv::domain::analysis::refresh_property::{
 use crate::mv::domain::analysis::{
     MvAnalysis, canonicalize_iceberg_mv_select_query, output_column_to_table_column,
 };
-use crate::mv::domain::analysis_adapter::{
-    BaseColumnDescriptor, BaseTableDescriptor, validate_ivm_primary_key,
-};
 use crate::mv::domain::application::MvCreateProjectionSeed;
 use crate::mv::domain::application::{
     MvApplicationError, MvApplicationErrorKind, MvCreateStatement, MvRefreshRequest,
@@ -310,7 +307,6 @@ impl IcebergMvCreatePlan {
                     )
                     .map_err(|error| error.to_string())?,
                 base_table_refs: self.base_refs.iter().map(TableIdentity::fqn).collect(),
-                primary_key_columns: statement.primary_key.clone().unwrap_or_default(),
                 storage_engine: MvStorageEngine::Iceberg.as_sql_str().to_string(),
                 target_catalog: Some(self.target.catalog.clone()),
                 target_namespace: Some(self.target.namespace.clone()),
@@ -400,25 +396,6 @@ pub(crate) fn finish_mv_create_preparation(
             &base_ref.fqn(),
             aggregate,
         )?;
-    }
-    if let Some(pk_cols) = stmt.primary_key.as_deref() {
-        match &property.identity {
-            TargetIdentity::BaseRowId => {
-                let base_ref = resolved_dependencies.base_refs.first().ok_or_else(|| {
-                    "iceberg-backed materialized view has no resolved base table".to_string()
-                })?;
-                validate_ivm_primary_key(
-                    pk_cols,
-                    &base_table_descriptor_from_observation(observed_base(
-                        &base_field_observations,
-                        base_ref,
-                    )?),
-                )?;
-            }
-            TargetIdentity::JoinRowKey(_, _) => return Err(("iceberg-backed join materialized views do not support PRIMARY KEY in this phase".to_string()).into()),
-            TargetIdentity::BranchScoped(_) => return Err(("iceberg-backed UNION ALL materialized views do not support PRIMARY KEY in this phase".to_string()).into()),
-            TargetIdentity::GroupRowId(_) => return Err(("iceberg-backed aggregate materialized views do not support PRIMARY KEY".to_string()).into()),
-        }
     }
     let has_partitioning = stmt.storage.properties.iter().any(|(name, value)| {
         name.as_ref() == "partitioning"
@@ -519,27 +496,6 @@ pub(crate) fn build_create_documents_for_prepared_target(
             configuration: novarocks_mv::persistence::codec::ConfigurationDocument::default(),
         },
     )
-}
-
-fn base_table_descriptor_from_observation(
-    observation: &MvSourceSchemaObservation,
-) -> BaseTableDescriptor {
-    BaseTableDescriptor {
-        format_version: match observation.format_version() {
-            novarocks_connector_api::connector::MvSourceFormatVersion::V1 => 1,
-            novarocks_connector_api::connector::MvSourceFormatVersion::V2 => 2,
-            novarocks_connector_api::connector::MvSourceFormatVersion::V3 => 3,
-        },
-        columns: observation
-            .fields()
-            .iter()
-            .map(|field| BaseColumnDescriptor {
-                name: field.name.clone(),
-                source_type: field.source_type.clone(),
-                nullable: field.nullable,
-            })
-            .collect(),
-    }
 }
 
 /// Validate a branch UNION ALL aggregate definition against one exact target
@@ -959,7 +915,7 @@ mod tests {
         left_qualifier: &str,
         right_qualifier: &str,
     ) -> StoredKeyedMvProjection {
-        let mut fixture = crate::mv::domain::test_admission::KeyedProjectionFixture::new(
+        let mut fixture = crate::mv::domain::test_admission::KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             None,
         );

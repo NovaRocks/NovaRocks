@@ -88,12 +88,10 @@ pub fn source_object_identity(object_value: u8) -> ObjectIdentity {
     )
 }
 
-pub(crate) fn fixture_refresh_state(
+pub(crate) fn fixture_inputs(
     binding: &BindingDocument,
     inputs: &[PublicationInput],
-    view_version_id: i32,
-    refresh_started_at_ms: u64,
-) -> novarocks_connector_api::connector::ConnectorMvRefreshState {
+) -> super::publication_facts::MvPublicationInputs {
     let revisions = inputs
         .iter()
         .map(|input| {
@@ -109,6 +107,15 @@ pub(crate) fn fixture_refresh_state(
         .collect();
     super::publication_facts::MvPublicationInputs::freeze(binding, &revisions)
         .expect("fixture publication input coverage")
+}
+
+pub(crate) fn fixture_refresh_state(
+    binding: &BindingDocument,
+    inputs: &[PublicationInput],
+    view_version_id: i32,
+    refresh_started_at_ms: u64,
+) -> novarocks_connector_api::connector::ConnectorMvRefreshState {
+    fixture_inputs(binding, inputs)
         .refresh_state(binding, view_version_id, refresh_started_at_ms)
         .expect("fixture standard refresh state")
 }
@@ -481,6 +488,99 @@ pub struct MvDocumentFixture {
 
 impl MvDocumentFixture {
     pub fn new() -> Self {
+        Self::projection(false)
+    }
+
+    pub fn aggregate() -> Self {
+        Self::projection(true)
+    }
+
+    fn projection(aggregate: bool) -> Self {
+        let (sql, name, signature, identity) = if aggregate {
+            (
+                "SELECT count(o.amount) AS n FROM ice.sales.orders o",
+                "n",
+                "bigint",
+                b"fixture-bigint".as_slice(),
+            )
+        } else {
+            (
+                "SELECT o.amount FROM ice.sales.orders o",
+                "amount",
+                "decimal(18,2)",
+                b"fixture-decimal18-2".as_slice(),
+            )
+        };
+        let definition = build_definition(
+            1_700_000_000_000,
+            QuerySource {
+                effective_sql: sql.into(),
+                dialect: QueryDialect::Trino,
+                resolution: ResolutionContext {
+                    default_catalog: "ice".into(),
+                    default_namespace: "sales".into(),
+                },
+            },
+        )
+        .unwrap();
+        let mut source = relation(7, 11, "o");
+        source.paths = vec![field(2, "amount", "decimal(18,2)", true)];
+        let output = BoundOutput {
+            ordinal: 0,
+            name: name.into(),
+            logical_type_identity: Bytes::from_static(identity),
+            source_fields: vec![SourceFieldReference {
+                occurrence_id: 7,
+                field_id: field_id(2),
+            }],
+        };
+        let id = output.identity();
+        let binding = BindingDocument {
+            occurrences: vec![source],
+            outputs: vec![output],
+            dependencies: Vec::new(),
+            aggregate_state: None,
+            view: None,
+        };
+        let interpretation = InterpretationDocument {
+            definition_revision: super::keyed_documents::definition_revision(&definition).unwrap(),
+            outputs: vec![OutputBinding {
+                output_id: id.clone(),
+                target_field_id: field_id(31),
+                source_type: fixture_type(signature),
+                nullable: !aggregate,
+            }],
+            state_slots: vec![],
+            apply_key: None,
+            aggregates: vec![],
+            branches: vec![],
+            target: TargetBinding {
+                object_id: object_id(71),
+                schema_version: schema_version(3),
+                partition_spec_version: partition_spec_version(4),
+                sort_order_version: sort_order_version(0),
+                fields: vec![physical(
+                    PhysicalFieldLogicalIdentity::Output(id),
+                    31,
+                    signature,
+                    !aggregate,
+                )],
+                partition_fields: Vec::new(),
+            },
+        };
+        Self {
+            object_id: ConnectorTableObjectId::try_new(Bytes::from_static(&[71])).unwrap(),
+            mapping: fixture_mapping(&binding, &interpretation),
+            definition,
+            binding,
+            interpretation,
+            configuration: sample_configuration(),
+        }
+    }
+
+    /// Pure interpretation vectors for state, retraction and shared branch tests.
+    /// They never represent a published result table.
+    pub fn branch_layout() -> Self {
         let definition = sample_definition();
         let interpretation = sample_interpretation(&definition);
         let binding = sample_binding();
@@ -511,14 +611,14 @@ impl Default for MvDocumentFixture {
 #[cfg(test)]
 mod pure_document_fixture_tests {
     use super::super::codec::keyed::DataVersionFormat;
-    use super::super::keyed_documents::{build_keyed_versions, definition_revision};
+    use super::super::keyed_documents::definition_revision;
     use super::super::validation::validate_binding_interpretation;
     use super::*;
     use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId};
 
     #[test]
     fn pure_shapes_keep_full_definition_identity_and_avg_runtime_layout() {
-        let f = MvDocumentFixture::new();
+        let f = MvDocumentFixture::branch_layout();
         let revision = definition_revision(&f.definition).unwrap();
         validate_binding_interpretation(&f.binding, revision, &f.interpretation, &f.mapping)
             .unwrap();
@@ -527,9 +627,9 @@ mod pure_document_fixture_tests {
             encode_definition(&f.definition).unwrap().revision()
         );
         let bytes =
-            super::super::codec::keyed::encode_keyed_interpretation(&f.interpretation).unwrap();
+            super::super::codec::keyed::encode_view_interpretation(&f.interpretation).unwrap();
         let decoded =
-            super::super::codec::keyed::decode_keyed_interpretation(bytes.as_bytes()).unwrap();
+            super::super::codec::keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
         assert_eq!(decoded, f.interpretation);
         assert_eq!(
             decoded.aggregates[0].state_slot_ids,
@@ -566,7 +666,7 @@ mod pure_document_fixture_tests {
 
     #[test]
     fn pure_shapes_retain_exact_repeated_source_facts_and_binding_bound() {
-        let f = MvDocumentFixture::new();
+        let f = MvDocumentFixture::branch_layout();
         assert_eq!(
             f.binding
                 .occurrences
@@ -599,25 +699,15 @@ mod pure_document_fixture_tests {
             assert_eq!(format.max_value_bytes, 9);
             assert_eq!(format, occurrence.data_version);
         });
-        let versions =
-            build_keyed_versions(&f.definition, &f.interpretation, f.binding, f.mapping).unwrap();
         assert_eq!(
-            versions.definition_revision(),
-            f.interpretation.definition_revision
-        );
-        assert_eq!(
-            versions.definition_revision(),
+            f.interpretation.definition_revision,
             definition_revision(&f.definition).unwrap()
-        );
-        assert_eq!(
-            versions.interpretation.references().get("definition"),
-            Some(&versions.definition_document().unwrap().identity())
         );
     }
 
     #[test]
     fn pure_retraction_shape_keeps_internal_owner_and_nonnull_count() {
-        let f = MvDocumentFixture::new().with_retraction_count();
+        let f = MvDocumentFixture::branch_layout().with_retraction_count();
         validate_binding_interpretation(
             &f.binding,
             definition_revision(&f.definition).unwrap(),
@@ -652,15 +742,14 @@ mod pure_document_fixture_tests {
 
 #[path = "keyed_fixture.rs"]
 mod keyed_fixture;
-#[cfg(test)]
-pub(crate) use keyed_fixture::prepare_fixture_view_binding;
 pub use keyed_fixture::{
     KeyedProjectionFixture, fixture_public_view, observed_current_keyed, sample_keyed_projection,
 };
+pub(crate) use keyed_fixture::{prepare_fixture_view_binding, published_versions};
 
 /// Coherent model fixture for a balanced UNION ALL over one source column.
 ///
-/// Each branch has its own occurrence and shares the physical branch field.
+/// Each branch has its own occurrence and contributes to the same public columns.
 /// The first branch's final output concatenates an owned literal to `k`.
 /// These are real document/Current codec inputs, not a CREATE execution.
 pub fn union_all_keyed_projection_fixture(
@@ -778,15 +867,6 @@ pub fn union_all_keyed_projection_fixture(
         .iter()
         .map(BoundOutput::identity)
         .collect::<Vec<_>>();
-    let apply_id = apply_key_id(1);
-    let apply_field = FieldIdentity::try_new(vec![0xff, 1]).unwrap();
-    let branch_field = FieldIdentity::try_new(vec![0xff, 2]).unwrap();
-    let branch_ids = (0..branches)
-        .map(|index| {
-            BranchIdentity::try_new(u32::try_from(index + 1).unwrap().to_be_bytes().to_vec())
-                .unwrap()
-        })
-        .collect::<Vec<_>>();
     let physical_outputs = output_ids
         .iter()
         .enumerate()
@@ -801,19 +881,6 @@ pub fn union_all_keyed_projection_fixture(
         })
         .collect::<Vec<_>>();
     let mut fixture = KeyedProjectionFixture::new(target, snapshot);
-    let mut physical_fields = physical_outputs.clone();
-    physical_fields.push(PhysicalFieldBinding {
-        logical_identity: PhysicalFieldLogicalIdentity::ApplyKey(apply_id.clone()),
-        target_field_id: apply_field.clone(),
-        source_type: fixture_type("binary"),
-        nullable: false,
-    });
-    physical_fields.extend(branch_ids.iter().map(|id| PhysicalFieldBinding {
-        logical_identity: PhysicalFieldLogicalIdentity::Branch(id.clone()),
-        target_field_id: branch_field.clone(),
-        source_type: fixture_type("integer"),
-        nullable: false,
-    }));
     fixture.interpretation = InterpretationDocument {
         definition_revision: super::keyed_documents::definition_revision(&definition).unwrap(),
         outputs: output_ids
@@ -827,29 +894,15 @@ pub fn union_all_keyed_projection_fixture(
             })
             .collect(),
         state_slots: Vec::new(),
-        apply_key: Some(ApplyKey {
-            kind: ApplyKeyKind::BaseRowId,
-            components: vec![ApplyKeyComponent {
-                logical_id: apply_id,
-                target_field_id: apply_field,
-            }],
-        }),
+        apply_key: None,
         aggregates: Vec::new(),
-        branches: branch_ids
-            .into_iter()
-            .zip(&occurrences)
-            .map(|(branch_id, occurrence)| BranchInterpretation {
-                branch_id,
-                relation_occurrence_ids: vec![occurrence.occurrence_id],
-                output_ids: output_ids.clone(),
-            })
-            .collect(),
+        branches: Vec::new(),
         target: TargetBinding {
             object_id: ObjectIdentity::try_new(fixture.object_id.as_bytes().to_vec()).unwrap(),
             schema_version: schema_version(3),
             partition_spec_version: partition_spec_version(4),
             sort_order_version: sort_order_version(0),
-            fields: physical_fields,
+            fields: physical_outputs,
             partition_fields: Vec::new(),
         },
     };

@@ -111,10 +111,7 @@ impl PendingFence {
             })
             .collect::<Result<Vec<_>, String>>()?;
         source_windows.sort_by_key(|window| window.occurrence);
-        let view = original
-            .public_view
-            .as_ref()
-            .ok_or("Pending has no original public view")?;
+        let view = &original.public_view;
         let evidence = PendingEvidence {
             attempt: attempt.publication_id.to_bytes(),
             refresh_identity: uuid::Uuid::now_v7(),

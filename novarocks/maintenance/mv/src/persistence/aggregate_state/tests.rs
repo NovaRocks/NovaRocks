@@ -18,7 +18,7 @@ use std::sync::Arc;
 use super::*;
 use crate::persistence::{
     codec::{
-        PersistenceCodecError, PhysicalFieldLogicalIdentity,
+        PersistenceCodecError,
         keyed::{
             KeyedPublicationDocument, decode_binding, decode_publication_payload_with_state,
             encode_binding, encode_publication_payload, maximum_publication_payload_bytes,
@@ -246,11 +246,20 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
     let latest_layout = build_aggregate_state_layout_version(&layout(4)).unwrap();
     let old = AggregateStateLayoutReference::from_version(&old_layout).unwrap();
     let latest = AggregateStateLayoutReference::from_version(&latest_layout).unwrap();
-    let mut binding = MvDocumentFixture::new().binding;
+    let f = MvDocumentFixture::aggregate();
+    let (_, storage, _) = keyed_view_fixture(None, false);
+    let public = fixture_public_view(&storage.table, &f.definition, &f.binding, &f.interpretation);
+    let mut binding = f.binding;
+    binding
+        .occurrences
+        .push(crate::persistence::test_support::relation(8, 11, "o2"));
+    prepare_fixture_view_binding(&mut binding, &public).unwrap();
     binding.aggregate_state = Some(state_binding(&latest_layout, 2, Uuid::from_bytes([3; 16])));
     let record = AggregateStateRecord {
-        generation: AggregateStateGeneration::DefinitionDocument,
-        view_version_id: None,
+        generation: AggregateStateGeneration {
+            reset_operation_id: None,
+        },
+        view_version_id: 4,
         operation: ConnectorMutationOperationId::from_bytes([5; 16]),
         update: AggregateStateUpdate::Complete,
         binding: DocumentIdentity::from_bytes([6; 32]),
@@ -270,7 +279,10 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
             .as_ref(),
         &[0]
     );
+    binding.view.as_mut().unwrap().reset_operation_id = Some([12; 16]);
     let latest_record = AggregateStateRecord {
+        generation: AggregateStateGeneration::from_binding(&binding).unwrap(),
+        view_version_id: 5,
         layout: latest,
         from: Some(decoded.to),
         to: endpoints(&binding, Some(5)),
@@ -286,7 +298,7 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
             .is_err()
     );
     let publication = build_aggregate_state_publication(&latest_record, &latest_layout).unwrap();
-    let (_catalog, mut view) = keyed_view_fixture(Some(17), true);
+    let (_catalog, mut view, _) = keyed_view_fixture(Some(17), true);
     view.versions
         .extend([old_layout, latest_layout].map(|version| (version.identity(), version)));
     view.roots
@@ -331,8 +343,8 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
     ));
     for reset_operation_id in [None, Some([12; 16])] {
         let view_record = AggregateStateRecord {
-            generation: AggregateStateGeneration::PublicView { reset_operation_id },
-            view_version_id: Some(5),
+            generation: AggregateStateGeneration { reset_operation_id },
+            view_version_id: 5,
             ..latest_record.clone()
         };
         let encoded = encode_aggregate_state_payload(&view_record).unwrap();
@@ -341,12 +353,30 @@ fn latest_and_history_keep_their_exact_layouts_and_endpoint_vectors() {
             decode_aggregate_state_payload(encoded.as_bytes()).unwrap(),
             view_record
         );
-        assert!(
+        assert_eq!(
             view_record
                 .validate_against_binding(view_record.binding, &binding)
-                .is_err()
+                .is_ok(),
+            reset_operation_id.is_some()
         );
     }
+    let mut retired = original.to_vec();
+    retired[1] = 1;
+    assert!(matches!(
+        decode_aggregate_state_payload(&retired),
+        Err(PersistenceCodecError::UnknownFormatVersion { version: 1, .. })
+    ));
+    // Field 10 is the last field, with signed value 5 encoded as 10.
+    let missing = original.strip_suffix(&[0x50, 10]).unwrap();
+    assert!(matches!(
+        decode_aggregate_state_payload(missing),
+        Err(PersistenceCodecError::MissingField(
+            "aggregate_state.view_version_id"
+        ))
+    ));
+    let mut absent = latest_record.clone();
+    absent.view_version_id = 0;
+    assert!(encode_aggregate_state_payload(&absent).is_err());
     let mut incremental_record = AggregateStateRecord {
         update: AggregateStateUpdate::Incremental,
         ..latest_record
@@ -378,23 +408,18 @@ fn assert_accelerator_keeps_layout(
 
 #[test]
 fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_layout() {
-    let (catalog, mut view) = keyed_view_fixture(None, false);
+    let (catalog, mut view, _) = keyed_view_fixture(None, false);
     let storage_uuid = Uuid::from_bytes([3; 16]);
     view.object_id = object(storage_uuid);
-    let mut fixture = MvDocumentFixture::new();
+    let mut fixture = MvDocumentFixture::aggregate();
     fixture.interpretation.target.object_id =
         ObjectIdentity::try_new(view.object_id.as_bytes().to_vec()).unwrap();
-    fixture.interpretation.aggregates.clear();
-    fixture.interpretation.apply_key = None;
-    fixture.interpretation.state_slots.clear();
-    fixture.interpretation.branches.clear();
-    fixture.interpretation.target.fields.retain(|field| {
-        matches!(
-            field.logical_identity,
-            PhysicalFieldLogicalIdentity::Output(_)
-        )
-    });
-    let public = fixture_public_view(&view.table, &fixture.definition);
+    let public = fixture_public_view(
+        &view.table,
+        &fixture.definition,
+        &fixture.binding,
+        &fixture.interpretation,
+    );
     let make = |layout, state| {
         let version = build_aggregate_state_layout_version(&layout).unwrap();
         let mut binding = fixture.binding.clone();
@@ -492,9 +517,7 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
     let mut repartitioned = fixture.interpretation.clone();
     repartitioned.target.partition_spec_version =
         crate::persistence::identity::PartitionSpecVersion::try_new(vec![99]).unwrap();
-    let repartitioned_versions = old_versions
-        .with_interpretation(&fixture.definition, &repartitioned)
-        .unwrap();
+    let repartitioned_versions = old_versions.with_interpretation(&repartitioned).unwrap();
     assert_ne!(
         repartitioned_versions.interpretation_revision(),
         old_versions.interpretation_revision()
@@ -646,4 +669,42 @@ fn cold_result_reads_root_history_and_accelerator_with_own_state_identity_and_la
             .is_err()
         );
     }
+}
+
+#[test]
+fn endpoint_vectors_have_no_legacy_publication_count() {
+    let version = build_aggregate_state_layout_version(&layout(3)).unwrap();
+    let source = endpoints(&MvDocumentFixture::aggregate().binding, Some(17)).remove(0);
+    let mut record = AggregateStateRecord {
+        generation: AggregateStateGeneration {
+            reset_operation_id: None,
+        },
+        view_version_id: 1,
+        operation: ConnectorMutationOperationId::from_bytes([5; 16]),
+        update: AggregateStateUpdate::Incremental,
+        binding: DocumentIdentity::from_bytes([6; 32]),
+        layout: AggregateStateLayoutReference::from_version(&version).unwrap(),
+        from: Some(vec![]),
+        to: vec![],
+    };
+    assert!(encode_aggregate_state_payload(&record).is_err());
+    for size in [65_535, 65_536] {
+        record.to = (1..=size)
+            .map(|id| PublicationInput {
+                relation_occurrence_id: id,
+                ..source.clone()
+            })
+            .collect();
+        record.from = Some(record.to.clone());
+        let bytes = encode_aggregate_state_payload(&record).unwrap();
+        assert_eq!(
+            decode_aggregate_state_payload(bytes.as_bytes()).unwrap(),
+            record
+        );
+    }
+    record.to[0].relation_occurrence_id = 0;
+    assert!(encode_aggregate_state_payload(&record).is_err());
+    record.to[0].relation_occurrence_id = 2;
+    record.from = Some(record.to.clone());
+    assert!(encode_aggregate_state_payload(&record).is_err());
 }

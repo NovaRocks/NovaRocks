@@ -875,9 +875,7 @@ impl CoordinatorSystemTableFacts {
         &self,
         current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     ) -> Result<&'static str, SystemTableError> {
-        let Some(public) = &current.public_view else {
-            return Ok("UNKNOWN");
-        };
+        let public = &current.public_view;
         let Some(publication) = current.servable_publication() else {
             return Ok("STALE");
         };
@@ -920,7 +918,7 @@ impl CoordinatorSystemTableFacts {
         self.scope.connector_context.check_active()?;
         if qualified.is_some_and(|qualified| {
             qualified.freshness == MvReadFreshness::Exact
-                && qualified.current.public_view.as_ref() == Some(public)
+                && &qualified.current.public_view == public
                 && qualified.current.view.object_id == current.view.object_id
                 && qualified.current.publication_revision == current.publication_revision
                 && qualified.current.publication_snapshot == current.publication_snapshot

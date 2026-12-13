@@ -415,8 +415,7 @@ mod tests {
     };
     use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use novarocks_mv::persistence::codec::{
-        ApplyKeyKind, PhysicalFieldLogicalIdentity, SourceFieldReference,
-        TargetPartitionFieldBinding,
+        PhysicalFieldLogicalIdentity, SourceFieldReference, TargetPartitionFieldBinding,
     };
     use novarocks_mv::persistence::identity::FieldIdentity;
     use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
@@ -503,25 +502,23 @@ mod tests {
     fn partitioned_projection() -> StoredKeyedMvProjection {
         let mut fixture =
             ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), None);
-        fixture.binding.occurrences.truncate(1);
+        fixture.definition.query.effective_sql = "SELECT o.order_id FROM ice.sales.orders o".into();
+        let mut occurrence = novarocks_mv::persistence::test_support::relation(7, 11, "o");
+        occurrence.paths.truncate(1);
+        fixture.binding.occurrences = vec![occurrence];
         let output = &mut fixture.binding.outputs[0];
         output.name = "order_id".into();
+        output.logical_type_identity = Bytes::from_static(b"fixture-bigint");
+        let identity = output.identity();
+        fixture.interpretation.outputs[0].output_id = identity.clone();
+        fixture.interpretation.target.fields[0].logical_identity =
+            PhysicalFieldLogicalIdentity::Output(identity);
         output.source_fields = vec![SourceFieldReference {
             occurrence_id: 7,
             field_id: FieldIdentity::try_new(vec![1]).unwrap(),
         }];
         fixture.interpretation.outputs[0].source_type = fixture_type("bigint");
         fixture.interpretation.outputs[0].nullable = false;
-        fixture.interpretation.aggregates.clear();
-        fixture.interpretation.state_slots.clear();
-        fixture.interpretation.branches.clear();
-        fixture.interpretation.apply_key.as_mut().unwrap().kind = ApplyKeyKind::BaseRowId;
-        fixture.interpretation.target.fields.retain(|field| {
-            matches!(
-                field.logical_identity,
-                PhysicalFieldLogicalIdentity::Output(_) | PhysicalFieldLogicalIdentity::ApplyKey(_)
-            )
-        });
         fixture.interpretation.target.fields[0].source_type = fixture_type("bigint");
         fixture.interpretation.target.fields[0].nullable = false;
         fixture.interpretation.target.partition_fields = vec![TargetPartitionFieldBinding {

@@ -94,16 +94,7 @@ pub(crate) fn discover_columns(
 
     let schema = metadata.current_schema();
     let fields = schema.as_struct().fields();
-    let is_visible = |name: &str| {
-        !crate::metadata::hidden_internal_column_names(metadata.properties())
-            .any(|hidden| hidden.eq_ignore_ascii_case(name))
-    };
-    let mut visible = 0;
-    for field in fields {
-        creation.work(1)?;
-        visible += usize::from(is_visible(&field.name));
-    }
-    let mut columns = creation.reserve(visible)?;
+    let mut columns = creation.reserve(fields.len())?;
     let typed = if projection.data_type {
         let document =
             crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(
@@ -116,9 +107,6 @@ pub(crate) fn discover_columns(
     };
     for field in fields {
         creation.work(1)?;
-        if !is_visible(&field.name) {
-            continue;
-        }
         let data_type = typed
             .as_ref()
             .map(|(document, integers)| {

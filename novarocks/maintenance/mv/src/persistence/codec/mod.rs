@@ -204,8 +204,8 @@ pub fn decode_definition(bytes: &[u8]) -> Result<DefinitionDocument, Persistence
 }
 
 pub use keyed::{
-    decode_keyed_interpretation as decode_interpretation,
-    encode_keyed_interpretation as encode_interpretation,
+    decode_view_interpretation as decode_interpretation,
+    encode_view_interpretation as encode_interpretation,
 };
 
 pub const CONFIGURATION_FORMAT_VERSION: u32 = 3;
@@ -338,7 +338,7 @@ fn decode_source_type(
 
 fn interpretation_to_proto(document: &InterpretationDocument) -> proto::InterpretationDocument {
     proto::InterpretationDocument {
-        format_version: Some(keyed::KEYED_INTERPRETATION_FORMAT_VERSION),
+        format_version: Some(keyed::VIEW_INTERPRETATION_FORMAT_VERSION),
         definition_revision: Some(document.definition_revision.as_bytes().to_vec()),
         outputs: document
             .outputs

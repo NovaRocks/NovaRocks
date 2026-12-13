@@ -886,7 +886,6 @@ mod tests {
                 metadata_table_type: self.metadata_table_type,
                 prepared_files: Vec::new(),
                 explicit_files: None,
-                hidden_columns: Vec::new(),
             };
             ConnectorTableHandle::try_new(
                 instance_id(),

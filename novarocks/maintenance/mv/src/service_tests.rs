@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use super::{MvKeyedProductService, MvRefreshTransition};
-use crate::activity::{CanonicalMvTarget, MvActivityGateError, MvActivityOwner};
+use crate::activity::MvActivityAdmissionError;
 use crate::persistence::definition::CreateMvDefinitionRequest;
 use crate::ports::{
     MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure,
@@ -372,7 +372,6 @@ fn create_command() -> MvCreateCommand {
             )
             .expect("valid persisted query"),
             base_table_refs: Vec::new(),
-            primary_key_columns: Vec::new(),
             storage_engine: "iceberg".to_string(),
             target_catalog: Some("iceberg".to_string()),
             target_namespace: Some("db".to_string()),
@@ -388,20 +387,6 @@ fn operation() -> MvOperationContext {
     MvOperationContext {
         operation_id: Uuid::nil(),
     }
-}
-
-#[test]
-fn stopping_product_service_rejects_new_background_activity() {
-    let service = MvKeyedProductService::default();
-    service.begin_stopping();
-
-    assert!(matches!(
-        service.request_activity(
-            CanonicalMvTarget::from_parts(Some("ice"), "sales", "mv_orders"),
-            MvActivityOwner::ScheduledRefresh,
-        ),
-        Err(MvActivityGateError::Stopping)
-    ));
 }
 
 #[tokio::test]
@@ -706,31 +691,6 @@ fn drop_if_exists_absence_emits_no_external_effect() {
     assert!(matches!(result, MvProductResult::Acknowledged));
     assert_eq!(effects.events(), ["prepare_drop"]);
 }
-#[test]
-fn foreground_and_background_activity_share_the_product_fifo() {
-    let service = MvKeyedProductService::default();
-    let target = create_command().target;
-    let foreground = service
-        .acquire_foreground(target.clone(), MvActivityOwner::ManualRefresh, || false)
-        .unwrap();
-    let mut scheduled = service
-        .request_activity(target.clone(), MvActivityOwner::ScheduledRefresh)
-        .unwrap();
-    let mut maintenance = service
-        .request_activity(target, MvActivityOwner::AutomaticMaintenance)
-        .unwrap();
-    assert!(scheduled.try_acquire().unwrap().is_none());
-    assert!(maintenance.try_acquire().unwrap().is_none());
-    drop(foreground);
-    assert!(maintenance.try_acquire().unwrap().is_none());
-    let scheduled_lease = scheduled.try_acquire().unwrap().expect("FIFO head");
-    assert!(maintenance.try_acquire().unwrap().is_none());
-    drop(scheduled_lease);
-    maintenance
-        .try_acquire()
-        .unwrap()
-        .expect("shared FIFO advances");
-}
 
 #[test]
 fn unit_only_product_refuses_refresh_without_readiness() {
@@ -972,37 +932,6 @@ async fn a_foreign_refresh_unwind_retains_the_received_fact_and_never_repolls_or
     }
 }
 
-#[test]
-fn original_operations_and_service_share_the_same_fifo() {
-    let service = MvKeyedProductService::default();
-    let original = service.original_operations();
-    assert!(Arc::ptr_eq(&original, &service.original_operations()));
-    let target = create_command().target;
-    let held = original
-        .acquire_foreground(target.clone(), MvActivityOwner::Create, || false)
-        .unwrap();
-    let mut waiting = service
-        .request_activity(target.clone(), MvActivityOwner::Drop)
-        .unwrap();
-    assert!(waiting.try_acquire().unwrap().is_none());
-    drop(held);
-    let handed = waiting
-        .try_acquire()
-        .unwrap()
-        .expect("same FIFO release reaches the service borrower");
-    let mut later = original
-        .request_activity(target.clone(), MvActivityOwner::Alter)
-        .unwrap();
-    assert!(later.try_acquire().unwrap().is_none());
-    drop(handed);
-    drop(
-        later
-            .try_acquire()
-            .unwrap()
-            .expect("same FIFO source reaches the original borrower"),
-    );
-}
-
 #[tokio::test(flavor = "current_thread")]
 async fn active_original_operations_do_not_retain_the_service() {
     let service = Arc::new(service_with_refresh_readiness().await);
@@ -1017,13 +946,16 @@ async fn active_original_operations_do_not_retain_the_service() {
     let readiness = original.keyed_readiness_service().unwrap();
     assert!(readiness.ensure_no_active_publications().is_err());
     let activity = original
-        .acquire_foreground(target, MvActivityOwner::Create, || false)
+        .acquire_foreground_async(target, std::future::pending())
+        .await
         .unwrap();
 
     service.begin_stopping();
     assert!(matches!(
-        original.request_activity(create_command().target, MvActivityOwner::Drop),
-        Err(MvActivityGateError::Stopping)
+        original
+            .acquire_foreground_async(create_command().target, std::future::pending())
+            .await,
+        Err(MvActivityAdmissionError::Stopping)
     ));
     drop(service);
     assert!(

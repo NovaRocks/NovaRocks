@@ -503,13 +503,15 @@ pub(crate) async fn plan_private_aggregate_refresh(
         .as_ref()
         .and_then(|publication| publication.refresh_state.as_ref())
         .map(|state| state.view_version_id);
-    baseline.require_view_generation(
-        candidate.versions.binding.identity(),
-        &candidate.versions.binding_document,
-        first_view_publication,
-        current_version,
-        published_version,
-    );
+    baseline
+        .require_view_generation(
+            candidate.versions.binding.identity(),
+            &candidate.versions.binding_document,
+            first_view_publication,
+            current_version,
+            published_version,
+        )
+        .map_err(document_error)?;
     let requires_view_replacement = replace_state_layout
         || (!first_view_publication
             && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));

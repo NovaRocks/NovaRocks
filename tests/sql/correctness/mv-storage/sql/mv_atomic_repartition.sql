@@ -37,7 +37,7 @@ INSERT INTO ice_rest.ns_${uuid0}.orders VALUES
   ROW(2, 'west', 20),
   ROW(3, 'east', 30);
 USE ice_rest.ns_${uuid0};
-CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['bucket(k1, 2)'], primary_key = ARRAY['k1']) AS SELECT k1, region, v1 FROM orders;
+CREATE MATERIALIZED VIEW orders_mv WITH (partitioning = ARRAY['bucket(k1, 2)']) AS SELECT k1, region, v1 FROM orders;
 REFRESH MATERIALIZED VIEW orders_mv;
 
 -- query 2

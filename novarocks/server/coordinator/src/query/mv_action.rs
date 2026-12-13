@@ -36,10 +36,7 @@ use crate::query_execution::{
 use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::ConnectorInstanceId;
-use novarocks_mv::{
-    activity::MvActivityOwner,
-    service::{MvKeyedProductService, MvProductOperations},
-};
+use novarocks_mv::service::{MvKeyedProductService, MvProductOperations};
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
@@ -197,14 +194,6 @@ impl MvCommandRequest {
             Self::Control(request) => request.target(),
             Self::Refresh { requested, .. } => requested,
             Self::Repartition { target, .. } => target,
-        }
-    }
-    fn owner(&self) -> MvActivityOwner {
-        match self {
-            Self::Create(_) => MvActivityOwner::Create,
-            Self::Control(request) => request.owner(),
-            Self::Refresh { .. } => MvActivityOwner::ManualRefresh,
-            Self::Repartition { .. } => MvActivityOwner::Repartition,
         }
     }
 }
