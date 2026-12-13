@@ -3587,7 +3587,6 @@ mod compiled_fixture {
             plan.insert_constant_pool(id, pool).unwrap();
         }
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: consumer_id,
             output: OutputPort {
                 node: finish,

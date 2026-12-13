@@ -298,7 +298,6 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&window].output.clone(),
         fields: Box::from([

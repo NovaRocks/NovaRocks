@@ -1917,11 +1917,6 @@ impl LocalProgramGraph {
                 }
                 work.step()?;
             }
-            if let StaticSinkProgram::RootResult(contract) = sink {
-                contract
-                    .validate_purpose()
-                    .map_err(|_| LocalProgramError::InvalidSink)?;
-            }
             if let StaticSinkProgram::RootResult(contract) = sink
                 && let novarocks_result_types::FrozenRootOutput::ClientRows(schema) =
                     contract.output()
@@ -1947,29 +1942,6 @@ impl LocalProgramGraph {
                     ) {
                         return Err(LocalProgramError::InvalidSink.into());
                     }
-                }
-            }
-            if let StaticSinkProgram::RootResult(contract) = sink
-                && let novarocks_result_types::FrozenRootOutput::ScalarValue(schema) =
-                    contract.output()
-            {
-                let layout = &nodes[root.index()].output_layout;
-                let [slot] = layout.slots() else {
-                    return Err(LocalProgramError::InvalidSink.into());
-                };
-                schema
-                    .validate_slots(&[slot.as_u32()])
-                    .map_err(|_| LocalProgramError::InvalidSink)?;
-                if layout.schema().fields().len() != 1 {
-                    return Err(LocalProgramError::InvalidSink.into());
-                }
-                let binding = layout
-                    .value_binding(*slot)
-                    .ok_or(LocalProgramError::InvalidSink)?;
-                if !novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding_observed(
-                    schema.field(), binding, &mut || work.step(),
-                )? {
-                    return Err(LocalProgramError::InvalidSink.into());
                 }
             }
             if let StaticSinkProgram::MultiCastDataStream {

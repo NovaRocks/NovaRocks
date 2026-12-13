@@ -143,7 +143,6 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: fragment.nodes()[&root].output.clone(),
         fields: Box::from([ResultField {

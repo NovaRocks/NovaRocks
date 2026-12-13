@@ -923,7 +923,6 @@ pub(super) fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
 
 fn result_port(fragment: FragmentId, node: NodeId, output: &[ValueId]) -> ResultPort {
     ResultPort {
-        scalar_schema: None,
         fragment,
         output: OutputPort {
             node,
@@ -2103,7 +2102,6 @@ fn count_star_join() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     ))
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: GATHER,
         output: OutputPort {
             node: FINAL,

@@ -4291,7 +4291,6 @@ mod completion_driver;
 mod completion_predicate;
 pub(crate) mod root_output;
 mod root_render_type;
-mod root_scalar_type;
 mod system_table_completion;
 pub use completion::*;
 pub use root_render_type::{

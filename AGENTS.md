@@ -326,8 +326,8 @@ SQL client
 - `novarocks/query/trino-http/src/**`
   Trino HTTP：`server.rs` 组合监听与 drain，`driver.rs` 投影原语句结果，
   `registry.rs` 保管不可变页、重放与结算，`body.rs` 保管实际响应写出，
-  `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；Internal
-  Scalar/CountOnly/Arrow IPC 保留原领域。见 ADR-0203、ADR-0217。
+  `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；CountOnly 保留结束行数，
+  InternalFacts 保留统计、写入提交和删除核验各自的格式。物理结果端口逐列核对结果域与逻辑类型。见 ADR-0203、ADR-0217、ADR-0325。
 
 ### 4.3 Compiled Package and BE Preparation
 

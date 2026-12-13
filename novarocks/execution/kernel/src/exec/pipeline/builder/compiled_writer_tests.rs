@@ -525,7 +525,6 @@ fn plan_with_cells(
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FragmentId::new(2),
         output: OutputPort {
             node: finish,
@@ -2261,7 +2260,6 @@ mod statistics {
         })
         .unwrap();
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: FragmentId::new(2),
             output: OutputPort {
                 node: finish,

@@ -503,7 +503,6 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
     );
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FRAGMENT,
         output: OutputPort {
             node: PROJECT,

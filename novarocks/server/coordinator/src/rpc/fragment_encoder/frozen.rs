@@ -665,7 +665,6 @@ pub(crate) mod tests {
                 None
             }
             None => Some(p::ResultPort {
-                scalar_schema: None,
                 fragment: id,
                 output: fragment.nodes()[&node].output.clone(),
                 fields: values

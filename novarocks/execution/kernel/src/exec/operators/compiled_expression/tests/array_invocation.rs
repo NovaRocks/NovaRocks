@@ -284,7 +284,6 @@ fn original_source_program(field_name: &str, source_mode: SourceMode) -> Arc<Loc
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: builder.construction_node(output).unwrap().output.clone(),
         fields: Box::from([ResultField {

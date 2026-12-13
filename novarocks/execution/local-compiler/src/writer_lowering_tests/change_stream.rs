@@ -839,7 +839,6 @@ fn packages_with_content(
         plan.add_edge(edge).unwrap();
     }
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FINISH,
         output: OutputPort {
             node: finish,

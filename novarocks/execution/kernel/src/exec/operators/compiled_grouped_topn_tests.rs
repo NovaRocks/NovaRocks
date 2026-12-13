@@ -547,7 +547,6 @@ fn fixture_with_source_parameters(
     .with_semantic_parameters(parameters);
     plan.add_fragment(definition).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FragmentId::new(1),
         output,
         fields,

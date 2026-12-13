@@ -270,7 +270,6 @@ fn result_port(fragment: &Fragment) -> ResultPort {
         })
         .collect();
     ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output,
         fields,

@@ -141,7 +141,6 @@ fn compiled_count_root() -> Arc<LocalProgram> {
         .unwrap();
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &CompileControl).unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&fragment.root()].output.clone(),
         fields: Box::default(),

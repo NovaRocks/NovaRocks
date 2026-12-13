@@ -458,9 +458,6 @@ impl RecipeRoot {
                 "pure component requires its original frozen RootResult purpose".into(),
             ));
         };
-        contract
-            .validate_purpose()
-            .map_err(|error| refused(&error))?;
         let kind = contract.kind();
         if !matches!(
             kind,
@@ -1353,7 +1350,6 @@ pub(crate) fn count_description() -> (
     let mut plan = PlanBuilder::new(version);
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: OutputPort {
             node,

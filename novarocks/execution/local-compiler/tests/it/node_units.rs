@@ -216,7 +216,6 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&final_node].output.clone(),
         fields: Box::from([ResultField {

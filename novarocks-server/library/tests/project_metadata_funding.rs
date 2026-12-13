@@ -227,7 +227,6 @@ fn source(
         )
         .unwrap();
     let result = outbound.is_none().then(|| ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&project].output.clone(),
         fields: Box::from([ResultField {

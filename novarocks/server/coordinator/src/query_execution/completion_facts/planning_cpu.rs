@@ -1801,7 +1801,6 @@ mod client_render_error_tests {
                 ty,
             }]
             .into(),
-            scalar_schema: None,
         }
     }
 

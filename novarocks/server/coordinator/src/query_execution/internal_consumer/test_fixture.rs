@@ -336,7 +336,6 @@ fn internal_description_with_recovery_and_candidate(
     let mut plan = PlanBuilder::new(PlanVersionId::try_new([151; 16]).unwrap());
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: OutputPort {
             node,

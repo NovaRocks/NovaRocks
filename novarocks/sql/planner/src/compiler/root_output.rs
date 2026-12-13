@@ -19,8 +19,7 @@
 
 use crate::column_value_type::ColumnValueType;
 use novarocks_physical_plan::ResultValueDomain;
-use novarocks_result_types::{ScalarField, ScalarSchema};
-use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
+use novarocks_scalar_types::FunctionValueType;
 
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::common::OutputColumn;
@@ -32,7 +31,6 @@ pub(crate) struct RootOutputSemantics {
     field_names: Box<[Option<String>]>,
     definition_internal: Box<[bool]>,
     source_span: Option<novarocks_sql_parser::Span>,
-    scalar_field: Option<ScalarField>,
     private_persistence_domain: bool,
 }
 
@@ -84,13 +82,6 @@ impl RootOutputSemantics {
         if columns.len() > novarocks_result_types::RootProfileV1::MAX_COLUMNS {
             return Err("root output occurrence count exceeds its admitted profile".into());
         }
-        // There can be only one scalar output. Borrow the full declared type
-        // for preflight, then construct one bounded owned field; do not clone
-        // a nested declaration once per repeated output occurrence.
-        let scalar_field = match columns {
-            [column] => super::root_scalar_type::scalar_field(&column.value_type).ok(),
-            _ => None,
-        };
         let private_persistence_domain =
             columns
                 .iter()
@@ -104,20 +95,12 @@ impl RootOutputSemantics {
             definition_internal: columns.iter().map(|column| column.is_internal).collect(),
             source_span: None,
             field_names,
-            scalar_field,
             private_persistence_domain,
             occurrences: columns
                 .iter()
                 .map(|column| {
-                    let domain = match column.value_type.logical_type() {
-                        ValueLogicalType::Json => ResultValueDomain::Json,
-                        ValueLogicalType::Variant => ResultValueDomain::Variant,
-                        ValueLogicalType::Hll => ResultValueDomain::Hll,
-                        ValueLogicalType::Bitmap => ResultValueDomain::Bitmap,
-                        ValueLogicalType::Object => ResultValueDomain::Object,
-                        ValueLogicalType::Percentile => ResultValueDomain::Percentile,
-                        _ => ResultValueDomain::Plain,
-                    };
+                    let domain =
+                        ResultValueDomain::from_logical_type(column.value_type.logical_type());
                     (column.column_id, column.value_type.clone(), domain)
                 })
                 .collect(),
@@ -315,32 +298,6 @@ impl RootOutputSemantics {
             })
             .collect()
     }
-
-    pub(crate) fn scalar_schema(
-        self,
-        types: &[novarocks_physical_plan::ValueType],
-    ) -> Option<ScalarSchema> {
-        let [ty] = types else {
-            return None;
-        };
-        let [(_, captured, _)] = self.occurrences.as_ref() else {
-            return None;
-        };
-        if !same_captured_binding(captured, ty) {
-            return None;
-        }
-        let mut field = self.scalar_field?;
-        // Nullability is the final lowered value's fact. Move the one owned
-        // type tree into the result port; no declaration or tree clone here.
-        field.nullable = ty.nullable();
-        if !novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
-            &field,
-            ty.typed_binding(),
-        ) {
-            return None;
-        }
-        ScalarSchema::try_new(field).ok()
-    }
 }
 
 /// The writer's signed lineage/locator order is authored by its publication contract.
@@ -394,7 +351,7 @@ mod tests {
     use crate::compiler::completion::SqlCompletedPlan;
     use arrow::datatypes::{DataType as D, Field};
     use novarocks_catalog_types::schema::SqlType;
-    use novarocks_physical_plan::ValueType;
+    use novarocks_scalar_types::ValueLogicalType;
     use std::sync::Arc;
 
     #[test]
@@ -672,25 +629,7 @@ mod tests {
                 [domain]
             );
             assert_eq!(semantics.has_private_persistence_domain(), private);
-            if logical == V::LargeInt {
-                assert_eq!(
-                    semantics.scalar_field.as_ref().unwrap().value_type,
-                    novarocks_result_types::ScalarValueType::LargeInt
-                );
-            }
-            if logical == V::Uuid {
-                // ScalarValueV1 has no UUID value: never reinterpret the equal
-                // FixedSizeBinary(16) carrier as a LargeInt scalar.
-                assert!(semantics.scalar_field.is_none());
-            }
-            if logical == V::Percentile {
-                assert_eq!(
-                    semantics.scalar_field.as_ref().unwrap().value_type,
-                    novarocks_result_types::ScalarValueType::Opaque(
-                        novarocks_result_types::ScalarOpaqueType::Percentile
-                    )
-                );
-            }
+            assert_eq!(semantics.occurrences[0].1.logical_type(), logical);
         }
     }
 
@@ -818,25 +757,22 @@ mod tests {
             let semantics =
                 RootOutputSemantics::capture(std::slice::from_ref(&column), &factory).unwrap();
             let completed = completed(column, semantics);
-            let schema = completed
-                .scalar_schema()
-                .expect("complete metadata-free Map binding");
-            let novarocks_result_types::ScalarValueType::Map { key, value } =
-                &schema.field().value_type
-            else {
+            use novarocks_scalar_types::ValueKind;
+            let field = &completed.plan().result_port().unwrap().fields[0];
+            assert_eq!(field.domain, ResultValueDomain::Plain);
+            let ValueKind::Map { key, value } = field.ty.value_type().kind() else {
                 panic!("expected Map")
             };
-            assert!(!key.nullable, "the actual declared Map key is required");
+            assert!(!key.nullable(), "the actual declared Map key is required");
             assert_eq!(
-                value.value_type,
+                *value.kind(),
                 if nominal {
-                    novarocks_result_types::ScalarValueType::Opaque(
-                        novarocks_result_types::ScalarOpaqueType::Hll,
-                    )
+                    ValueKind::Nominal(ValueLogicalType::Hll)
                 } else {
-                    novarocks_result_types::ScalarValueType::Binary
+                    ValueKind::Binary
                 }
             );
+            novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
         }
     }
 
@@ -845,7 +781,6 @@ mod tests {
         let (factory, column) = declared_map(true);
         let repeated = vec![column.clone(); novarocks_result_types::RootProfileV1::MAX_COLUMNS];
         let semantics = RootOutputSemantics::capture(&repeated, &factory).unwrap();
-        assert!(semantics.scalar_field.is_none());
         assert_eq!(semantics.occurrences.len(), repeated.len());
         assert!(
             semantics.occurrences.iter().all(|(_, captured, _)| {
@@ -858,17 +793,6 @@ mod tests {
                         .shares_storage(column.value_type.typed_binding().layout())
             }),
             "repeated occurrences retain the original immutable author without cloning its tree"
-        );
-        assert!(
-            semantics
-                .scalar_schema(&vec![
-                    ValueType::new(
-                        column.value_type.data_type().clone(),
-                        true
-                    );
-                    2
-                ])
-                .is_none()
         );
         let excessive = vec![column; novarocks_result_types::RootProfileV1::MAX_COLUMNS + 1];
         assert!(RootOutputSemantics::capture(&excessive, &factory).is_err());
@@ -902,19 +826,21 @@ mod tests {
             let semantics =
                 RootOutputSemantics::capture(std::slice::from_ref(&original), &factory).unwrap();
             assert_eq!(
-                semantics.scalar_schema(&[ty]).is_some(),
+                semantics
+                    .domains(&[OutputColumn {
+                        value_type: ty,
+                        ..original.clone()
+                    }])
+                    .is_ok(),
                 domain == Some(ValueLogicalType::Hll)
             );
         }
         let semantics =
             RootOutputSemantics::capture(std::slice::from_ref(&original), &factory).unwrap();
-        assert!(
-            semantics
-                .scalar_schema(&[original.value_type.with_nullable(true).unwrap()])
-                .unwrap()
-                .field()
-                .nullable
-        );
+        let mut nullable = original.clone();
+        nullable.value_type = original.value_type.with_nullable(true).unwrap();
+        let plan = completed(nullable, semantics);
+        assert!(plan.plan().result_port().unwrap().fields[0].ty.nullable());
         let semantics =
             RootOutputSemantics::capture(std::slice::from_ref(&original), &factory).unwrap();
         let mut changed = original.clone();

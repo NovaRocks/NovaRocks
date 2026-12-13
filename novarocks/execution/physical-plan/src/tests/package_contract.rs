@@ -1123,7 +1123,6 @@ fn result_and_annotation_facts_are_checked_at_the_local_boundary() {
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
     assert!(FragmentPackage::try_new(input.clone(), package_admission(), &Control).is_err());
     input.result = Some(ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: fragment.nodes()[&fragment.root()].output.clone(),
         fields: Box::from([field]),

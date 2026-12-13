@@ -385,7 +385,6 @@ fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::error
         novarocks_physical_plan::StagePlacementPolicy::Singleton,
     )?;
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fid,
         output: fragment.nodes()[&root].output.clone(),
         fields: output

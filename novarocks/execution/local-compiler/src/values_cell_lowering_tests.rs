@@ -216,7 +216,6 @@ fn cast_package_with_cells(
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control::good()).unwrap();
     let output = fragment.nodes()[&root].output.clone();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output

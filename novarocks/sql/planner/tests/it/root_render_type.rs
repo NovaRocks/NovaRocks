@@ -32,7 +32,6 @@ use novarocks_sql::compiler::{
 
 fn port(ty: ValueType) -> ResultPort {
     ResultPort {
-        scalar_schema: None,
         fragment: FragmentId::new(1),
         output: OutputPort {
             node: NodeId::new(1),

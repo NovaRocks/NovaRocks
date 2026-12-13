@@ -220,7 +220,6 @@ fn grouped_package() -> (Arc<FragmentPackage>, PureEngineFunctionCatalog) {
     let mut input = base.as_ref().clone().into_input();
     let output = fragment.nodes()[&final_topn].output.clone();
     input.result = Some(ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output
@@ -276,7 +275,6 @@ fn ordered_scan_plan(
     builder.attach_runtime_filter(FILTER).unwrap();
     let fragment = finish_with_requests(builder, root, FragmentSink::Result, &catalog);
     let result = ResultPort {
-        scalar_schema: None,
         fragment: PROBE,
         output: fragment.nodes()[&root].output.clone(),
         fields: fragment.nodes()[&root]

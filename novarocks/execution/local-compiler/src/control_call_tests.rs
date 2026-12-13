@@ -456,7 +456,6 @@ fn package(
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: fragment.nodes()[&project_node].output.clone(),
         fields: Box::from([ResultField {

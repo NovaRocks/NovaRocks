@@ -56,8 +56,7 @@ use novarocks_memory::{
 };
 use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
-    RenderType, RootOutputContract, RootProfileId, ScalarField, ScalarRecord, ScalarSchema,
-    ScalarValue, ScalarValueType,
+    RenderType, RootOutputContract, RootProfileId,
 };
 use novarocks_worker::WorkerResultRetainedLimits;
 use novarocks_worker::result_buffer::ResultRetainedBudget;
@@ -2093,7 +2092,7 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
 }
 
 #[tokio::test]
-async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_channel() {
+async fn every_internal_domain_opens() {
     use novarocks_result_types::InternalResultDomain;
     let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
     let budget = ResultRetainedBudget::new(limits.per_process());
@@ -2106,25 +2105,10 @@ async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_chann
         Arc::clone(&health),
     )
     .unwrap();
-    // A scalar domain identity without its typed schema has no channel.
-    assert!(
-        RootResultChannel::try_open(
-            RootResultWriteSpec {
-                task: task(),
-                contract: Arc::new(RootOutputContract::new(
-                    RootProfileId::V1,
-                    FrozenRootOutput::InternalFacts(InternalResultDomain::ScalarValueV1),
-                )),
-            },
-            Arc::clone(&budget),
-            limits,
-            Arc::clone(&health),
-        )
-        .is_err()
-    );
     for domain in [
         InternalResultDomain::StatisticsArtifactV1,
         InternalResultDomain::PreparedWriteCommitV1,
+        InternalResultDomain::DeleteVerificationV1,
     ] {
         let (session, _control, original_node) = open_original(
             FrozenRootOutput::InternalFacts(domain),
@@ -2144,33 +2128,6 @@ async fn every_internal_domain_opens_and_an_untyped_scalar_identity_has_no_chann
         drop(original_node);
     }
     shutdown(&pool).await;
-}
-
-fn scalar(field: ScalarField) -> (FrozenRootOutput, ScalarSchema) {
-    let schema = ScalarSchema::try_new(field)
-        .unwrap()
-        .bind_slots(&[7])
-        .unwrap();
-    (FrozenRootOutput::ScalarValue(schema.clone()), schema)
-}
-fn nullable_i64() -> ScalarField {
-    ScalarField {
-        nullable: true,
-        value_type: ScalarValueType::SignedInteger(64),
-    }
-}
-fn longs(values: Vec<Option<i64>>) -> Chunk {
-    owned_chunk(Arc::new(Int64Array::from(values)))
-}
-async fn scalar_record(fixture: &Fixture, schema: &ScalarSchema, rows: u64) -> ScalarRecord {
-    wait_until(|| fixture.session.producer_state() == RootProducerState::ParticipationHeld).await;
-    await_whole_exit(&fixture.session).await;
-    assert_eq!(fixture.channel.snapshot().data_positions, 1);
-    let data = read(&fixture.channel, Some(1), 0).await;
-    let record = ScalarRecord::decode_owned(schema, body(&data)).unwrap();
-    drop(data);
-    assert_end(&read(&fixture.channel, Some(2), 1).await, 2, rows);
-    record
 }
 
 #[tokio::test]
@@ -2229,324 +2186,6 @@ async fn read_only_delete_verification_delivers_exact_internal_receipt() {
     );
     drop(data);
     assert_end(&read(&fixture.channel, Some(2), 1).await, 2, 1);
-    shutdown(&fixture.pool).await;
-}
-
-#[tokio::test]
-async fn scalar_value_is_published_once_at_sealed_end_after_empty_batches() {
-    let (output, schema) = scalar(nullable_i64());
-    let fixture = Fixture::new(output);
-    for chunk in [longs(vec![]), longs(vec![Some(42)]), longs(vec![])] {
-        {
-            let mut submitted = Some(
-                novarocks_execution::runtime::task::io::RootResultInput::new(
-                    chunk,
-                    input(&fixture.session).await,
-                ),
-            );
-            fixture.session.submit_input(&mut submitted).unwrap();
-            assert!(
-                submitted.is_none(),
-                "accepted input transfers its exact caller slot"
-            );
-        };
-    }
-    // The next permit proves every earlier input exited; the accepted row is
-    // still unpublished until the sealed normal End.
-    let held = input(&fixture.session).await;
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
-    drop(held);
-    fixture.session.finish_input().unwrap();
-    assert_eq!(
-        scalar_record(&fixture, &schema, 1).await,
-        ScalarRecord::Value(ScalarValue::SignedInteger {
-            bits: 64,
-            value: 42
-        })
-    );
-    shutdown(&fixture.pool).await;
-}
-
-#[tokio::test]
-async fn scalar_zero_rows_is_unique_no_rows_and_one_null_row_is_a_value() {
-    let (output, schema) = scalar(nullable_i64());
-    let no_input = Fixture::new(output.clone());
-    no_input.session.finish_input().unwrap();
-    assert_eq!(
-        scalar_record(&no_input, &schema, 0).await,
-        ScalarRecord::NoRows
-    );
-    shutdown(&no_input.pool).await;
-
-    let empty_batches = Fixture::new(output.clone());
-    for _ in 0..2 {
-        {
-            let mut submitted = Some(
-                novarocks_execution::runtime::task::io::RootResultInput::new(
-                    longs(vec![]),
-                    input(&empty_batches.session).await,
-                ),
-            );
-            empty_batches.session.submit_input(&mut submitted).unwrap();
-            assert!(
-                submitted.is_none(),
-                "accepted input transfers its exact caller slot"
-            );
-        };
-    }
-    empty_batches.session.finish_input().unwrap();
-    assert_eq!(
-        scalar_record(&empty_batches, &schema, 0).await,
-        ScalarRecord::NoRows
-    );
-    shutdown(&empty_batches.pool).await;
-
-    let null_row = Fixture::new(output);
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                longs(vec![None]),
-                input(&null_row.session).await,
-            ),
-        );
-        null_row.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    null_row.session.finish_input().unwrap();
-    assert_eq!(
-        scalar_record(&null_row, &schema, 1).await,
-        ScalarRecord::Value(ScalarValue::Null)
-    );
-    shutdown(&null_row.pool).await;
-}
-
-#[tokio::test]
-async fn scalar_second_row_fails_before_any_record_is_published() {
-    let (output, _) = scalar(nullable_i64());
-    let across_batches = Fixture::new(output.clone());
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                longs(vec![Some(1)]),
-                input(&across_batches.session).await,
-            ),
-        );
-        across_batches.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                longs(vec![Some(2)]),
-                input(&across_batches.session).await,
-            ),
-        );
-        across_batches.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    await_whole_exit(&across_batches.session).await;
-    assert!(matches!(
-        across_batches.session.producer_state(),
-        RootProducerState::Failed(_)
-    ));
-    assert_eq!(across_batches.channel.snapshot().produced_through, 0);
-    assert_eq!(across_batches.channel.snapshot().data_positions, 0);
-    shutdown(&across_batches.pool).await;
-
-    let one_batch = Fixture::new(output);
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                longs(vec![Some(1), Some(2)]),
-                input(&one_batch.session).await,
-            ),
-        );
-        one_batch.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    await_whole_exit(&one_batch.session).await;
-    assert!(matches!(
-        one_batch.session.producer_state(),
-        RootProducerState::Failed(_)
-    ));
-    assert_eq!(one_batch.channel.snapshot().produced_through, 0);
-    shutdown(&one_batch.pool).await;
-}
-
-#[tokio::test]
-async fn scalar_cancel_after_an_accepted_row_publishes_neither_value_nor_no_rows() {
-    let (output, _) = scalar(nullable_i64());
-    let fixture = Fixture::new(output);
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                longs(vec![Some(7)]),
-                input(&fixture.session).await,
-            ),
-        );
-        fixture.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    let held = input(&fixture.session).await;
-    drop(held);
-    fixture
-        .session
-        .abort(ResultAbort::Cancelled("cancel scalar root".into()));
-    await_whole_exit(&fixture.session).await;
-    assert!(matches!(
-        fixture.session.producer_state(),
-        RootProducerState::Failed(_)
-    ));
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
-    assert_eq!(fixture.channel.snapshot().data_positions, 0);
-    shutdown(&fixture.pool).await;
-}
-
-#[tokio::test]
-async fn scalar_nested_list_record_is_published_whole() {
-    use arrow::array::ListArray;
-    use arrow::buffer::OffsetBuffer;
-    let (output, schema) = scalar(ScalarField {
-        nullable: true,
-        value_type: ScalarValueType::List(Box::new(ScalarField {
-            nullable: true,
-            value_type: ScalarValueType::String,
-        })),
-    });
-    let fixture = Fixture::new(output);
-    let item = owned_field("item", DataType::Utf8, true);
-    let list = ListArray::try_new(
-        Arc::clone(item.field()),
-        OffsetBuffer::from_lengths([3]),
-        Arc::new(StringArray::from(vec![Some("a"), None, Some("bc")])),
-        None,
-    )
-    .unwrap();
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                owned_nested_chunk(Arc::new(list), vec![item]),
-                input(&fixture.session).await,
-            ),
-        );
-        fixture.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    fixture.session.finish_input().unwrap();
-    assert_eq!(
-        scalar_record(&fixture, &schema, 1).await,
-        ScalarRecord::Value(ScalarValue::List(vec![
-            ScalarValue::String("a".into()),
-            ScalarValue::Null,
-            ScalarValue::String("bc".into()),
-        ]))
-    );
-    shutdown(&fixture.pool).await;
-}
-
-#[tokio::test]
-async fn scalar_nested_view_and_dictionary_keep_nulls_and_original_wire_shape() {
-    use arrow::array::ListArray;
-    use arrow::buffer::OffsetBuffer;
-
-    let text = "long UTF-8 beyond inline é";
-    let view: ArrayRef = Arc::new(StringViewArray::from(vec![
-        Some(text),
-        None,
-        None,
-        Some(text),
-    ]));
-    let dictionary: ArrayRef = Arc::new(
-        DictionaryArray::<Int32Type>::try_new(
-            Int32Array::from(vec![Some(1), None, Some(0), Some(1)]),
-            Arc::new(StringArray::from(vec![None, Some(text)])),
-        )
-        .unwrap(),
-    );
-    for values in [view, dictionary] {
-        let (output, schema) = scalar(ScalarField {
-            nullable: true,
-            value_type: ScalarValueType::List(Box::new(ScalarField {
-                nullable: true,
-                value_type: ScalarValueType::String,
-            })),
-        });
-        let fixture = Fixture::new(output);
-        let item = owned_field("item", values.data_type().clone(), true);
-        let list = ListArray::try_new(
-            Arc::clone(item.field()),
-            OffsetBuffer::from_lengths([4]),
-            values,
-            None,
-        )
-        .unwrap();
-
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                owned_nested_chunk(Arc::new(list), vec![item]),
-                input(&fixture.session).await,
-            ),
-        );
-        fixture.session.submit_input(&mut submitted).unwrap();
-        assert!(submitted.is_none());
-        fixture.session.finish_input().unwrap();
-        assert_eq!(
-            scalar_record(&fixture, &schema, 1).await,
-            ScalarRecord::Value(ScalarValue::List(vec![
-                ScalarValue::String(text.into()),
-                ScalarValue::Null,
-                ScalarValue::Null,
-                ScalarValue::String(text.into()),
-            ]))
-        );
-        shutdown(&fixture.pool).await;
-    }
-}
-
-#[tokio::test]
-async fn scalar_type_mismatch_fails_without_a_record() {
-    let (output, _) = scalar(ScalarField {
-        nullable: true,
-        value_type: ScalarValueType::SignedInteger(32),
-    });
-    let fixture = Fixture::new(output);
-    {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                longs(vec![Some(1)]),
-                input(&fixture.session).await,
-            ),
-        );
-        fixture.session.submit_input(&mut submitted).unwrap();
-        assert!(
-            submitted.is_none(),
-            "accepted input transfers its exact caller slot"
-        );
-    };
-    await_whole_exit(&fixture.session).await;
-    assert!(matches!(
-        fixture.session.producer_state(),
-        RootProducerState::Failed(_)
-    ));
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
     shutdown(&fixture.pool).await;
 }
 
