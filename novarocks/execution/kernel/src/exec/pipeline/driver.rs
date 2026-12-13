@@ -52,7 +52,7 @@ use super::{
     },
     driver_step::{DriverStep, DriverTurn, WorkPages, memory_wait},
     input::RawInput,
-    instance::{EdgePull, OperatorInstance},
+    instance::{BufferedInputAdmission, EdgePull, OperatorInstance},
     shape::{ControlStep, SourceDrain, StepOperator},
     step::{AdmissionNext, InputResult, NextStep, RootPending, UpstreamPull, WaitFact},
 };
@@ -1827,13 +1827,16 @@ impl PipelineDriver {
             }
             let operator = &self.operators[index];
             if index != 0 && self.edge_chunks[index - 1].is_some() {
-                if self.can_push_edge(index - 1) {
-                    self.frontier_watch = None;
-                    return (BlockedReason::OutputFull, WorkerBlockDecision::Runnable);
-                }
-                if let Some(wait) = operator.waiting_admission() {
-                    output_wait = true;
-                    self.frontier_waits.push(wait.clone());
+                match operator.buffered_input_admission() {
+                    BufferedInputAdmission::Ready => {
+                        self.frontier_watch = None;
+                        return (BlockedReason::OutputFull, WorkerBlockDecision::Runnable);
+                    }
+                    BufferedInputAdmission::Wait(wait) => {
+                        output_wait = true;
+                        self.frontier_waits.push(wait.clone());
+                    }
+                    BufferedInputAdmission::Busy => {}
                 }
             }
             if index != 0 && self.can_set_operator_finishing(index) {
