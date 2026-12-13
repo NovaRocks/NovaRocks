@@ -116,8 +116,10 @@ JOIN ${case_db}.trc6a_decimal_build r ON l.k = r.n / r.d;
 
 -- query 17
 -- Reference: relation_decimal_key_filtered_side
--- @explain_contains=NEST LOOP JOIN
--- @explain_not_contains=HASH JOIN
+-- The build filter removes the zero divisor before the ordinary equality key is evaluated.
+-- @explain_contains=HASH JOIN
+-- @explain_contains= = n / d]
+-- @explain_not_contains=NEST LOOP JOIN
 SELECT l.id AS left_id, r.id AS right_id
 FROM ${case_db}.trc6a_decimal_probe l
 JOIN (SELECT id, n, d FROM ${case_db}.trc6a_decimal_build WHERE id = 3) r ON l.k = r.n / r.d;

@@ -101,7 +101,9 @@ SET SESSION novarocks_disable_optimizer_rules = 'FoldConstant';
 -- @explain_contains=40000 + 2000
 SELECT 40000 + 2000 + 96 AS int_sum;
 
--- @explain_contains=predicate: dt = CAST('2020-01-01' AS Date32)
+-- The unfolded cast moves with its original filter to the scan and supplies no domain.
+-- @explain_contains=predicates: dt = CAST('2020-01-01' AS Date32)
+-- @explain_contains=provider-filter scan=pr0 disposition=not-offered
 SELECT id FROM ${case_db}.t_fold_dates WHERE dt = CAST('2020-01-01' AS DATE);
 
 -- ---------------------------------------------------------------------------
