@@ -44,6 +44,7 @@ mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
 mod query_stats_contract;
+#[cfg(test)]
 mod reference_binding;
 mod results;
 mod results_record;

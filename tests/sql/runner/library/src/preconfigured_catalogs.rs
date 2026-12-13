@@ -91,10 +91,6 @@ impl CatalogPurpose {
         }
     }
 
-    pub(crate) fn uses_rest(self) -> bool {
-        self != Self::Hms
-    }
-
     fn dataset(self) -> Option<crate::suite_manifest::DatasetName> {
         use crate::suite_manifest::DatasetName;
         match self {

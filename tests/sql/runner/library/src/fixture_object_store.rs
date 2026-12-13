@@ -70,18 +70,6 @@ impl FixtureObjectStore {
         })
     }
 
-    pub(crate) fn for_prepared_datasets(
-        endpoint: String,
-        access_key: String,
-        secret_key: String,
-    ) -> Result<Self> {
-        let mut store = Self::new(endpoint, access_key, secret_key)?;
-        // A failed GET is the result for this binding. Retrying the mutable
-        // READY object might select a different publication during one bind.
-        store.config.retry_max_times = Some(0);
-        Ok(store)
-    }
-
     pub(crate) async fn resolve(
         &self,
         location: &str,

@@ -176,7 +176,7 @@ pub struct IsolatedVendedS3Identities {
 // Design: ADR-0323 (docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)
 pub struct IsolatedIcebergRestFixture {
     repo_root: PathBuf,
-    workspace_root: PathBuf,
+    fixture_root: PathBuf,
     compose_env: PathBuf,
     compose_override: Option<PathBuf>,
     endpoints: IsolatedIcebergRestEndpoints,
@@ -257,8 +257,8 @@ impl IsolatedIcebergRestFixture {
         let scenario_root = ensure_absolute_directory(scenario_root)?;
         let fixture_id = unique_fixture_id(&scenario_root);
         let compose_project = format!("nr-{fixture_id}");
-        let workspace_root = scenario_root.join(&fixture_id);
-        let compose_env = workspace_root.join("compose.env");
+        let fixture_root = scenario_root.join(&fixture_id);
+        let compose_env = fixture_root.join("compose.env");
         let (access_key_id, secret_access_key) = fixture_credentials(&fixture_id);
         let registration = register(
             &scenario_root,
@@ -268,7 +268,7 @@ impl IsolatedIcebergRestFixture {
         )?;
         let mut fixture = Self {
             repo_root,
-            workspace_root,
+            fixture_root,
             compose_env,
             compose_override: None,
             endpoints: IsolatedIcebergRestEndpoints {
@@ -298,12 +298,12 @@ impl IsolatedIcebergRestFixture {
 
     pub fn fixture_id(&self) -> Result<&str> {
         let name = self
-            .workspace_root
+            .fixture_root
             .file_name()
             .and_then(|name| name.to_str())
             .context("private REST fixture has no workspace identity")?;
         ensure!(
-            self.compose_env == self.workspace_root.join("compose.env")
+            self.compose_env == self.fixture_root.join("compose.env")
                 && self.endpoints.compose_project == format!("nr-{name}"),
             "private REST fixture project differs from its workspace identity"
         );
@@ -314,7 +314,7 @@ impl IsolatedIcebergRestFixture {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
             .mode(0o700)
-            .create(&self.workspace_root)
+            .create(&self.fixture_root)
             .context("create private REST fixture workspace")?;
         // Reserve all ports simultaneously, then let Docker acquire those exact
         // addresses. A contested bind is a startup failure for this project.
@@ -358,7 +358,7 @@ impl IsolatedIcebergRestFixture {
                 .collect::<String>(),
         )?;
         if let Some(service) = self.hook_service {
-            let path = self.workspace_root.join("hook.json");
+            let path = self.fixture_root.join("hook.json");
             let spec = serde_json::json!({"services": {
                 (service): {"ports": [format!("127.0.0.1:{}:8182", ports[5])]},
             }});
@@ -372,7 +372,7 @@ impl IsolatedIcebergRestFixture {
         drop(listeners);
         let output = run_managed_command_until(command, deadline)?;
         fs::write(
-            self.workspace_root.join("compose-start.json"),
+            self.fixture_root.join("compose-start.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
                 "exit": output.status.code(),
                 "success": output.status.success(),
@@ -490,7 +490,7 @@ impl IsolatedIcebergRestFixture {
 
     /// The fixture's own environment for Spark clients and observers.
     pub fn runtime_env_file(&self) -> Result<PathBuf> {
-        let path = self.workspace_root.join("env.sh");
+        let path = self.fixture_root.join("env.sh");
         ensure!(
             self.active && path.is_file(),
             "isolated provider environment is missing"
@@ -578,7 +578,7 @@ impl IsolatedIcebergRestFixture {
     }
 
     fn write_spark_env(&self, ports: &[u16]) -> Result<()> {
-        let defaults = self.workspace_root.join("spark-defaults.conf");
+        let defaults = self.fixture_root.join("spark-defaults.conf");
         let mut config = String::new();
         use std::fmt::Write as _;
         config.push_str(concat!(
@@ -628,7 +628,7 @@ impl IsolatedIcebergRestFixture {
             }
         }
         write_private_file(&defaults, config)?;
-        let env_path = self.workspace_root.join("env.sh");
+        let env_path = self.fixture_root.join("env.sh");
         let values = [
             ("NOVA_ENV_REST_ENV_FILE", env_path.display().to_string()),
             (
@@ -645,7 +645,7 @@ impl IsolatedIcebergRestFixture {
             ),
             (
                 "NOVA_ENV_RUNTIME_DIR",
-                self.workspace_root.display().to_string(),
+                self.fixture_root.display().to_string(),
             ),
             (
                 "NOVA_ENV_COMPOSE_NETWORK",
@@ -924,7 +924,7 @@ impl IsolatedIcebergRestFixture {
             run_managed_command_until(command, ordered_end)
         });
         let exact = remove_project_docker_state_until(&self.repo_root, project, Some(deadline));
-        if self.workspace_root.is_dir() {
+        if self.fixture_root.is_dir() {
             let receipt = match &ordered {
                 Some(Ok(output)) => serde_json::json!({
                     "exit": output.status.code(),
@@ -937,7 +937,7 @@ impl IsolatedIcebergRestFixture {
                 None => serde_json::Value::Null,
             };
             let written = fs::write(
-                self.workspace_root.join("compose-down.json"),
+                self.fixture_root.join("compose-down.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
                     "compose_down": receipt,
                     "project_resources_removed": exact.is_ok(),
@@ -950,7 +950,7 @@ impl IsolatedIcebergRestFixture {
         }
         exact?;
         for file in ["compose.env", "hook.json", "env.sh", "spark-defaults.conf"] {
-            match fs::remove_file(self.workspace_root.join(file)) {
+            match fs::remove_file(self.fixture_root.join(file)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
@@ -2598,7 +2598,7 @@ mod tests {
         let root = temp.path().to_path_buf();
         let mut fixture = IsolatedIcebergRestFixture {
             repo_root: root.clone(),
-            workspace_root: root.clone(),
+            fixture_root: root.clone(),
             compose_env: root.join("compose.env"),
             compose_override: None,
             endpoints: IsolatedIcebergRestEndpoints {

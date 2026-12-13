@@ -23,7 +23,9 @@ pub(crate) use trino_namespace::TrinoNamespaceBoundary;
 use crate::case_conditions::CaseRequirements;
 use crate::parser::{CaseSourceDefinition, CaseSourceStep};
 use crate::source_map::{SourceEdit, SourceMap};
-use crate::types::{RunnerConfig, SuiteConfig};
+#[cfg(test)]
+use crate::types::RunnerConfig;
+use crate::types::SuiteConfig;
 use anyhow::{Context, Result, ensure};
 use novarocks_sql_parser::ast::{Literal, LiteralKind};
 use regex::Regex;
@@ -1045,6 +1047,8 @@ fn rewrite_delta_namespace_refs(
     let map = SourceMap::verify(source, source, Vec::new()).expect("unchanged source");
     owner.rewrite_delta(source, mapping, &map, None)
 }
+
+#[cfg(test)]
 pub(crate) fn namespace_mapping(
     source: &str,
     variables: &HashMap<String, String>,
