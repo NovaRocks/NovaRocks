@@ -178,22 +178,7 @@ impl Range {
         if value.value_type() != self.value_type {
             return Ok(false);
         }
-        let above_low = match &self.low {
-            Bound::Unbounded => true,
-            Bound::Inclusive(low) => matches!(
-                value
-                    .try_compare_same_type(low)
-                    .ok_or_else(|| invalid("connector range bound is not comparable"))?,
-                Ordering::Greater | Ordering::Equal
-            ),
-            Bound::Exclusive(low) => matches!(
-                value
-                    .try_compare_same_type(low)
-                    .ok_or_else(|| invalid("connector range bound is not comparable"))?,
-                Ordering::Greater
-            ),
-        };
-        if !above_low {
+        if !self.lower_bound_allows(value)? {
             return Ok(false);
         }
         Ok(match &self.high {
@@ -212,10 +197,31 @@ impl Range {
             ),
         })
     }
+    fn lower_bound_allows(&self, value: &ConnectorValue) -> Result<bool, ConnectorError> {
+        #[cfg(test)]
+        tests::count_step();
+        Ok(match &self.low {
+            Bound::Unbounded => true,
+            Bound::Inclusive(low) => matches!(
+                value
+                    .try_compare_same_type(low)
+                    .ok_or_else(|| invalid("connector range bound is not comparable"))?,
+                Ordering::Greater | Ordering::Equal
+            ),
+            Bound::Exclusive(low) => matches!(
+                value
+                    .try_compare_same_type(low)
+                    .ok_or_else(|| invalid("connector range bound is not comparable"))?,
+                Ordering::Greater
+            ),
+        })
+    }
 }
 
 /// Order two low bounds; an unbounded low sorts first.
 fn compare_low(left: &Bound, right: &Bound) -> Result<Ordering, ConnectorError> {
+    #[cfg(test)]
+    tests::count_step();
     match (left, right) {
         (Bound::Unbounded, Bound::Unbounded) => Ok(Ordering::Equal),
         (Bound::Unbounded, _) => Ok(Ordering::Less),
@@ -362,44 +368,62 @@ impl ValueSet {
     }
 
     pub fn contains_value(&self, value: &ConnectorValue) -> Result<bool, ConnectorError> {
-        for range in &self.ranges {
-            if range.contains_value(value)? {
-                return Ok(true);
+        if value.value_type() != self.value_type {
+            return Ok(false);
+        }
+        // Find the last range whose low bound admits the probe, including
+        // the distinction between an open and a closed bound at the probe.
+        let (mut start, mut end) = (0, self.ranges.len());
+        while start < end {
+            let mid = start + (end - start) / 2;
+            if self.ranges[mid].lower_bound_allows(value)? {
+                start = mid + 1;
+            } else {
+                end = mid;
             }
         }
-        Ok(false)
+        match start.checked_sub(1) {
+            Some(i) => self.ranges[i].contains_value(value),
+            None => Ok(false),
+        }
     }
 
     pub fn intersect(&self, other: &Self) -> Result<Self, ConnectorError> {
         if self.value_type != other.value_type {
             return Err(invalid("connector value sets have different exact types"));
         }
+        let (mut left, mut right) = (self.ranges.as_slice(), other.ranges.as_slice());
         let mut ranges = Vec::new();
-        for left in &self.ranges {
-            for right in &other.ranges {
-                let low = if compare_low(&left.low, &right.low)? == Ordering::Less {
-                    right.low.clone()
+        while let ([a, tail_a @ ..], [b, tail_b @ ..]) = (left, right) {
+            let high = compare_high(&a.high, &b.high)?;
+            let overlap = Range {
+                value_type: self.value_type,
+                low: if compare_low(&a.low, &b.low)?.is_lt() {
+                    b.low.clone()
                 } else {
-                    left.low.clone()
-                };
-                let high = if compare_high(&left.high, &right.high)? == Ordering::Greater {
-                    right.high.clone()
+                    a.low.clone()
+                },
+                high: if high.is_gt() {
+                    b.high.clone()
                 } else {
-                    left.high.clone()
-                };
-                let candidate = Range {
-                    value_type: self.value_type,
-                    low,
-                    high,
-                };
-                if !candidate.is_provably_empty()? {
-                    ranges.push(candidate);
-                }
+                    a.high.clone()
+                },
+            };
+            if !overlap.is_provably_empty()? {
+                ranges.push(overlap);
+            }
+            // A finished range cannot intersect a later disjoint range.
+            // On identical high bounds both inputs are finished.
+            if !high.is_gt() {
+                left = tail_a;
+            }
+            if !high.is_lt() {
+                right = tail_b;
             }
         }
         Ok(Self {
             value_type: self.value_type,
-            ranges: normalize(ranges)?,
+            ranges: checked_ranges(ranges)?,
         })
     }
 
@@ -407,30 +431,41 @@ impl ValueSet {
         if self.value_type != other.value_type {
             return Err(invalid("connector value sets have different exact types"));
         }
-        let mut ranges = self.ranges.clone();
-        ranges.extend(other.ranges.iter().cloned());
-        Ok(Self {
+        let (mut left, mut right) = (self.ranges.as_slice(), other.ranges.as_slice());
+        let mut ranges = Vec::new();
+        while let ([a, tail_a @ ..], [b, tail_b @ ..]) = (left, right) {
+            if compare_range(a, b)?.is_gt() {
+                append_sorted(&mut ranges, b.clone())?;
+                right = tail_b;
+            } else {
+                append_sorted(&mut ranges, a.clone())?;
+                left = tail_a;
+            }
+        }
+        for range in left.iter().chain(right) {
+            append_sorted(&mut ranges, range.clone())?;
+        }
+        checked_ranges(ranges).map(|ranges| Self {
             value_type: self.value_type,
-            ranges: normalize(ranges)?,
+            ranges,
         })
     }
 }
 
-fn normalize(mut ranges: Vec<Range>) -> Result<Vec<Range>, ConnectorError> {
-    if ranges.is_empty() {
-        return Ok(ranges);
+fn compare_range(a: &Range, b: &Range) -> Result<Ordering, ConnectorError> {
+    match compare_low(&a.low, &b.low)? {
+        Ordering::Equal => compare_high(&a.high, &b.high),
+        order => Ok(order),
     }
+}
+
+fn normalize(mut ranges: Vec<Range>) -> Result<Vec<Range>, ConnectorError> {
     let mut comparison_error = None;
-    ranges.sort_by(|left, right| match compare_low(&left.low, &right.low) {
-        Ok(Ordering::Equal) => compare_high(&left.high, &right.high).unwrap_or_else(|error| {
+    ranges.sort_by(|left, right| {
+        compare_range(left, right).unwrap_or_else(|error| {
             comparison_error.get_or_insert(error);
             Ordering::Equal
-        }),
-        Ok(other) => other,
-        Err(error) => {
-            comparison_error.get_or_insert(error);
-            Ordering::Equal
-        }
+        })
     });
     if let Some(error) = comparison_error {
         return Err(error);
@@ -438,15 +473,24 @@ fn normalize(mut ranges: Vec<Range>) -> Result<Vec<Range>, ConnectorError> {
 
     let mut merged: Vec<Range> = Vec::with_capacity(ranges.len());
     for range in ranges {
-        match merged.last_mut() {
-            Some(previous) if bounds_meet(&previous.high, &range.low)? => {
-                if compare_high(&range.high, &previous.high)? == Ordering::Greater {
-                    previous.high = range.high;
-                }
-            }
-            _ => merged.push(range),
-        }
+        append_sorted(&mut merged, range)?;
     }
+    checked_ranges(merged)
+}
+
+fn append_sorted(merged: &mut Vec<Range>, range: Range) -> Result<(), ConnectorError> {
+    match merged.last_mut() {
+        Some(previous) if bounds_meet(&previous.high, &range.low)? => {
+            if compare_high(&range.high, &previous.high)?.is_gt() {
+                previous.high = range.high;
+            }
+        }
+        _ => merged.push(range),
+    }
+    Ok(())
+}
+
+fn checked_ranges(merged: Vec<Range>) -> Result<Vec<Range>, ConnectorError> {
     if merged.len() > MAX_VALUE_SET_RANGES {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
@@ -877,226 +921,4 @@ impl<C: Ord + Clone + Debug> Constraint<C> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn big_int(value: i64) -> ConnectorValue {
-        ConnectorValue::BigInt(value)
-    }
-
-    fn range(low: i64, low_inclusive: bool, high: i64, high_inclusive: bool) -> Range {
-        Range::try_new(
-            ConnectorValueType::BigInt,
-            if low_inclusive {
-                Bound::Inclusive(big_int(low))
-            } else {
-                Bound::Exclusive(big_int(low))
-            },
-            if high_inclusive {
-                Bound::Inclusive(big_int(high))
-            } else {
-                Bound::Exclusive(big_int(high))
-            },
-        )
-        .expect("valid range")
-    }
-
-    #[test]
-    fn all_and_none_are_distinct_and_absorbing() {
-        let all = ValueSet::all(ConnectorValueType::BigInt);
-        let none = ValueSet::none(ConnectorValueType::BigInt);
-        assert!(all.is_all() && !all.is_none());
-        assert!(none.is_none() && !none.is_all());
-        assert!(all.intersect(&none).expect("typed").is_none());
-        assert!(all.union(&none).expect("typed").is_all());
-    }
-
-    #[test]
-    fn overlapping_and_touching_ranges_merge_but_gaps_do_not() {
-        let touching = ValueSet::of_ranges(
-            ConnectorValueType::BigInt,
-            vec![range(1, true, 2, true), range(2, false, 3, true)],
-        )
-        .expect("typed");
-        assert_eq!(touching.ranges().len(), 1);
-
-        let gapped = ValueSet::of_ranges(
-            ConnectorValueType::BigInt,
-            vec![range(1, true, 2, false), range(2, false, 3, true)],
-        )
-        .expect("typed");
-        assert_eq!(gapped.ranges().len(), 2);
-    }
-
-    #[test]
-    fn discrete_values_round_trip_as_unit_ranges() {
-        let values = ValueSet::of_values(
-            ConnectorValueType::BigInt,
-            vec![big_int(7), big_int(3), big_int(7)],
-        )
-        .expect("typed");
-        let discrete = values.discrete_values().expect("all unit ranges");
-        assert_eq!(discrete.len(), 2);
-        assert!(values.contains_value(&big_int(3)).expect("typed"));
-        assert!(!values.contains_value(&big_int(4)).expect("typed"));
-    }
-
-    #[test]
-    fn intersect_of_ranges_keeps_only_the_overlap() {
-        let left = ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range(1, true, 10, true)])
-            .expect("typed");
-        let right =
-            ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range(5, false, 20, true)])
-                .expect("typed");
-        let intersected = left.intersect(&right).expect("typed");
-        assert_eq!(intersected.ranges().len(), 1);
-        assert!(!intersected.contains_value(&big_int(5)).expect("typed"));
-        assert!(intersected.contains_value(&big_int(6)).expect("typed"));
-        assert!(intersected.contains_value(&big_int(10)).expect("typed"));
-        assert!(!intersected.contains_value(&big_int(11)).expect("typed"));
-    }
-
-    #[test]
-    fn nullability_is_tracked_separately_from_values() {
-        let only_null = Domain::only_null(ConnectorValueType::BigInt);
-        assert!(!only_null.is_none());
-        assert!(only_null.null_allowed());
-        let not_null = Domain::not_null(ConnectorValueType::BigInt);
-        assert!(!not_null.null_allowed());
-        assert!(only_null.intersect(&not_null).expect("typed").is_none());
-    }
-
-    #[test]
-    fn value_sets_of_different_types_do_not_combine() {
-        let left = ValueSet::all(ConnectorValueType::BigInt);
-        let right = ValueSet::all(ConnectorValueType::Integer);
-        assert!(left.intersect(&right).is_err());
-        assert!(left.union(&right).is_err());
-    }
-
-    #[test]
-    fn empty_ranges_are_rejected_at_construction() {
-        assert!(
-            Range::try_new(
-                ConnectorValueType::BigInt,
-                Bound::Inclusive(big_int(5)),
-                Bound::Inclusive(big_int(4)),
-            )
-            .is_err()
-        );
-        assert!(
-            Range::try_new(
-                ConnectorValueType::BigInt,
-                Bound::Exclusive(big_int(5)),
-                Bound::Exclusive(big_int(5)),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn tuple_domain_none_absorbs_and_all_is_empty() {
-        let mut domains = BTreeMap::new();
-        domains.insert(1_u32, Domain::none(ConnectorValueType::BigInt));
-        let tuple = TupleDomain::with_column_domains(domains).expect("bounded");
-        assert!(tuple.is_none());
-        assert!(TupleDomain::<u32>::all().is_all());
-        assert!(
-            TupleDomain::<u32>::all()
-                .intersect(&TupleDomain::none())
-                .expect("typed")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn tuple_domain_normalizes_mixed_constraints_and_keeps_limit_precedence() {
-        let constrained = Domain::single_value(big_int(7)).unwrap();
-        let tuple = TupleDomain::with_column_domains(BTreeMap::from([
-            (0_u32, Domain::all(ConnectorValueType::BigInt)),
-            (u32::MAX, constrained.clone()),
-        ]))
-        .unwrap();
-        assert_eq!(
-            tuple.domains().unwrap(),
-            &BTreeMap::from([(u32::MAX, constrained)])
-        );
-        assert!(
-            TupleDomain::with_column_domains(BTreeMap::from([(
-                0_u32,
-                Domain::all(ConnectorValueType::BigInt)
-            ),]))
-            .unwrap()
-            .is_all()
-        );
-        let oversized = (0..=MAX_TUPLE_DOMAIN_COLUMNS as u32)
-            .map(|id| (id, Domain::none(ConnectorValueType::BigInt)))
-            .collect();
-        assert_eq!(
-            TupleDomain::with_column_domains(oversized)
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::ResourceExhausted
-        );
-    }
-
-    #[test]
-    fn tuple_domain_intersect_conjoins_per_column() {
-        let mut left_domains = BTreeMap::new();
-        left_domains.insert(
-            1_u32,
-            Domain::new(
-                ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range(1, true, 10, true)])
-                    .expect("typed"),
-                false,
-            ),
-        );
-        let mut right_domains = BTreeMap::new();
-        right_domains.insert(
-            1_u32,
-            Domain::new(
-                ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range(20, true, 30, true)])
-                    .expect("typed"),
-                false,
-            ),
-        );
-        let left = TupleDomain::with_column_domains(left_domains).expect("bounded");
-        let right = TupleDomain::with_column_domains(right_domains).expect("bounded");
-        assert!(left.intersect(&right).expect("typed").is_none());
-    }
-
-    #[test]
-    fn constraints_require_every_expression_variable_to_be_assigned() {
-        let expression = ConnectorExpression::Call {
-            function: ConnectorFunctionName::try_new("$like").expect("name"),
-            value_type: ConnectorValueType::Boolean,
-            arguments: vec![ConnectorExpression::Variable {
-                name: Arc::from("v0"),
-                value_type: ConnectorValueType::Varchar,
-            }],
-        };
-        assert!(
-            Constraint::<u32>::try_new(TupleDomain::all(), expression.clone(), BTreeMap::new())
-                .is_err()
-        );
-        let mut assignments = BTreeMap::new();
-        assignments.insert(Arc::from("v0"), 7_u32);
-        assert!(Constraint::try_new(TupleDomain::all(), expression, assignments).is_ok());
-    }
-
-    #[test]
-    fn expression_depth_is_bounded() {
-        let mut expression = ConnectorExpression::Constant {
-            value: Some(ConnectorValue::BigInt(1)),
-            value_type: ConnectorValueType::BigInt,
-        };
-        for _ in 0..MAX_CONNECTOR_EXPRESSION_DEPTH {
-            expression = ConnectorExpression::Call {
-                function: ConnectorFunctionName::try_new("$negate").expect("name"),
-                value_type: ConnectorValueType::BigInt,
-                arguments: vec![expression],
-            };
-        }
-        assert!(expression.validate().is_err());
-    }
-}
+mod tests;

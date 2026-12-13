@@ -15,13 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure lowering of exact scan predicate occurrences into provider needs.
-//!
-//! A conjunct is offered only when its complete SQL meaning has an exact typed
-//! tuple-domain representation. Every other conjunct remains an engine scan
-//! residual. Column identity arrives as an exact `ColumnId -> projection
-//! ordinal` map built while the provider projection is frozen; this module
-//! never resolves a column by a display name.
+//! Pure lowering of scan predicate occurrences into provider needs.
+//! Column identity comes from the original scan projection or declaration.
+//! Only a separate proof on the physical root can authorize its removal.
+
+mod translation;
+use super::SqlCompileError;
+use translation::{Environment, checked_union, resolve, translate_provider};
+pub(super) use translation::{TranslationOutcome, translate_system};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -96,15 +97,15 @@ fn lower_provider_conjunction(
             // Later offers cannot bypass an earlier unproved operation.
             break;
         };
-        if let Ok(summary) = TupleDomain::with_column_domains(BTreeMap::from([(column, domain)])) {
-            predicates.push(
-                ProviderReadPredicateNeed::new(
-                    ProviderPredicateOccurrenceId::new(occurrence),
-                    Constraint::of_summary(summary),
-                )
-                .with_exact_eligibility(exact_eligible),
-            );
-        }
+        let summary = TupleDomain::with_column_domains(BTreeMap::from([(column, domain)]))
+            .map_err(connector_error)?;
+        predicates.push(
+            ProviderReadPredicateNeed::new(
+                ProviderPredicateOccurrenceId::new(occurrence),
+                Constraint::of_summary(summary),
+            )
+            .with_exact_eligibility(exact_eligible),
+        );
     }
     Ok(predicates.into_boxed_slice())
 }
@@ -140,11 +141,14 @@ fn lower_delete_predicate(
     if column != right_column {
         return Ok(None);
     }
-    Ok(left
-        .union(&right)
-        .ok()
-        .filter(|domain| !domain.is_all())
-        .map(|domain| (column, domain, left_exact && right_exact)))
+    let TranslationOutcome::Translated(domain) = checked_union(&left, &right, work)? else {
+        return Ok(None);
+    };
+    Ok((!domain.is_all()).then_some((column, domain, left_exact && right_exact)))
+}
+
+fn connector_error(error: novarocks_connector_types::ConnectorError) -> SqlCompileError {
+    SqlCompileError::CompilationSource(novarocks_failure_types::SharedFailureCause::new(error))
 }
 
 fn lower_provider_atom(
@@ -154,65 +158,29 @@ fn lower_provider_atom(
     row_mutation_match: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<(u32, Domain, bool)>, super::SqlCompileError> {
-    if !can_offer_atom(predicate, scan, columns) {
+    let root = unnest(predicate);
+    if !matches!(root.kind, ExprKind::IsNull { .. })
+        && crate::common::binary_operator::typed_comparison(root).is_none()
+        && crate::common::binary_operator::typed_in_list(root).is_none()
+    {
         return Ok(None);
     }
-    let mut failure = None;
-    let atom = lower_atom_with_literal(
-        predicate,
-        |expression| lower_column(scan, columns, expression),
-        |expression, expected| {
-            if let ConnectorValueType::Temporal(declaration) = expected {
-                let expression = unnest(expression);
-                let ExprKind::Constant(value) = &expression.kind else {
-                    return None;
-                };
-                if expression.value_type.value_type().temporal() != Some(declaration)
-                    || value.value_type() != &expression.value_type
-                {
-                    return None;
-                }
-                let decoded = work
-                    .flush()
-                    .map_err(novarocks_functions::ConstantError::from)
-                    .and_then(|()| {
-                        value.temporal_observed(
-                            novarocks_scalar_types::CompilePhase::Validate,
-                            work.control(),
-                        )
-                    });
-                match decoded {
-                    Ok(value) => value.map(|value| ConnectorValue::Temporal {
-                        data_type: declaration,
-                        value,
-                    }),
-                    Err(cause) => {
-                        failure = Some(match cause {
-                            novarocks_functions::ConstantError::Control(cause) => {
-                                super::SqlCompileError::from(cause)
-                            }
-                            other => super::SqlCompileError::Compilation(other.to_string()),
-                        });
-                        None
-                    }
-                }
-            } else if row_mutation_match {
-                lower_row_mutation_literal(expression, expected)
-            } else {
-                lower_literal(expression, expected)
-            }
-        },
-    );
-    if let Some(cause) = failure {
-        return Err(cause);
-    }
-    let Some((column, domain)) = atom else {
+    let TranslationOutcome::Translated(extraction) =
+        translate_provider(scan, columns, predicate, row_mutation_match, work)?
+    else {
+        return Ok(None);
+    };
+    let Some((column, domain)) = extraction
+        .summary
+        .domains()
+        .and_then(BTreeMap::first_key_value)
+    else {
         return Ok(None);
     };
     Ok(Some((
-        column,
-        complete_datetime_offer(domain, work)?,
-        exact_atom(predicate),
+        *column,
+        domain.clone(),
+        extraction.exact && exact_atom(predicate),
     )))
 }
 
@@ -257,19 +225,16 @@ fn complete_datetime_offer(
         })
     };
     let value_type = ConnectorValueType::Temporal(target);
-    let invalid = |error: novarocks_connector_types::ConnectorError| {
-        super::SqlCompileError::Compilation(error.to_string())
-    };
     let mut ranges = Vec::with_capacity(domain.values().ranges().len());
     for range in domain.values().ranges() {
         work.step()?;
         ranges.push(
             Range::try_new(value_type, bound(range.low())?, bound(range.high())?)
-                .map_err(invalid)?,
+                .map_err(connector_error)?,
         );
     }
     Ok(Domain::new(
-        ValueSet::of_ranges(value_type, ranges).map_err(invalid)?,
+        ValueSet::of_ranges(value_type, ranges).map_err(connector_error)?,
         domain.null_allowed(),
     ))
 }
@@ -300,107 +265,11 @@ fn exact_atom(predicate: &TypedExpr) -> bool {
     }
 }
 
-fn can_offer_atom(
-    predicate: &TypedExpr,
-    scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
-) -> bool {
-    let predicate = unnest(predicate);
-    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
-        return lower_column(scan, columns, probe).is_some()
-            && crate::common::binary_operator::permits_equality_substitution(&probe.value_type)
-            && candidates.iter().all(|candidate| {
-                !candidate.value_type.nullable()
-                    && matches!(
-                        unnest(candidate).kind,
-                        ExprKind::Literal(_) | ExprKind::Constant(_)
-                    )
-            });
-    }
-    let ExprKind::FunctionCall { binding, .. } = &predicate.kind else {
-        return true;
-    };
-    let Some((operator, operands)) = crate::common::binary_operator::typed_operands(predicate)
-    else {
-        return false;
-    };
-    if operator.comparison().is_none()
-        || operator.comparison_overload_text() != Some(binding.selected.overload.as_str())
-    {
-        return false;
-    }
-    let [left, right] = operands.map(unnest);
-    if !novarocks_physical_plan::supports_provider_scan_comparison(&left.value_type)
-        || !novarocks_physical_plan::supports_provider_scan_comparison(&right.value_type)
-    {
-        return false;
-    }
-    // Literal admission below checks exact values and lossless conversions.
-    // A pruning-only offer remains eligible when that author can prove it.
-    lower_column(scan, columns, left).is_some() || lower_column(scan, columns, right).is_some()
-}
-
-/// Shared exact atom author. Each caller supplies its original column identity
-/// and complete type checks; this function never resolves names or scans.
-pub(super) fn lower_atom_with_literal(
-    predicate: &TypedExpr,
-    resolve_column: impl Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
-    mut lower_literal: impl FnMut(&TypedExpr, ConnectorValueType) -> Option<ConnectorValue>,
-) -> Option<(u32, Domain)> {
-    let predicate = unnest(predicate);
-    if let Some((op, [left, right])) = crate::common::binary_operator::typed_comparison(predicate) {
-        // A standard floating predicate can exclude NaN or distinguish the
-        // value relation from Provider metadata ordering. Keep its own evaluation.
-        if crate::common::binary_operator::typed_operands(predicate).is_some()
-            && [left, right].iter().any(|operand| {
-                !crate::common::binary_operator::permits_equality_substitution(&operand.value_type)
-            })
-        {
-            return None;
-        }
-        let (column, op, literal) = if let Some(column) = resolve_column(left) {
-            (column, op, right)
-        } else {
-            (resolve_column(right)?, reverse_comparison(op), left)
-        };
-        let value = lower_literal(literal, column.value_type)?;
-        return Some((
-            column.ordinal,
-            comparison_domain(column.value_type, op, value)?,
-        ));
-    }
-    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
-        if !crate::common::binary_operator::permits_equality_substitution(&probe.value_type) {
-            return None;
-        }
-        let column = resolve_column(probe)?;
-        let values = candidates
-            .iter()
-            .map(|literal| lower_literal(literal, column.value_type))
-            .collect::<Option<Vec<_>>>()?;
-        let values = ValueSet::of_values(column.value_type, values).ok()?;
-        return Some((column.ordinal, Domain::new(values, false)));
-    }
-    match &predicate.kind {
-        ExprKind::IsNull { expr, negated } => {
-            let column = resolve_column(expr)?;
-            Some((
-                column.ordinal,
-                if *negated {
-                    Domain::not_null(column.value_type)
-                } else {
-                    Domain::only_null(column.value_type)
-                },
-            ))
-        }
-        _ => None,
-    }
-}
-
 fn lower_column(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
     expression: &TypedExpr,
+    env: Environment<'_>,
 ) -> Option<ProviderPredicateColumn> {
     let expression = unnest(expression);
     let (source, widened) = if let ExprKind::FunctionCall { binding, args, .. } = &expression.kind {
@@ -415,7 +284,7 @@ fn lower_column(
         {
             return None;
         }
-        (unnest(source), Some((original, widened)))
+        (resolve(source, env)?.0, Some((original, widened)))
     } else {
         (expression, None)
     };
@@ -447,9 +316,18 @@ fn comparison_domain(
     value_type: ConnectorValueType,
     op: BinOp,
     value: ConnectorValue,
-) -> Option<Domain> {
+) -> Result<Domain, novarocks_connector_types::ConnectorError> {
     let values = match op {
-        BinOp::Eq => ValueSet::of_values(value_type, vec![value]).ok()?,
+        BinOp::Eq => ValueSet::of_values(value_type, vec![value])?,
+        BinOp::Ne if value_type == ConnectorValueType::Boolean => {
+            let ConnectorValue::Boolean(value) = value else {
+                return Err(novarocks_connector_types::ConnectorError::new(
+                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                    "boolean comparison has a non-boolean endpoint",
+                ));
+            };
+            ValueSet::of_values(value_type, vec![ConnectorValue::Boolean(!value)])?
+        }
         BinOp::Ne => ValueSet::of_ranges(
             value_type,
             vec![
@@ -457,38 +335,40 @@ fn comparison_domain(
                     value_type,
                     Bound::Unbounded,
                     Bound::Exclusive(value.clone()),
-                )
-                .ok()?,
-                Range::try_new(value_type, Bound::Exclusive(value), Bound::Unbounded).ok()?,
+                )?,
+                Range::try_new(value_type, Bound::Exclusive(value), Bound::Unbounded)?,
             ],
-        )
-        .ok()?,
+        )?,
         BinOp::Lt => single_range(value_type, Bound::Unbounded, Bound::Exclusive(value))?,
         BinOp::Le => single_range(value_type, Bound::Unbounded, Bound::Inclusive(value))?,
         BinOp::Gt => single_range(value_type, Bound::Exclusive(value), Bound::Unbounded)?,
         BinOp::Ge => single_range(value_type, Bound::Inclusive(value), Bound::Unbounded)?,
         BinOp::EqForNull | BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-            return None;
+            return Err(novarocks_connector_types::ConnectorError::new(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                "predicate comparison requires an ordinary comparison operator",
+            ));
         }
     };
-    Some(Domain::new(values, false))
+    Ok(Domain::new(values, false))
 }
 
-fn single_range(value_type: ConnectorValueType, low: Bound, high: Bound) -> Option<ValueSet> {
-    ValueSet::of_ranges(
-        value_type,
-        vec![Range::try_new(value_type, low, high).ok()?],
-    )
-    .ok()
+fn single_range(
+    value_type: ConnectorValueType,
+    low: Bound,
+    high: Bound,
+) -> Result<ValueSet, novarocks_connector_types::ConnectorError> {
+    ValueSet::of_ranges(value_type, vec![Range::try_new(value_type, low, high)?])
 }
 
 fn lower_row_mutation_literal(
     expression: &TypedExpr,
     expected: ConnectorValueType,
-) -> Option<ConnectorValue> {
+    env: Environment<'_>,
+) -> Result<Option<ConnectorValue>, SqlCompileError> {
     let expression = unnest(expression);
     let ExprKind::Constant(value) = &expression.kind else {
-        return lower_literal(expression, expected);
+        return lower_literal(expression, expected, env);
     };
     lower_signed_constant(value, &expression.value_type, expected)
 }
@@ -497,17 +377,23 @@ fn lower_signed_constant(
     value: &novarocks_functions::ConstantValue,
     declared: &novarocks_scalar_types::FunctionValueType,
     expected: ConnectorValueType,
-) -> Option<ConnectorValue> {
-    // Folded values carry their original exact SQL declaration. Read only the
-    // selected physical signed value, preserving NULL and carrier checks.
+) -> Result<Option<ConnectorValue>, SqlCompileError> {
     if declared.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
         || value.value_type() != declared
-        || exact_predicate_value_type(declared.data_type())? != expected
+        || exact_predicate_value_type(declared.data_type()) != Some(expected)
+        || !matches!(
+            expected,
+            ConnectorValueType::TinyInt
+                | ConnectorValueType::SmallInt
+                | ConnectorValueType::Integer
+                | ConnectorValueType::BigInt
+        )
     {
-        return None;
+        return Ok(None);
     }
-    let integer = value.try_i64().ok().flatten()?;
-    signed_integer_value(integer, expected)
+    Ok(value
+        .try_i64()?
+        .and_then(|integer| signed_integer_value(integer, expected)))
 }
 
 fn signed_integer_value(value: i64, expected: ConnectorValueType) -> Option<ConnectorValue> {
@@ -520,10 +406,42 @@ fn signed_integer_value(value: i64, expected: ConnectorValueType) -> Option<Conn
     }
 }
 
-pub(super) fn lower_literal(
+pub(super) fn lower_system_literal(
+    expression: &TypedExpr,
+) -> Result<Option<ConnectorValue>, SqlCompileError> {
+    lower_literal(expression, ConnectorValueType::Varchar, None)
+}
+
+fn lower_literal(
     expression: &TypedExpr,
     expected: ConnectorValueType,
-) -> Option<ConnectorValue> {
+    env: Environment<'_>,
+) -> Result<Option<ConnectorValue>, SqlCompileError> {
+    let Some(source) = literal_source(expression, expected, env) else {
+        return Ok(None);
+    };
+    if let ExprKind::Constant(constant) = &source.kind {
+        if expected != ConnectorValueType::Varchar {
+            return lower_signed_constant(constant, &source.value_type, expected);
+        }
+        if constant.value_type() != &source.value_type
+            || source.value_type.logical_type()
+                != novarocks_scalar_types::ValueLogicalType::Physical
+        {
+            return Ok(None);
+        }
+        return Ok(constant
+            .try_utf8()?
+            .map(|text| ConnectorValue::Varchar(Arc::from(text))));
+    }
+    Ok(literal_value(source, expected))
+}
+
+fn literal_source<'a>(
+    expression: &'a TypedExpr,
+    expected: ConnectorValueType,
+    mut env: Environment<'a>,
+) -> Option<&'a TypedExpr> {
     use novarocks_scalar_types::{CharacterKind, ValueKind, trino_can_coerce_scalar};
 
     let varchar = |kind: &ValueKind| match kind {
@@ -563,7 +481,7 @@ pub(super) fn lower_literal(
         if !preserving {
             return None;
         }
-        source = unnest(expr);
+        (source, env) = resolve(expr, env)?;
     }
     if !std::ptr::eq(source, expression) && expected != ConnectorValueType::Varchar {
         let ExprKind::Literal(LiteralValue::Int(value)) = &source.kind else {
@@ -575,22 +493,11 @@ pub(super) fn lower_literal(
         ) {
             return None;
         }
-        return signed_integer_value(*value, expected);
     }
-    if let ExprKind::Constant(constant) = &source.kind {
-        if expected != ConnectorValueType::Varchar {
-            return lower_signed_constant(constant, &source.value_type, expected);
-        }
-        if constant.value_type() != &source.value_type
-            || source.value_type.logical_type()
-                != novarocks_scalar_types::ValueLogicalType::Physical
-        {
-            return None;
-        }
-        let text = constant.try_utf8().ok().flatten()?;
-        return (text.len() <= MAX_CONNECTOR_VALUE_BYTES)
-            .then(|| ConnectorValue::Varchar(Arc::from(text)));
-    }
+    Some(source)
+}
+
+fn literal_value(source: &TypedExpr, expected: ConnectorValueType) -> Option<ConnectorValue> {
     let ExprKind::Literal(literal) = &source.kind else {
         return None;
     };
@@ -638,7 +545,7 @@ pub(super) fn lower_literal(
         }
         _ => return None,
     };
-    (value.payload_bytes() <= MAX_CONNECTOR_VALUE_BYTES).then_some(value)
+    Some(value)
 }
 
 fn exact_predicate_value_type(data_type: &DataType) -> Option<ConnectorValueType> {
@@ -745,14 +652,14 @@ mod tests {
             };
             let expression = &select.projection[0].expr;
             assert_eq!(
-                lower_literal(expression, ConnectorValueType::BigInt),
+                lower_literal(expression, ConnectorValueType::BigInt, None).unwrap(),
                 expected,
                 "{sql}"
             );
         }
     }
 
-    fn column() -> OutputColumn {
+    pub(super) fn column() -> OutputColumn {
         OutputColumn {
             column_id: ColumnId(1),
             name: "k".to_string(),
@@ -762,7 +669,7 @@ mod tests {
         }
     }
 
-    fn column_ref() -> TypedExpr {
+    pub(super) fn column_ref() -> TypedExpr {
         TypedExpr {
             kind: ExprKind::ColumnRef {
                 column_id: ColumnId(1),
@@ -773,14 +680,14 @@ mod tests {
         }
     }
 
-    fn integer(value: i64) -> TypedExpr {
+    pub(super) fn integer(value: i64) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::Literal(LiteralValue::Int(value)),
             value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
         }
     }
 
-    fn comparison(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
+    pub(super) fn comparison(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
         crate::common::binary_operator::test_operator(
             op,
             left,
@@ -789,7 +696,7 @@ mod tests {
         )
     }
 
-    fn scan(predicates: Vec<TypedExpr>) -> PlanScanNode {
+    pub(super) fn scan(predicates: Vec<TypedExpr>) -> PlanScanNode {
         let binding = SqlTableBindingId::new(
             SqlTableBindingScopeId::new(NonZeroU64::new(1).expect("scope")),
             NonZeroU32::new(1).expect("ordinal"),
@@ -826,7 +733,7 @@ mod tests {
         }
     }
 
-    fn columns() -> BTreeMap<ColumnId, ProviderPredicateColumn> {
+    pub(super) fn columns() -> BTreeMap<ColumnId, ProviderPredicateColumn> {
         BTreeMap::from([(
             ColumnId(1),
             ProviderPredicateColumn {
@@ -908,7 +815,9 @@ mod tests {
                 };
                 if matches!(literal.kind, ExprKind::Constant(_)) {
                     assert!(
-                        lower_row_mutation_literal(&literal, ConnectorValueType::Varchar).is_none()
+                        lower_row_mutation_literal(&literal, ConnectorValueType::Varchar, None)
+                            .unwrap()
+                            .is_none()
                     );
                 }
                 scan.predicates = vec![comparison(BinOp::Eq, column.clone(), literal)];

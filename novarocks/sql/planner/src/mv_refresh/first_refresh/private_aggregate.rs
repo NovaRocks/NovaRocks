@@ -33,7 +33,7 @@ use crate::{
     analysis::{ExprKind, LiteralValue, TypedExpr},
     binding::{AggregateArgumentSource, PlanBindingAuthority, SqlFunctionBinding},
     column_id::ColumnRefFactory,
-    common::OutputColumn,
+    common::{OutputColumn, group_representative::ambiguous_group_representative},
     compiler::{SqlCompileError, SqlMvContentApplyTarget},
     mv_refresh::VisibleAggregateOutput,
     planner::{
@@ -55,8 +55,7 @@ use novarocks_functions::{
     MvExtremumKernel, MvNumericKernel, PureEngineFunctionCatalog,
 };
 use novarocks_scalar_types::{
-    DecimalOverflowPolicy, FunctionValueType, PureCompileControl, TemporalType, ValueKind,
-    ValueTypeRef,
+    DecimalOverflowPolicy, FunctionValueType, PureCompileControl, ValueKind,
 };
 use novarocks_sql_parser::{ast, build};
 use std::collections::{HashMap, HashSet};
@@ -515,21 +514,6 @@ fn can_build_call(call: &SqlMvAggregateStateCall) -> bool {
             .contract
             .supports_complete_decimal_average_count_proof()
         || reproducibility::is_proof_bound_bigint_average(call)
-}
-
-#[recursive::recursive]
-fn ambiguous_group_representative(value: &ValueTypeRef) -> bool {
-    matches!(
-        value.kind(),
-        ValueKind::Scalar(DataType::Float32 | DataType::Float64)
-            | ValueKind::Temporal(
-                TemporalType::TimeWithTimeZone(_) | TemporalType::TimestampWithTimeZone(_)
-            )
-    ) || (0..value.child_count()).any(|index| {
-        value
-            .child_type_at(index)
-            .is_some_and(ambiguous_group_representative)
-    })
 }
 
 pub fn prepare_private_aggregate_state_build(

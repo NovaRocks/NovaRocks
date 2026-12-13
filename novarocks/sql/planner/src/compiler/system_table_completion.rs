@@ -19,7 +19,8 @@
 use super::SqlCompileError;
 use super::completion::{CompileNeedId, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use super::completion_predicate::{
-    ProviderPredicateColumn, lower_atom_with_literal, lower_literal, reads_predicate_value,
+    ProviderPredicateColumn, TranslationOutcome, lower_system_literal, reads_predicate_value,
+    translate_system,
 };
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{BinOp, ExprKind, TypedExpr};
@@ -89,17 +90,21 @@ fn varchar_widening_source(expression: &TypedExpr) -> Option<&TypedExpr> {
     Some(input)
 }
 
-fn lower_varchar_literal(expression: &TypedExpr) -> Option<ConnectorValue> {
-    let source = varchar_widening_source(expression)?;
+fn lower_varchar_literal(
+    expression: &TypedExpr,
+) -> Result<Option<ConnectorValue>, SqlCompileError> {
+    let Some(source) = varchar_widening_source(expression) else {
+        return Ok(None);
+    };
     if let ExprKind::Constant(constant) = &source.kind
         && !source.value_type.nullable()
         && constant.value_type() == &source.value_type
     {
-        let text = constant.try_utf8().ok().flatten()?;
-        return (text.len() <= MAX_CONNECTOR_VALUE_BYTES)
-            .then(|| ConnectorValue::Varchar(std::sync::Arc::from(text)));
+        return Ok(constant
+            .try_utf8()?
+            .map(|text| ConnectorValue::Varchar(std::sync::Arc::from(text))));
     }
-    lower_literal(expression, ConnectorValueType::Varchar)
+    lower_system_literal(expression)
 }
 
 fn like_operands(expression: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr, Option<&TypedExpr>)> {
@@ -123,20 +128,28 @@ fn exact_like_key(
     pattern: &TypedExpr,
     escape: Option<&TypedExpr>,
     resolve_column: impl Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
-    resolve_literal: impl Fn(&TypedExpr, ConnectorValueType) -> Option<ConnectorValue>,
+    resolve_literal: impl Fn(
+        &TypedExpr,
+        ConnectorValueType,
+    ) -> Result<Option<ConnectorValue>, SqlCompileError>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Option<(usize, String)>, SqlCompileError> {
     let Some(column) = resolve_column(input) else {
         return Ok(None);
     };
     let Some(ConnectorValue::Varchar(pattern)) =
-        resolve_literal(pattern, ConnectorValueType::Varchar)
+        resolve_literal(pattern, ConnectorValueType::Varchar)?
     else {
         return Ok(None);
     };
+    if pattern.len() > MAX_CONNECTOR_VALUE_BYTES {
+        return Ok(None);
+    }
     let escape = match escape {
-        Some(escape) => match resolve_literal(escape, ConnectorValueType::Varchar) {
-            Some(ConnectorValue::Varchar(value)) => Some(value),
+        Some(escape) => match resolve_literal(escape, ConnectorValueType::Varchar)? {
+            Some(ConnectorValue::Varchar(value)) if value.len() <= MAX_CONNECTOR_VALUE_BYTES => {
+                Some(value)
+            }
             _ => return Ok(None),
         },
         None => None,
@@ -168,10 +181,10 @@ fn total_literal_like(
     let Some((input, pattern, escape)) = like_operands(expression) else {
         return Ok(false);
     };
-    let Some(ConnectorValue::Varchar(pattern)) = lower_varchar_literal(pattern) else {
+    let Some(ConnectorValue::Varchar(pattern)) = lower_varchar_literal(pattern)? else {
         return Ok(false);
     };
-    let escape = match escape.map(lower_varchar_literal) {
+    let escape = match escape.map(lower_varchar_literal).transpose()? {
         Some(Some(ConnectorValue::Varchar(value))) => Some(value),
         Some(_) => return Ok(false),
         None => None,
@@ -244,23 +257,27 @@ pub(super) fn collect(
                 predicates = local;
             }
             PhysicalPlanKind::Project(project) => {
-                let mapping = project
-                    .items
-                    .iter()
-                    .map(|item| {
-                        let expression = unnest(&item.expr);
-                        let input = match &expression.kind {
-                            ExprKind::ColumnRef { column_id, .. } => {
-                                ProjectInput::Column(*column_id)
+                let mut mapping = BTreeMap::new();
+                for item in &project.items {
+                    let expression = unnest(&item.expr);
+                    let input = match &expression.kind {
+                        ExprKind::ColumnRef { column_id, .. } => ProjectInput::Column(*column_id),
+                        _ => {
+                            let Some(value) = lower_varchar_literal(expression)? else {
+                                break;
+                            };
+                            if value.payload_bytes() > MAX_CONNECTOR_VALUE_BYTES {
+                                break;
                             }
-                            _ => ProjectInput::Varchar {
-                                value: lower_varchar_literal(expression)?,
+                            ProjectInput::Varchar {
+                                value,
                                 value_type: expression.value_type.clone(),
-                            },
-                        };
-                        Some((item.output_column_id, input))
-                    })
-                    .collect::<Option<BTreeMap<_, _>>>();
+                            }
+                        }
+                    };
+                    mapping.insert(item.output_column_id, input);
+                }
+                let mapping = (mapping.len() == project.items.len()).then_some(mapping);
                 if let Some(mapping) = mapping {
                     for predicate in &mut predicates {
                         predicate.mapping = Some(match &predicate.mapping {
@@ -325,15 +342,19 @@ pub(super) fn collect(
                     };
                     let resolve_literal = |expression: &TypedExpr, expected| {
                         if expected != ConnectorValueType::Varchar {
-                            return None;
+                            return Ok(None);
                         }
-                        let source = varchar_widening_source(expression)?;
+                        let Some(source) = varchar_widening_source(expression) else {
+                            return Ok(None);
+                        };
                         if let ExprKind::ColumnRef { column_id, .. } = &source.kind
-                            && let Some(ProjectInput::Varchar { value, value_type }) =
-                                predicate.mapping.as_ref()?.get(column_id)
+                            && let Some(ProjectInput::Varchar { value, value_type }) = predicate
+                                .mapping
+                                .as_ref()
+                                .and_then(|mapping| mapping.get(column_id))
                             && value_type == &source.value_type
                         {
-                            return Some(value.clone());
+                            return Ok(Some(value.clone()));
                         }
                         lower_varchar_literal(expression)
                     };
@@ -361,11 +382,20 @@ pub(super) fn collect(
                     {
                         break;
                     }
-                    let Some((ordinal, domain)) = lower_atom_with_literal(
+                    let TranslationOutcome::Translated(extraction) = translate_system(
                         &predicate.expression,
                         resolve_column,
                         resolve_literal,
-                    ) else {
+                        work,
+                    )?
+                    else {
+                        break;
+                    };
+                    let Some((&ordinal, domain)) = extraction
+                        .summary
+                        .domains()
+                        .and_then(BTreeMap::first_key_value)
+                    else {
                         break;
                     };
                     if domain.null_allowed() {

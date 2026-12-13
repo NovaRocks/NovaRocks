@@ -37,3 +37,4 @@ mod table_sequence;
 mod truth_test_analysis;
 
 mod installed_domains;
+mod provider_predicates;

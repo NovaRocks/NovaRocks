@@ -141,3 +141,98 @@ fn author_control_failure_does_not_become_an_unknown_effect() {
         );
     }
 }
+
+/// The private effect summary separates failure, determinism and CSE eligibility.
+#[test]
+fn failure_and_determinism_compose_independently() {
+    let pure = ScalarEffects::PURE;
+    let stable = ScalarEffects::primitive(ExpressionEffects {
+        value_stability: FunctionVolatility::Stable,
+        ..ExpressionEffects::PURE_VALUE
+    });
+    let volatile = ScalarEffects::primitive(ExpressionEffects {
+        value_stability: FunctionVolatility::Volatile,
+        ..ExpressionEffects::PURE_VALUE
+    });
+    let stateful = ScalarEffects::primitive(ExpressionEffects {
+        has_instance_state: true,
+        ..ExpressionEffects::PURE_VALUE
+    });
+    let warning = ScalarEffects::primitive(ExpressionEffects {
+        observable_effects: ObservableEffects {
+            warnings: true,
+            ..ObservableEffects::NONE
+        },
+        ..ExpressionEffects::PURE_VALUE
+    });
+    let invocation = ScalarEffects::primitive(ExpressionEffects {
+        may_raise_invocation_data: true,
+        ..ExpressionEffects::PURE_VALUE
+    });
+    assert!(invocation.may_raise_data());
+    assert!(!invocation.expression.permits_same_row_kernel_replay());
+
+    for (effects, may_fail, deterministic, shareable) in [
+        (pure, false, true, true),
+        (stable, false, true, false),
+        (volatile, false, false, false),
+        (stateful, false, false, false),
+        (warning, false, false, false),
+        (invocation, true, true, false),
+        (warning.join(invocation), true, false, false),
+        (ScalarEffects::UNKNOWN, true, false, false),
+    ] {
+        assert_eq!(effects.may_fail(), may_fail, "{effects:?}");
+        assert_eq!(effects.is_deterministic(), deterministic, "{effects:?}");
+        assert_eq!(effects.can_share(), shareable, "{effects:?}");
+    }
+}
+
+/// Inspect the original overload's row failure and the independent SQL assertion flag.
+#[test]
+fn checked_division_and_internal_assertions_are_deterministic() {
+    let control = crate::optimizer::test_optimizer_control();
+    let query = query(control);
+    let division = crate::common::binary_operator::test_operator(
+        crate::common::BinOp::Div,
+        column(1, FunctionValueType::new(DataType::Int64, false)),
+        column(2, FunctionValueType::new(DataType::Int64, false)),
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    );
+    let checked = query.typed(&division).unwrap();
+    assert!(checked.expression.may_raise_row_error);
+    assert!(!checked.expression.may_raise_invocation_data);
+    assert!(!checked.has_internal_assertion);
+
+    let selected = crate::functions::bind_assert_true(
+        crate::functions::builtin_sql_function_catalog(),
+        &[novarocks_functions::FunctionArgument::Value {
+            value_type: FunctionValueType::new(DataType::Boolean, true),
+            constant: None,
+        }],
+        control,
+    )
+    .unwrap();
+    let own = query.selected_call(&selected).unwrap().unwrap();
+    let assertion = call_effects(own, &selected.function_id);
+    assert!(assertion.has_internal_assertion);
+    let assertion_only = ScalarEffects {
+        expression: ExpressionEffects::PURE_VALUE,
+        ..assertion
+    };
+    assert!(!assertion_only.may_raise_data());
+    for effects in [checked, assertion, ScalarEffects::PURE.join(assertion_only)] {
+        assert!(effects.may_fail(), "{effects:?}");
+        assert!(effects.is_deterministic(), "{effects:?}");
+        assert!(!effects.can_share(), "{effects:?}");
+    }
+}
+
+/// The private call traversal only includes effects of value-demanded arguments.
+#[test]
+fn call_effects_follow_argument_demand() {
+    assert!(!call_demands_values(ArgumentControl::TypeOnly));
+    assert!(!call_demands_values(ArgumentControl::NoArguments));
+    assert!(call_demands_values(ArgumentControl::Eager));
+    assert!(call_demands_values(ArgumentControl::If));
+}

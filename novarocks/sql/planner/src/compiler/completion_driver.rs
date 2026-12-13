@@ -1573,6 +1573,19 @@ pub(super) fn resume_provider_read(
             )));
         }
     }
+    let display = if matches!(
+        state.common.display_intent,
+        SqlDisplayIntent::Explain { .. }
+    ) && !state.needs.is_empty()
+    {
+        vec![super::SqlDisplayAnnotation::for_provider_filters(
+            state.needs,
+            &facts,
+            control,
+        )?]
+    } else {
+        Vec::new()
+    };
     let reads = FinalizedProviderReadSet::try_from_facts(facts.into_vec())?;
     let mut draft =
         crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
@@ -1593,7 +1606,7 @@ pub(super) fn resume_provider_read(
         state.common.version,
         draft,
         state.common.display_intent,
-        [],
+        display,
     ))
 }
 

@@ -75,6 +75,19 @@ impl ScalarEffects {
         self.expression.may_raise_row_error || self.expression.may_raise_invocation_data
     }
 
+    /// An internal check must still run when its value is demanded.
+    pub(crate) const fn may_fail(self) -> bool {
+        self.may_raise_data() || self.has_internal_assertion
+    }
+
+    /// A deterministic expression can still fail. Moving it requires a
+    /// separate proof about which rows demand it at the new position.
+    pub(crate) const fn is_deterministic(self) -> bool {
+        !self.expression.value_stability.is_volatile()
+            && !self.expression.has_instance_state
+            && self.expression.observable_effects.is_empty()
+    }
+
     /// A later filter can omit this occurrence only if the omission cannot
     /// hide a required error, effect, or internal check on a rejected row.
     pub(crate) const fn can_skip_for_earlier_filter(self) -> bool {

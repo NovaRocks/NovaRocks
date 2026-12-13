@@ -2219,7 +2219,9 @@ pub use crate::explain::completed::{
     SqlExplainObservation, SqlExplainOperatorMetrics, SqlExplainUnavailableReason,
     render_completed_plan,
 };
-pub use crate::explain::completed_tree::render_completed_plan_tree;
+pub use crate::explain::completed_tree::{
+    render_completed_plan_tree, render_completed_plan_tree_with_display,
+};
 pub use catalog_qualification::{
     CatalogQualification, CatalogQualifications, quoted_metadata_catalog_candidate,
 };
@@ -2838,6 +2840,7 @@ pub(crate) fn test_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
 
 #[cfg(test)]
 mod tests {
+
     #[test]
     fn binding_failure_preserves_its_domain_source_without_text_reclassification() {
         use novarocks_failure_types::{FailureClass, FailureProjection, domain};

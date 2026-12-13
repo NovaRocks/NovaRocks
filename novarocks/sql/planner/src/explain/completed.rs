@@ -23,6 +23,8 @@ use std::{
     fmt::{self, Write},
 };
 
+use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;
+use novarocks_connector_types::{Bound, ConnectorValue, ValueSet};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_physical_plan::{
     AnnotationSubject, Edge, Fragment, FragmentCuts, FragmentId, FragmentSink, NodeId, NodeKind,
@@ -32,7 +34,10 @@ use novarocks_physical_plan::{
 use sha2::{Digest, Sha256};
 
 use crate::common::negation::{is_negation, write_negation};
-use crate::compiler::{SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation, SqlDisplayIntent};
+use crate::compiler::{
+    ProviderFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
+    SqlDisplayIntent,
+};
 use crate::explain::ExplainLevel;
 
 struct Joined<'a, T, F> {
@@ -802,7 +807,10 @@ pub fn render_completed_plan(
     budget: ExplainRenderBudget,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
-    let context = RenderContext::new(plan, level, profile)?;
+    let mut context = RenderContext::new(plan, level, profile)?;
+    context.provider_filters = display_annotations
+        .iter()
+        .find_map(SqlDisplayAnnotation::provider_filters);
     let mut lines = ExplainRenderOutput::new_observed(budget, control)?;
     lines.push(format_args!(
         "PHYSICAL PLAN version={}",
@@ -1002,6 +1010,7 @@ struct RenderContext<'a> {
     level: ExplainLevel,
     profile: Option<&'a SqlCompletedExplainProfile>,
     annotations: AnnotationIndex<'a>,
+    provider_filters: Option<&'a ProviderFilterDisplays>,
     inbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
     outbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
     cuts: BTreeMap<FragmentId, FragmentCuts>,
@@ -1033,6 +1042,7 @@ impl<'a> RenderContext<'a> {
             level,
             profile,
             annotations: AnnotationIndex::new(plan),
+            provider_filters: None,
             inbound_edges,
             outbound_edges,
             cuts,
@@ -2949,6 +2959,9 @@ fn render_node_contract(
                     ));
                 }
             }
+            if lines.error.is_none() {
+                lines.error = render_provider_filter(context.provider_filters, *occurrence, format_args!("{pad}  "), lines.output).err();
+            }
             for guarantee in relation.predicate_guarantees() {
                 lines.push(format_args!(
                     "{pad}  provider-guarantee root={} kind={}",
@@ -3723,11 +3736,146 @@ fn render_annotations(
     Ok(())
 }
 
+/// Both display paths use the same public SQL domains, including offers that
+/// have no corresponding physical guarantee because the whole root is residual.
+pub(super) fn render_provider_filter(
+    filters: Option<&ProviderFilterDisplays>,
+    scan: novarocks_physical_plan::ProviderReadOccurrenceId,
+    pad: impl fmt::Display,
+    lines: &mut ExplainRenderOutput,
+) -> Result<(), SqlCompileError> {
+    let Some(filters) = filters else {
+        return Ok(());
+    };
+    let filter = filters
+        .get(&scan)
+        .ok_or_else(|| invalid_request("EXPLAIN scan has no matching provider filter display"))?;
+    let disposition = match filter.disposition {
+        Some(ReadPushdownDisposition::Unsupported) => "unsupported",
+        Some(ReadPushdownDisposition::PruningOnly) => "pruning-only",
+        Some(ReadPushdownDisposition::Exact) => "exact",
+        None if filter.predicates.is_empty() => "not-offered",
+        None => "unavailable",
+    };
+    lines.push(format_args!(
+        "{pad}provider-filter scan=pr{} disposition={disposition}",
+        scan.get()
+    ))?;
+    for (position, predicate) in &filter.predicates {
+        let occurrence = position.get();
+        let exact = predicate.exact_eligible;
+        let guarantee = predicate_guarantee_kind(predicate.guarantee);
+        let summary = predicate.constraint.summary();
+        if summary.is_none() || summary.is_all() {
+            let kind = if summary.is_none() { "none" } else { "all" };
+            lines.push(format_args!(
+                "{pad}  provider-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee}"
+            ))?;
+            continue;
+        }
+        for (&ordinal, domain) in summary.domains().expect("non-empty tuple domain") {
+            let name = filter.columns.get(ordinal as usize).ok_or_else(|| {
+                invalid_request(
+                    "EXPLAIN provider constraint references an absent projection column",
+                )
+            })?;
+            lines.push(format_args!(
+                "{pad}  provider-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee}",
+                ConstraintColumn(name), ConstraintValues(domain.values()), domain.null_allowed(),
+            ))?;
+        }
+    }
+    Ok(())
+}
+
+struct ConstraintColumn<'a>(&'a str);
+impl fmt::Display for ConstraintColumn<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self
+            .0
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        {
+            f.write_str(self.0)
+        } else {
+            Quoted(self.0).fmt(f)
+        }
+    }
+}
+
+/// Stream values, including arbitrarily long lists and escaped strings, into
+/// the bounded writer. The shared ValueSet already owns the canonical order.
+struct ConstraintValues<'a>(&'a ValueSet);
+impl fmt::Display for ConstraintValues<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_none() {
+            return f.write_str("none");
+        }
+        for (index, range) in self.0.ranges().iter().enumerate() {
+            if index > 0 {
+                f.write_str(" U ")?;
+            }
+            match range.low() {
+                Bound::Unbounded => f.write_str("(-inf")?,
+                Bound::Inclusive(v) => write!(f, "[{}", ConstraintValue(v))?,
+                Bound::Exclusive(v) => write!(f, "({}", ConstraintValue(v))?,
+            }
+            match range.high() {
+                Bound::Unbounded => f.write_str(",+inf)")?,
+                Bound::Inclusive(v) => write!(f, ",{}]", ConstraintValue(v))?,
+                Bound::Exclusive(v) => write!(f, ",{})", ConstraintValue(v))?,
+            }
+        }
+        Ok(())
+    }
+}
+
+struct ConstraintValue<'a>(&'a ConnectorValue);
+impl fmt::Display for ConstraintValue<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use ConnectorValue::*;
+        match self.0 {
+            Boolean(v) => v.fmt(f),
+            TinyInt(v) => v.fmt(f),
+            SmallInt(v) => v.fmt(f),
+            Integer(v) => v.fmt(f),
+            BigInt(v) => v.fmt(f),
+            Real(v) => v.fmt(f),
+            Double(v) => v.fmt(f),
+            Decimal {
+                unscaled, scale, ..
+            } => write!(f, "{unscaled}e{}", -i16::from(*scale)),
+            Date(days) => {
+                let (year, month, day) =
+                    novarocks_functions::datetime_value::date32_to_gregorian(*days);
+                write!(f, "{year:04}-{month:02}-{day:02}")
+            }
+            TimeMicros(v) => write!(f, "time_us({v})"),
+            TimestampMicros(v) => write!(f, "timestamp_us({v})"),
+            TimestampMillis(v) => write!(f, "timestamp_ms({v})"),
+            TimestampTzMicros(v) => write!(f, "timestamp_tz_us({v})"),
+            TimestampNanos(v) => write!(f, "timestamp_ns({v})"),
+            TimestampTzNanos(v) => write!(f, "timestamp_tz_ns({v})"),
+            Temporal { data_type, value } => {
+                use novarocks_functions::temporal_value::{TemporalTextFormat, format};
+                format(f, *data_type, *value, TemporalTextFormat::Cast).map_err(|_| fmt::Error)
+            }
+            Varchar(v) => Quoted(v).fmt(f),
+            Varbinary(v) | Fixed(v) => write!(f, "0x{}", Hex(v)),
+            Uuid(v) => write!(f, "0x{}", Hex(v)),
+        }
+    }
+}
+
 fn render_display_annotations(
     annotations: &[SqlDisplayAnnotation],
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
-    if annotations.is_empty() {
+    let mut annotations = annotations
+        .iter()
+        .filter(|annotation| annotation.provider_filters().is_none())
+        .peekable();
+    if annotations.peek().is_none() {
         return Ok(());
     }
     lines.push(format_args!("DISPLAY ANNOTATIONS"))?;

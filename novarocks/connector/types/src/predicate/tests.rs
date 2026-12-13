@@ -1,0 +1,57 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+// Public results cannot distinguish a quadratic range scan from a merge.
+// Count only comparisons between range heads and probe lower-bound checks.
+use super::*;
+use std::cell::Cell;
+
+thread_local! {
+    static STEPS: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn count_step() {
+    STEPS.set(STEPS.get() + 1);
+}
+
+#[test]
+fn sorted_set_operations_advance_without_rescanning() {
+    let n = MAX_VALUE_SET_RANGES;
+    let points = |offset: i64| {
+        ValueSet::of_values(
+            ConnectorValueType::BigInt,
+            (0..n as i64)
+                .map(|i| ConnectorValue::BigInt(2 * i + offset))
+                .collect(),
+        )
+        .unwrap()
+    };
+    let even = points(0);
+    for right in [points(0), points(1), points(2 * n as i64)] {
+        STEPS.set(0);
+        even.intersect(&right).unwrap();
+        assert!(STEPS.get() < 2 * n);
+        STEPS.set(0);
+        let _ = even.union(&right);
+        assert!(STEPS.get() < 2 * n);
+    }
+    for v in [-1, 0, 1, n as i64, 2 * n as i64] {
+        STEPS.set(0);
+        even.contains_value(&ConnectorValue::BigInt(v)).unwrap();
+        assert!(STEPS.get() <= n.ilog2() as usize + 2);
+    }
+}
