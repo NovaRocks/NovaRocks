@@ -339,13 +339,17 @@ fn checked_cast_does_not_hide_later_offers() {
         novarocks_scalar_types::OperatorFunction::InList,
         vec![column_ref(), integer(1), integer(2)],
     );
-    assert!(offered(&scan(vec![checked.clone(), membership.clone()]), &columns()).is_empty());
+    let later = offered(&scan(vec![checked.clone(), membership.clone()]), &columns());
+    assert_eq!(later.len(), 1);
+    assert_eq!(later[0].occurrence().get(), 1);
+    assert!(later[0].exact_eligible());
     let needs = offered(&scan(vec![membership, checked]), &columns());
     let [need] = needs.as_ref() else {
         panic!("expected a single leading exact membership offer");
     };
     assert_eq!(need.occurrence().get(), 0);
     assert!(need.exact_eligible());
+    assert_eq!(later[0].constraint(), need.constraint());
     assert!(
         !need
             .constraint()
@@ -714,5 +718,78 @@ fn mutation_necessary_domain_keeps_every_match_and_does_not_authorize_mismatched
             assert!(accepts(0, d) && accepts(1, q));
         }
         assert!(!accepts(0, 2));
+    }
+}
+
+#[test]
+fn mandatory_domain_bytes_gate_individual_and_combined_offers_at_the_exact_limit() {
+    use crate::common::{BooleanOp, binary_operator::test_operator};
+    use novarocks_connector_types::{MAX_STATIC_SCAN_RETAINED_BYTES, ScanColumnId};
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+
+    let ty = FunctionValueType::new(DataType::Utf8, false);
+    let mut probe = column_ref();
+    probe.value_type = ty.clone();
+    let text = |value| TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::String(value)),
+        value_type: ty.clone(),
+    };
+    let entry = size_of::<ScanColumnId>() + size_of::<Domain>();
+    for combined in [false, true] {
+        // A separate Int32 equality adds a column, one range and two finite bounds.
+        let prefix = if combined {
+            entry + size_of::<Range>() + 8
+        } else {
+            0
+        };
+        // Excluding 256 points above one finite lower bound contributes 257
+        // ranges. Each excluded string is charged twice, the lower bound once.
+        let fixed =
+            size_of::<TupleDomain<ScanColumnId>>() + prefix + entry + 257 * size_of::<Range>();
+        let remaining = MAX_STATIC_SCAN_RETAINED_BYTES - fixed;
+        let width = remaining / 513;
+        for bytes in [remaining - 1, remaining, remaining + 1] {
+            let mut s = scan(vec![]);
+            s.columns[0].value_type = ty.clone();
+            s.table.columns[0].data_type = DataType::Utf8;
+            let mut map = if combined {
+                other_key(&mut s)
+            } else {
+                columns()
+            };
+            map.get_mut(&ColumnId(1)).unwrap().value_type = ConnectorValueType::Varchar;
+            let points = (1..=256).map(|i| text(format!("{i:0width$}")));
+            s.predicates.push(test_operator(
+                BooleanOp::And,
+                excluded(probe.clone(), points),
+                comparison(
+                    BinOp::Gt,
+                    probe.clone(),
+                    text("!".repeat(bytes - width * 512)),
+                ),
+                DecimalOverflowPolicy::OutputNull,
+            ));
+            s.predicates
+                .push(comparison(BinOp::Eq, probe.clone(), text("x".into())));
+            let mut expected = Vec::new();
+            if combined {
+                expected.push(0);
+            }
+            let position = u32::from(combined);
+            if bytes <= remaining {
+                expected.push(position);
+            }
+            expected.push(position + 1);
+            for mutation in [false, true] {
+                assert_eq!(
+                    offered_for(&s, &map, mutation)
+                        .iter()
+                        .map(|p| p.occurrence().get())
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "combined={combined} bytes={bytes} mutation={mutation}"
+                );
+            }
+        }
     }
 }

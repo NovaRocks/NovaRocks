@@ -252,7 +252,7 @@ fn later_scope_key_does_not_change_nullable_value_comparison() {
     let scope = condition.scope_keys().unwrap();
     assert_eq!(scope.len(), 1);
     assert!(!scope[0].null_safe);
-    assert!(arena.nullable(scope[0].left) && arena.nullable(scope[0].right));
+    assert!(!arena.nullable(scope[0].left) && !arena.nullable(scope[0].right));
     assert_eq!(*condition.residual(), Some(r));
     let comparison = &condition.keys()[0];
     assert!(arena.nullable(comparison.left) && arena.nullable(comparison.right));

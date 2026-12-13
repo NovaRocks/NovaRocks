@@ -37,6 +37,8 @@ PLAN FRAGMENT 2
   6:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=3}
     7:SCAN ${case_db}.oq8_reuse_l (alias=l) stats={rows=3}
          TABLE: ${case_db}.oq8_reuse_l
+         provider-filter scan=pr0 disposition=pruning-only
+           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k
          min-max stats
          predicates: l.k IS NOT NULL
@@ -51,6 +53,8 @@ PLAN FRAGMENT 3
     PARTITION: BROADCAST
 9:SCAN ${case_db}.oq8_reuse_r (alias=r) stats={rows=3}
      TABLE: ${case_db}.oq8_reuse_r
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, v
      min-max stats
      predicates: r.k IS NOT NULL

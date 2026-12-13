@@ -153,7 +153,10 @@ pub(super) fn admit_delete_predicate(
             if let Expr::Predicated(node) = expression
                 && !matches!(
                     node.predicate,
-                    Predicate::Comparison(_) | Predicate::In(_) | Predicate::IsNull(_)
+                    Predicate::Comparison(_)
+                        | Predicate::Between(_)
+                        | Predicate::In(_)
+                        | Predicate::IsNull(_)
                 )
             {
                 self.unsupported.get_or_insert(expression.span());

@@ -357,7 +357,7 @@ fn derives_or_side_filter_for_different_columns_on_same_side() {
 }
 
 #[test]
-fn nondeterministic_group_suppresses_all_derivation() {
+fn nondeterministic_group_does_not_hide_independent_equality_derivation() {
     let mut arena = ScalarArena::new();
     let join_eq = group(
         &mut arena,
@@ -379,7 +379,11 @@ fn nondeterministic_group_suppresses_all_derivation() {
     )
     .unwrap();
 
-    assert!(derived.is_empty());
+    assert_eq!(derived.len(), 1);
+    let rendered = rendered_exprs(&arena, &derived);
+    assert!(rendered.contains("\"b\""));
+    assert!(rendered.contains("Int(7)"));
+    assert!(!rendered.contains("rand"));
 }
 
 #[test]

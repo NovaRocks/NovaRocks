@@ -755,7 +755,7 @@ fn mv_mapping_preserves_selected_binary_order_and_exact_cast_policy() {
                 true,
             ),
             kind: ExprKind::Cast {
-                cast_mode: None,
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
                 expr: novarocks_sql_parser::ast::AstBox::new(col_ref(a)),
                 target: DataType::Decimal128(3, 0),
                 decimal_overflow_policy: policy,
