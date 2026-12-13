@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 
 use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;
 use novarocks_connector_types::StatisticsMetric;
 use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 use novarocks_connector_types::{
@@ -2123,6 +2124,7 @@ pub struct ProviderReadFact {
     occurrence: ProviderReadOccurrenceId,
     binding: SqlTableBindingId,
     contract: ProviderReadStaticContract,
+    filter_disposition: Option<ReadPushdownDisposition>,
 }
 
 impl fmt::Debug for ProviderReadFact {
@@ -2142,12 +2144,33 @@ impl ProviderReadFact {
         need: &ProviderReadNeed,
         contract: ProviderReadStaticContract,
     ) -> Result<Self, CompletionProtocolError> {
+        Self::negotiated_with_filter_disposition(need, contract, None)
+    }
+
+    /// The raw answer is FE display evidence. Only the validated predicate
+    /// guarantees in the contract decide which expressions remain executable.
+    pub fn negotiated_with_filter_disposition(
+        need: &ProviderReadNeed,
+        contract: ProviderReadStaticContract,
+        filter_disposition: Option<ReadPushdownDisposition>,
+    ) -> Result<Self, CompletionProtocolError> {
         validate_provider_contract(need, &contract)?;
+        if let Some(disposition) = filter_disposition
+            && (need.predicates.is_empty()
+                || (disposition != ReadPushdownDisposition::Exact
+                    && contract
+                        .predicates
+                        .iter()
+                        .any(|predicate| predicate.guarantee == PredicateGuaranteeKind::Exact)))
+        {
+            return Err(CompletionProtocolError::ProviderPredicateMismatch { id: need.id });
+        }
         Ok(Self {
             id: need.id,
             occurrence: need.occurrence,
             binding: need.binding,
             contract,
+            filter_disposition,
         })
     }
 
@@ -2273,10 +2296,38 @@ pub enum SqlDisplayIntent {
     Explain { level: ExplainLevel, analyze: bool },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// FE-only index over the original scan and predicate occurrences. Keep the
+/// request projection, never the provider's opaque column or read payload.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ProviderFilterDisplay {
+    pub(crate) disposition: Option<ReadPushdownDisposition>,
+    pub(crate) columns: Box<[Box<str>]>,
+    pub(crate) predicates: BTreeMap<ProviderPredicateOccurrenceId, ProviderConstraintDisplay>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ProviderConstraintDisplay {
+    pub(crate) constraint: Constraint<u32>,
+    pub(crate) exact_eligible: bool,
+    pub(crate) guarantee: PredicateGuaranteeKind,
+}
+
+pub(crate) type ProviderFilterDisplays = BTreeMap<ProviderReadOccurrenceId, ProviderFilterDisplay>;
+
+#[derive(Clone, Eq, PartialEq)]
 pub struct SqlDisplayAnnotation {
     key: Box<str>,
     value: Box<str>,
+    provider_filters: Option<std::sync::Arc<ProviderFilterDisplays>>,
+}
+
+impl fmt::Debug for SqlDisplayAnnotation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SqlDisplayAnnotation")
+            .field("key", &self.key)
+            .field("value", &self.value)
+            .finish()
+    }
 }
 
 impl SqlDisplayAnnotation {
@@ -2291,7 +2342,67 @@ impl SqlDisplayAnnotation {
         Ok(Self {
             key,
             value: value.into(),
+            provider_filters: None,
         })
+    }
+
+    /// Move the original requests into the display after exact batch validation.
+    /// The physical contract retains its own copy for lowering.
+    pub(super) fn for_provider_filters(
+        needs: Box<[ProviderReadNeed]>,
+        facts: &[ProviderReadFact],
+        control: &super::SqlCompileControl,
+    ) -> Result<Self, SqlCompileError> {
+        let facts: BTreeMap<_, _> = facts.iter().map(|fact| (fact.occurrence, fact)).collect();
+        let mut filters = BTreeMap::new();
+        for need in needs.into_vec() {
+            control.check()?;
+            let fact = facts[&need.occurrence];
+            let guarantees: BTreeMap<_, _> = fact
+                .contract
+                .predicates
+                .iter()
+                .map(|answer| (answer.occurrence, answer.guarantee))
+                .collect();
+            let predicates = need
+                .predicates
+                .into_vec()
+                .into_iter()
+                .map(|predicate| {
+                    let occurrence = predicate.occurrence;
+                    (
+                        occurrence,
+                        ProviderConstraintDisplay {
+                            constraint: predicate.constraint,
+                            exact_eligible: predicate.exact_eligible,
+                            guarantee: guarantees[&occurrence],
+                        },
+                    )
+                })
+                .collect();
+            filters.insert(
+                need.occurrence,
+                ProviderFilterDisplay {
+                    disposition: fact.filter_disposition,
+                    columns: need
+                        .columns
+                        .into_vec()
+                        .into_iter()
+                        .map(|column| column.name)
+                        .collect(),
+                    predicates,
+                },
+            );
+        }
+        Ok(Self {
+            key: "provider-filters".into(),
+            value: filters.len().to_string().into(),
+            provider_filters: Some(std::sync::Arc::new(filters)),
+        })
+    }
+
+    pub(crate) fn provider_filters(&self) -> Option<&ProviderFilterDisplays> {
+        self.provider_filters.as_deref()
     }
 
     pub fn key(&self) -> &str {
@@ -3630,8 +3741,20 @@ fn validate_provider_contract(
         .iter()
         .map(ProviderReadPredicateFact::occurrence)
         .collect::<BTreeSet<_>>();
+    // A single Filter was negotiated. A widened or compound offer keeps
+    // every original expression, even if the provider accepted its summary.
+    let claims_exact = contract
+        .predicates
+        .iter()
+        .any(|fact| fact.guarantee == PredicateGuaranteeKind::Exact);
     if actual_predicates.len() != contract.predicates.len()
         || actual_predicates != expected_predicates
+        || (claims_exact
+            && (need.predicates.iter().any(|need| !need.exact_eligible())
+                || contract
+                    .predicates
+                    .iter()
+                    .any(|fact| fact.guarantee != PredicateGuaranteeKind::Exact)))
     {
         return Err(CompletionProtocolError::ProviderPredicateMismatch { id: need.id });
     }
@@ -3899,6 +4022,28 @@ fn provider_constraint_dynamic_bytes(
         Ok(assignments),
         provider_expression_dynamic_bytes(constraint.expression()),
     ])
+}
+
+/// Mandatory backing alone can already exclude a candidate. Other scan
+/// charges (notably the private recipe) remain the frozen read's responsibility.
+pub(super) fn provider_domain_fits_scan(
+    summary: &novarocks_connector_types::TupleDomain<u32>,
+) -> Result<bool, CompletionProtocolError> {
+    let Some(domains) = summary.domains() else {
+        return Ok(true);
+    };
+    let required = checked_sum([
+        checked_mul(
+            domains.len(),
+            size_of::<novarocks_connector_types::ScanColumnId>()
+                + size_of::<novarocks_connector_types::Domain>(),
+        ),
+        checked_sum(domains.values().map(provider_domain_dynamic_bytes)),
+        checked_size(size_of::<
+            novarocks_connector_types::TupleDomain<novarocks_connector_types::ScanColumnId>,
+        >()),
+    ])?;
+    Ok(required <= checked_size(novarocks_connector_types::MAX_STATIC_SCAN_RETAINED_BYTES)?)
 }
 
 fn provider_domain_dynamic_bytes(
@@ -4984,6 +5129,11 @@ mod tests {
         need: &ProviderReadNeed,
         payload_sentinel: &[u8],
     ) -> ProviderReadStaticContract {
+        let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
+            PredicateGuaranteeKind::Exact
+        } else {
+            PredicateGuaranteeKind::PruningOnly
+        };
         let binding = connector_binding();
         ProviderReadStaticContract {
             sql_binding: need.binding(),
@@ -5023,12 +5173,7 @@ mod tests {
             predicates: need
                 .predicates()
                 .iter()
-                .map(|predicate| {
-                    ProviderReadPredicateFact::new(
-                        predicate.occurrence(),
-                        PredicateGuaranteeKind::Exact,
-                    )
-                })
+                .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             limit: match need.limit() {

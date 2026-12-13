@@ -1,3 +1,20 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
 use super::*;
 use crate::common::naa::NaaAuthorFacts;
 use novarocks_scalar_types::FunctionValueType;
@@ -167,7 +184,7 @@ fn scope_and_value_keep_distinct_roles_and_equality_modes() {
 }
 
 #[test]
-fn nullable_scope_before_required_error_stays_in_value_demand_eligibility() {
+fn nullable_scope_excludes_unknown_and_keeps_remaining_eligibility() {
     let mut arena = ScalarArena::new();
     let c = comparison(&mut arena);
     let s = scope(&mut arena, true, false);
@@ -183,12 +200,18 @@ fn nullable_scope_before_required_error_stays_in_value_demand_eligibility() {
     );
     let op = authored(&mut arena, c, Some(e));
     let condition = admit(&mut arena, &op).unwrap();
-    assert!(condition.scope_keys().unwrap().is_empty());
-    assert_eq!(*condition.residual(), Some(e));
+    let scope = condition.scope_keys().unwrap();
+    assert_eq!(scope.len(), 1);
+    assert!(!scope[0].null_safe);
+    assert!(arena.nullable(scope[0].left) && arena.nullable(scope[0].right));
+    assert_eq!(*condition.residual(), Some(r));
+    let comparison = &condition.keys()[0];
+    assert!(arena.nullable(comparison.left) && arena.nullable(comparison.right));
+    assert!(!comparison.null_safe);
 }
 
 #[test]
-fn nonnullable_safe_scope_prefix_can_exclude_without_skipping_required_error() {
+fn scope_keys_preserve_ordinary_and_null_safe_equality() {
     for null_safe in [false, true] {
         let mut arena = ScalarArena::new();
         let c = comparison(&mut arena);
@@ -210,7 +233,7 @@ fn nonnullable_safe_scope_prefix_can_exclude_without_skipping_required_error() {
 }
 
 #[test]
-fn a_later_nonnullable_scope_key_cannot_prune_before_required_value_work() {
+fn later_scope_key_does_not_change_nullable_value_comparison() {
     let mut arena = ScalarArena::new();
     let c = comparison(&mut arena);
     let s = scope(&mut arena, false, false);
@@ -226,8 +249,14 @@ fn a_later_nonnullable_scope_key_cannot_prune_before_required_value_work() {
     );
     let op = authored(&mut arena, c, Some(e));
     let condition = admit(&mut arena, &op).unwrap();
-    assert!(condition.scope_keys().unwrap().is_empty());
-    assert_eq!(*condition.residual(), Some(e));
+    let scope = condition.scope_keys().unwrap();
+    assert_eq!(scope.len(), 1);
+    assert!(!scope[0].null_safe);
+    assert!(!arena.nullable(scope[0].left) && !arena.nullable(scope[0].right));
+    assert_eq!(*condition.residual(), Some(r));
+    let comparison = &condition.keys()[0];
+    assert!(arena.nullable(comparison.left) && arena.nullable(comparison.right));
+    assert!(!comparison.null_safe);
 }
 
 #[test]
@@ -249,7 +278,7 @@ fn comparison_must_remain_the_original_guard_prefix() {
 }
 
 #[test]
-fn comparison_operand_cannot_be_hoisted_when_it_can_raise() {
+fn mixed_side_comparison_operand_cannot_be_oriented() {
     let mut arena = ScalarArena::new();
     let c = throwing(&mut arena);
     let op = authored(&mut arena, c, None);
@@ -257,13 +286,12 @@ fn comparison_operand_cannot_be_hoisted_when_it_can_raise() {
 }
 
 #[test]
-fn nullable_scope_operands_cannot_be_proved_total_by_boolean_annotation() {
+fn inconsistent_boolean_result_annotation_cannot_override_the_bound_comparison() {
     let mut arena = ScalarArena::new();
     let c = comparison(&mut arena);
     let scope = scope(&mut arena, true, false);
     let node = arena.node(scope).clone();
-    // The prefix proof must use the signed operand domains, even when a
-    // Boolean result annotation alone cannot establish NULL exclusion.
+    // A mismatched result declaration must fail the overload check.
     let scope = intern(&mut arena, node, DataType::Boolean, false);
     let r = throwing(&mut arena);
     let e = binary(
@@ -286,4 +314,91 @@ fn nullable_scope_operands_cannot_be_proved_total_by_boolean_annotation() {
     };
     assert!(scope_keys.is_empty());
     assert_eq!(eligibility, Some(e));
+}
+
+#[test]
+fn orientable_fallible_equality_is_neither_a_value_nor_a_scope_key() {
+    let mut arena = ScalarArena::new();
+    let left = column(&mut arena, 5, false);
+    let right = column(&mut arena, 6, false);
+    let divide = binary(
+        &mut arena,
+        left,
+        crate::common::BinOp::Div,
+        left,
+        DataType::Int32,
+        false,
+    );
+    let checked = binary(
+        &mut arena,
+        divide,
+        crate::common::BinOp::Eq,
+        right,
+        DataType::Boolean,
+        false,
+    );
+    assert!(arena.effects(checked).may_fail());
+    let op = authored(&mut arena, checked, None);
+    assert!(admit(&mut arena, &op).is_none());
+    let c = comparison(&mut arena);
+    let op = authored(&mut arena, c, Some(checked));
+    let admitted = admit(&mut arena, &op).unwrap();
+    assert!(admitted.scope_keys().unwrap().is_empty());
+    assert_eq!(*admitted.residual(), Some(checked));
+
+    let ordinary = ordinary_hash_condition(
+        checked,
+        &mut arena,
+        &HashSet::from([ColumnId::new_for_test(5)]),
+        &HashSet::from([ColumnId::new_for_test(6)]),
+        [&[], &[]],
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(ordinary.keys().len(), 1);
+    assert!(!ordinary.keys()[0].facts.runtime_filter_eligible);
+}
+
+#[test]
+fn left_mark_accepts_only_one_unguarded_value_comparison() {
+    let mut arena = ScalarArena::new();
+    let [left, right] = [1, 2].map(|id| {
+        intern(
+            &mut arena,
+            ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
+            DataType::Binary,
+            true,
+        )
+    });
+    let c = binary(
+        &mut arena,
+        left,
+        crate::common::BinOp::Eq,
+        right,
+        DataType::Boolean,
+        true,
+    );
+    let s = scope(&mut arena, true, false);
+    let mark = JoinKind::LeftMark {
+        mark: ColumnId::new_for_test(7),
+    };
+    let mut op = authored(&mut arena, c, None);
+    op.join_type = mark;
+    assert_eq!(admit(&mut arena, &op).unwrap().keys().len(), 1);
+    let mut scoped = authored(&mut arena, c, Some(s));
+    scoped.join_type = mark;
+    assert!(admit(&mut arena, &scoped).is_none());
+    let both = binary(
+        &mut arena,
+        c,
+        crate::common::BooleanOp::And,
+        s,
+        DataType::Boolean,
+        true,
+    );
+    let mut multi = authored(&mut arena, both, None);
+    assert_eq!(admit(&mut arena, &multi).unwrap().keys().len(), 2);
+    multi.join_type = mark;
+    assert!(admit(&mut arena, &multi).is_none());
 }

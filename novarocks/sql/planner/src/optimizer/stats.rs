@@ -4593,6 +4593,7 @@ mod tests {
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![
                         PhysicalHashJoinEqCondition {
+                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                             left: intern_typed(
                                 &mut memo.scalars,
                                 &col_ref("l_k1"),
@@ -4609,6 +4610,7 @@ mod tests {
                             match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
                         },
                         PhysicalHashJoinEqCondition {
+                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                             left: intern_typed(
                                 &mut memo.scalars,
                                 &col_ref("l_k2"),
@@ -4695,6 +4697,7 @@ mod tests {
                 distribution: JoinDistribution::Broadcast,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: intern_typed(
                             &mut memo.scalars,
                             &col_ref("l_key"),
@@ -5918,6 +5921,7 @@ mod tests {
                 distribution: JoinDistribution::Broadcast,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: intern_typed(
                             &mut memo.scalars,
                             &col_ref_id(701, "customer_id"),

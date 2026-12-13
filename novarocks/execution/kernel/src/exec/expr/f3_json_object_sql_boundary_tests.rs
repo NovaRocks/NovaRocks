@@ -116,7 +116,7 @@ fn json_object_sql_metadata_and_error_preservation() {
         let plan = source.plan();
         let result = plan.result_port().unwrap();
         let live = ancestors(plan, (result.fragment, result.output.node));
-        let mut owners = Vec::new();
+        let mut has_object = false;
         for fragment in plan.fragments().values() {
             for (_source_node, unit, id, expr) in super::sql_test_source::unit_definitions(fragment)
             {
@@ -179,10 +179,14 @@ fn json_object_sql_metadata_and_error_preservation() {
                     }
                     false
                 }));
-                owners.push((fragment.id(), _source_node.id));
+                has_object = true;
             }
         }
-        assert!(!owners.is_empty(), "throwing JSON projection must remain");
+        assert_eq!(
+            has_object,
+            !matches!(query, 10 | 11),
+            "only a demanded JSON projection survives in query {query}"
+        );
         if *query == 11 {
             let scans = live
                 .iter()
@@ -202,15 +206,8 @@ fn json_object_sql_metadata_and_error_preservation() {
                             [guarantee] if guarantee.kind == novarocks_physical_plan::PredicateGuaranteeKind::Exact
                         )
                 })
-                .collect::<Vec<_>>();
-            let [scan] = scans.as_slice() else {
-                panic!("one Scan applies the necessary id predicate");
-            };
-            assert!(
-                owners
-                    .iter()
-                    .all(|owner| ancestors(plan, *owner).contains(scan))
-            );
+                .count();
+            assert_eq!(scans, 1, "one Scan applies the necessary id predicate");
         }
         let headers = result
             .fields

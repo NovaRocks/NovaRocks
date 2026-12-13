@@ -26,6 +26,11 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, INNER, eq: [r.k = l.k, r.score = l.score]) bcast_verdict=feasible stats={rows=11212646}
     3:SCAN ${case_db}.residual_rng_r (alias=r) stats={rows=20250}
          TABLE: ${case_db}.residual_rng_r
+         provider-filter scan=pr0 disposition=pruning-only
+           provider-constraint occurrence=0 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           provider-constraint occurrence=1 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           provider-constraint occurrence=2 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           provider-constraint occurrence=3 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k, score, payload
          min-max stats
          predicates: 10 <= r.score AND r.score <= 40 AND r.k IS NOT NULL AND r.score IS NOT NULL
@@ -40,6 +45,12 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 5:SCAN ${case_db}.residual_rng_l (alias=l) stats={rows=8859}
      TABLE: ${case_db}.residual_rng_l
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=score ordinal=1 values=[10,20] U [30,40] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+       provider-constraint occurrence=1 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       provider-constraint occurrence=2 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       provider-constraint occurrence=3 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       provider-constraint occurrence=4 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, score, payload
      min-max stats
      predicates: 10 <= l.score AND l.score <= 20 OR 30 <= l.score AND l.score <= 40 AND 10 <= l.score AND l.score <= 40 AND l.k IS NOT NULL AND l.score IS NOT NULL

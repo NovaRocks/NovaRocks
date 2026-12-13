@@ -46,3 +46,43 @@ id
 -- types	bigint	bigint
 k	total
 1	10
+
+-- query 35
+-- types	bigint	bigint
+k	total
+1	10
+
+-- query 38
+-- types	bigint
+k
+3
+
+-- query 39
+-- types	bigint	bigint
+k	total
+1	10
+
+-- query 40
+-- types	integer
+id
+1
+
+-- query 42
+-- types	integer
+id
+1
+
+-- query 43
+-- types	bigint
+representations
+2
+
+-- query 44
+-- types	bigint
+n
+2
+
+-- query 46
+-- types	bigint
+n
+2

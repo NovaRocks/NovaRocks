@@ -23,7 +23,7 @@
 use std::collections::HashSet;
 
 use arrow::datatypes::DataType;
-use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
+use novarocks_scalar_types::{JoinKeyMatch, OperatorFunction, ValueLogicalType};
 
 use crate::column_id::ColumnId;
 use crate::common::{JoinKind, OutputColumn};
@@ -63,6 +63,7 @@ struct ScalarHashJoinEqCondition {
     null_safe: bool,
     match_relation: novarocks_scalar_types::JoinKeyMatch,
     origin: ScalarId,
+    operator: OperatorFunction,
 }
 
 /// Orient an eq pair so that the first element references the left child's
@@ -129,17 +130,50 @@ fn hash_join_key_type_is_supported(data_type: &DataType) -> bool {
     )
 }
 
+impl ScalarHashJoinEqCondition {
+    fn safe_to_derive(&self, arena: &ScalarArena) -> bool {
+        [self.origin, self.left, self.right]
+            .into_iter()
+            .all(|id| safe_key_operand(arena, id))
+    }
+
+    fn physical(self, arena: &ScalarArena) -> PhysicalHashJoinEqCondition {
+        PhysicalHashJoinEqCondition {
+            facts: HashJoinKeyFacts::new(self.safe_to_derive(arena)),
+            left: self.left,
+            right: self.right,
+            null_safe: self.null_safe,
+            match_relation: self.match_relation,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum KeySource {
+    OrdinaryConjunct,
+    DerivedOrNullAware,
+}
+
 fn place_hash_join_key(
     arena: &ScalarArena,
     eq: ScalarHashJoinEqCondition,
+    source: KeySource,
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarHashJoinEqCondition>, crate::compiler::SqlCompileError> {
-    if !safe_key_operand(arena, eq.origin)
-        || !safe_key_operand(arena, eq.left)
-        || !safe_key_operand(arena, eq.right)
-    {
+    // Only an original ordinary equality may evaluate a fallible key
+    // before pairing. Keep the stronger proof for every derived use.
+    let admitted = match (source, eq.operator) {
+        (KeySource::OrdinaryConjunct, OperatorFunction::Equal) => {
+            [eq.origin, eq.left, eq.right].into_iter().all(|id| {
+                let effects = arena.effects(id);
+                effects.is_deterministic() && !effects.has_internal_assertion
+            })
+        }
+        _ => eq.safe_to_derive(arena),
+    };
+    if !admitted {
         return Ok(None);
     }
     let Some(eq) = orient_eq_pair(eq, arena, left_ids, right_ids) else {
@@ -157,8 +191,6 @@ fn place_hash_join_key(
 }
 
 fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinEqCondition> {
-    use novarocks_scalar_types::OperatorFunction;
-
     let (operator, [left, right]) = crate::common::binary_operator::scalar_operands(arena, expr)?;
     let null_safe = match operator {
         OperatorFunction::Equal | OperatorFunction::SubqueryFloatEqual => false,
@@ -222,6 +254,7 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
         null_safe,
         match_relation,
         origin: expr,
+        operator,
     })
 }
 
@@ -528,50 +561,48 @@ fn null_aware_hash_condition(
     if comparisons.is_empty() || !comparison_rest.is_empty() {
         return Ok(None);
     }
+    if matches!(op.join_type, JoinKind::LeftMark { .. })
+        && (comparisons.len() != 1 || author.eligibility.is_some())
+    {
+        return Ok(None);
+    }
     let mut value_equal_keys = Vec::new();
     for pair in comparisons {
-        let Some(pair) = place_hash_join_key(arena, pair, left_ids, right_ids, control)? else {
+        let Some(pair) = place_hash_join_key(
+            arena,
+            pair,
+            KeySource::DerivedOrNullAware,
+            left_ids,
+            right_ids,
+            control,
+        )?
+        else {
             return Ok(None);
         };
-        value_equal_keys.push(PhysicalHashJoinEqCondition {
-            left: pair.left,
-            right: pair.right,
-            null_safe: pair.null_safe,
-            match_relation: pair.match_relation,
-        });
+        value_equal_keys.push(pair.physical(arena));
     }
     let mut scope_keys = Vec::new();
     let mut remaining = Vec::new();
     if let Some(eligibility) = author.eligibility {
-        let total = safe_key_operand(arena, eligibility);
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(arena, eligibility, &mut conjuncts);
-        let mut safe_prefix = true;
         for conjunct in conjuncts {
-            // A nullable Value-demand prefix cannot suppress required work
-            // after UNKNOWN. A nonnullable safe prefix, or a total E, can.
-            let candidate = comparison_key(arena, conjunct).filter(|pair| {
-                total
-                    || (safe_prefix
-                        && (pair.null_safe
-                            || (!arena.nullable(conjunct)
-                                && !arena.nullable(pair.left)
-                                && !arena.nullable(pair.right))))
-            });
-            let extracted = match candidate {
-                Some(pair) => place_hash_join_key(arena, pair, left_ids, right_ids, control)?,
-                None => None,
-            };
-            if let Some(pair) = extracted {
-                scope_keys.push(PhysicalHashJoinEqCondition {
-                    left: pair.left,
-                    right: pair.right,
-                    null_safe: pair.null_safe,
-                    match_relation: pair.match_relation,
-                });
+            control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
+            // Eligibility requires TRUE. An ordinary nullable equality
+            // excludes UNKNOWN from the scope without changing C's NULLs.
+            if let Some(pair) = comparison_key(arena, conjunct)
+                && let Some(pair) = place_hash_join_key(
+                    arena,
+                    pair,
+                    KeySource::DerivedOrNullAware,
+                    left_ids,
+                    right_ids,
+                    control,
+                )?
+            {
+                scope_keys.push(pair.physical(arena));
             } else {
                 remaining.push(conjunct);
-                safe_prefix = false;
             }
         }
     }
@@ -598,51 +629,48 @@ fn ordinary_hash_condition(
     inputs: [&[OutputColumn]; 2],
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarJoinCondition>, crate::compiler::SqlCompileError> {
-    let effects = arena.effects(condition);
-    // Hash changes physical pair traversal. Stateful work or invocation Data
-    // needs a separate pair-domain proof, even if the equality is total.
-    if !effects.expression.permits_same_row_kernel_replay()
-        || !effects.permits_filter_row_elimination
-    {
-        return Ok(None);
-    }
-
     let mut conjuncts = Vec::new();
     scalar_expr::split_conjuncts(arena, condition, &mut conjuncts);
     let mut keys = Vec::new();
     let mut residual = Vec::new();
-    let mut can_prune_pairs = true;
     for conjunct in conjuncts {
         control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
-        let pair = if can_prune_pairs {
-            match comparison_key(arena, conjunct) {
-                Some(pair) if pair.match_relation == JoinKeyMatch::JsonCanonical => {
-                    place_json_join_key(arena, pair, left_ids, right_ids, inputs)
-                }
-                Some(pair) => place_hash_join_key(arena, pair, left_ids, right_ids, control)?,
-                None => None,
+        let pair = match comparison_key(arena, conjunct) {
+            Some(pair) if pair.match_relation == JoinKeyMatch::JsonCanonical => {
+                place_json_join_key(arena, pair, left_ids, right_ids, inputs)
             }
-        } else {
-            None
+            Some(pair) => place_hash_join_key(
+                arena,
+                pair,
+                KeySource::OrdinaryConjunct,
+                left_ids,
+                right_ids,
+                control,
+            )?,
+            None => None,
         };
         if let Some(pair) = pair {
             keys.push(pair);
         } else {
-            // Hash rejects pairs before evaluating the residual. A later key
-            // cannot hide a required error or effect of an earlier conjunct.
-            can_prune_pairs &= arena.effects(conjunct).can_skip_for_earlier_filter();
             residual.push(conjunct);
         }
     }
     // Retain the original total AND/OR path. Factoring inside a condition
     // that can raise is not licensed by the outer TruthOnly proof.
-    if keys.is_empty() && effects.can_share() {
+    if keys.is_empty() && arena.effects(condition).can_share() {
         let mut rewritten = Vec::new();
         for part in residual {
             let (common, remaining) = try_extract_common_eq_from_or(arena, part, control)?;
             let mut placed = Vec::new();
             for pair in common {
-                let Some(pair) = place_hash_join_key(arena, pair, left_ids, right_ids, control)?
+                let Some(pair) = place_hash_join_key(
+                    arena,
+                    pair,
+                    KeySource::DerivedOrNullAware,
+                    left_ids,
+                    right_ids,
+                    control,
+                )?
                 else {
                     placed.clear();
                     break;
@@ -662,15 +690,7 @@ fn ordinary_hash_condition(
         return Ok(None);
     }
     Ok(Some(novarocks_physical_plan::HashJoinCondition::Ordinary {
-        keys: keys
-            .into_iter()
-            .map(|eq| PhysicalHashJoinEqCondition {
-                left: eq.left,
-                right: eq.right,
-                null_safe: eq.null_safe,
-                match_relation: eq.match_relation,
-            })
-            .collect(),
+        keys: keys.into_iter().map(|eq| eq.physical(arena)).collect(),
         residual: scalar_expr::combine_conjuncts(arena, residual, control)?,
     }))
 }
@@ -750,18 +770,31 @@ fn choose_hash_join(
     }))
 }
 
-fn project_json_join_side(
+fn project_join_side(
     memo: &mut Memo,
     group: GroupId,
     keys: &mut [PhysicalHashJoinEqCondition],
     side: novarocks_physical_plan::JoinSide,
+    mixed_keys: bool,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<GroupId, crate::compiler::SqlCompileError> {
     use crate::optimizer::logical_props::{derive_for_group, make_column_ref_expr};
+    use novarocks_physical_plan::JoinSide;
     use novarocks_scalar_types::CompilePhase;
 
+    let needs_projection = |key: &PhysicalHashJoinEqCondition, arena: &ScalarArena| {
+        let operand = match side {
+            JoinSide::Left => key.left,
+            JoinSide::Right => key.right,
+        };
+        key.match_relation == JoinKeyMatch::JsonCanonical
+            || (mixed_keys && !matches!(arena.node(operand), ScalarNode::ColumnRef(_)))
+    };
+    if !keys.iter().any(|key| needs_projection(key, &memo.scalars)) {
+        return Ok(group);
+    }
     let Some(props) = memo.groups[group].logical_props.clone() else {
-        return Err("JSON join input is missing its proved output columns"
+        return Err("Hash join input is missing its proved output columns"
             .to_owned()
             .into());
     };
@@ -777,31 +810,36 @@ fn project_json_join_side(
     let mut outputs = props.output_columns;
     for (ordinal, key) in keys.iter_mut().enumerate() {
         control.checkpoint(CompilePhase::Validate, 1)?;
-        if key.match_relation != JoinKeyMatch::JsonCanonical {
+        if !needs_projection(key, &memo.scalars) {
             continue;
         }
-        let operand = match side {
-            novarocks_physical_plan::JoinSide::Left => &mut key.left,
-            novarocks_physical_plan::JoinSide::Right => &mut key.right,
+        let (operand, private) = match side {
+            JoinSide::Left => (&mut key.left, &mut key.facts.private_left),
+            JoinSide::Right => (&mut key.right, &mut key.facts.private_right),
         };
-        let catalog = memo
-            .function_catalog
-            .as_deref()
-            .expect("function catalog must be installed before join implementation");
-        let expr = crate::optimizer::scalar::intern_json_canonical_key_projection(
-            catalog,
-            &mut memo.scalars,
-            *operand,
-            control,
-        )?;
+        let (expr, name) = if key.match_relation == JoinKeyMatch::JsonCanonical {
+            let catalog = memo
+                .function_catalog
+                .as_deref()
+                .expect("function catalog must be installed before join implementation");
+            let expr = crate::optimizer::scalar::intern_json_canonical_key_projection(
+                catalog,
+                &mut memo.scalars,
+                *operand,
+                control,
+            )?;
+            (expr, format!("__json_join_key_{ordinal}"))
+        } else {
+            (*operand, format!("__join_key_{ordinal}"))
+        };
         let value_type = memo.scalars.value_type(expr).clone();
-        let name = format!("__json_join_key_{ordinal}");
         let column = OutputColumn {
             column_id: memo.factory.create(None, name.clone(), value_type.clone()),
             name,
             value_type,
             is_internal: true,
         };
+        *private = Some(column.column_id);
         *operand = make_column_ref_expr(&mut memo.scalars, &column, control)?;
         items.push(ScalarProjectItem {
             expr,
@@ -855,14 +893,20 @@ impl Rule for JoinToHashJoin {
         let mut children = expr.children.clone();
         if let novarocks_physical_plan::HashJoinCondition::Ordinary { keys, .. } =
             &mut hash.condition
-            && keys
-                .iter()
-                .any(|key| key.match_relation == JoinKeyMatch::JsonCanonical)
         {
+            use crate::optimizer::derive::hash_join::shuffle_join_eq_condition_is_supported;
             use novarocks_physical_plan::JoinSide;
-            children[0] = project_json_join_side(memo, children[0], keys, JoinSide::Left, control)?;
-            children[1] =
-                project_json_join_side(memo, children[1], keys, JoinSide::Right, control)?;
+            // Only materialize ordinary expressions to preserve an existing
+            // partitionable key. A lone widening cast keeps its old alternatives.
+            let mixed_keys = keys.len() > 1
+                && keys.iter().any(|key| {
+                    key.match_relation == JoinKeyMatch::JsonCanonical
+                        || shuffle_join_eq_condition_is_supported(&memo.scalars, key)
+                });
+            for (index, side) in [JoinSide::Left, JoinSide::Right].into_iter().enumerate() {
+                children[index] =
+                    project_join_side(memo, children[index], keys, side, mixed_keys, control)?;
+            }
         }
         Ok(vec![NewExpr {
             op: Operator::PhysicalHashJoin(hash),
@@ -2052,7 +2096,7 @@ mod eq_pair_tests {
 }
 
 #[cfg(test)]
-mod join_demotion_tests;
+mod tests;
 
 #[cfg(test)]
 mod window_split_tests {
@@ -2560,7 +2604,3 @@ mod two_phase_agg_tests {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "naa_admission_tests.rs"]
-mod naa_admission_tests;

@@ -18,3 +18,21 @@ id	v
 -- types	bigint	bigint
 distinct_row_ids	total_rows
 2	2
+
+-- query 8
+-- types	bigint	varchar
+id	v
+1	a_updated
+2	b_updated
+
+-- query 10
+-- types	bigint	varchar
+id	v
+1	a_updated
+2	b_updated
+
+-- query 12
+-- types	bigint	varchar
+id	v
+1	a_updated
+2	b_updated

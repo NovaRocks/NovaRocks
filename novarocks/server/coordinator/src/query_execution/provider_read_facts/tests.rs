@@ -243,6 +243,7 @@ fn only_an_exact_filter_answer_guarantees_a_predicate() {
             let filter = &mut outcomes[offer.filter.unwrap()];
             filter.residual = Some(ConnectorReadConstraint::of_summary(TupleDomain::all()));
         }
+        assert_eq!(filter_disposition(&offer, &outcomes), Some(disposition));
         let facts = predicate_facts(&need, &offer, &outcomes);
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].guarantee(), expected, "{disposition:?}");
@@ -254,7 +255,21 @@ fn only_an_exact_filter_answer_guarantees_a_predicate() {
 #[test]
 fn a_declined_filter_leaves_the_reader_nothing() {
     let need = a_need(None);
-    let offer = offer_of(&need);
+    let mut offer = offer_of(&need);
+    // A non-trivial summary distinguishes a declined Filter from one the
+    // reader actually receives for pruning.
+    offer.ops[offer.filter.unwrap()] = ReadPushdownOp::Filter {
+        constraint: ConnectorReadConstraint::of_summary(TupleDomain::none()),
+    };
+    let pruning = all_answered(
+        &offer,
+        ReadPushdownDisposition::PruningOnly,
+        ReadPushdownDisposition::Exact,
+    );
+    let (enforced, unenforced, remaining) = filter_responsibility(&offer, &pruning, false);
+    assert!(enforced.is_all());
+    assert!(unenforced.is_none());
+    assert!(remaining.is_none());
     for disposition in [
         ReadPushdownDisposition::Unsupported,
         // `Exact` without a residual is the same case: a provider that
@@ -263,6 +278,7 @@ fn a_declined_filter_leaves_the_reader_nothing() {
         ReadPushdownDisposition::Exact,
     ] {
         let outcomes = all_answered(&offer, disposition, ReadPushdownDisposition::Exact);
+        assert_eq!(filter_disposition(&offer, &outcomes), Some(disposition));
         let (enforced, unenforced, remaining) = filter_responsibility(&offer, &outcomes, false);
         assert!(!entire_filter_exact(&need, &offer, &outcomes));
         assert_eq!(enforced, TupleDomain::all(), "{disposition:?}");

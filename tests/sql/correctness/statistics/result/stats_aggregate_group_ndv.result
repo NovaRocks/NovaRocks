@@ -31,5 +31,6 @@ PLAN FRAGMENT 2
   aggregations: sum(v)
   5:SCAN ${case_db}.oq12_stats_group stats={rows=1000}
        TABLE: ${case_db}.oq12_stats_group
+       provider-filter scan=pr0 disposition=not-offered
        columns: a, b, v
        min-max stats

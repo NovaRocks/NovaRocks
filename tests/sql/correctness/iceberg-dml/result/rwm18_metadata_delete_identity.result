@@ -60,3 +60,29 @@ snapshots
 -- query 25
 -- types	bigint
 id
+
+-- query 30
+-- types	integer
+p
+30
+NULL
+
+-- query 35
+-- types	integer
+p
+30
+NULL
+
+-- query 40
+-- types	integer
+p
+30
+NULL
+
+-- query 45
+-- types	integer
+p
+10
+20
+30
+NULL

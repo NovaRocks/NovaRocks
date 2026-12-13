@@ -16,7 +16,7 @@
 // under the License.
 
 //! Real SQL bindings preserve selected row errors and whole-invocation Data.
-use super::*;
+use super::super::*;
 use crate::optimizer::{OptimizedOperatorNode, operator::Operator, scalar::ScalarNode};
 use arrow::datatypes::DataType;
 use novarocks_functions::PureKernelAbi;
@@ -150,19 +150,14 @@ fn subtree_has_invocation_data(node: &OptimizedOperatorNode) -> bool {
     invocation_data_project(node) || node.children.iter().any(subtree_has_invocation_data)
 }
 
-fn filter_above_invocation_data(node: &OptimizedOperatorNode) -> bool {
-    (matches!(&node.op, Operator::PhysicalFilter(_))
-        && node.children.iter().any(subtree_has_invocation_data))
-        || node.children.iter().any(filter_above_invocation_data)
-}
-
 #[test]
-fn scalar_invocation_data_keeps_an_unreferenced_project_and_its_original_filter_boundary() {
-    let output = compile(
-        "SELECT id FROM (SELECT id, __array_struct_subfield(ARRAY[CAST(ROW(n) AS ROW(field_value bigint))], 'field_value') AS unused_error FROM t) s WHERE id = 2 ORDER BY id",
-    );
-    assert!(subtree_has_invocation_data(&output.optimized_tree));
-    assert!(filter_above_invocation_data(&output.optimized_tree));
+fn scalar_invocation_data_follows_projection_demand() {
+    let sql = "SELECT id FROM (SELECT id, __array_struct_subfield(ARRAY[CAST(ROW(n) AS ROW(field_value bigint))], 'field_value') AS unused_error FROM t) s WHERE id = 2 ORDER BY id";
+    assert!(!subtree_has_invocation_data(&compile(sql).optimized_tree));
+    let demanded = sql.replacen("SELECT id FROM", "SELECT id, unused_error FROM", 1);
+    assert!(subtree_has_invocation_data(
+        &compile(&demanded).optimized_tree
+    ));
 }
 
 #[test]
@@ -178,10 +173,11 @@ fn c16_p1_json_object_real_sql_pruning_and_filter_rules_preserve_selected_row_er
                 "SELECT id FROM (SELECT id, JSON_OBJECT(KEY IF(id = 2, NULL, CAST(n AS VARCHAR)) VALUE n RETURNING JSON) AS unused_error FROM t) s {suffix}"
             );
             let output = compile(&sql);
-            assert!(
-                subtree_has_json_row_error(&output.optimized_tree),
-                "PruneProjectColumns retains the unreferenced selected-row error use"
-            );
+            assert!(!subtree_has_json_row_error(&output.optimized_tree));
+            let demanded = sql.replacen("SELECT id FROM", "SELECT id, unused_error FROM", 1);
+            assert!(subtree_has_json_row_error(
+                &compile(&demanded).optimized_tree
+            ));
         }
     }
 }
@@ -286,6 +282,9 @@ fn c16_p1_json_object_nested_index_keeps_accurate_types_and_row_error_for_compil
                 "SELECT id FROM (SELECT id, JSON_OBJECT(KEY ARRAY[ARRAY[CAST(id AS VARCHAR), CAST(n AS VARCHAR)]][IF(id = 2, NULL, 1)][1] VALUE n RETURNING JSON) AS unused_error FROM t) s {suffix}"
             );
             let output = compile_with_id_type(&sql, DataType::Int32);
+            assert_eq!(check(&output.optimized_tree), 0);
+            let demanded = sql.replacen("SELECT id FROM", "SELECT id, unused_error FROM", 1);
+            let output = compile_with_id_type(&demanded, DataType::Int32);
             assert_eq!(check(&output.optimized_tree), 1);
         }
     }

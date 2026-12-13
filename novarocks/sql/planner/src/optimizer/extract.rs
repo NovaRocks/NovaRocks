@@ -49,6 +49,17 @@ pub(crate) fn extract_best(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    extract_group(memo, root_group, required, winners, control, false)
+}
+
+fn extract_group(
+    memo: &mut Memo,
+    root_group: GroupId,
+    required: &PhysicalPropertySet,
+    winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
+    control: &dyn PureCompileControl,
+    join_key_project: bool,
+) -> Result<OptimizedOperatorNode, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
     let cache_key = (root_group, required.clone());
     let winner = winners.get(&cache_key).ok_or_else(|| {
@@ -116,7 +127,20 @@ pub(crate) fn extract_best(
     let mut children = Vec::with_capacity(expr.children.len());
     for (i, &child_group_id) in expr.children.iter().enumerate() {
         let child_req = child_reqs[i].clone();
-        let child_node = extract_best(memo, child_group_id, &child_req, winners, control)?;
+        let projects_keys = matches!(&expr.op, Operator::PhysicalHashJoin(join)
+        if join.condition.keys().iter().any(|key| match i {
+            0 => key.facts.private_left.is_some(),
+            1 => key.facts.private_right.is_some(),
+            _ => false,
+        }));
+        let child_node = extract_group(
+            memo,
+            child_group_id,
+            &child_req,
+            winners,
+            control,
+            projects_keys,
+        )?;
         children.push(child_node);
     }
 
@@ -124,6 +148,27 @@ pub(crate) fn extract_best(
         Operator::PhysicalCTEAnchor(op) => Operator::PhysicalCTEAnchor(op.clone()),
         other => other.clone(),
     };
+    if join_key_project {
+        // Join implementation appends private keys to a pass-through of the
+        // logical input. Only the winner knows which input columns survived
+        // pruning. Never discard a key expression or repair a user projection.
+        let (Operator::PhysicalProject(project), [input]) = (&mut op, children.as_slice()) else {
+            return Err(
+                "Private hash keys require a projection on the original join input"
+                    .to_owned()
+                    .into(),
+            );
+        };
+        let produced = input
+            .output_columns
+            .iter()
+            .map(|column| column.column_id)
+            .collect::<std::collections::HashSet<_>>();
+        project.items.retain(|item| {
+            !matches!(memo.scalars.node(item.expr), ScalarNode::ColumnRef(id)
+                if *id == item.output_column_id && !produced.contains(id))
+        });
+    }
     let join_distribution = if matches!(op, Operator::PhysicalHashJoin(_)) {
         crate::optimizer::derive::hash_join::join_execution_distribution_for_alternative(
             &winner.alt_kind,
@@ -228,14 +273,7 @@ fn output_columns_for_physical_expr(
                 .condition
                 .keys()
                 .iter()
-                .filter(|key| {
-                    key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
-                })
-                .flat_map(|key| [key.left, key.right])
-                .filter_map(|operand| match scalars.node(operand) {
-                    ScalarNode::ColumnRef(id) => Some(*id),
-                    _ => None,
-                })
+                .flat_map(|key| key.facts.private_columns())
                 .collect::<std::collections::HashSet<_>>();
             if !private_keys.is_empty() {
                 output.retain(|column| !private_keys.contains(&column.column_id));
@@ -820,6 +858,7 @@ mod tests {
                 distribution: JoinDistribution::Unknown,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: left_key,
                         right: right_key,
                         null_safe: false,
@@ -1022,6 +1061,7 @@ mod tests {
         )
         .unwrap();
         let eq_condition = PhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             left: left_key,
             right: right_key,
             null_safe: false,
@@ -1204,6 +1244,7 @@ mod tests {
         )
         .unwrap();
         let eq_condition = PhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             left: left_key,
             right: right_key,
             null_safe: false,
@@ -1428,6 +1469,7 @@ mod tests {
                     distribution: JoinDistribution::Unknown,
                     condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                         keys: vec![PhysicalHashJoinEqCondition {
+                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                             left: left_key,
                             right: right_key,
                             null_safe: false,

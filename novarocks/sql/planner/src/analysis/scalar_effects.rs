@@ -33,7 +33,6 @@ use novarocks_scalar_types::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ScalarEffects {
     pub(crate) expression: ExpressionEffects,
-    pub(crate) permits_filter_row_elimination: bool,
     pub(crate) has_internal_assertion: bool,
 }
 
@@ -50,14 +49,12 @@ impl ScalarEffects {
                 ..ObservableEffects::NONE
             },
         },
-        permits_filter_row_elimination: false,
         has_internal_assertion: false,
     };
 
     const fn primitive(expression: ExpressionEffects) -> Self {
         Self {
             expression,
-            permits_filter_row_elimination: !expression.may_raise_invocation_data,
             has_internal_assertion: false,
         }
     }
@@ -65,8 +62,6 @@ impl ScalarEffects {
     pub(crate) fn join(self, child: Self) -> Self {
         Self {
             expression: self.expression.join(child.expression),
-            permits_filter_row_elimination: self.permits_filter_row_elimination
-                && child.permits_filter_row_elimination,
             has_internal_assertion: self.has_internal_assertion || child.has_internal_assertion,
         }
     }
@@ -75,12 +70,17 @@ impl ScalarEffects {
         self.expression.may_raise_row_error || self.expression.may_raise_invocation_data
     }
 
-    /// A later filter can omit this occurrence only if the omission cannot
-    /// hide a required error, effect, or internal check on a rejected row.
-    pub(crate) const fn can_skip_for_earlier_filter(self) -> bool {
-        !self.has_internal_assertion
-            && self.permits_filter_row_elimination
-            && self.expression.permits_earlier_evaluation()
+    /// An internal check must still run when its value is demanded.
+    pub(crate) const fn may_fail(self) -> bool {
+        self.may_raise_data() || self.has_internal_assertion
+    }
+
+    /// A deterministic expression can still fail. Moving it requires a
+    /// separate proof about which rows demand it at the new position.
+    pub(crate) const fn is_deterministic(self) -> bool {
+        !self.expression.value_stability.is_volatile()
+            && !self.expression.has_instance_state
+            && self.expression.observable_effects.is_empty()
     }
 
     pub(crate) const fn can_share(self) -> bool {
@@ -235,9 +235,6 @@ pub(crate) fn call_effects(
     let has_internal_assertion = function.as_str() == crate::functions::ASSERT_TRUE_ID;
     ScalarEffects {
         expression: call.own_effects,
-        permits_filter_row_elimination: !has_internal_assertion
-            && (call.permits_filter_row_elimination
-                || call.own_effects.permits_same_row_kernel_replay()),
         has_internal_assertion,
     }
 }

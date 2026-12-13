@@ -82,6 +82,7 @@ pub(crate) enum PhysicalHashJoinBuildSide {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalHashJoinEqCondition {
+    pub facts: crate::optimizer::operator::HashJoinKeyFacts,
     pub left: TypedExpr,
     pub right: TypedExpr,
     pub null_safe: bool,

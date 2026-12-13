@@ -37,6 +37,8 @@ PLAN FRAGMENT 2
   6:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=3}
     7:SCAN ${case_db}.oq8_reuse_l (alias=l) stats={rows=3}
          TABLE: ${case_db}.oq8_reuse_l
+         provider-filter scan=pr0 disposition=pruning-only
+           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k
          min-max stats
          predicates: l.k IS NOT NULL
@@ -51,6 +53,92 @@ PLAN FRAGMENT 3
     PARTITION: BROADCAST
 9:SCAN ${case_db}.oq8_reuse_r (alias=r) stats={rows=3}
      TABLE: ${case_db}.oq8_reuse_r
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, v
      min-max stats
      predicates: r.k IS NOT NULL
+
+-- query 18
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 19
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 20
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 21
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 22
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 23
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 24
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 25
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 26
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4
+
+-- query 27
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4
+
+-- query 28
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4
+
+-- query 29
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4

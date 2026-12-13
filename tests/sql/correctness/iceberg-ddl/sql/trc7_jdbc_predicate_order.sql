@@ -15,13 +15,17 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- An exact snapshot key may reduce input only after the original prefix allows it.
+-- A missing snapshot key eliminates all rows in either order.
 
 -- query 1
--- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT count(*) AS retained_types FROM system.jdbc.table_types
 WHERE CAST(table_type AS BIGINT) > 0 AND table_type = '__missing__';
 
 -- query 2
 SELECT count(*) AS retained_types FROM system.jdbc.table_types
 WHERE table_type = '__missing__' AND CAST(table_type AS BIGINT) > 0;
+
+-- query 3
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT count(*) FROM system.jdbc.table_types
+WHERE CAST(table_type AS BIGINT) > 0 AND table_type = 'TABLE';

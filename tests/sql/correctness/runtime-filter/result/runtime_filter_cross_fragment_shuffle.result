@@ -42,6 +42,8 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (p.k)
 7:SCAN ${case_db}.rf_shuffle_probe (alias=p) stats={rows=4}
      TABLE: ${case_db}.rf_shuffle_probe
+     provider-filter scan=pr0 disposition=pruning-only
+       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: p.k IS NOT NULL
@@ -55,6 +57,8 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (b.k)
 8:SCAN ${case_db}.rf_shuffle_build (alias=b) stats={rows=4}
      TABLE: ${case_db}.rf_shuffle_build
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

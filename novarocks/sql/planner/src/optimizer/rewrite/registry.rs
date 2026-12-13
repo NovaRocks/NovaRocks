@@ -40,6 +40,15 @@ pub(crate) fn query_constant_fold_stage() -> RewriteStage {
     )
 }
 
+pub(crate) fn inlined_project_pipeline() -> RewritePipeline {
+    use rules::predicate_pushdown::push_through_project::PushDownPredicateProject;
+    RewritePipeline::from_stages(vec![RewriteStage::new(
+        "PredicateThroughInlinedProject",
+        RewritePhase::StructuralRewrite,
+        vec![Box::new(PushDownPredicateProject)],
+    )])
+}
+
 pub(crate) fn query_rewrite_pipeline() -> RewritePipeline {
     RewritePipeline::from_stages(vec![
         RewriteStage::new(

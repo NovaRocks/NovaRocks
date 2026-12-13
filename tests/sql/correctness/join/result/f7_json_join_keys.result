@@ -20,6 +20,11 @@ left_id	right_id	left_json	right_json
 left_id	right_id
 1	11
 
+-- query 4
+-- types	bigint
+cnt
+0
+
 -- query 5
 -- types	integer	integer
 left_id	right_id

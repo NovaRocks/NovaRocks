@@ -218,9 +218,10 @@ fn normalize_inner(
                         "or"
                     };
                     work.flush()?;
-                    let can_commute = [*left, *right]
-                        .into_iter()
-                        .all(|operand| arena.effects(operand).can_skip_for_earlier_filter());
+                    let can_commute = [*left, *right].into_iter().all(|operand| {
+                        let effects = arena.effects(operand);
+                        effects.is_deterministic() && !effects.may_fail()
+                    });
                     work.flush()?;
                     let order = if can_commute {
                         NormArgumentOrder::Multiset

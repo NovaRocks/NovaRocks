@@ -15,7 +15,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Test Objective: A scalar subquery that returns more than one row must raise a
+-- A scalar subquery that returns more than one row must raise a
 -- runtime AssertOneRow error.  This is the base guarantee that
 -- RankingWindowPredicatePushdown must not change: returning >1 row in a scalar
 -- position must always error, regardless of whether the rule fires or not.
@@ -25,3 +25,44 @@ CREATE TABLE smr (k INT, v INT) WITH (format_version = 3);
 INSERT INTO smr VALUES ROW(1, 10), ROW(1, 20);
 -- @expect_error=[query.execution.invalid_data] Data failure (reason 7:316)
 SELECT (SELECT v FROM smr WHERE k = 1);
+
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k,s FROM t WHERE k=2;
+
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k,s FROM t WHERE k=1;
+
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k FROM t WHERE s=99;
+
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k FROM t WHERE s=10;
+
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k FROM (SELECT k, s AS z FROM t) a WHERE z=99;
+
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k FROM (SELECT k, s AS z FROM t) a WHERE z=10;
+
+-- @expect_error=[query.execution.invalid_data] Data failure (reason 1:422)
+WITH o(k) AS (VALUES (1), (2)),
+     i(k,v) AS (VALUES (1,10), (1,20), (2,30)),
+     t AS (SELECT o.k, (SELECT i.v FROM i WHERE i.k=o.k) AS s FROM o)
+SELECT k FROM t ORDER BY k;

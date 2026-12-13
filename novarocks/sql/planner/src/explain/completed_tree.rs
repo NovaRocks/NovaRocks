@@ -40,7 +40,7 @@ use novarocks_physical_plan::{
 };
 
 use crate::common::negation::{is_negation, write_negation};
-use crate::compiler::SqlCompileError;
+use crate::compiler::{ProviderFilterDisplays, SqlCompileError, SqlDisplayAnnotation};
 use crate::explain::ExplainLevel;
 use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
 
@@ -50,18 +50,29 @@ pub fn render_completed_plan_tree(
     level: ExplainLevel,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
-    render_tree_with_budget_observed(plan, level, ExplainRenderBudget::default(), control)
+    render_completed_plan_tree_with_display(
+        plan,
+        &[],
+        level,
+        ExplainRenderBudget::default(),
+        control,
+    )
 }
 
-fn render_tree_with_budget_observed(
+/// Render the completed operator tree with the FE evidence from this plan.
+pub fn render_completed_plan_tree_with_display(
     plan: &PhysicalPlan,
+    display: &[SqlDisplayAnnotation],
     level: ExplainLevel,
     budget: ExplainRenderBudget,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
     let mut out = ExplainRenderOutput::new_observed(budget, control)?;
     let mut path = Vec::new();
-    let context = TreeContext::new_observed(plan, level, &mut out, Some(control), &mut path)?;
+    let mut context = TreeContext::new_observed(plan, level, &mut out, Some(control), &mut path)?;
+    context.provider_filters = display
+        .iter()
+        .find_map(SqlDisplayAnnotation::provider_filters);
     let result: Result<(), SqlCompileError> = (|| {
         if context.costs() {
             for annotation in plan.annotations() {
@@ -123,8 +134,9 @@ fn render_tree_with_budget(
     level: ExplainLevel,
     budget: ExplainRenderBudget,
 ) -> Result<Vec<String>, SqlCompileError> {
-    render_tree_with_budget_observed(
+    render_completed_plan_tree_with_display(
         plan,
+        &[],
         level,
         budget,
         &crate::compiler::SqlCompileControl::unbounded(),
@@ -320,6 +332,7 @@ struct TreeContext<'a> {
     value_names: Vec<&'a PlanAnnotation>,
     display_ids: Vec<DisplayNode>,
     diagnostic: Option<RenderDiagnostic<'a>>,
+    provider_filters: Option<&'a ProviderFilterDisplays>,
 }
 
 fn annotation_key(annotation: &PlanAnnotation) -> (FragmentId, u32) {
@@ -513,6 +526,7 @@ impl<'a> TreeContext<'a> {
             value_names,
             display_ids,
             diagnostic: diagnostic_control.map(RenderDiagnostic::new),
+            provider_filters: None,
         };
         let mut next = 0;
         // Iterate the borrowed plan so the context remains mutable while IDs
@@ -1270,6 +1284,7 @@ impl TreeContext<'_> {
         let stats = self.stats_suffix(fragment.id(), node.id);
         match &node.kind {
             NodeKind::Scan {
+                occurrence,
                 relation: frozen,
                 residuals,
                 ..
@@ -1282,6 +1297,12 @@ impl TreeContext<'_> {
                     "{pad}     TABLE: {}",
                     relation_table(relation)
                 ))?;
+                super::completed::render_provider_filter(
+                    self.provider_filters,
+                    *occurrence,
+                    format_args!("{pad}     "),
+                    out,
+                )?;
                 if let Some(mv) =
                     self.node_annotation(fragment.id(), node.id, "sql.mv_rewritten_from")
                 {
@@ -1749,4 +1770,7 @@ fn partition_topn_text(kind: novarocks_physical_plan::PartitionTopNType) -> &'st
 
 #[cfg(test)]
 #[path = "completed_tree_tests.rs"]
+mod legacy;
+
+#[cfg(test)]
 mod tests;

@@ -311,17 +311,16 @@ fn tag_project(
     // parent_needed: they carry runtime correctness checks (e.g. the per-group
     // row-check from ScalarApplyToJoin) whose column refs (e.g. the count
     // column from the grouping aggregate) must remain available to the child.
-    // Other potentially failing expressions need the same input-column retention.
+    // Synthetic UNSET items are also retained by PruneProjectColumns.
     let child_needed: HashSet<ColumnId> = node
         .items
         .iter()
         .filter(|item| match &parent_needed {
             None => true,
             Some(n) => {
-                let is_needed = n.contains(&item.output_column_id);
-                let must_evaluate =
-                    crate::optimizer::scalar_expr::must_retain_projection(arena, item.expr);
-                is_needed || must_evaluate
+                item.output_column_id == ColumnId::UNSET
+                    || n.contains(&item.output_column_id)
+                    || crate::optimizer::scalar_expr::must_retain_projection(arena, item.expr)
             }
         })
         .flat_map(|item| collect_scalar_column_id_refs(arena, item.expr))

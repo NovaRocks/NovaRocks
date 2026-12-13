@@ -18,7 +18,7 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- A selective MV may remove only rows already excluded by the query prefix.
+-- Containment sees every conjunct. The residual still checks surviving rows.
 -- Disable Scan pushdown to exercise MV authorization and compensation directly.
 
 -- query 1
@@ -64,12 +64,12 @@ SET SESSION novarocks_enable_materialized_view_rewrite = true;
 
 -- query 10
 -- @skip_result_check=true
--- @result_not_contains=rewritten with mv:
+-- @result_contains=rewritten with mv: ordered_predicates_mv
 EXPLAIN SELECT count(*) AS selected_rows
 FROM ordered_predicates WHERE CAST(s AS BIGINT) > 0 AND x > 0;
 
 -- query 11
--- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+-- @explain_contains=rewritten with mv: ordered_predicates_mv
 SELECT count(*) AS selected_rows
 FROM ordered_predicates WHERE CAST(s AS BIGINT) > 0 AND x > 0;
 

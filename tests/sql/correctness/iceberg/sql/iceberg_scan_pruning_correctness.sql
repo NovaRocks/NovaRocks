@@ -59,4 +59,113 @@ WHERE part_id = 99 AND id = 99;
 
 -- query 7
 -- @skip_result_check=true
+CREATE TABLE ${case_db}.domain_rows (d INT,q INT,x INT) WITH (format_version = 3);
+
+-- query 8
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_rows VALUES ROW(5,10,0);
+
+-- query 9
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_rows VALUES ROW(2,10,1);
+
+-- query 10
+SELECT count(*) AS files FROM ${case_db}."domain_rows$files" WHERE content = 0;
+
+-- query 11
+-- @explain_contains=values=[1,3]
+-- @explain_contains=25)
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE 100/x > 1 AND d BETWEEN 1 AND 3 AND q < 25;
+
+-- query 12
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_rows VALUES ROW(2,10,0);
+
+-- query 13
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE 100/x > 1 AND d BETWEEN 1 AND 3 AND q < 25;
+
+-- query 14
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_rows VALUES ROW(1,2,1), ROW(3,4,1), ROW(1,4,1), ROW(NULL,4,1);
+
+-- query 15
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
+
+-- query 16
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d=1 OR d=3;
+
+-- query 17
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE (d=1 AND q=2) OR (d=3 AND q=4);
+
+-- query 18
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE NOT (d=1 OR q=2);
+
+-- query 19
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d NOT BETWEEN 1 AND 3;
+
+-- query 20
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d NOT IN (1,3);
+
+-- query 21
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d NOT IN (1,NULL);
+
+-- query 22
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d IS NULL OR d>3;
+
+-- query 23
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE NOT (d IS NULL OR d>3);
+
+-- query 24
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
+
+-- query 25
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d=1 OR d=3;
+
+-- query 26
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE (d=1 AND q=2) OR (d=3 AND q=4);
+
+-- query 27
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE NOT (d=1 OR q=2);
+
+-- query 28
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d NOT BETWEEN 1 AND 3;
+
+-- query 29
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d NOT IN (1,3);
+
+-- query 30
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d NOT IN (1,NULL);
+
+-- query 31
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d IS NULL OR d>3;
+
+-- query 32
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE NOT (d IS NULL OR d>3);
+
+-- query 33
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
+
+-- query 34
+-- @explain_not_contains=provider-constraint
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d+1 BETWEEN 2 AND 4;
+
+-- query 35
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT count(*) FROM ${case_db}.domain_rows WHERE 10/x BETWEEN 1 AND 12;
+
+-- query 36
+-- @explain_not_contains=provider-constraint
+SELECT count(*) AS cnt FROM ${case_db}.domain_rows WHERE d+1 BETWEEN 2 AND 4 LIMIT 1;
+
+-- query 37
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT count(*) FROM ${case_db}.domain_rows WHERE 10/x BETWEEN 1 AND 12 LIMIT 1;
+
+-- query 38
+-- @skip_result_check=true
 DROP TABLE ${case_db}.t_scan_pruning ;
+DROP TABLE IF EXISTS ${case_db}.domain_rows;

@@ -18,6 +18,7 @@
 pub(crate) mod binary_operator;
 pub(crate) mod change_stream;
 pub(crate) mod expr;
+pub(crate) mod group_representative;
 pub(crate) mod imv;
 pub(crate) mod naa;
 pub(crate) mod negation;

@@ -336,6 +336,20 @@ fn optimize_with_root_property(
         cte_rewrite::inline_single_use_ctes(rewritten_expr, &cte_ctx, &mut scalar_arena, control)?
     };
 
+    // An inlined consumer introduces a new alias projection above its input.
+    // Revisit that boundary with the existing projection rule, in particular
+    // for a filter on the outer key of a checked scalar subquery. Do not
+    // reopen join reordering or change the demand of a shared CTE.
+    let rewritten_expr = if cte_ctx
+        .produces
+        .iter()
+        .any(|id| cte_ctx.consume_count.get(id) == Some(&1))
+    {
+        rewrite::registry::inlined_project_pipeline().rewrite(rewritten_expr, &mut rewrite_ctx)?
+    } else {
+        rewritten_expr
+    };
+
     // 5. Convert to Memo. Unwrap the factory from Rc<RefCell<...>> — rewrite
     //    is done so the only two references at this call site are the local
     //    `factory` binding and the clone stored in `rewrite_ctx`. Drop the

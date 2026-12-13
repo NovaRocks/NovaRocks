@@ -1,44 +1,107 @@
--- query 14
--- types	bigint
-k
-2
-
 -- query 16
--- types	bigint
-cnt
-0
+-- types	bigint	bigint
+k	v
+2	7
 
 -- query 17
--- types	bigint
-k
-2
+-- types	bigint	bigint
+k	v
+2	7
 
--- query 18
--- types	bigint
-k
-NULL
+-- query 20
+-- types	bigint	bigint
+k	v
+1	NULL
+2	7
 
 -- query 21
+-- types	bigint	bigint
+k	v
+1	NULL
+2	7
+
+-- query 31
 -- types	bigint	double
 k	d
 2	2.0
 
--- query 22
--- types	bigint
-cnt
-0
-
--- query 24
+-- query 32
 -- types	bigint
 k
 2
 
--- query 26
+-- query 34
 -- types	bigint
 cnt
 0
 
--- query 28
+-- query 35
 -- types	bigint
 k
 2
+
+-- query 37
+-- types	bigint
+k
+2
+
+-- query 39
+-- types	bigint
+k
+2
+
+-- query 41
+-- types	bigint
+k
+2
+
+-- query 43
+-- types	bigint
+cnt
+0
+
+-- query 44
+-- types	bigint
+cnt
+0
+
+-- query 48
+-- types	bigint
+k
+2
+
+-- query 51
+-- types	bigint
+cnt
+0
+
+-- query 55
+-- types	varchar(1)	varchar(1)	varchar(1)	varchar(1)
+tx	ty	ux	uy
+a	1	a	1
+
+-- query 56
+-- types	integer	integer
+tk	bk
+
+-- query 57
+-- types	bigint
+k
+
+-- query 58
+-- types	bigint
+k
+1
+2
+NULL
+
+-- query 59
+-- types	bigint
+k
+1
+NULL
+
+-- query 60
+-- types	bigint
+k
+1

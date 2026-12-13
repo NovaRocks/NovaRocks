@@ -1731,7 +1731,12 @@ fn finish_read_from_opened(
         provided_properties: read_properties(frozen.properties(), &columns_by_ordinal, name)?,
         coverage_evidence: frozen.coverage_evidence().into(),
     };
-    ProviderReadFact::negotiated(need, contract).map_err(|error| {
+    ProviderReadFact::negotiated_with_filter_disposition(
+        need,
+        contract,
+        filter_disposition(&offer, &negotiated.outcomes),
+    )
+    .map_err(|error| {
         ProviderReadError::Contract(format!(
             "provider read of {name} answered its own request wrongly: {error}"
         ))
@@ -2229,6 +2234,15 @@ fn entire_filter_exact(
                         residual.summary().is_all() && residual.expression().is_constant_true()
                     })
             })
+}
+
+/// Retain the answer to the actual Filter for FE diagnostics only. Negotiation
+/// has verified the shape, including the projection and any following limit.
+fn filter_disposition(
+    offer: &OfferedOps,
+    outcomes: &[ReadPushdownOutcome],
+) -> Option<ReadPushdownDisposition> {
+    offer.filter.map(|index| outcomes[index].disposition)
 }
 
 /// The whole Filter ownership decision applies to each offered occurrence.

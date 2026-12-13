@@ -101,21 +101,75 @@ SELECT COUNT(*) FROM orders WHERE region = 'nosuch';
 SELECT COUNT(*) AS c FROM orders WHERE region = 'nosuch';
 
 -- query 15
+-- @skip_result_check=true
+CREATE TABLE empty_t (k BIGINT) WITH (format_version = 3);
+
+-- query 16
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW empty_count AS SELECT count(*) AS n FROM empty_t;
+
+-- query 17
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW empty_count;
+
+-- query 18
+-- @explain_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t;
+
+-- query 19
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
+
+-- query 20
+-- @explain_not_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t WHERE k = 1;
+
+-- query 21
+-- @explain_not_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t WHERE FALSE;
+
+-- query 22
+-- @explain_not_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t WHERE 1 / 0 > 0;
+
+-- query 23
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+
+-- query 24
+-- @explain_not_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t WHERE k = 1;
+
+-- query 25
+-- @explain_not_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t WHERE FALSE;
+
+-- query 26
+-- @explain_not_contains=rewritten with mv: empty_count
+SELECT count(*) AS n FROM empty_t WHERE 1 / 0 > 0;
+
+-- query 27
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
+
+-- query 28
 -- @cleanup=true
 -- @skip_result_check=true
 USE ice_rest.ns_${uuid0};
+DROP MATERIALIZED VIEW IF EXISTS empty_count;
+DROP TABLE IF EXISTS empty_t;
 DROP MATERIALIZED VIEW IF EXISTS ns_${uuid0}.agg_mv;
 
--- query 16
+-- query 29
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.orders ;
 
--- query 17
+-- query 30
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 18
+-- query 31
 -- @cleanup=true
 -- @skip_result_check=true
