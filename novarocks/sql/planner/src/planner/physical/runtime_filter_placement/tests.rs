@@ -937,27 +937,39 @@ fn producer_join_fallback_binds_to_the_probe_direct_input() {
         args: (coalesce_args).into(),
         distinct: false,
     });
+    // Binding a compound probe preserves both null-extended arguments.
+    // That alone does not give the expression a frozen input ValueId.
+    let bound = bind_expression_to_columns(&coalesced_key, &boundary.output_columns).unwrap();
+    let ExprKind::FunctionCall { args, .. } = &bound.kind else {
+        panic!("coalesced probe expression")
+    };
+    assert!(args.iter().all(|argument| argument.value_type.nullable()));
+
     let build = leaf(vec![out_col(2, "build_key")]);
     let mut join = hash_join_node(
         JoinKind::Inner,
         JoinDistribution::Broadcast,
         Some(JoinExecutionMode::Broadcast),
-        vec![eq_cond(coalesced_key, col_ref(2, "build_key"), false)],
-        vec![boundary, build],
+        vec![
+            eq_cond(coalesced_key, col_ref(2, "build_key"), false),
+            eq_cond(col_ref(1, "left_key"), col_ref(2, "build_key"), false),
+        ],
+        vec![hash_redistribute_node(vec![1], boundary), build],
         stats_with_columns(10.0, &[(1, 8.0), (2, 8.0), (3, 8.0)]),
     );
-    let cfg = permissive_config(1024);
+    let mut cfg = permissive_config(1024);
+    cfg.allow_cross_exchange = false;
     let mut next_filter_id = 0;
-
     place_node(&mut join, &cfg, &mut next_filter_id);
 
-    assert_eq!(expect_hash_join(&join).build_runtime_filters.len(), 1);
+    let builds = &expect_hash_join(&join).build_runtime_filters;
+    assert_eq!(builds.len(), 1);
+    assert_eq!(builds[0].expr_order, 1);
     assert_eq!(join.probe_runtime_filters.len(), 1);
     assert!(join.children[0].probe_runtime_filters.is_empty());
-    let ExprKind::FunctionCall { args, .. } = &join.probe_runtime_filters[0].probe_expr.kind else {
-        panic!("coalesced probe expression")
-    };
-    assert!(args.iter().all(|argument| argument.value_type.nullable()));
+    let probe = &join.probe_runtime_filters[0].probe_expr;
+    assert_eq!(direct_column_id(probe), Some(ColumnId::new_for_test(1)));
+    assert!(probe.value_type.nullable());
 }
 
 #[test]

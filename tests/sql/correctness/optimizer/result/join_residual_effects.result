@@ -76,7 +76,7 @@ cnt
 0
 
 -- query 55
--- types	varchar	varchar	varchar	varchar
+-- types	varchar(1)	varchar(1)	varchar(1)	varchar(1)
 tx	ty	ux	uy
 a	1	a	1
 
