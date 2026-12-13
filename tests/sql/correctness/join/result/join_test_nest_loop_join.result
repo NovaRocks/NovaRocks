@@ -97,9 +97,9 @@ c2	c2
 7	4
 
 -- query 10
--- types	varchar(17)	bigint	bigint	bigint
-scenario	row_count	sum_left	sum_right
-multi_chunk_equal	8394753	22940061698	11470030849
+-- types	varchar(17)	bigint	bigint	bigint	bigint
+scenario	row_count	sum_left	sum_right	wide_sum
+multi_chunk_equal	153	585378	319209	6120585378
 
 -- query 11
 -- types	integer	integer
@@ -132,7 +132,7 @@ c2	c2
 -- query 13
 -- types	varchar(25)	bigint	bigint	bigint
 scenario	row_count	sum_left	sum_right
-multi_chunk_left_boundary	8386560	22906490880	11453245440
+multi_chunk_left_boundary	120	450160	225080
 
 -- query 14
 -- types	integer	integer
@@ -165,7 +165,7 @@ c2	c2
 -- query 16
 -- types	varchar(26)	bigint	bigint	bigint
 scenario	row_count	sum_left	sum_right
-multi_chunk_right_boundary	8394752	22940057600	11470026752
+multi_chunk_right_boundary	152	581280	315112
 
 -- query 17
 -- types	integer	integer
