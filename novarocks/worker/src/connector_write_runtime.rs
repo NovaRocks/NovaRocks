@@ -212,7 +212,7 @@ impl ConnectorWriteExecution for ObservedConnectorWriteExecution {
                 #[cfg(novarocks_dev_controls)]
                 emit_writer_marker(
                     self.writer_observer.as_deref(),
-                    novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED,
+                    novarocks_observation_markers::CONNECTOR_WRITER_OPENED,
                     writer,
                     self.writer_role,
                 );

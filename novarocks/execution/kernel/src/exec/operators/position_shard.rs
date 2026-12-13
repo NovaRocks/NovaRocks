@@ -399,7 +399,7 @@ impl PositionShard {
                 self.draining = None;
                 #[cfg(novarocks_dev_controls)]
                 self.observe(
-                    novarocks_failpoint::observation_marker::POSITION_SHARD_DRIVER_FINISHED,
+                    novarocks_observation_markers::POSITION_SHARD_DRIVER_FINISHED,
                     true,
                 );
                 return Ok(StepResult::new(None, NextStep::Finished, 0));
@@ -469,7 +469,7 @@ impl PositionShard {
             self.draining = None;
             #[cfg(novarocks_dev_controls)]
             self.observe(
-                novarocks_failpoint::observation_marker::POSITION_SHARD_DRIVER_FINISHED,
+                novarocks_observation_markers::POSITION_SHARD_DRIVER_FINISHED,
                 true,
             );
             NextStep::Finished
@@ -519,7 +519,7 @@ impl OperatorLifecycle for PositionShard {
     fn activate(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.observation = state.task_protocol_observation.clone();
         self.observe(
-            novarocks_failpoint::observation_marker::POSITION_SHARD_DRIVER_OPENED,
+            novarocks_observation_markers::POSITION_SHARD_DRIVER_OPENED,
             false,
         );
         Ok(())

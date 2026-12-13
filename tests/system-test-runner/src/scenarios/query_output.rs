@@ -36,7 +36,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleStatementObservation, TestClusterOwner,
 };
 use novarocks_execution_types::StageId;
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     EXCHANGE_GRANT_ONLY_PROBE, EXCHANGE_SNAPSHOT, ObservationAction, TASK_CONSTANT_IPC_RECORD,
     TASK_TERMINAL_RETAINED, TASK_VALUES_CAST_SOURCE, TASK_VALUES_SOURCE,
 };
@@ -802,7 +802,7 @@ fn json_path_binding(
     context: &mut ScenarioContext,
     index: usize,
     selected: &SelectedStatement,
-) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
     let handle = context.handle();
     let read = |action: ObservationAction| {
         handle.selected_execution_observation_binding(index, action.as_str(), &selected.token, None)

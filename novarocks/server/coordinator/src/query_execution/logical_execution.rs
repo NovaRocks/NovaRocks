@@ -51,7 +51,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
     #[cfg(novarocks_dev_controls)]
     fn resolve_statement_observation(
         &self,
-        nomination: &novarocks_failpoint::target_binding::StatementWorkNomination,
+        nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Option<crate::preparation_diagnostics::StatementObservationHandle>;
 
     fn start_read_in(
@@ -113,7 +113,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
     #[cfg(novarocks_dev_controls)]
     fn resolve_statement_observation(
         &self,
-        nomination: &novarocks_failpoint::target_binding::StatementWorkNomination,
+        nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
         self.inner.resolve_statement_observation(nomination)
     }
@@ -267,7 +267,7 @@ impl InitialComputationReservation {
         &self,
         context: ConnectorRequestContext,
         #[cfg(novarocks_dev_controls)] nomination: Option<
-            &Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
+            &Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>,
         >,
     ) -> Result<ConnectorRequestContext, DistributedQueryError> {
         let reservation = self

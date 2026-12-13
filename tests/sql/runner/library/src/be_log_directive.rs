@@ -411,7 +411,7 @@ mod tests {
     fn cross_process_mode_allows_be_log_evidence() {
         let meta = QueryMeta {
             be_log_contains: vec![
-                novarocks_failpoint::observation_marker::TASK_CREATE_ACK_DROPPED.to_string(),
+                novarocks_observation_markers::TASK_CREATE_ACK_DROPPED.to_string(),
             ],
             ..QueryMeta::default()
         };
@@ -453,14 +453,14 @@ mod tests {
         let handle = FakeBeLogHandle::new(vec![
             &format!(
                 "{} old\n",
-                novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED
+                novarocks_observation_markers::CONNECTOR_WRITER_OPENED
             ),
             "",
             "",
         ]);
         let step = step(QueryMeta {
             be_log_not_contains: vec![
-                novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED.to_string(),
+                novarocks_observation_markers::CONNECTOR_WRITER_OPENED.to_string(),
             ],
             ..QueryMeta::default()
         });
@@ -472,7 +472,7 @@ mod tests {
 
         assert!(log.contains(&format!(
             "@be_log_not_contains PASS pattern={:?}",
-            novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED
+            novarocks_observation_markers::CONNECTOR_WRITER_OPENED
         )));
     }
 
@@ -481,7 +481,7 @@ mod tests {
         let handle = FakeBeLogHandle::new(vec!["", "", ""]);
         let step = step(QueryMeta {
             be_log_not_contains: vec![
-                novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED.to_string(),
+                novarocks_observation_markers::CONNECTOR_WRITER_OPENED.to_string(),
             ],
             ..QueryMeta::default()
         });
@@ -491,7 +491,7 @@ mod tests {
             1,
             &format!(
                 "{} new\n",
-                novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED
+                novarocks_observation_markers::CONNECTOR_WRITER_OPENED
             ),
         );
 

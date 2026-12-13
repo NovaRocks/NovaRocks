@@ -46,7 +46,7 @@ const C_BASIS_CASES: [(&str, i64); 2] = [("c_plus7", 7), ("c_plus30", 30)];
 
 pub(super) fn state_basis_test_grants(
     root: &Path,
-) -> Result<Vec<novarocks_failpoint::session::DomainGrant>> {
+) -> Result<Vec<novarocks_dev_controls::session::DomainGrant>> {
     C_BASIS_CASES
         .iter()
         .map(|(label, _)| {
@@ -330,7 +330,7 @@ fn verify_shifted_same_state_base(
         &c,
         &format!(
             "{} phase=aggregate-state-observed token={label}",
-            novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+            novarocks_observation_markers::MV_RECOVERY_PHASE
         ),
         "pause C after it observed the old S/P/T and before it freezes the source",
     )?;
@@ -428,7 +428,7 @@ fn verify_shifted_same_state_base(
         let matching = delta
             .lines()
             .filter(|line| {
-                line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED)
+                line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
                     && strict_replay_marker_field(line, "result_snapshot")
                         == Some(c_s.to_string().as_str())
                     && strict_replay_marker_field(line, "state_from")
@@ -991,7 +991,7 @@ fn verify_unknown_race(
         .context("the live original FE log changed while awaiting adjudication")?;
     let attempted_label = attempted.to_string();
     let mut decisions = decision_log.lines().filter(|line| {
-        line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_STATE_ADJUDICATED)
+        line.contains(novarocks_observation_markers::MV_AGGREGATE_STATE_ADJUDICATED)
             && strict_replay_marker_field(line, "candidate_snapshot")
                 == Some(attempted_label.as_str())
     });

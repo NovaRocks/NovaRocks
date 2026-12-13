@@ -116,7 +116,7 @@ impl Scenario for CreateRejectedAfterApply {
             &self.intent.take(0)?,
             &TaskFence {
                 fault: "create-task-rejected-after-apply",
-                marker: novarocks_failpoint::observation_marker::TASK_CREATE_REJECTED_AFTER_APPLY,
+                marker: novarocks_observation_markers::TASK_CREATE_REJECTED_AFTER_APPLY,
                 subject: "a CreateTask rejection answered after the task was admitted",
                 expected_failure_fact: None,
                 error_fragments: &[
@@ -208,7 +208,7 @@ impl Scenario for ForeignCreateReceipt {
             &self.intent.take(0)?,
             &TaskFence {
                 fault: "create-task-receipt-foreign-task",
-                marker: novarocks_failpoint::observation_marker::TASK_CREATE_RECEIPT_FOREIGN_TASK,
+                marker: novarocks_observation_markers::TASK_CREATE_RECEIPT_FOREIGN_TASK,
                 subject: "a CreateTask acknowledgement naming a task the request never addressed",
                 // A foreign Accepted receipt is refused by the coordinator
                 // decoder, not a Worker InvalidStateOrRequest verdict. Keep
@@ -302,7 +302,7 @@ impl Scenario for ForeignStatusProcess {
             &self.intent.take(0)?,
             &TaskFence {
                 fault: "task-status-foreign-process",
-                marker: novarocks_failpoint::observation_marker::TASK_STATUS_FOREIGN_PROCESS,
+                marker: novarocks_observation_markers::TASK_STATUS_FOREIGN_PROCESS,
                 subject: "a task status event naming a backend process other than its own",
                 // QueryFailureReason::PreparationProtocol is the SEP-1
                 // projection of a fatal non-transport participant violation.

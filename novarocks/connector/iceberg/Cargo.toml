@@ -35,7 +35,8 @@ rest-test-catalog = ["dep:tempfile"]
 novarocks-resource-api.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
-novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 anyhow.workspace = true
 apache-avro.workspace = true
 base64.workspace = true

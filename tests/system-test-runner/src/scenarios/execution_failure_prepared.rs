@@ -622,7 +622,7 @@ struct PreparedExitGate {
 impl PreparedExitGate {
     fn bind(token: &str) -> Result<Self> {
         let path =
-            novarocks_failpoint::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
+            novarocks_dev_controls::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -699,7 +699,7 @@ fn await_explicit_release(
 ) -> Result<()> {
     let expected = format!(
         "{} backend={} execution_id={}:{}:1 stage=1 task={} token={} reason=release",
-        novarocks_failpoint::observation_marker::PREPARED_FAILURE_EXIT_RELEASED,
+        novarocks_observation_markers::PREPARED_FAILURE_EXIT_RELEASED,
         session.backend,
         session.query_id.hi,
         session.query_id.lo,

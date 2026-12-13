@@ -183,7 +183,7 @@ impl Scenario for ManagedOutputStorage {
         let observed = || {
             (0..cluster_size)
                 .flat_map(|index| {
-                    use novarocks_failpoint::observation_marker::ObservationAction;
+                    use novarocks_observation_markers::ObservationAction;
                     [
                         (index, ObservationAction::TaskProtocol.as_str(), None),
                         (index, ObservationAction::WriterMarker.as_str(), None),

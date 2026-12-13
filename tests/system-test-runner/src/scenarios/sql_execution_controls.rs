@@ -23,7 +23,7 @@ use novarocks_cluster_harness::{
     QueryLifecycleStatementObservation, TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleLaunchReference, RoleSlot},
 };
-use novarocks_failpoint::session::DomainGrant;
+use novarocks_dev_controls::session::DomainGrant;
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -430,8 +430,8 @@ impl SqlIntentOwner {
                     .context("Worker drain target is not in the selected topology")?;
                 add(
                     launch,
-                    novarocks_failpoint::ROLE_LIFECYCLE_DOMAIN,
-                    json!({"point": novarocks_failpoint::ROLE_AFTER_WORKER_DRAIN, "token": token}),
+                    novarocks_dev_controls::ROLE_LIFECYCLE_DOMAIN,
+                    json!({"point": novarocks_dev_controls::ROLE_AFTER_WORKER_DRAIN, "token": token}),
                 );
             }
             if let Some(StatementRefinement::ManifestSplitOpen(targets)) = refinement {
@@ -464,7 +464,7 @@ impl SqlIntentOwner {
                     index < cluster_size && seen.insert((index, kind)),
                     "invalid or duplicate SQL fault target"
                 );
-                novarocks_failpoint::QueryLifecycleFaultKind::parse(kind)
+                novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind)
                     .context("unsupported finite Fault")?;
                 let target = launches[&RoleSlot::Backend(index)].reference.clone();
                 let mut bind = json!({"action":format!("bind-{kind}"),"root":root,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
@@ -709,12 +709,12 @@ mod tests {
         statement.observations = vec![
             (
                 0,
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 Some(1),
             ),
             (
                 0,
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 Some(2),
             ),
         ];
@@ -748,12 +748,12 @@ mod tests {
         mixed.observations = vec![
             (
                 0,
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 None,
             ),
             (
                 0,
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 Some(2),
             ),
         ];
@@ -763,9 +763,7 @@ mod tests {
     #[test]
     fn oversized_role_declaration_is_rejected_before_owner_publication() {
         let owner = SqlIntentOwner::default();
-        use novarocks_failpoint::observation_marker::ObservationAction::{
-            TaskProtocol, WriterMarker,
-        };
+        use novarocks_observation_markers::ObservationAction::{TaskProtocol, WriterMarker};
 
         let statements = (0..64)
             .map(|_| {

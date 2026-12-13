@@ -22,7 +22,7 @@ use super::distinct_fixture::{
     Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
 };
 use super::*;
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED,
     MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED,
 };

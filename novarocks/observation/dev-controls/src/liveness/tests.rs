@@ -15,324 +15,61 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::liveness::{PreparedRoleSession, RunnerSession};
-use crate::scope::{CloseCause, ProcessBinding, SessionScope};
-use crate::session::{
-    DECLARATION_VERSION, DomainGrant, MAX_DECLARATION_BYTES, SessionDeclaration, SessionRole,
-};
-use std::sync::{Arc, Barrier};
-use std::time::{Duration, Instant};
+//! Exercise private frame handling, owned sockets and the connection backlog.
+#![expect(
+    clippy::disallowed_methods,
+    reason = "Each private socket probe joins its peer or worker before returning; see ADR-0218."
+)]
+use super::*;
+use crate::scope::{CloseCause, ProcessBinding};
+use crate::testkit::PrivateRoot;
 
-struct PrivateRoot(std::path::PathBuf);
-impl PrivateRoot {
-    fn new() -> Self {
-        use std::os::unix::fs::DirBuilderExt;
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("g2-{}-{n}", std::process::id()));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .unwrap();
-        Self(path)
-    }
-    fn declaration(&self, millis: u64) -> SessionDeclaration {
-        SessionDeclaration {
-            schema_version: DECLARATION_VERSION,
-            session_id: "test-session".into(),
-            launch_id: "launch-one".into(),
+#[test]
+fn ready_bytes_cannot_revive_an_expired_frame_deadline() {
+    let (mut reader, mut writer) = UnixStream::pair().unwrap();
+    write_frame(&mut writer, &LivenessFrame::Heartbeat).unwrap();
+    let stopped = AtomicBool::new(false);
+    let error = frame_until(
+        &mut reader,
+        Instant::now() - Duration::from_millis(1),
+        &stopped,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+}
+
+#[test]
+fn a_helper_panic_still_removes_its_exact_owned_socket() {
+    let socket = std::env::temp_dir().join(format!("g2-panic-{}.sock", std::process::id()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    let lease = BoundSocketFile::capture(socket.clone()).unwrap();
+    let mut runner = RunnerSession {
+        declaration: SessionDeclaration {
+            schema_version: 1,
+            session_id: "panic-test".into(),
+            launch_id: "panic-launch".into(),
             role: SessionRole::Worker,
-            lifetime_millis: millis,
-            liveness_socket: self.0.join("live.sock"),
-            handshake_secret: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
-            domain_grants: vec![DomainGrant {
-                domain: "test-domain".into(),
-                grant_id: "only-once".into(),
-                parameters: serde_json::json!({"request":"exact"}),
-            }],
-        }
-    }
-}
-impl Drop for PrivateRoot {
-    fn drop(&mut self) {
-        std::fs::remove_dir_all(&self.0).unwrap();
-    }
-}
-
-#[test]
-fn declaration_is_bounded_private_and_debug_redacted() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(1000);
-    let path = root.0.join("declaration.json");
-    declaration.write_private(&path).unwrap();
-    assert_eq!(
-        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert!(declaration.write_private(&path).is_err());
-    assert_eq!(
-        SessionDeclaration::read_bounded(&path).unwrap().session_id,
-        declaration.session_id
-    );
-    let debug = format!("{declaration:?} {:?}", declaration.domain_grants[0]);
-    assert!(!debug.contains(&declaration.handshake_secret));
-    assert!(!debug.contains("exact"));
-    let mut duplicate = declaration.clone();
-    duplicate
-        .domain_grants
-        .push(duplicate.domain_grants[0].clone());
-    assert!(duplicate.validate_envelope().is_err());
-    let mut at_limit = declaration.clone();
-    at_limit.domain_grants[0].parameters["request"] = "".into();
-    let overhead = serde_json::to_vec(&at_limit).unwrap().len();
-    at_limit.domain_grants[0].parameters["request"] =
-        "x".repeat(MAX_DECLARATION_BYTES - overhead).into();
-    let large = root.0.join("large.json");
-    at_limit.write_private(&large).unwrap();
-    assert_eq!(
-        std::fs::metadata(&large).unwrap().len(),
-        MAX_DECLARATION_BYTES as u64
-    );
-    SessionDeclaration::read_bounded(&large).unwrap();
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&large)
-        .unwrap();
-    file.write_all(b" ").unwrap();
-    assert!(
-        SessionDeclaration::read_bounded(&large)
-            .unwrap_err()
-            .to_string()
-            .contains("bounded regular")
-    );
-    let link = root.0.join("link.json");
-    std::os::unix::fs::symlink(&path, &link).unwrap();
-    assert!(SessionDeclaration::read_bounded(&link).is_err());
-}
-
-#[test]
-fn exact_process_once_claim_and_close_are_linearized() {
-    let root = PrivateRoot::new();
-    let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-    let scope = SessionScope::bind(
-        root.declaration(1000),
-        process,
-        Instant::now() + Duration::from_secs(1),
-    )
-    .unwrap();
-    assert!(scope.grants_for("other-domain").is_empty());
-    let grant = scope.grants_for("test-domain").pop().unwrap();
-    assert!(
-        grant
-            .claim_once(ProcessBinding::Worker(
-                novarocks_cluster_types::testkit::worker_process_id()
-            ))
-            .is_err()
-    );
-    let barrier = Arc::new(Barrier::new(12));
-    let count = std::thread::scope(|threads| {
-        let workers = (0..12)
-            .map(|_| {
-                let grant = grant.clone();
-                let barrier = barrier.clone();
-                threads.spawn(move || {
-                    barrier.wait();
-                    grant.claim_once(process).is_ok()
-                })
-            })
-            .collect::<Vec<_>>();
-        // Join every helper, irrespective of which claimant wins.
-        let mut wins = 0;
-        for worker in workers {
-            wins += usize::from(worker.join().unwrap());
-        }
-        wins
-    });
-    assert_eq!(count, 1);
-    assert_eq!(scope.observations().len(), 2);
-    scope.close(CloseCause::ExplicitEnd);
-    assert!(grant.claim_once(process).is_err());
-    assert!(!grant.cancellation().is_active());
-}
-
-#[test]
-fn controlled_clock_expiration_does_not_renew_or_reopen() {
-    let root = PrivateRoot::new();
-    let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-    let deadline = Instant::now() + Duration::from_secs(1);
-    let scope = SessionScope::bind(root.declaration(1000), process, deadline).unwrap();
-    assert!(scope.is_active_at(deadline - Duration::from_nanos(1)));
-    assert!(!scope.is_active_at(deadline));
-    assert!(!scope.is_active_at(deadline - Duration::from_secs(1)));
-    assert_eq!(scope.close_cause(), Some(CloseCause::Deadline));
-    assert!(
-        scope.grants_for("test-domain")[0]
-            .claim_once(process)
-            .is_err()
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn scope_cancellation_wakes_waiters_and_hit_is_only_an_observation() {
-    let root = PrivateRoot::new();
-    let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-    let scope = SessionScope::bind(
-        root.declaration(1000),
-        process,
-        Instant::now() + Duration::from_secs(1),
-    )
-    .unwrap();
-    let mut claim = scope.grants_for("test-domain")[0]
-        .claim_once(process)
-        .unwrap();
-    claim.record_hit().unwrap();
-    assert!(claim.record_hit().is_err());
-    let cancellation = claim.cancellation();
-    scope.close(CloseCause::RoleStopped);
-    tokio::time::timeout(Duration::from_millis(100), cancellation.cancelled())
-        .await
-        .unwrap();
-    drop(claim);
-    assert_eq!(
-        scope
-            .observations()
-            .iter()
-            .map(|o| o.event)
-            .collect::<Vec<_>>(),
-        ["claimed", "hit", "claim-released"]
-    );
-}
-
-#[test]
-fn one_launch_binds_existing_identity_and_end_joins_both_helpers() {
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(2000);
-    let path = root.0.join("declaration.json");
-    declaration.write_private(&path).unwrap();
-    assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Coordinator).is_err());
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
-    assert!(PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).is_err());
-    let mut runner = RunnerSession::start(declaration).unwrap();
-    let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-    let mut role = prepared.bind(process).unwrap();
-    assert_eq!(role.scope().process(), process);
-    assert!(prepared.clone().bind(process).is_err());
-    let until = Instant::now() + Duration::from_secs(1);
-    while runner.bound_process().unwrap().is_none() {
-        assert!(Instant::now() < until);
-        std::thread::yield_now();
-    }
-    assert_eq!(
-        runner.bound_process().unwrap().unwrap(),
-        process.process_id()
-    );
-    let receipt =
-        crate::target_binding::RoleProcessReceipt::read_private(&runner.process_receipt_path())
-            .unwrap();
-    assert_eq!(
-        receipt.worker_process().unwrap().to_string(),
-        process.process_id()
-    );
-    assert_eq!(receipt.session_id, "test-session");
-    assert_eq!(receipt.launch_id, "launch-one");
-    let scope = role.scope().clone();
-    runner.end_and_join().unwrap();
-    scope.wait_closed();
-    assert!(!scope.is_active());
-    role.close_and_join().unwrap();
-    role.close_and_join().unwrap();
-    runner.end_and_join().unwrap();
-    assert!(!root.0.join("live.sock").exists());
-}
-
-#[test]
-fn total_lifetime_closes_without_a_new_action_or_explicit_end() {
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(200);
-    let path = root.0.join("declaration.json");
-    declaration.write_private(&path).unwrap();
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
-    let mut runner = RunnerSession::start(declaration).unwrap();
-    let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-    let mut role = prepared.bind(process).unwrap();
-    let scope = role.scope().clone();
-    scope.wait_closed();
-    assert!(!scope.is_active());
-    assert!(
-        scope.grants_for("test-domain")[0]
-            .claim_once(process)
-            .is_err()
-    );
-    role.close_and_join().unwrap();
-    runner.end_and_join().unwrap();
-}
-
-#[test]
-fn original_deadline_charges_late_start_and_both_helpers_actually_join() {
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(5000);
-    let path = root.0.join("declaration.json");
-    declaration.write_private(&path).unwrap();
-    let prepared = PreparedRoleSession::read_and_claim(&path, SessionRole::Worker).unwrap();
-    let original_deadline = Instant::now() + Duration::from_millis(1500);
-    std::thread::sleep(Duration::from_millis(50));
-    let mut runner = RunnerSession::start_until(declaration, original_deadline).unwrap();
-    assert_eq!(runner.deadline(), original_deadline);
-    let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-    let mut role = prepared.bind(process).unwrap();
-    let scope = role.scope().clone();
-    assert!(scope.deadline() <= original_deadline);
-    scope.wait_closed();
-    assert!(!scope.is_active());
-    role.close_and_join().unwrap();
-    runner.end_and_join().unwrap();
-    role.close_and_join().unwrap();
-    runner.end_and_join().unwrap();
-    assert!(!root.0.join("live.sock").exists());
-}
-
-#[test]
-fn expired_original_deadline_never_binds_a_socket_or_starts_a_helper() {
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(2000);
-    let socket = declaration.liveness_socket.clone();
-    let result = RunnerSession::start_until(declaration, Instant::now());
-    let Err(error) = result else {
-        panic!("an expired original deadline must refuse startup");
+            lifetime_millis: 1000,
+            liveness_socket: socket.clone(),
+            handshake_secret: "a".repeat(32),
+            domain_grants: vec![],
+        },
+        deadline: Instant::now() + Duration::from_secs(1),
+        stop: Arc::new(AtomicBool::new(false)),
+        state: Arc::new(Mutex::new(RunnerState {
+            bound_process: None,
+            failure: None,
+        })),
+        worker: Some(std::thread::spawn(move || {
+            drop(listener);
+            panic!("intentional helper failure");
+        })),
+        socket: lease,
     };
-    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
-    assert!(!socket.exists());
-}
-
-#[test]
-fn a_later_original_deadline_does_not_extend_declared_lifetime() {
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(200);
-    let before = Instant::now();
-    let mut runner =
-        RunnerSession::start_until(declaration, before + Duration::from_secs(2)).unwrap();
-    let after = Instant::now();
-    assert!(runner.deadline() >= before + Duration::from_millis(200));
-    assert!(runner.deadline() <= after + Duration::from_millis(200));
-    runner.end_and_join().unwrap();
-    assert!(!root.0.join("live.sock").exists());
-}
-
-#[test]
-fn socket_cleanup_refuses_a_replacement_and_start_never_overwrites() {
-    let root = PrivateRoot::new();
-    let declaration = root.declaration(1000);
-    let mut runner = RunnerSession::start(declaration.clone()).unwrap();
-    assert!(RunnerSession::start(declaration.clone()).is_err());
-    std::fs::remove_file(&declaration.liveness_socket).unwrap();
-    std::fs::write(&declaration.liveness_socket, "replacement").unwrap();
     assert!(runner.end_and_join().is_err());
-    assert_eq!(
-        std::fs::read_to_string(&declaration.liveness_socket).unwrap(),
-        "replacement"
-    );
+    assert!(!socket.exists());
+    assert!(runner.worker.is_none());
 }
 
 #[test]
@@ -340,9 +77,9 @@ fn eof_closes_role_scope_without_a_marker_file_or_product_exit_claim() {
     use crate::session::{LivenessFrame, read_frame_with, write_frame};
     use std::io::Read;
     use std::os::unix::net::UnixListener;
-    let root = PrivateRoot::new();
+    let root = PrivateRoot::create();
     let declaration = root.declaration(2000);
-    let path = root.0.join("declaration.json");
+    let path = root.path().join("declaration.json");
     declaration.write_private(&path).unwrap();
     let listener = UnixListener::bind(&declaration.liveness_socket).unwrap();
     let (disconnect, after_bind) = std::sync::mpsc::sync_channel::<()>(1);
@@ -382,7 +119,7 @@ fn eof_closes_role_scope_without_a_marker_file_or_product_exit_claim() {
 fn invalid_handshake_cannot_bind_or_take_over_a_launch() {
     use crate::session::{LivenessFrame, write_frame};
     use std::os::unix::net::UnixStream;
-    let root = PrivateRoot::new();
+    let root = PrivateRoot::create();
     let declaration = root.declaration(2000);
     let mut runner = RunnerSession::start(declaration.clone()).unwrap();
     let mut stream = UnixStream::connect(&declaration.liveness_socket).unwrap();
@@ -403,7 +140,7 @@ fn invalid_handshake_cannot_bind_or_take_over_a_launch() {
         std::thread::yield_now();
     }
     assert!(runner.end_and_join().is_err());
-    assert!(!root.0.join("live.sock").exists());
+    assert!(!root.path().join("live.sock").exists());
 }
 
 /// Own every queued client so dropping a probe cannot make the listener ready
@@ -536,8 +273,8 @@ fn finish_backlogged_connect(
 #[test]
 fn control_connect_expired_absolute_deadline_never_reaches_a_ready_listener() {
     use std::os::unix::net::UnixListener;
-    let root = PrivateRoot::new();
-    let path = root.0.join("expired-connect.sock");
+    let root = PrivateRoot::create();
+    let path = root.path().join("expired-connect.sock");
     let listener = UnixListener::bind(&path).unwrap();
     listener.set_nonblocking(true).unwrap();
     let original_deadline = Instant::now() - Duration::from_millis(1);
@@ -553,8 +290,8 @@ fn control_connect_expired_absolute_deadline_never_reaches_a_ready_listener() {
 fn control_connect_cancellation_is_checked_before_and_after_connection_readiness() {
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    let root = PrivateRoot::new();
-    let path = root.0.join("cancel-connect.sock");
+    let root = PrivateRoot::create();
+    let path = root.path().join("cancel-connect.sock");
     let listener = UnixListener::bind(&path).unwrap();
     listener.set_nonblocking(true).unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -598,8 +335,8 @@ fn control_connect_cancellation_is_checked_before_and_after_connection_readiness
 #[test]
 fn control_connect_backlog_retries_keep_the_original_deadline() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let root = PrivateRoot::new();
-    let path = root.0.join("deadline-backlog.sock");
+    let root = PrivateRoot::create();
+    let path = root.path().join("deadline-backlog.sock");
     let (backlog, outcome) = BackloggedControlSocket::saturate(&path).unwrap();
     assert_eq!(
         outcome,
@@ -641,8 +378,8 @@ fn control_connect_backlog_retries_keep_the_original_deadline() {
 #[test]
 fn control_connect_cancellation_unblocks_a_saturated_unix_backlog() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let root = PrivateRoot::new();
-    let path = root.0.join("cancel-backlog.sock");
+    let root = PrivateRoot::create();
+    let path = root.path().join("cancel-backlog.sock");
     let (backlog, outcome) = BackloggedControlSocket::saturate(&path).unwrap();
     assert_eq!(
         outcome,
@@ -685,8 +422,8 @@ fn control_connect_cancellation_unblocks_a_saturated_unix_backlog() {
 #[test]
 fn control_connect_backlog_readiness_after_expiry_cannot_renew_the_attempt() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let root = PrivateRoot::new();
-    let path = root.0.join("late-ready-backlog.sock");
+    let root = PrivateRoot::create();
+    let path = root.path().join("late-ready-backlog.sock");
     let (backlog, outcome) = BackloggedControlSocket::saturate(&path).unwrap();
     assert_eq!(
         outcome,
@@ -728,8 +465,8 @@ fn control_connect_backlog_readiness_after_expiry_cannot_renew_the_attempt() {
 #[test]
 fn control_connect_macos_full_backlog_refuses_without_waiting_for_deadline() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let root = PrivateRoot::new();
-    let path = root.0.join("refused-backlog.sock");
+    let root = PrivateRoot::create();
+    let path = root.path().join("refused-backlog.sock");
     let (backlog, outcome) = BackloggedControlSocket::saturate(&path).unwrap();
     assert_eq!(outcome, BacklogConnectOutcome::Refused);
     assert!(

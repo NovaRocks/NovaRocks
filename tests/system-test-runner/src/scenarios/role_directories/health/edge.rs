@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::build_novarocks_command;
 use novarocks_cluster_harness::resource_registration::register;
-use novarocks_failpoint::observation_marker::READY;
+use novarocks_observation_markers::READY;
 use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
 use serde_json::json;
 use sha2::{Digest, Sha256};

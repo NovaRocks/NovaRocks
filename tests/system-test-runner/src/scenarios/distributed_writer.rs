@@ -1539,7 +1539,13 @@ impl Scenario for DistributedWriterWideFragment {
             sql: WIDE_WRITE.into(),
             faults: vec![],
             observations: (0..cluster_size)
-                .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str(), None))
+                .map(|index| {
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                        None,
+                    )
+                })
                 .collect(),
         }];
         if self.clamped_sender.is_some() {
@@ -1984,7 +1990,7 @@ struct WideRecords {
 
 impl WideRecords {
     fn read(context: &mut ScenarioContext, query: &str) -> Result<Self> {
-        use novarocks_failpoint::observation_marker as markers;
+        use novarocks_observation_markers as markers;
         let mut units = Vec::new();
         let mut sealed = Vec::new();
         for backend_index in 0..context.handle().be_count() {
@@ -3284,18 +3290,18 @@ enum WriteFault {
 /// ingress no longer exists.
 const TASK_EXECUTION_FAILURE: &str = "task-execution-failure";
 const TASK_EXECUTION_FAILURE_INJECTED: &str =
-    novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED;
+    novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 
 /// One task was admitted on a backend, which is this protocol's earliest
 /// evidence that an attempt is actually running out there.
-const TASK_CREATE_APPLIED: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 
 /// One backend applied this query's abort. Client cancellation reaches a
 /// backend as this operation, so it is what a case about aborting a running
 /// write has to count -- the retired chain's own abort and phase markers have
 /// no live emitter.
 const PARTICIPATION_ABORT_APPLIED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
+    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
 
 impl WriteFault {
     /// Incomplete delivery cuts own exclusive targets; the recovery matrix
@@ -3592,8 +3598,7 @@ impl Scenario for DistributedWriterFaults {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     )
                 })
@@ -3613,10 +3618,22 @@ impl Scenario for DistributedWriterFaults {
         grant_only
             .faults
             .extend((0..cluster_size).map(|index| (index, GRANT_ONLY_HOLD)));
-        grant_only.observations = (0..cluster_size).flat_map(|index| [
-            (index, novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str(), None),
-            (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None),
-        ]).collect();
+        grant_only.observations = (0..cluster_size)
+            .flat_map(|index| {
+                [
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                        None,
+                    ),
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                        None,
+                    ),
+                ]
+            })
+            .collect();
         specs.push(grant_only);
         Ok(Some(self.intent.freeze_remote_writer_sender(
             specs,
@@ -3917,7 +3934,7 @@ impl GrantOnlyRoute {
 fn grant_only_events(
     context: &mut ScenarioContext,
 ) -> Result<BTreeMap<GrantOnlyRoute, BTreeMap<String, usize>>> {
-    let marker = novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE;
+    let marker = novarocks_observation_markers::EXCHANGE_GRANT_ONLY_PROBE;
     let mut observations = BTreeMap::<_, BTreeMap<String, usize>>::new();
     for backend in 0..context.handle().be_count() {
         let log = context.handle().be_current_log_contents(backend)?;
@@ -4053,7 +4070,7 @@ fn verify_grant_only_writer_stop(
         // these retained terminals and the acknowledgement of the actual Abort.
         let root_terminal = format!(
             "{} execution_id={} stage={} task={} backend={} state=FAILED",
-            novarocks_failpoint::observation_marker::TASK_TERMINAL_RETAINED,
+            novarocks_observation_markers::TASK_TERMINAL_RETAINED,
             sender.field("execution_id"),
             sender.field("destination_stage"),
             sender.field("destination_task"),
@@ -4073,7 +4090,7 @@ fn verify_grant_only_writer_stop(
         );
         let terminal = format!(
             "{} execution_id={} stage={} task={} backend={} state=ABORTED",
-            novarocks_failpoint::observation_marker::TASK_TERMINAL_RETAINED,
+            novarocks_observation_markers::TASK_TERMINAL_RETAINED,
             sender.field("execution_id"),
             sender.field("source_stage"),
             sender.field("source_task"),
@@ -5009,7 +5026,7 @@ fn writer_fault_specs(cluster_size: usize) -> Vec<StatementSpec> {
                     .unwrap_or_default(),
                 observations: if matches!(fault, WriteFault::FetchAbort) {
                     (0..cluster_size)
-                        .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None))
+                        .map(|index| (index, novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(), None))
                         .collect()
                 } else {
                     vec![]
@@ -5254,9 +5271,7 @@ mod controlled_writer_tests {
         }));
         assert!(specs.iter().all(|spec| {
             spec.observations.iter().all(|(_, action, _)| {
-                *action
-                    == novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str()
+                *action == novarocks_observation_markers::ObservationAction::TaskProtocol.as_str()
             })
         }));
         assert_eq!(
@@ -5282,7 +5297,7 @@ mod controlled_writer_tests {
         assert!(specs[7].faults.is_empty());
         assert!(specs[7].sql.ends_with("WHERE sleep(delay_s)"));
         assert!(specs.iter().flat_map(|spec| &spec.faults).all(|(_, kind)| {
-            novarocks_failpoint::QueryLifecycleFaultKind::parse(kind).is_some()
+            novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind).is_some()
         }));
         // This is 37 FE grants: the statement owner plus 33 binds and three
         // Task observations. Seed/setup and the healthy post-matrix write

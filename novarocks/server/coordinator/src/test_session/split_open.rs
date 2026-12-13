@@ -20,9 +20,9 @@
 use novarocks_connector_api::connector::read_stack::SchemaTableName;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_dev_controls::scope::{GrantHandle, ProcessBinding};
+use novarocks_dev_controls::target_binding::StatementWorkNomination;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_failpoint::scope::{GrantHandle, ProcessBinding};
-use novarocks_failpoint::target_binding::StatementWorkNomination;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -154,7 +154,7 @@ impl SplitOpenGrant {
             .map_err(|error| invalid(error.to_string()))?;
         eprintln!(
             "{} token={} execution={}:{}:{} fragment_id={} plan_node_id={}",
-            novarocks_failpoint::observation_marker::ICEBERG_MANIFEST_SPLIT_OPEN,
+            novarocks_observation_markers::ICEBERG_MANIFEST_SPLIT_OPEN,
             self.target.token.escape_default(),
             execution.query_id().high(),
             execution.query_id().low(),

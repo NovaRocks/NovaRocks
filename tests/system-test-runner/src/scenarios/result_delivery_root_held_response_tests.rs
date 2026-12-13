@@ -31,7 +31,7 @@ use tokio::io::DuplexStream;
 fn root() -> TaskIdentity {
     let wire = super::super::parse_created_line(&format!(
         "{} execution_id=-7:23:2 stage=9 task=17 backend=019a0203-0405-7000-8000-000000000001",
-        novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+        novarocks_observation_markers::TASK_CREATE_APPLIED
     ))
     .unwrap();
     novarocks_rpc_codec::identity::decode_task_identity(

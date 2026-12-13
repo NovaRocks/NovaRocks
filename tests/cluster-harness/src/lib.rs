@@ -48,7 +48,7 @@ pub mod vended_rest_catalog;
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
     mv_known_committed_before_projector_cas_marker_path,
     mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
@@ -1463,12 +1463,12 @@ pub struct StatementObservationOnly {
 impl StatementObservationOnly {
     pub fn reserve(
         plan: &ClusterTestSessionPlan,
-    ) -> Result<(Self, novarocks_failpoint::session::DomainGrant)> {
+    ) -> Result<(Self, novarocks_dev_controls::session::DomainGrant)> {
         let owner = Self {
             run_token: plan.fresh_domain_secret()?,
             deadline: plan.deadline(),
         };
-        let grant = novarocks_failpoint::session::DomainGrant {
+        let grant = novarocks_dev_controls::session::DomainGrant {
             domain: "statement-observation".into(),
             grant_id: "finite-statement-observer".into(),
             parameters: serde_json::json!({
@@ -3176,7 +3176,7 @@ pub trait TestClusterOwner: Send {
         _index: usize,
         _kind: &'static str,
         _run_token: &str,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         bail!("selected Task observation is unsupported by this server mode")
     }
     fn selected_execution_observation_binding(
@@ -3185,7 +3185,7 @@ pub trait TestClusterOwner: Send {
         _action: &str,
         _run_token: &str,
         _attempt: Option<u64>,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
         bail!("selected Binding observation is unsupported by this server mode")
     }
     fn await_query_lifecycle_statement_observation(
@@ -4194,7 +4194,7 @@ impl CrossProcessCluster {
                 working_directory: role_working_directory.as_deref(),
                 marker: &format!(
                     "{} role=coordinator trino_port=",
-                    novarocks_failpoint::observation_marker::READY
+                    novarocks_observation_markers::READY
                 ),
                 startup_timeout: capped_role_startup_timeout(
                     startup_timeout,
@@ -4251,10 +4251,7 @@ impl CrossProcessCluster {
                     identity_role: &identity_role,
                     config_path: be_config_path,
                     working_directory: role_working_directory.as_deref(),
-                    marker: &format!(
-                        "{} role=worker",
-                        novarocks_failpoint::observation_marker::READY
-                    ),
+                    marker: &format!("{} role=worker", novarocks_observation_markers::READY),
                     startup_timeout: capped_role_startup_timeout(
                         startup_timeout,
                         test_sessions.as_ref(),
@@ -4445,7 +4442,7 @@ impl CrossProcessCluster {
     pub fn authenticated_role_process(
         &self,
         role: RoleSlot,
-    ) -> Result<novarocks_failpoint::target_binding::RoleProcessReceipt> {
+    ) -> Result<novarocks_dev_controls::target_binding::RoleProcessReceipt> {
         self.test_sessions
             .as_ref()
             .context("authenticated process receipt has no role session")?
@@ -5295,7 +5292,7 @@ impl CrossProcessCluster {
         }
         let marker = &format!(
             "{} role=coordinator trino_port=",
-            novarocks_failpoint::observation_marker::READY
+            novarocks_observation_markers::READY
         );
         let mut command = build_novarocks_command_with_profile(
             &self.binary,
@@ -5597,7 +5594,7 @@ impl TestClusterOwner for CrossProcessCluster {
         index: usize,
         kind: &'static str,
         run_token: &str,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
@@ -5610,7 +5607,7 @@ impl TestClusterOwner for CrossProcessCluster {
         action: &str,
         run_token: &str,
         attempt: Option<u64>,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
@@ -6197,10 +6194,7 @@ impl TestClusterOwner for CrossProcessCluster {
                 anyhow::anyhow!("missing config path for cross-process BE[{index}] during restart")
             })?
             .clone();
-        let marker = &*format!(
-            "{} role=worker",
-            novarocks_failpoint::observation_marker::READY
-        );
+        let marker = &*format!("{} role=worker", novarocks_observation_markers::READY);
         let mut command =
             build_novarocks_command_with_profile(&self.binary, &config_path, self.launch_profile);
         if let Some(directory) = &self.role_working_directory {
@@ -6532,8 +6526,8 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
     for name in TEST_ENVIRONMENT {
         command.env_remove(name);
     }
-    command.env_remove(novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV);
-    command.env_remove(novarocks_failpoint::CLEANUP_FAULT_DIR_ENV);
+    command.env_remove(novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV);
+    command.env_remove(novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV);
 }
 
 struct ProcessLaunch<'a> {
@@ -6647,7 +6641,7 @@ fn read_role_ready(
                 for line in BufReader::new(source).lines() {
                     let line = line?;
                     let Some(fields) = line
-                        .strip_prefix(novarocks_failpoint::observation_marker::READY)
+                        .strip_prefix(novarocks_observation_markers::READY)
                         .and_then(|value| value.strip_prefix(' '))
                     else {
                         continue;
@@ -7413,8 +7407,8 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
             "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_failpoint::CLEANUP_FAULT_DIR_ENV,
+            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
+            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             command.env(name, "must-be-removed");
         }
@@ -7426,8 +7420,8 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
             "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_failpoint::CLEANUP_FAULT_DIR_ENV,
+            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
+            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             let is_set = command
                 .get_envs()

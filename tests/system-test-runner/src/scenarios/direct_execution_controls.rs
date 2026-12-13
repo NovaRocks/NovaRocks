@@ -22,7 +22,7 @@ use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
+use novarocks_dev_controls::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::{common, novarocks as proto};
 use serde_json::json;
 use std::{
@@ -411,7 +411,7 @@ mod tests {
             schema_version: 1,
             session_id: reference.session_id.clone(),
             launch_id: "test-launch".into(),
-            role: novarocks_failpoint::session::SessionRole::Worker,
+            role: novarocks_dev_controls::session::SessionRole::Worker,
             process_id: process.to_string(),
         }
         .write_private(&reference.process_receipt)

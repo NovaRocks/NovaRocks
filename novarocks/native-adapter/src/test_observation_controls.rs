@@ -18,14 +18,14 @@
 //! Finite rpc-owned observations and independent catalog fault permissions.
 
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_execution::runtime::exchange::TestEventObserver;
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_failpoint::observation_marker::ObservationAction;
-use novarocks_failpoint::scope::{ActionClaim, GrantHandle, ProcessBinding};
-use novarocks_failpoint::target_binding::{
+use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
+use novarocks_dev_controls::target_binding::{
     RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination,
     StatementWorkNomination,
 };
+use novarocks_execution::runtime::exchange::TestEventObserver;
+use novarocks_execution_types::QueryExecutionId;
+use novarocks_observation_markers::ObservationAction;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -808,11 +808,11 @@ impl TestEventObserver for GrantedObservation {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_failpoint::{
+    use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         session::{DomainGrant, SessionDeclaration, SessionRole},
     };
+    use novarocks_execution_types::{AttemptId, QueryId};
     use serde_json::{Value, json};
     struct Session {
         _directory: tempfile::TempDir,
@@ -939,8 +939,8 @@ mod tests {
 
     #[test]
     fn participation_output_publishes_exact_ordered_facts_and_rejects_foreign_execution() {
+        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
         use novarocks_execution_types::task_execution::identity::ParticipationRef;
-        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
         use novarocks_worker::{
             ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
         };
@@ -1011,10 +1011,10 @@ mod tests {
 
     #[test]
     fn participation_output_preserves_external_same_name_abort_without_expiry() {
+        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
         use novarocks_execution_types::task_execution::{
             identity::ParticipationRef, status::AbortCause,
         };
-        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
         use novarocks_worker::{
             ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
         };
@@ -1065,8 +1065,8 @@ mod tests {
 
     #[test]
     fn participation_output_reports_a_private_publication_conflict_on_join() {
+        use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
         use novarocks_execution_types::task_execution::identity::ParticipationRef;
-        use novarocks_failpoint::target_binding::ParticipationObservationRecord;
         use novarocks_worker::{ParticipationLifecycleEvent, ParticipationLifecycleFact};
 
         let action = ObservationAction::ParticipationLifecycle.as_str();
@@ -1121,8 +1121,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     execution(2)
                 )
                 .unwrap()
@@ -1133,8 +1132,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     foreign
                 )
                 .unwrap()
@@ -1143,8 +1141,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                     execution(1)
                 )
                 .unwrap()
@@ -1153,7 +1150,7 @@ mod tests {
         assert!(session.role.scope().observations().is_empty());
         let observer = controls
             .observation_for(
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 execution(1),
             )
             .unwrap()
@@ -1174,8 +1171,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     execution(1)
                 )
                 .unwrap()
@@ -1215,8 +1211,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::WriterMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::WriterMarker.as_str(),
                     execution(1)
                 )
                 .unwrap()
@@ -1239,8 +1234,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                     execution(2)
                 )
                 .unwrap()
@@ -1249,7 +1243,7 @@ mod tests {
         assert!(session.role.scope().observations().is_empty());
         let sink = controls
             .observation_for(
-                novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str(),
+                novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                 execution(1),
             )
             .unwrap()
@@ -1290,8 +1284,7 @@ mod tests {
                 .controls()
                 .unwrap()
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                     execution(1)
                 )
                 .unwrap()
@@ -1330,8 +1323,7 @@ mod tests {
                 .unwrap();
             let observer = controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     execution(attempt),
                 )
                 .unwrap()
@@ -1341,8 +1333,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     execution(3)
                 )
                 .unwrap()
@@ -1362,8 +1353,7 @@ mod tests {
         assert!(
             controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     execution(1)
                 )
                 .unwrap()
@@ -1478,7 +1468,7 @@ mod tests {
         session.bind("task-protocol", execution(1), session.process());
         let sink = controls
             .observation_for(
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 execution(1),
             )
             .unwrap()

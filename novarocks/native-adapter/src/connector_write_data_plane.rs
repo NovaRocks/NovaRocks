@@ -90,7 +90,7 @@ impl BackendConnectorWriteObservationPort {
         };
         controls
             .claim(
-                novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteAppendHold,
+                novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteAppendHold,
                 execution_id,
                 self.process_id,
                 false,
@@ -426,16 +426,16 @@ impl TableWriteAggregateFaultHook for QueryScopedTableWriteAggregateFaultHook {
     fn check(&self, boundary: TableWriteAggregateBoundary) -> Result<(), ConnectorError> {
         let kind = match boundary {
             TableWriteAggregateBoundary::PartialUpdate => {
-                novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWritePartialUpdateFailure
+                novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWritePartialUpdateFailure
             }
             TableWriteAggregateBoundary::PartialFinalize => {
-                novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWritePartialFinalizeFailure
+                novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWritePartialFinalizeFailure
             }
             TableWriteAggregateBoundary::FinalMerge => {
-                novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteFinalMergeFailure
+                novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteFinalMergeFailure
             }
             TableWriteAggregateBoundary::FinalFinalize => {
-                novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteFinalFinalizeFailure
+                novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteFinalFinalizeFailure
             }
         };
         claim_write_fault(&self.controls, self.execution_id, kind)?.map_or(Ok(()), |token| {
@@ -470,7 +470,7 @@ fn writer_failpoint(
     claim_write_fault(
         controls,
         execution_id,
-        novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteWriterFailure,
+        novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteWriterFailure,
     )?
     .map_or(Ok(()), |token| {
         Err(ConnectorError::new(
@@ -494,7 +494,7 @@ fn root_failpoint(
     claim_write_fault(
         controls,
         execution_id,
-        novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteRootFailure,
+        novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootFailure,
     )?
     .map_or(Ok(()), |token| {
         Err(ConnectorError::new(
@@ -520,7 +520,7 @@ fn root_failpoint(
 pub fn claim_write_fault(
     controls: &crate::test_controls::RpcTestControls,
     execution_id: QueryExecutionId,
-    kind: novarocks_failpoint::QueryLifecycleFaultKind,
+    kind: novarocks_dev_controls::QueryLifecycleFaultKind,
 ) -> Result<Option<String>, ConnectorError> {
     let Some(scope) = controls
         .claim_receiver(kind, execution_id)
@@ -557,8 +557,8 @@ mod tests {
     #[test]
     fn append_holds_belong_to_the_exact_admitted_worker_process_and_attempt() {
         let fixture = crate::test_controls::tests::controlled("connector-write-append-hold");
-        let kind = novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteAppendHold;
-        novarocks_failpoint::target_binding::StatementExecutionBinding::new(
+        let kind = novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteAppendHold;
+        novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
             "rpc-tests".into(),
             fixture.token.clone(),
             0,
@@ -680,7 +680,7 @@ mod tests {
         }
 
         async fn real_hold_case(release: Release) {
-            let kind = novarocks_failpoint::QueryLifecycleFaultKind::ConnectorWriteAppendHold;
+            let kind = novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteAppendHold;
             let fixture = crate::test_controls::tests::controlled_with_follow_up(
                 kind.as_str(),
                 matches!(release, Release::SelectedEnd),
@@ -753,7 +753,7 @@ mod tests {
                     // No valid retirement accompanies this foreign End: its
                     // mismatched execution must fail, never release the hold.
                     let foreign =
-                        novarocks_failpoint::target_binding::StatementExecutionBinding::new(
+                        novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
                             binding.target_session_id.clone(),
                             fixture.token.clone(),
                             0,

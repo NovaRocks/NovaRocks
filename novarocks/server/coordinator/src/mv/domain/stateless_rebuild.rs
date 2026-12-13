@@ -220,7 +220,7 @@ fn execute_request_with_context(
     product: &novarocks_mv::service::MvKeyedProductService,
     req: &ImvStatelessRebuildRequest,
     connector_context: ConnectorRequestContext,
-    mut claim: novarocks_failpoint::scope::ActionClaim,
+    mut claim: novarocks_dev_controls::scope::ActionClaim,
     producer: LocalResultProducer,
 ) -> Result<StatementResult, QueryServiceError> {
     let instance_id = ConnectorInstanceId::parse(&req.catalog).map_err(|error| {

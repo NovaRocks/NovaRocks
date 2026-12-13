@@ -20,7 +20,8 @@ jemalloc = ["novarocks-server-application/jemalloc"]
 
 [dev-dependencies]
 libc.workspace = true
-novarocks-failpoint.workspace = true
+novarocks-dev-controls.workspace = true
+novarocks-observation-markers.workspace = true
 novarocks-test-support.workspace = true
 novarocks-server-application.workspace = true
 serde_json.workspace = true

@@ -66,7 +66,7 @@ pub(super) fn initial_delete_sql(v3: bool) -> String {
 }
 
 fn writer_observation(sql: String, cluster_size: usize) -> StatementSpec {
-    use novarocks_failpoint::observation_marker::ObservationAction;
+    use novarocks_observation_markers::ObservationAction;
     StatementSpec {
         sql,
         faults: vec![],

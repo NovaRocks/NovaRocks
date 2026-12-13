@@ -24,8 +24,8 @@ use std::io::{self, Write};
 pub(super) const DOMAIN: &str = "root-observation";
 pub(super) fn emit(
     trust: &RpcTrust,
-    grants: Vec<novarocks_failpoint::scope::GrantHandle>,
-) -> Result<Option<novarocks_failpoint::scope::ActionClaim>, CoordinatorApplicationError> {
+    grants: Vec<novarocks_dev_controls::scope::GrantHandle>,
+) -> Result<Option<novarocks_dev_controls::scope::ActionClaim>, CoordinatorApplicationError> {
     if grants.is_empty() {
         return Ok(None);
     }
@@ -59,7 +59,7 @@ pub(super) fn emit(
         ));
     };
     let mut claim = grant
-        .claim_once(novarocks_failpoint::scope::ProcessBinding::Coordinator(
+        .claim_once(novarocks_dev_controls::scope::ProcessBinding::Coordinator(
             coordinator,
         ))
         .map_err(CoordinatorApplicationError::server_root_observation)?;
@@ -77,7 +77,7 @@ fn write_marker(output: &mut impl Write, coordinator: CoordinatorProcessId) -> i
         writeln!(
             cursor,
             "{} coordinator_process_id={coordinator}",
-            novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
+            novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
         )?;
         cursor.position() as usize
     };
@@ -151,9 +151,9 @@ mod tests {
 mod authorization_tests {
     use super::*;
     use anyhow::{Context, Result, ensure};
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RunnerSession};
-    use novarocks_failpoint::scope::ProcessBinding;
-    use novarocks_failpoint::session::{
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RunnerSession};
+    use novarocks_dev_controls::scope::ProcessBinding;
+    use novarocks_dev_controls::session::{
         DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole,
     };
     use novarocks_rpc_trust::{

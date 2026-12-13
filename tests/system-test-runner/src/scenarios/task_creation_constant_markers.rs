@@ -25,7 +25,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     ObservationAction, PARTICIPATION_ABORT_APPLIED, TASK_CONSTANT_IPC_RECORD, TASK_CREATE_APPLIED,
     TASK_TERMINAL_RETAINED, TASK_VALUES_BACKING, TASK_VALUES_SOURCE,
 };

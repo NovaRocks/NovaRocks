@@ -226,7 +226,7 @@ async fn prepare_refresh_inner(
             strategy = %private.strategy_label(), result_snapshot = ?expected_target_snapshot_id,
             state_snapshot = ?private.baseline.head, ?delta_bytes, ?complete_bytes,
             partition_bytes = ?private.partition_scan_bytes,
-            "{}", novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED,
+            "{}", novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED,
         );
 
         match private.effects.publication {

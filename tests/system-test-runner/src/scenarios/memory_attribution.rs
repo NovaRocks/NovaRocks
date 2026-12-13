@@ -23,7 +23,7 @@ use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner
 use crate::scenarios::{query_lifecycle, task_evidence};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     ObservationAction, REGEXP_SEARCH_PROGRESS, REGEXP_SEARCH_STOPPED, TASK_PREPARED_DOP,
     TASK_TERMINAL_RETAINED,
 };
@@ -83,7 +83,13 @@ impl Scenario for ObservationFamilies {
                 sql: sql.into(),
                 faults: vec![],
                 observations: (0..cluster_size)
-                    .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None))
+                    .map(|index| {
+                        (
+                            index,
+                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                            None,
+                        )
+                    })
                     .collect(),
             })
             .collect();

@@ -38,8 +38,7 @@ pub(super) fn grpc_statement(sql: &str) -> StatementSpec {
             .map(|index| {
                 (
                     index,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     None,
                 )
             })
@@ -151,20 +150,17 @@ mod tests {
                 vec![
                     (
                         0,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None
                     ),
                     (
                         1,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None
                     ),
                     (
                         2,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None
                     )
                 ]
@@ -178,7 +174,7 @@ mod tests {
         assert_eq!(spec.sql, PARITY_SQL);
         assert!(spec.faults.is_empty());
         assert!(spec.observations.iter().all(|(_, action, _)| *action
-            == novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str()));
+            == novarocks_observation_markers::ObservationAction::TaskProtocol.as_str()));
         assert_eq!(spec.observations.len(), super::super::REQUIRED_BACKENDS);
     }
 

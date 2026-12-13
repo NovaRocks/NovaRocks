@@ -250,7 +250,7 @@ impl KernelEvaluationControl for RuntimeKernelControl {
             && self.regexp_search_observed.set(()).is_ok()
         {
             self.observe_regexp(
-                novarocks_failpoint::observation_marker::REGEXP_SEARCH_PROGRESS,
+                novarocks_observation_markers::REGEXP_SEARCH_PROGRESS,
                 offset,
             );
         }
@@ -259,10 +259,7 @@ impl KernelEvaluationControl for RuntimeKernelControl {
 
     #[cfg(novarocks_dev_controls)]
     fn regexp_search_stopped(&self, offset: usize) {
-        self.observe_regexp(
-            novarocks_failpoint::observation_marker::REGEXP_SEARCH_STOPPED,
-            offset,
-        );
+        self.observe_regexp(novarocks_observation_markers::REGEXP_SEARCH_STOPPED, offset);
     }
 
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure> {

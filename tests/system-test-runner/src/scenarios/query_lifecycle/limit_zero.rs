@@ -299,7 +299,7 @@ fn run_fixture(
         let target_log = context.handle().be_log_contents(target)?;
         ensure!(
             !target_log.lines().any(|line| line
-                .contains(novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED)
+                .contains(novarocks_observation_markers::TASK_CREATE_APPLIED)
                 && line.contains(&format!("{identity} "))),
             "held Create unexpectedly reached Worker before root success: {identity}"
         );
@@ -332,7 +332,7 @@ fn run_fixture(
         let root_log = loop {
             let log = context.handle().be_log_contents(root_backend)?;
             let ack_dropped = log.lines().any(|line| {
-                line.contains(novarocks_failpoint::observation_marker::TASK_CREATE_ACK_DROPPED)
+                line.contains(novarocks_observation_markers::TASK_CREATE_ACK_DROPPED)
                     && line.contains(&root_marker_fields)
                     && line
                         .split_whitespace()
@@ -349,7 +349,7 @@ fn run_fixture(
         };
         ensure!(
             !root_log.lines().any(|line| {
-                line.contains(novarocks_failpoint::observation_marker::TASK_CREATE_IDEMPOTENT)
+                line.contains(novarocks_observation_markers::TASK_CREATE_IDEMPOTENT)
                     && line.contains(&root_marker_fields)
             }),
             "the Worker answered a replay of the exact Root Create before root success: {root_identity}"
@@ -359,7 +359,7 @@ fn run_fixture(
         ));
         ensure!(
             root_log.lines().any(|line| line
-                .contains(novarocks_failpoint::observation_marker::GRPC_FETCH_TYPED)
+                .contains(novarocks_observation_markers::GRPC_FETCH_TYPED)
                 && line.contains(&root_fetch_identity)
                 && line.contains("eos=true")),
             "completed empty result omitted the exact root EOS evidence: {root_fetch_identity}"
@@ -424,7 +424,7 @@ fn first_coordinator_root_read<'a>(log: &'a str, execution: &str) -> Result<Opti
     let execution = format!("execution_id={execution}");
     let mut matching = log.lines().filter_map(|line| {
         let (_, fields) =
-            line.split_once(novarocks_failpoint::observation_marker::COORDINATOR_ROOT_FIRST_READ)?;
+            line.split_once(novarocks_observation_markers::COORDINATOR_ROOT_FIRST_READ)?;
         let fields = fields.strip_prefix(' ')?;
         fields
             .split_whitespace()

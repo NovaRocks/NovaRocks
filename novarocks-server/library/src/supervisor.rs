@@ -47,7 +47,7 @@ impl ProcessTermination {
             tracing::info!(
                 pid = std::process::id(),
                 "{}",
-                novarocks_failpoint::observation_marker::ROLE_TERMINATION_OBSERVED,
+                novarocks_observation_markers::ROLE_TERMINATION_OBSERVED,
             );
         });
         Self {

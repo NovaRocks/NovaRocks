@@ -587,7 +587,7 @@ impl RetainedDiagnostics {
                 .map_or_else(|| "none".into(), |edge| edge.get().to_string());
             observer.observe(&format!(
                 "{} execution_id={}:{}:{} source_stage={} source_task={} lane={} edge_id={edge} event={_event} queued_batches={queued_batches} queued_rows={} published_rows={} reader_lag={} removed_batches={} directory_capacity={directory_capacity} cursor_capacity={cursor_capacity} segment_slots={} retained_columns={}",
-                novarocks_failpoint::observation_marker::EXCHANGE_CTE_RETAINED,
+                novarocks_observation_markers::EXCHANGE_CTE_RETAINED,
                 execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
                 task.stage_id().get(), task.task_id().get(), self.lane,
                 snapshot.queued_rows, snapshot.published_rows, snapshot.reader_lag.unwrap_or(0),

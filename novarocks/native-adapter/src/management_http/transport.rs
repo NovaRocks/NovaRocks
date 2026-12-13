@@ -75,7 +75,7 @@ pub(super) async fn serve(
                         if _deadline_expired {
                             println!(
                                 "{} peer_port={} pid={}",
-                                novarocks_failpoint::observation_marker::MANAGEMENT_HTTP_WRITE_EXPIRED,
+                                novarocks_observation_markers::MANAGEMENT_HTTP_WRITE_EXPIRED,
                                 _peer.port(),
                                 std::process::id(),
                             );

@@ -516,7 +516,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         &self,
         context: novarocks_connector_api::connector::ConnectorRequestContext,
         #[cfg(novarocks_dev_controls)] nomination: Option<
-            &Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
+            &Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>,
         >,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorRequestContext,
@@ -956,7 +956,7 @@ mod tests {
         #[cfg(novarocks_dev_controls)]
         fn resolve_statement_observation(
             &self,
-            _: &novarocks_failpoint::target_binding::StatementWorkNomination,
+            _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
         ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
             panic!("this fixture cannot resolve a Statement execution observation")
         }

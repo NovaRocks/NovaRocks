@@ -265,7 +265,7 @@ fn emit_advertised_marker(
         return;
     }
     let observer = match controls.observation_for(
-        novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str(),
+        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
         carrier.query_execution_id(),
     ) {
         Ok(Some(observer)) => observer,
@@ -278,7 +278,7 @@ fn emit_advertised_marker(
     let execution = carrier.query_execution_id();
     observer.observe(&format!(
         "{} execution_id={}:{}:{} stage={} task={} channel={} version={}",
-        novarocks_failpoint::observation_marker::TASK_DYNAMIC_FILTER_ADVERTISED,
+        novarocks_observation_markers::TASK_DYNAMIC_FILTER_ADVERTISED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),

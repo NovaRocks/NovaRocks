@@ -649,7 +649,7 @@ fn emit_row_group_pruned_marker(
     slot.reader(scope, || {
         println!(
             "{} scheduled_split_sequence_id={} row_group_ordinal={} checkpoint={checkpoint}",
-            novarocks_failpoint::observation_marker::RUNTIME_FILTER_ROW_GROUP_PRUNED,
+            novarocks_observation_markers::RUNTIME_FILTER_ROW_GROUP_PRUNED,
             row_group.scheduled_split_sequence_id,
             row_group.row_group_ordinal
         );

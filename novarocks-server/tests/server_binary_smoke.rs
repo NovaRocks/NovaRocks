@@ -29,7 +29,7 @@ use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use novarocks_failpoint::observation_marker::READY;
+use novarocks_observation_markers::READY;
 use novarocks_test_support::{ManagedCommand, ManagedProcess, ReadyMarker, ReservedTcpPort};
 use tempfile::TempDir;
 
@@ -467,7 +467,7 @@ fn same_config_pair_has_cross_process_and_all_in_one_listener_parity_without_sta
     let lifecycle_fault_dir = pair.lifecycle_fault_dir.clone();
     // Legacy environment input must not activate diagnostics without authorization.
     let coordinator_debug_env = [(
-        novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
+        novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
         lifecycle_fault_dir.as_path(),
     )];
 

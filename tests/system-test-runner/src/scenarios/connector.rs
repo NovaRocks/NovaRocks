@@ -50,13 +50,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const CONNECTOR_READER_OPEN: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_OPEN;
+const CONNECTOR_READER_OPEN: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_OPEN;
 /// The task protocol's abort marker, emitted where the abort actually
 /// applied. It replaces `NOVAROCKS_QUERY_LIFECYCLE_ABORT`, which only the
 /// retired chain emits and which a production query no longer reaches.
 const PARTICIPATION_ABORT_APPLIED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
+    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
 const VENDED_BEARER_ENV: &str = "NOVAROCKS_VENDED_REST_BEARER";
 const VENDED_COORDINATOR_BEARER: &str = "novarocks-vending-coordinator";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
@@ -75,36 +74,34 @@ const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
 /// point at which a cold install is observably in flight: the install runs
 /// inside the establish that carries the catalog bindings, not in a background
 /// pass with its own Loading/Ready progression.
-const CATALOG_INSTALL_STARTED: &str =
-    novarocks_failpoint::observation_marker::CATALOG_INSTALL_STARTED;
+const CATALOG_INSTALL_STARTED: &str = novarocks_observation_markers::CATALOG_INSTALL_STARTED;
 /// One selected Backend's cold install was failed by the runner's trigger.
-const CATALOG_INSTALL_FAILED: &str =
-    novarocks_failpoint::observation_marker::CATALOG_INSTALL_FAILED;
+const CATALOG_INSTALL_FAILED: &str = novarocks_observation_markers::CATALOG_INSTALL_FAILED;
 /// A provider bind produced one catalog runtime. Protocol-neutral and live:
 /// it is emitted by the catalog manager's factory set, which both the retired
 /// chain and the task protocol drive, and it is the fact "this catalog is
 /// usable here" actually consists of.
 const CATALOG_RUNTIME_MATERIALIZED: &str =
-    novarocks_failpoint::observation_marker::CATALOG_RUNTIME_MATERIALIZED;
+    novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED;
 /// One task was admitted on a Backend. The successor of
 /// `NOVAROCKS_CATALOG_STAGE_ADMITTED` for ordering claims: a task is the
 /// smallest thing a Backend admits, and it cannot exist before the establish
 /// that installed its context's catalogs returned.
-const TASK_CREATE_APPLIED: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 /// One Backend renewed a query context's task lease.
 ///
 /// Emitted on a timer by a Backend that still holds the context, which makes it
 /// the evidence that an attempt is alive when the data path is deliberately
 /// slow.
 const PARTICIPATION_LEASE_RENEWED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWED;
+    novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED;
 /// The task protocol's establish acknowledgement drop, and the marker its
 /// claim prints. It replaces the retired `InitAck` drop: `EstablishParticipation`
 /// is where a query's catalog bindings cross the boundary, so it is the
 /// operation whose lost answer could make one Backend install twice.
 const ESTABLISH_PARTICIPATION_ACK_DROP: &str = "establish-participation-ack-drop";
 const ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+    novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
 /// The one Backend the injected catalog-install failure and the dropped
 /// establish acknowledgement are armed on.
 ///
@@ -112,15 +109,11 @@ const ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER: &str =
 /// process its evidence must come from, and nothing here assumes how many
 /// Backends a plan reaches.
 const CATALOG_FAILURE_BACKEND: usize = 1;
-const TYPED_SPLIT_ACCEPTED: &str =
-    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
-const TYPED_SPLIT_NO_MORE: &str = novarocks_failpoint::observation_marker::TASK_SPLIT_NO_MORE;
-const TYPED_PAGE_SOURCE_OPEN: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_OPEN;
-const TYPED_PAGE_SOURCE_CLOSE: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_CLOSE;
-const CONNECTOR_READER_CLOSE: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE;
+const TYPED_SPLIT_ACCEPTED: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
+const TYPED_SPLIT_NO_MORE: &str = novarocks_observation_markers::TASK_SPLIT_NO_MORE;
+const TYPED_PAGE_SOURCE_OPEN: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN;
+const TYPED_PAGE_SOURCE_CLOSE: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE;
+const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
 // Keep sufficient filesystem capacity for repeated typed Parquet reads.
 const READER_CACHE_PROPERTIES: &[(&str, &str)] = &[
     ("novarocks.runtime.cache.page-cache-enable", "true"),
@@ -312,9 +305,8 @@ impl Scenario for MultiSplitDop {
                             .filter_map(|rest| rest.split_whitespace().next())
                             .collect::<Vec<_>>();
                         log.lines().any(|line| {
-                            line.contains(
-                                novarocks_failpoint::observation_marker::TASK_PREPARED_DOP,
-                            ) && line.contains(&actual_dop_marker)
+                            line.contains(novarocks_observation_markers::TASK_PREPARED_DOP)
+                                && line.contains(&actual_dop_marker)
                                 && scan_instances
                                     .iter()
                                     .any(|instance| line.contains(&format!("task_key={instance} ")))
@@ -334,7 +326,9 @@ impl Scenario for MultiSplitDop {
                                         || line.contains(TYPED_SPLIT_NO_MORE)
                                         || line.contains(TYPED_PAGE_SOURCE_OPEN)
                                         || line.contains(TYPED_PAGE_SOURCE_CLOSE)
-                                        || line.contains(novarocks_failpoint::observation_marker::TASK_PREPARED_DOP)
+                                        || line.contains(
+                                            novarocks_observation_markers::TASK_PREPARED_DOP,
+                                        )
                                 })
                                 .map(str::to_owned)
                                 .collect()
@@ -6307,7 +6301,7 @@ fn reader_counts(log: &str) -> (usize, usize) {
 fn catalog_materialization_counts(logs: &[String]) -> Vec<usize> {
     logs.iter()
         .map(|log| {
-            log.matches(novarocks_failpoint::observation_marker::CATALOG_RUNTIME_MATERIALIZED)
+            log.matches(novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED)
                 .count()
         })
         .collect()
@@ -6538,10 +6532,7 @@ mod tests {
 
     #[test]
     fn a_first_stdout_catalog_marker_remains_complete_and_in_stream_order() {
-        let ready = &*format!(
-            "{} role=worker\n",
-            novarocks_failpoint::observation_marker::READY
-        );
+        let ready = &*format!("{} role=worker\n", novarocks_observation_markers::READY);
         let started = format!("{CATALOG_INSTALL_STARTED} execution_id=1:2:1 catalog_count=1\n");
         let runtime = format!("{CATALOG_RUNTIME_MATERIALIZED} catalog=fixture\n");
         let created = format!("{TASK_CREATE_APPLIED} execution_id=1:2:1\n");

@@ -25,7 +25,7 @@ pub fn emit_task_fetch_marker(
     }
     if should_emit_typed_fetch_marker(status, packet_seq, eos)
         && let Some(observer) = controls.observation_for(
-            novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
             identity.query_execution_id(),
         )?
     {
@@ -70,7 +70,7 @@ pub fn emit_root_read_marker(
         return Err("root read observation names another backend process".into());
     }
     if let Some(observer) = controls.observation_for(
-        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
         identity.query_execution_id(),
     )? {
         observer.observe(&typed_fetch_marker(
@@ -119,7 +119,7 @@ fn typed_fetch_marker(
     );
     format!(
         "{} {identity} status={} packet_seq={packet_seq} eos={eos} payload_bytes={payload_bytes}",
-        novarocks_failpoint::observation_marker::GRPC_FETCH_TYPED,
+        novarocks_observation_markers::GRPC_FETCH_TYPED,
         status as i32,
     )
 }

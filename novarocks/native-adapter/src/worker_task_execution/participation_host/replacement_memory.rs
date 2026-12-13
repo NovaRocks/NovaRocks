@@ -3,12 +3,13 @@
 //! Actual backing retained across replacement, with or without its open scope.
 
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
+use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution::runtime::{query_memory::QueryMemoryBinding, task::ExecutionFailure};
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_types::task_execution::status::TaskFailureCategory;
-use novarocks_failpoint::{QueryLifecycleFaultKind, observation_marker::REPLACEMENT_QUERY_BACKING};
 use novarocks_functions::{KernelDiagnostic, KernelFailure};
 use novarocks_memory::{MemoryConsumer, MemoryScope, attribution::ATTRIBUTION_TOKEN_BYTES};
+use novarocks_observation_markers::REPLACEMENT_QUERY_BACKING;
 use novarocks_worker::HostRejection;
 use std::{collections::BTreeMap, sync::Mutex};
 
