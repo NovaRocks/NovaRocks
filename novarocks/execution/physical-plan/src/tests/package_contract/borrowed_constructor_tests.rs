@@ -659,7 +659,6 @@ fn borrowed_result_package_counts_both_original_type_walks_in_existing_decode_sc
         literal_fragment(id, FragmentSink::Result, false, &mut fixture_constants);
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
     input.result = Some(ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: fragment.nodes()[&fragment.root()].output.clone(),
         fields: Box::from([ResultField {

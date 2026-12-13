@@ -118,7 +118,7 @@ impl Drop for Creator {
 }
 #[test]
 fn largeint_datetime_intermediate_retains_actual_caller_creator_after_constructor_exits() {
-    use super::super::super::scalar_construction::ScalarConstruction;
+    use crate::scalar_construction::ScalarConstruction;
     let exits = Arc::new(AtomicUsize::new(0));
     let intermediate = {
         let storage = ValueTypeStorageLifetime::held(Arc::new(Creator(exits.clone())));
@@ -143,7 +143,7 @@ fn largeint_datetime_intermediate_retains_actual_caller_creator_after_constructo
 }
 #[test]
 fn largeint_datetime_intermediate_every_actual_constructor_refusal_is_preserved_without_tail() {
-    use super::super::super::scalar_construction::{OwnerFailure, ScalarConstruction};
+    use crate::scalar_construction::{OwnerFailure, ScalarConstruction};
     let source = source(false);
     let target = target(true);
     let mut observed = Vec::new();

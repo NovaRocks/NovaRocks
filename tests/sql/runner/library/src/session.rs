@@ -615,7 +615,25 @@ pub(crate) fn run_trino_sql_scoped_until(
     Ok(execution.map_or_else(String::new, |execution| execution.text_output))
 }
 
-fn quote_identifier(value: &str) -> String {
+pub(crate) fn execute_fixture_namespace_sql(
+    connection: &ConnectionConfig,
+    query_timeout: u64,
+    sql: &str,
+) -> Result<Vec<novarocks_test_trino_client::StatementResult>> {
+    let mut connection = connection.clone();
+    connection.catalog = None;
+    connection.db = None;
+    let mut session = TrinoCaseSession::new_with_deadline(&connection, None)?;
+    let (succeeded, execution, error) = session
+        .execute_query(query_timeout, sql, None)
+        .into_summary();
+    let cleanup = session.finish();
+    ensure!(succeeded, "fixture namespace SQL failed: {error}");
+    cleanup.context("fixture namespace client cleanup")?;
+    Ok(execution.map_or_else(Vec::new, |result| result.typed_results))
+}
+
+pub(crate) fn quote_identifier(value: &str) -> String {
     format!(r#""{}""#, value.replace('"', r#""""#))
 }
 
@@ -903,7 +921,6 @@ mod splitter_tests {
     fn case_cleanup_rejects_another_case_before_opening_the_session() {
         use crate::namespace_guard::{CatalogFacts, NamespaceGuard};
         use crate::types::ConnectionConfig;
-        use novarocks_cluster_harness::fixture_run::ScratchIdentity;
         use std::net::TcpListener;
         use std::time::Instant;
 
@@ -917,16 +934,10 @@ mod splitter_tests {
             catalog: Some("ice_rest".into()),
             db: None,
         };
-        let identity = ScratchIdentity::create("s3://novarocks/guard-tests").unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
-        let guard = NamespaceGuard::new(
-            &identity,
-            None,
-            CatalogFacts::default(),
-            &connection,
-            deadline,
-        )
-        .with_case_scope([("ice_rest".into(), "a".into())].into());
+        let guard = NamespaceGuard::new("nr_sql_test", CatalogFacts::default(), &connection)
+            .for_cleanup(deadline)
+            .with_case_scope([("ice_rest".into(), "a".into())].into());
         for cleanup in [
             super::reset_case_database_scoped_until,
             super::drop_case_database_until,
@@ -2232,7 +2243,6 @@ mod session_tests {
     ) {
         let (server, configure) = owner_and_setup;
         use crate::types::SqlCase;
-        use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
         let results = temp.path().join("results");
         std::fs::create_dir(&results).unwrap();
         let golden = results.join("boundary.result");
@@ -2253,14 +2263,9 @@ mod session_tests {
         let mut ctx = crate::SuiteRunContext {
             case_input: None,
             reference: Default::default(),
-            fixture_budget: RunBudget::admit(
-                FixturePolicy::default(),
-                ScratchIdentity::create("s3://novarocks/sql-test").unwrap(),
-                600,
-                None,
-            )
-            .unwrap(),
-            fixture_storage: None,
+            run_id: crate::fixture_context::TEST_RUN_ID.into(),
+            ready_schema: None,
+            shell_environment: Default::default(),
             fixture_writers_settled: Arc::new(AtomicBool::new(true)),
             namespace_catalogs: Default::default(),
             fixture_manifest: crate::suite_manifest::SuiteManifest::default(),

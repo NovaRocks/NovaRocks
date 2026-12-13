@@ -140,7 +140,7 @@ impl Spec {
             permuted: false,
         }
     }
-    fn nested(kind: JoinKind, residual: bool) -> Self {
+    pub(super) fn nested(kind: JoinKind, residual: bool) -> Self {
         Self {
             family: Family::NestLoop,
             kind,
@@ -626,7 +626,6 @@ fn edge(
 
 fn result_port(fragment: FragmentId, node: NodeId, output: &[ValueId]) -> ResultPort {
     ResultPort {
-        scalar_schema: None,
         fragment,
         output: novarocks_physical_plan::OutputPort {
             node,
@@ -946,7 +945,7 @@ pub(super) fn compile(
     pipeline_dop: usize,
     result: bool,
 ) -> Arc<LocalProgram> {
-    let catalog = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     try_compile(package, &catalog, pipeline_dop, result)
         .unwrap_or_else(|error| panic!("join fragment compiles: {error}"))
 }
@@ -3177,7 +3176,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
 }
 
 #[path = "compiled_phased_join_tests.rs"]
-mod phased;
+pub(super) mod phased;
 pub(crate) use phased::with_open_nested_mark_probe;
 
 #[derive(Clone, Copy)]
@@ -3773,7 +3772,6 @@ fn hash_left_mark_preserves_probe_occurrences_and_reuses_null_aware_key_facts() 
         );
         plan.add_fragment(fragment).unwrap();
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: SINGLE,
             output: novarocks_physical_plan::OutputPort {
                 node: join,

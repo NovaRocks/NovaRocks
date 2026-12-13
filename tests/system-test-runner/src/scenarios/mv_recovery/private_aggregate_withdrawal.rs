@@ -22,7 +22,7 @@ use crate::scenarios::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use novarocks_cluster_harness::publication_catalog::{
     CatalogRequestEvent, CatalogRequestObservation,
 };
-use novarocks_failpoint::QueryLifecycleFaultKind;
+use novarocks_dev_controls::QueryLifecycleFaultKind;
 use serde_json::{Value, json};
 
 const CATALOG: &str = "system_mv_external";
@@ -98,7 +98,7 @@ pub(super) fn fault_specs(cluster_size: usize) -> Vec<StatementSpec> {
         .collect()
 }
 
-pub(super) fn healthy_grant(root: &Path) -> Result<novarocks_failpoint::session::DomainGrant> {
+pub(super) fn healthy_grant(root: &Path) -> Result<novarocks_dev_controls::session::DomainGrant> {
     let hold = healthy_hold(root);
     fs::create_dir_all(&hold)?;
     control_plan::recovery(
@@ -689,7 +689,7 @@ fn verify_healthy(
         &original,
         &format!(
             "{} phase={HEALTHY_PHASE} token={HEALTHY_TOKEN}",
-            novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
+            novarocks_observation_markers::MV_RECOVERY_PHASE,
         ),
         "hold healthy A after T and before S",
     )?;
@@ -943,7 +943,7 @@ fn read_prefix(
     let matches = delta
         .lines()
         .filter(|line| {
-            line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED)
+            line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
                 && strict_replay_marker_field(line, "result_snapshot") == Some(s.as_str())
                 && strict_replay_marker_field(line, "state_from") == Some(from.as_str())
                 && strict_replay_marker_field(line, "state_to") == Some(to.as_str())
@@ -1086,12 +1086,18 @@ fn write_json(root: &Path, name: &str, value: &Value) -> Result<()> {
 mod tests {
     use arrow_array::{ArrayRef, Int64Array};
     use arrow_schema::DataType;
-    use novarocks_functions::{
-        AggregateMaintenanceContract, AggregateMaintenanceError, AggregateMaintenanceValue,
-        AggregateNumericResult, AggregateStateInconsistency, FunctionArgument,
-        FunctionBindingRequest, FunctionKind, FunctionValueType, KernelEvaluationControl,
-        KernelFailure, builtin::catalogue::builtin_engine_function_catalog,
-    };
+    use novarocks_builtin_functions::builtin_engine_function_catalog;
+    use novarocks_functions::AggregateMaintenanceContract;
+    use novarocks_functions::AggregateMaintenanceError;
+    use novarocks_functions::AggregateMaintenanceValue;
+    use novarocks_functions::AggregateNumericResult;
+    use novarocks_functions::AggregateStateInconsistency;
+    use novarocks_functions::FunctionArgument;
+    use novarocks_functions::FunctionBindingRequest;
+    use novarocks_functions::FunctionKind;
+    use novarocks_functions::FunctionValueType;
+    use novarocks_functions::KernelEvaluationControl;
+    use novarocks_functions::KernelFailure;
     use novarocks_scalar_types::{
         CompileControlError, CompilePhase, DecimalOverflowPolicy, PureCompileControl,
     };

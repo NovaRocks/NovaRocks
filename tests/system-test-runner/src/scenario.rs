@@ -1,5 +1,4 @@
 use anyhow::{Context, Result, bail};
-use novarocks_cluster_harness::fixture_run::{RunBudget, RunStorageScope, rejected};
 use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessCluster, CrossProcessConfigOverlay,
@@ -42,11 +41,7 @@ pub trait Scenario: Send + Sync {
 
     /// Check fixed external inputs without acquiring a resource or spawning a
     /// program. Ordinary launch remains responsible for I/O and ownership.
-    fn check_static_run_inputs(
-        &self,
-        _cluster_size: usize,
-        _budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-    ) -> Result<()> {
+    fn check_static_run_inputs(&self, _cluster_size: usize) -> Result<()> {
         Ok(())
     }
 
@@ -75,13 +70,13 @@ pub trait Scenario: Send + Sync {
         })
     }
 
-    /// Shared fixture writers receive the original invocation budget before setup.
-    fn launch_config_with_fixture_run(
+    /// All setup and resulting role operations use the scenario's original clock.
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        budget.check_work()?;
+        check_scenario_deadline(deadline)?;
         self.launch_config(scenario_root)
     }
 
@@ -238,8 +233,6 @@ pub enum ScenarioFixture {
     PrivateRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
-    PrivateRestWithScopedSharedStorage,
-    MachineSharedRest,
     PublishedRest,
     PublishedDataset,
     PublishedDatasetWithPrivateLocalWarehouseRest,
@@ -394,13 +387,23 @@ pub(crate) const SUPPLIED_REST_PUBLICATION: ScenarioEnv = ScenarioEnv::required_
     "published REST fixture configuration",
 );
 
-pub(crate) fn supplied_rest_publication(budget: &RunBudget) -> Result<(PathBuf, RunStorageScope)> {
-    let path = PathBuf::from(SUPPLIED_REST_PUBLICATION.read().map_err(rejected)?)
+pub(crate) fn shared_fixture_environment() -> Result<PathBuf> {
+    let path = PathBuf::from(SUPPLIED_REST_PUBLICATION.read()?)
         .canonicalize()
-        .context("resolve generated REST fixture publication")?;
-    anyhow::ensure!(path.is_file(), "REST fixture publication is not a file");
-    let storage = RunStorageScope::from_publication(&path, budget)?;
-    Ok((path, storage))
+        .context("resolve documented shared REST fixture environment")?;
+    anyhow::ensure!(
+        path.is_file(),
+        "shared REST fixture environment is not a file"
+    );
+    Ok(path)
+}
+
+pub(crate) fn check_scenario_deadline(deadline: Instant) -> Result<()> {
+    anyhow::ensure!(
+        Instant::now() < deadline,
+        "system scenario deadline expired"
+    );
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -419,8 +422,7 @@ pub struct ScenarioHeavyReason {
 pub struct ScenarioLaunchConfig {
     /// A scenario-owned template prepared from its declared inputs.
     pub role_template_dir: Option<PathBuf>,
-    /// Optional fixture-frozen startup limit. The enclosing work budget also
-    /// applies and remains available to independent post fixture work.
+    /// Optional narrower startup limit within the scenario's original clock.
     pub startup_deadline: Option<Instant>,
     pub child_environment: CrossProcessChildEnvironment,
     pub config_overlay: CrossProcessConfigOverlay,
@@ -439,7 +441,6 @@ pub struct ScenarioContext {
     handle: CrossProcessCluster,
     scenario_root: PathBuf,
     deadline: Instant,
-    fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget,
     actions: Vec<String>,
     phase_observations: Vec<ScenarioPhaseObservation>,
     binary: PathBuf,
@@ -526,7 +527,6 @@ pub(crate) struct ScenarioContextParams {
     pub scenario_root: PathBuf,
     pub timeout: Duration,
     pub original_deadline: Instant,
-    pub fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget,
     pub binary: PathBuf,
     pub role_template_dir: PathBuf,
     pub role_template_sha256: String,
@@ -544,7 +544,6 @@ impl ScenarioContext {
             scenario_root,
             timeout,
             original_deadline,
-            fixture_budget,
             binary,
             role_template_dir,
             role_template_sha256,
@@ -559,7 +558,6 @@ impl ScenarioContext {
             handle,
             scenario_root,
             deadline: original_deadline,
-            fixture_budget,
             actions: Vec::new(),
             phase_observations: Vec::new(),
             binary,
@@ -688,10 +686,6 @@ impl ScenarioContext {
 
     pub fn runtime_dir(&self) -> &Path {
         self.handle.runtime_dir()
-    }
-
-    pub(crate) fn fixture_budget(&self) -> &novarocks_cluster_harness::fixture_run::RunBudget {
-        &self.fixture_budget
     }
 
     pub fn scenario_root(&self) -> &Path {
@@ -868,19 +862,17 @@ impl ScenarioContext {
             config_overlay: launch_config.config_overlay,
             rpc_trust_fixture: launch_config.rpc_trust_fixture,
         };
-        // Peer roles inherit the same admitted run, work clock and cleanup
-        // reserve. An ordinary role still receives no test-session authority.
+        // Peer roles inherit the same scenario clock. An ordinary role still
+        // receives no test-session authority.
         // Preserve the peer's original direct transport and proxy selection.
-        let mut handle = CrossProcessCluster::launch_with_fixture_budget(
+        let mut handle = CrossProcessCluster::launch_with_scenario_deadline(
             options,
             plan,
             CrossProcessRpcFaultProxyConfig::default(),
             None,
             prelaunch_check,
             None,
-            self.fixture_budget
-                .clone()
-                .with_work_deadline_limit(self.deadline),
+            self.deadline,
         )?;
         let evidence = (|| -> Result<()> {
             fs::write(

@@ -220,7 +220,7 @@ pub(crate) fn optimize_with_test_table_statistics(
         OptimizerEnvironment::new(
             &settings,
             crate::functions::test_function_catalog_snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             test_optimizer_control(),
         ),
@@ -254,7 +254,7 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
         OptimizerEnvironment::new(
             &settings,
             crate::functions::test_function_catalog_snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             test_optimizer_control(),
         ),
@@ -1591,7 +1591,7 @@ mod is_known_rule_name_tests {
                     crate::optimizer::options::SessionOptimizerSettings::default(),
                 ),
                 crate::functions::test_function_catalog_snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
                 test_optimizer_control(),
             ),

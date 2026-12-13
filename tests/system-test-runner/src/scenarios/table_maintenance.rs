@@ -8,7 +8,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleLaunchReference, RoleSlot},
 };
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     session::DomainGrant,
     target_binding::{RoleProcessReceipt, StatementWorkNomination},
 };
@@ -61,10 +61,14 @@ impl Scenario for OptimizeTargetReplacement {
         "table-maintenance/target-replacement"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         // A private REST fixture admits the concurrent DROP/CREATE writer
         // while this statement is held before its original planning load.
-        let (rest, launch) = ManagedMvRestFixture::start_stock(scenario_root, CATALOG)
+        let (rest, launch) = ManagedMvRestFixture::start_stock(scenario_root, CATALOG, deadline)
             .context("start private REST fixture for optimize target replacement")?;
         let mut fixture = self
             .fixture
@@ -508,7 +512,7 @@ fn wait_for_ready_marker(
                     && receipt.nomination.target_session_id == intent.coordinator.session_id
                     && role.session_id == intent.coordinator.session_id
                     && role.launch_id == receipt.launch_id
-                    && role.role == novarocks_failpoint::session::SessionRole::Coordinator
+                    && role.role == novarocks_dev_controls::session::SessionRole::Coordinator
                     && role.process_id == receipt.nomination.coordinator_process()?.to_string(),
                 "maintenance ready receipt differs from its exact finite statement/role target"
             );

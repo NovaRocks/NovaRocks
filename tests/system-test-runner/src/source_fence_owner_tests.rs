@@ -70,10 +70,10 @@ impl Write for PipeOutput {
         if line.starts_with(
             &const {
                 let marker =
-                    novarocks_failpoint::observation_marker::MEM_1_M07_HELD_LIVE_FENCE.as_bytes();
+                    novarocks_observation_markers::MEM_1_M07_HELD_LIVE_FENCE.as_bytes();
                 let suffix = b" ";
                 let mut bytes = [0;
-                    novarocks_failpoint::observation_marker::MEM_1_M07_HELD_LIVE_FENCE.len()
+                    novarocks_observation_markers::MEM_1_M07_HELD_LIVE_FENCE.len()
                         + b" ".len()];
                 let mut index = 0;
                 while index < marker.len() {
@@ -174,8 +174,8 @@ fn actual_three_ack_bytes_and_four_original_owner_lines_match_collector_literals
                 "{fence} phase=baseline sequence=2 sizes=0,7,2097152\n",
                 "{fence} phase=target sequence=3 sizes=12,8,2097152\n",
             ),
-            fence = novarocks_failpoint::observation_marker::MEM_1_M07_HELD_LIVE_FENCE,
-            owner = novarocks_failpoint::observation_marker::MEM_1_M07_HELD_LIVE_LOG_OWNER,
+            fence = novarocks_observation_markers::MEM_1_M07_HELD_LIVE_FENCE,
+            owner = novarocks_observation_markers::MEM_1_M07_HELD_LIVE_LOG_OWNER,
         )
         .as_bytes()
     );
@@ -288,9 +288,9 @@ fn live_pipe_without_ack_expires_on_the_original_clock_and_preserves_failure() {
         output.bytes,
         &const {
             let marker =
-                novarocks_failpoint::observation_marker::MEM_1_M07_HELD_LIVE_FENCE.as_bytes();
+                novarocks_observation_markers::MEM_1_M07_HELD_LIVE_FENCE.as_bytes();
             let suffix = b" phase=prepared sequence=1\n";
-            let mut bytes = [0; novarocks_failpoint::observation_marker::MEM_1_M07_HELD_LIVE_FENCE
+            let mut bytes = [0; novarocks_observation_markers::MEM_1_M07_HELD_LIVE_FENCE
                 .len()
                 + b" phase=prepared sequence=1\n".len()];
             let mut index = 0;

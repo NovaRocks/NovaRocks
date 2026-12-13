@@ -2774,6 +2774,7 @@ impl EngineFunctionCatalogBuilder {
         mut self,
         entries: impl IntoIterator<Item = CheckedPureInstallation>,
     ) -> Result<PureEngineFunctionCatalog, PureCatalogError> {
+        self.finish_partial_scalars()?;
         let mut actual = BTreeMap::new();
         for entry in entries {
             let record = &entry.identity;
@@ -2859,9 +2860,10 @@ impl EngineFunctionCatalogBuilder {
     }
 
     pub fn seal_pure(
-        self,
+        mut self,
         installed: impl IntoIterator<Item = InstalledPureKernel>,
     ) -> Result<PureEngineFunctionCatalog, PureCatalogError> {
+        self.finish_partial_scalars()?;
         let mut expected = BTreeMap::new();
         for definition in self.definitions() {
             let binding = definition.binding.as_ref().ok_or_else(|| {

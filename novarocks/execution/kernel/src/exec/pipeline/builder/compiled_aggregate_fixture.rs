@@ -102,8 +102,7 @@ pub(crate) fn runtime_construction_factory(
 /// A sealed subset of the real builtin catalogue holding exactly the named
 /// aggregate owners with their installed ABIs.
 pub(crate) fn aggregate_catalog(owners: &[(&str, PureKernelAbi)]) -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     for (name, _) in owners {
         builder

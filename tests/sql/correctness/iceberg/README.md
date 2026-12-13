@@ -24,9 +24,8 @@ preconfigured `ice_rest` catalog. Start the fixture and use its published SQL
 configuration.
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --suite iceberg \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \

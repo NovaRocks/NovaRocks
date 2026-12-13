@@ -17,8 +17,8 @@
 
 //! MV-owned finite test actions, isolated from ordinary product builds.
 
-use novarocks_failpoint::scope::{ActionClaim, GrantHandle, ProcessBinding};
-use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWorkNomination};
+use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
+use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
 use novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use novarocks_sql_parser::ast::Query;
 use std::path::{Path, PathBuf};
@@ -142,7 +142,7 @@ impl DocumentExpiryClaim {
         self.claim.record_hit().map_err(|error| error.to_string())?;
         eprintln!(
             "{} token={}",
-            novarocks_failpoint::observation_marker::MV_DOCUMENT_EXPIRY_PLANNED,
+            novarocks_observation_markers::MV_DOCUMENT_EXPIRY_PLANNED,
             self.token
         );
         if let Some(trigger) = trigger {
@@ -484,7 +484,7 @@ impl MvTestControls {
         claim.record_hit().map_err(|error| error.to_string())?;
         eprintln!(
             "{} phase={phase} token={token}",
-            novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+            novarocks_observation_markers::MV_RECOVERY_PHASE
         );
         Ok(Some(AuthorizedBarrier { claim, trigger }))
     }
@@ -527,7 +527,7 @@ impl MvTestControls {
             return Ok(None);
         }
         let trigger =
-            novarocks_failpoint::mv_known_committed_before_projector_cas_trigger_path(directory);
+            novarocks_dev_controls::mv_known_committed_before_projector_cas_trigger_path(directory);
         if !trigger.exists() {
             return Ok(None);
         }
@@ -536,7 +536,7 @@ impl MvTestControls {
             Err(_) => return Ok(None),
         };
         let marker =
-            novarocks_failpoint::mv_known_committed_before_projector_cas_marker_path(directory);
+            novarocks_dev_controls::mv_known_committed_before_projector_cas_marker_path(directory);
         std::fs::write(
             marker,
             format!(
@@ -548,7 +548,7 @@ impl MvTestControls {
         claim.record_hit().map_err(|error| error.to_string())?;
         eprintln!(
             "{} publication_id={} phase=known-committed-before-projector-cas action=kill_fe",
-            novarocks_failpoint::observation_marker::MV_PROJECTOR_PHASE,
+            novarocks_observation_markers::MV_PROJECTOR_PHASE,
             publication_id.as_uuid()
         );
         Ok(Some(AuthorizedBarrier { claim, trigger }))
@@ -967,8 +967,8 @@ async fn wait_release_async(
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession};
-    use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession};
+    use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
     use novarocks_query::session_control::{SessionToken, StatementToken};
     use serde_json::{Value, json};
 
@@ -1798,8 +1798,9 @@ pub(crate) mod tests {
             3000,
         );
         let controls = session.controls().unwrap();
-        let trigger =
-            novarocks_failpoint::mv_known_committed_before_projector_cas_trigger_path(&directory);
+        let trigger = novarocks_dev_controls::mv_known_committed_before_projector_cas_trigger_path(
+            &directory,
+        );
         std::fs::write(&trigger, "hold").unwrap();
         let publication = novarocks_connector_types::testkit::lake_publication_id();
         let wake = Arc::new(CountWake(AtomicUsize::new(0)));
@@ -1809,7 +1810,7 @@ pub(crate) mod tests {
             Box::pin(controls.known_committed_async("ice", "sales", "orders", &publication));
         assert!(waiter.as_mut().poll(&mut cx).is_pending());
         let marker =
-            novarocks_failpoint::mv_known_committed_before_projector_cas_marker_path(&directory);
+            novarocks_dev_controls::mv_known_committed_before_projector_cas_marker_path(&directory);
         assert_eq!(
             std::fs::read_to_string(marker).unwrap(),
             format!(
@@ -1823,7 +1824,7 @@ pub(crate) mod tests {
         session
             .role
             .scope()
-            .close(novarocks_failpoint::scope::CloseCause::ExplicitEnd);
+            .close(novarocks_dev_controls::scope::CloseCause::ExplicitEnd);
         assert!(wake.0.load(Ordering::SeqCst) > 0);
         let Poll::Ready(Err(error)) = waiter.as_mut().poll(&mut cx) else {
             panic!("closed original grant must finish the same barrier");

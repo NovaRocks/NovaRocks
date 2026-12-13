@@ -77,7 +77,7 @@ fn binding(bytes: u64) -> QueryMemoryBinding {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let definition = actual
         .definition("row_number", FunctionKind::Window)
         .unwrap();
@@ -298,7 +298,6 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&window].output.clone(),
         fields: Box::from([
@@ -538,7 +537,7 @@ fn analytic_actual_private_host_and_original_builder_capture_separate_occurrence
         functions
             .catalog_builder_mut()
             .register(
-                novarocks_functions::builtin::catalogue::builtin_engine_function_catalog()
+                novarocks_builtin_functions::builtin_engine_function_catalog()
                     .definition("row_number", FunctionKind::Window)
                     .unwrap()
                     .clone(),

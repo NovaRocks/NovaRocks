@@ -52,7 +52,7 @@ fn execution_config() -> CoordinatorExecutionConfig {
     CoordinatorExecutionConfig::new_for_test(
         std::num::NonZeroUsize::new(1).unwrap(),
         std::sync::Arc::new(
-            novarocks_sql::compiler::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .expect("builtin function catalog"),
         ),
         crate::application::test_constant_policy(),
@@ -147,7 +147,7 @@ impl ViewEngine for SessionViewEngine {
         preparation
             .analyze_view_definition(
                 novarocks_sql::compiler::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::application::test_constant_policy(),
                 request.statement_session,
             )

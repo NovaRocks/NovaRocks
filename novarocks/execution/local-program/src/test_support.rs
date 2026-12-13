@@ -249,8 +249,7 @@ pub(crate) fn root(unit: usize, root: u32) -> crate::ProgramRootRef {
 
 pub(crate) fn actual_rng_catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
     use novarocks_functions::*;
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let definition = actual
         .definition("rand", FunctionKind::Scalar)
         .unwrap()
@@ -340,7 +339,7 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingRequest,
         PureCallPreparation, ScopedExpressionEffects,
     };
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut registry = EngineFunctionCatalogBuilder::new();
     registry
         .register(

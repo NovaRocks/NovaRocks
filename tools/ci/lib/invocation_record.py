@@ -169,7 +169,7 @@ def external_sql_cleanup(directory):
     proof_file = directory / 'proof.json'
     exit_file = directory / 'server-exit.log'
     cleanup_file = directory / 'cleanup.log'
-    refs = [str(path) for path in (prepared, proof_file, exit_file, cleanup_file)]
+    refs = [str(path) for path in (prepared, proof_file, exit_file)]
     try:
         proof = json.loads(proof_file.read_text())
         stopped = re.fullmatch(r'pid=(\d+)\nport=(\d+)\nwait_exit=(\d+)\n', exit_file.read_text())
@@ -179,7 +179,13 @@ def external_sql_cleanup(directory):
             return refs, 'unknown'
         if int(stopped[3]) != 0:
             return refs, 'violation'
-        run_id = json.loads(prepared.read_text())['run_context']['identity']['run_id']
+        binding = json.loads(prepared.read_text())
+        if binding.get('version') == 6:
+            return refs, 'ok'
+        if binding.get('version') != 5:
+            return refs, 'unknown'
+        refs.append(str(cleanup_file))
+        run_id = binding['run_context']['identity']['run_id']
         cleanup = json.loads(cleanup_file.read_text())
         if type(cleanup['complete']) is not bool or not isinstance(cleanup['errors'], list):
             return refs, 'unknown'

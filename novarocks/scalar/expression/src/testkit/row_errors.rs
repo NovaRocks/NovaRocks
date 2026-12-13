@@ -60,8 +60,7 @@ impl KernelEvaluationControl for Control {
 }
 
 fn catalogue() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     for name in ["round", "rand"] {
         builder

@@ -196,7 +196,7 @@ fn try_sql_source_with_explicit_fields(
         },
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         // Explicit fixture admission; neither capacity grant nor defaults.
         crate::sql_fixture_constant_policy(),
         control.clone(),

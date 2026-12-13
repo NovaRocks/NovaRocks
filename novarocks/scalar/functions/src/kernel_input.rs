@@ -50,19 +50,30 @@ impl<'a> EvaluationCheckpoints<'a> {
         }
     }
     pub fn step(&mut self) -> Result<(), KernelFailure> {
+        self.advance(1)
+    }
+
+    /// Record a whole observed segment, respecting the same checkpoint interval.
+    pub(crate) fn advance(&mut self, mut units: usize) -> Result<(), KernelFailure> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
-        self.pending += 1;
-        if self.pending == MAX_UNOBSERVED_KERNEL_WORK {
-            if let Err(refusal) = self.control.checkpoint(self.pending) {
-                self.refusal = Some(refusal.clone());
-                return Err(refusal);
-            }
-            self.pending = 0;
+        let mut until_flush = (MAX_UNOBSERVED_KERNEL_WORK - self.pending) as usize;
+        while units >= until_flush {
+            self.pending = MAX_UNOBSERVED_KERNEL_WORK;
+            self.flush()?;
+            units -= until_flush;
+            until_flush = MAX_UNOBSERVED_KERNEL_WORK as usize;
         }
+        self.pending += units as u32;
         Ok(())
     }
+
+    /// Latch an outer failure from an operation using this scope.
+    pub(crate) fn refuse(&mut self, cause: KernelFailure) -> KernelFailure {
+        self.refusal.get_or_insert(cause).clone()
+    }
+
     pub fn flush(&mut self) -> Result<(), KernelFailure> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());

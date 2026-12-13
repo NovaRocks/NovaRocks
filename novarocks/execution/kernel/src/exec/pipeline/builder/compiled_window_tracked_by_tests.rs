@@ -45,8 +45,7 @@ fn source(rows: &[Row], running: bool) -> (Arc<LocalProgram>, RecordBatch) {
             })
             .collect(),
     };
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let catalog = window_catalog_from_actual(
         &[
             ("max_by", FunctionKind::Aggregate),

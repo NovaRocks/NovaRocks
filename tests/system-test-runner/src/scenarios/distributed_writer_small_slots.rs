@@ -45,10 +45,26 @@ pub(super) fn partition_observation(cluster_size: usize) -> StatementSpec {
         observations: (0..cluster_size)
             .flat_map(|index| {
                 [
-                    (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None),
-                    (index, novarocks_failpoint::observation_marker::ObservationAction::WriterMarker.as_str(), None),
-                    (index, novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str(), None),
-                    (index, novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str(), None),
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                        None,
+                    ),
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::WriterMarker.as_str(),
+                        None,
+                    ),
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
+                        None,
+                    ),
+                    (
+                        index,
+                        novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                        None,
+                    ),
                 ]
             })
             .collect(),

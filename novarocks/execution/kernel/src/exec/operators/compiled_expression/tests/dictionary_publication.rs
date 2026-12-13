@@ -53,7 +53,8 @@ use novarocks_scalar_types::{
 use std::{collections::BTreeSet, num::NonZeroUsize, sync::Arc};
 
 fn unit(text: &str, input: FunctionValueType) -> (Arc<CompiledExprSet>, FunctionValueType) {
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let context = TextContext {
         functions: &functions,

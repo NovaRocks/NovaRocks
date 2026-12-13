@@ -905,7 +905,7 @@ mod tests {
             SqlPlanningEnvironment::NotApplicable,
             &catalog,
             novarocks_sql::compiler::builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),

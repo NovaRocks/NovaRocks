@@ -530,7 +530,6 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
     })
     .expect("edge");
     plan.set_result_port(p::ResultPort {
-        scalar_schema: None,
         fragment: finish_fragment,
         output: p::OutputPort {
             node: finish,
@@ -792,7 +791,7 @@ fn sealed_rand_subset() -> novarocks_functions::PureEngineFunctionCatalog {
         EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
         InstalledPureKernel, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
     };
-    let actual = novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog()
         .expect("builtin catalogue");
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder

@@ -24,7 +24,7 @@ use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
-use novarocks_failpoint::session::DomainGrant;
+use novarocks_dev_controls::session::DomainGrant;
 use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -335,7 +335,7 @@ fn marker_actions(meta: &QueryMeta) -> Result<Vec<&'static str>> {
         )
     {
         let registered = crate::parser::parse_observation_marker(marker)?;
-        if let novarocks_failpoint::observation_marker::MarkerActivation::Observation(action) =
+        if let novarocks_observation_markers::MarkerActivation::Observation(action) =
             registered.activation
         {
             let action = action.as_str();
@@ -637,7 +637,7 @@ pub(crate) fn build(
             let mut faults = Vec::new();
             for fault in &configured {
                 if fault.kind
-                    == novarocks_failpoint::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
+                    == novarocks_dev_controls::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
                 {
                     ensure!(
                         configured.len() == 1,
@@ -713,9 +713,9 @@ pub(crate) fn build(
                         *index < cluster_size,
                         "selected BE label exceeds the actual topology"
                     );
-                    let parsed = novarocks_failpoint::QueryLifecycleFaultKind::parse(kind)
+                    let parsed = novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind)
                         .context("unsupported selected Fault")?;
-                    ensure!(!matches!(parsed,novarocks_failpoint::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_failpoint::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
+                    ensure!(!matches!(parsed,novarocks_dev_controls::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_dev_controls::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
                     let be_key = (
                         RoleSlot::Backend(*index),
                         generation[&RoleSlot::Backend(*index)],
@@ -971,7 +971,7 @@ mod tests {
             let input =
                 inputs(vec![step(1, "SELECT 45", QueryMeta {
                 query_lifecycle_fault: Some(crate::types::QueryLifecycleFaultDirective {
-                    kind: novarocks_failpoint::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
+                    kind: novarocks_dev_controls::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
                     be_index: 0,
                 }),
                 task_update_replay_barrier: enabled.then_some(true),
@@ -1022,7 +1022,7 @@ mod tests {
         for meta in [
             QueryMeta {
                 cancel_query_after_be_log_contains: Some(
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.into(),
+                    novarocks_observation_markers::TASK_CREATE_APPLIED.into(),
                 ),
                 ..Default::default()
             },
@@ -1055,7 +1055,7 @@ mod tests {
             "SELECT ';' AS value",
             QueryMeta {
                 cancel_query_after_be_log_contains: Some(
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.into(),
+                    novarocks_observation_markers::TASK_CREATE_APPLIED.into(),
                 ),
                 ..Default::default()
             },
@@ -1065,9 +1065,7 @@ mod tests {
             1,
             "SELECT 1; SELECT 2",
             QueryMeta {
-                be_log_contains: vec![
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.into(),
-                ],
+                be_log_contains: vec![novarocks_observation_markers::TASK_CREATE_APPLIED.into()],
                 ..Default::default()
             },
         )]);
@@ -1081,8 +1079,8 @@ mod tests {
             "SELECT 1",
             QueryMeta {
                 be_log_contains: vec![
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED.into(),
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_NO_MORE.into(),
+                    novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED.into(),
+                    novarocks_observation_markers::TASK_SPLIT_NO_MORE.into(),
                 ],
                 ..Default::default()
             },
@@ -1132,7 +1130,7 @@ mod tests {
                 kill_be_index: Some(0),
                 restart_be_delay_ms: Some(0),
                 be_log_not_contains: vec![
-                    novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED.into(),
+                    novarocks_observation_markers::CONNECTOR_WRITER_OPENED.into(),
                 ],
                 ..Default::default()
             },
@@ -1419,9 +1417,7 @@ mod tests {
             7,
             sql,
             QueryMeta {
-                be_log_contains: vec![
-                    novarocks_failpoint::observation_marker::GRPC_FETCH_TYPED.into(),
-                ],
+                be_log_contains: vec![novarocks_observation_markers::GRPC_FETCH_TYPED.into()],
                 retry_count: Some(2),
                 ..Default::default()
             },
@@ -1491,7 +1487,7 @@ mod tests {
             QueryMeta {
                 kill_be_after_be_log_contains: Some(KillBeAfterBeLogDirective {
                     be_index: 1,
-                    pattern: novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.into(),
+                    pattern: novarocks_observation_markers::TASK_CREATE_APPLIED.into(),
                 }),
                 execution_observation_attempts: Some(vec![1, 2]),
                 ..Default::default()
@@ -1643,9 +1639,7 @@ mod tests {
 #[cfg(test)]
 mod observation_marker_tests {
     use super::*;
-    use novarocks_failpoint::observation_marker::{
-        PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED,
-    };
+    use novarocks_observation_markers::{PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED};
 
     #[test]
     fn registered_release_and_terminal_markers_enable_task_observation() {

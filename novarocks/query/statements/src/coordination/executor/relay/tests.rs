@@ -601,63 +601,48 @@ async fn foreign_scope_and_wrong_window_class_are_refused_before_first_read() {
     assert!(port.requests().is_empty());
 }
 #[tokio::test]
-async fn scalar_value_and_no_rows_preserve_actual_end_count_after_receipt() {
-    use novarocks_result_types::{
-        BorrowedScalarLeaf, InternalResultDomain, ScalarField, ScalarLeafCursor, ScalarSchema,
-        ScalarValueType,
+async fn delete_verification_preserves_actual_end_count_after_receipt() {
+    use novarocks_result_types::{DeleteVerificationCounts, InternalResultDomain};
+    let kind = RootOutputKind::InternalFacts(InternalResultDomain::DeleteVerificationV1);
+    let body = DeleteVerificationCounts::try_new(37, 35, 2, 0x1234)
+        .unwrap()
+        .encode_receipt();
+    let outcome = RootReadOutcome::Data(
+        RootResultData::try_new(
+            kind,
+            id(1),
+            bytes::Bytes::copy_from_slice(&body),
+            Some(RootResultEnd {
+                sequence: id(2),
+                output_rows: 1,
+            }),
+        )
+        .unwrap(),
+    );
+    let window = original_window(kind);
+    let (consumer, mut stream) = original_consumer(kind).await;
+    let port = Port::new(vec![outcome]);
+    let (state, mut source) = state_and_source();
+    let (_stop, mut stopped) = watch::channel(false);
+    let mut pump = Box::pin(RelayExecutor::pump_data(
+        &state,
+        &consumer,
+        activation(1),
+        &mut source,
+        &mut stopped,
+        binding(&window, port.clone(), kind),
+    ));
+    assert!(poll_once(pump.as_mut()).await.is_pending());
+    let ResultDelivery::Segment(original) = stream.next().await.unwrap().unwrap() else {
+        panic!("original verification segment expected");
     };
-    let schema = ScalarSchema::try_new(ScalarField {
-        nullable: true,
-        value_type: ScalarValueType::SignedInteger(64),
-    })
-    .unwrap();
-    let kind = RootOutputKind::InternalFacts(InternalResultDomain::ScalarValueV1);
-    for value in [
-        BorrowedScalarLeaf::NoRows,
-        BorrowedScalarLeaf::Null,
-        BorrowedScalarLeaf::SignedInteger { bits: 64, value: 7 },
-    ] {
-        let cursor = ScalarLeafCursor::try_new(&schema, value).unwrap();
-        let row_count = cursor.rows();
-        let mut body = vec![0; cursor.encoded_len()];
-        cursor.copy_range(0, &mut body).unwrap();
-        let outcome = RootReadOutcome::Data(
-            RootResultData::try_new(
-                kind,
-                id(1),
-                bytes::Bytes::from(body),
-                Some(RootResultEnd {
-                    sequence: id(2),
-                    output_rows: row_count,
-                }),
-            )
-            .unwrap(),
-        );
-        let window = original_window(kind);
-        let (consumer, mut stream) = original_consumer(kind).await;
-        let port = Port::new(vec![outcome]);
-        let (state, mut source) = state_and_source();
-        let (_stop, mut stopped) = watch::channel(false);
-        let mut pump = Box::pin(RelayExecutor::pump_data(
-            &state,
-            &consumer,
-            activation(1),
-            &mut source,
-            &mut stopped,
-            binding(&window, port.clone(), kind),
-        ));
-        assert!(poll_once(pump.as_mut()).await.is_pending());
-        let ResultDelivery::Segment(original) = stream.next().await.unwrap().unwrap() else {
-            panic!("original scalar segment expected");
-        };
-        assert_eq!(original.rows(), row_count);
-        original.complete();
-        let (end, _, summary) = pump.await.unwrap().unwrap();
-        assert_eq!(end.output_rows, row_count);
-        assert_eq!(summary.accepted_packets, 1);
-        assert_eq!(summary.delivered_through, Some(0));
-        assert_eq!(port.requests(), vec![(Some(1), 0)]);
-    }
+    assert_eq!(original.rows(), 0);
+    original.complete();
+    let (end, _, summary) = pump.await.unwrap().unwrap();
+    assert_eq!(end.output_rows, 1);
+    assert_eq!(summary.accepted_packets, 1);
+    assert_eq!(summary.delivered_through, Some(0));
+    assert_eq!(port.requests(), vec![(Some(1), 0)]);
 }
 #[tokio::test]
 async fn a_gapped_packet_is_refused_without_delivery_or_ack() {

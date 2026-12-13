@@ -18,12 +18,11 @@
 use crate::scenario::Scenario;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::LaunchProfile;
-use novarocks_cluster_harness::fixture_run::{FixtureRunContext, RUN_CONTEXT_ENV, RunBudget};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) fn profile_name(profile: LaunchProfile) -> &'static str {
     match profile {
@@ -133,18 +132,9 @@ struct MemberDeadline {
 }
 
 #[derive(Serialize)]
-struct InvocationBudget<'a> {
-    requested_seconds: u64,
-    inherited: bool,
-    context: &'a FixtureRunContext,
-}
-
-#[derive(Serialize)]
 pub(crate) struct SystemInvocation<'a> {
     #[serde(skip)]
     root: &'a Path,
-    #[serde(skip)]
-    budget_deadline: Instant,
     schema: u32,
     verification_run: Option<VerificationRun>,
     status: &'static str,
@@ -152,7 +142,6 @@ pub(crate) struct SystemInvocation<'a> {
     process_owner_root: Option<PathBuf>,
     process_exit: Option<PathBuf>,
     process_cleanup: Option<PathBuf>,
-    budget: InvocationBudget<'a>,
     batches: Vec<InvocationBatch>,
     members: Vec<InvocationMember>,
 }
@@ -160,8 +149,6 @@ pub(crate) struct SystemInvocation<'a> {
 impl<'a> SystemInvocation<'a> {
     pub(crate) fn begin(
         root: &'a Path,
-        requested_seconds: u64,
-        budget: &'a RunBudget,
         batches: impl IntoIterator<Item = (LaunchProfile, Vec<&'a dyn Scenario>)>,
     ) -> Result<Self> {
         let mut members = Vec::new();
@@ -181,7 +168,6 @@ impl<'a> SystemInvocation<'a> {
         let process_owner_root = std::env::var_os("NOVAROCKS_TEST_RUN_ROOT").map(PathBuf::from);
         let invocation = Self {
             root,
-            budget_deadline: budget.deadline(),
             schema: 1,
             verification_run: VerificationRun::from_environment()?,
             status: "running",
@@ -193,11 +179,6 @@ impl<'a> SystemInvocation<'a> {
                 .as_ref()
                 .map(|root| root.join("cleanup-summary.json")),
             process_owner_root,
-            budget: InvocationBudget {
-                requested_seconds,
-                inherited: std::env::var_os(RUN_CONTEXT_ENV).is_some(),
-                context: budget.context(),
-            },
             batches,
             members,
         };
@@ -236,15 +217,18 @@ impl<'a> SystemInvocation<'a> {
         deadline: Instant,
         source: &'static str,
     ) -> Result<()> {
-        let before_budget = self.budget_deadline.saturating_duration_since(deadline);
-        let before_budget = u64::try_from(before_budget.as_millis())
-            .context("System member deadline does not fit its recorded Unix clock")?;
-        let unix_ms = self
-            .budget
-            .context
-            .deadline_unix_ms
-            .checked_sub(before_budget)
-            .context("System member deadline is outside its effective fixture clock")?;
+        let now = Instant::now();
+        let wall_time = SystemTime::now();
+        let deadline_time = if deadline >= now {
+            wall_time.checked_add(deadline.duration_since(now))
+        } else {
+            wall_time.checked_sub(now.duration_since(deadline))
+        }
+        .context("System member deadline does not fit its recorded Unix clock")?;
+        let unix_ms = deadline_time
+            .duration_since(UNIX_EPOCH)?
+            .as_millis()
+            .try_into()?;
         self.members[index].work_deadline = Some(MemberDeadline { unix_ms, source });
         self.write(false)
     }
@@ -326,13 +310,10 @@ mod tests {
     fn durable_dispatch_distinguishes_a_settled_prefix_from_an_active_owner() {
         let artifact = tempfile::tempdir().unwrap();
         let root = artifact.path();
-        let budget = RunBudget::from_environment(3600).unwrap();
         let first = ScenarioFixture("sample/first", true);
         let second = ScenarioFixture("sample/second", false);
         let mut journal = SystemInvocation::begin(
             root,
-            3600,
-            &budget,
             [
                 (LaunchProfile::FaultScenario, vec![&first as &dyn Scenario]),
                 (LaunchProfile::Performance, vec![&second as &dyn Scenario]),
@@ -345,7 +326,11 @@ mod tests {
         assert_eq!(read()["members"][0]["state"], "not-started");
         journal.member_started(0).unwrap();
         journal
-            .member_deadline(0, budget.work_deadline(), "work-budget")
+            .member_deadline(
+                0,
+                Instant::now() + std::time::Duration::from_secs(10),
+                "scenario-timeout",
+            )
             .unwrap();
         journal.member_finished(0, true, Some(Vec::new())).unwrap();
         assert_eq!(read()["members"][1]["state"], "not-started");
@@ -367,7 +352,7 @@ mod tests {
         );
         assert_eq!(
             interrupted["members"][0]["work_deadline"]["source"],
-            "work-budget"
+            "scenario-timeout"
         );
         assert_eq!(interrupted["members"][1]["state"], "started");
         assert_eq!(

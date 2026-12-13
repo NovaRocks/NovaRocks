@@ -498,6 +498,7 @@ enum SubscribeAnswer {
     /// Deliver these events and keep the stream open.
     EventsThenHold(Vec<proto::TaskStatusStreamEvent>),
     Reject(tonic::Code),
+    ForeignProcess(WorkerProcessId),
     StallOpening,
 }
 
@@ -1678,6 +1679,13 @@ impl NovaRocksGrpc for TaskWirePeer {
             SubscribeAnswer::Reject(code) => {
                 return Err(Status::new(code, "task wire test peer rejection"));
             }
+            SubscribeAnswer::ForeignProcess(actual) => {
+                return Err(
+                    novarocks_native_adapter::task_protocol::status_subscription_foreign_process(
+                        actual,
+                    ),
+                );
+            }
         };
         let (sender, receiver) = tokio::sync::mpsc::channel(16);
         for event in events {
@@ -2549,6 +2557,11 @@ impl Loopback {
     }
     pub(crate) fn expect_covered_rejection(&self, code: tonic::Code) {
         self.peer.expect_subscribe(SubscribeAnswer::Reject(code));
+    }
+
+    pub(crate) fn expect_covered_foreign_process(&self, actual: WorkerProcessId) {
+        self.peer
+            .expect_subscribe(SubscribeAnswer::ForeignProcess(actual));
     }
 
     pub(crate) fn expect_covered_frames_then_close(

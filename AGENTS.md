@@ -141,7 +141,7 @@ SQL client
    只指 pipeline driver，调度单元为 DriverRunner。Lease 只用于限时、可续约的授予；
    Role 不用于义务；Handle 只用于惰性引用。两类必须消费的义务均以 Obligation 结尾，
    没有 Drop 的类型也不例外，文档须说明是否受检。测试消费的日志标记须先在
-   `novarocks/failpoint/src/observation_marker.rs` 注册，生产方与 Rust 消费方共用常量。
+   `novarocks/observation/markers/src/lib.rs` 注册，生产方与 Rust 消费方共用常量。
 
 9. **对齐业界的平衡点，不做比业界更严的设计**
    NovaRocks 目前处在追赶者位置：首选 Trino、Databend、RisingWave 等成熟系统经过生产验证的方案（本地参照见第 10 节），
@@ -326,8 +326,8 @@ SQL client
 - `novarocks/query/trino-http/src/**`
   Trino HTTP：`server.rs` 组合监听与 drain，`driver.rs` 投影原语句结果，
   `registry.rs` 保管不可变页、重放与结算，`body.rs` 保管实际响应写出，
-  `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；Internal
-  Scalar/CountOnly/Arrow IPC 保留原领域。见 ADR-0203、ADR-0217。
+  `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；CountOnly 保留结束行数，
+  InternalFacts 保留统计、写入提交和删除核验各自的格式。物理结果端口逐列核对结果域与逻辑类型。见 ADR-0203、ADR-0217、ADR-0325。
 
 ### 4.3 Compiled Package and BE Preparation
 
@@ -389,6 +389,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   依赖闭包止于 Functions、中立契约和 Arrow。`evaluator_view.rs` 为关系算子与本地程序提供编译单元的只读视图。
   求值器撰写叶子调用协议，宿主提供原控制、分配、准入和来源存储，见
   [ADR-0239](docs/adr/ADR-0239-expression-evaluation-and-host-admission.md)。
+
+- `novarocks/scalar/functions/src/authoring.rs`、`signature.rs` 和 `overload_selection.rs`
+  提供标量函数的登记、签名语言和 Trino 重载选择。族作者提供类型化行体或整批工厂，
+  `novarocks/scalar/builtin-functions/src/lib.rs` 按函数包顺序组合 builtin。
+  Server 继续封存实际受检安装。共享值语义和族实现的归属见
+  [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。
 
 - `novarocks/scalar/expression/src/typing.rs` 拥有节点级定型、转换和原重载定稿。
   `novarocks/sql/parser/src/syntax_call.rs` 投影特殊语法的原实参，SQL 使用原语句准入并发射已定型转换。
@@ -937,64 +943,18 @@ the CI fixture for the `iceberg`, `iceberg-compatibility`, and `iceberg-rest`
 SQL suites. The Codex workspace manifest at
 `.codex/environments/environment.toml` points setup at this directory.
 
-共享 Docker fixture 由机器 owner 管理：每个 daemon 使用固定 `nr-fixture-machine` 项目和 `nr-fixture-machine_iceberg_net` 网络，运行一组 MinIO、REST、rest-mv、Spark 与 mc。控制目录默认 `${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/fixture-machine`，管理命令可显式 `--root`；换目录不能在同 daemon 创建第二套。固定服务端口来自机器配置（默认28000..28005），FE/BE端口仍按worktree/harness分配。普通 `up.sh` 复用保存的 ready 机器，缺失时才按推荐创建，不检查当前推荐版本与运行环境是否一致。`fixture-runtime.sh check` 仅供显式手动诊断，普通 CI 不调用；固定全量 CI 机器可显式保存环境报告。已有机器的升级仍走显式 `upgrade`；输入变化不自动启动并存栈。原 daemon、generation、操作 scope 与真实退出约束继续保留。见 [ADR-0191](docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
-
-Codex setup 的 `docker/iceberg-rest/up.sh --prepare-only` 不调用 Docker，只发布unbound入口并清除端点/镜像变量。真正消费者先运行正常 `up.sh`，使用保存配置并固定一次 publication；实际操作核对原 owner/generation/scope，不能扩张为全环境预检。离线prepare不证明健康，也不启动或修复机器。
-
-`runtime/current` 定位本 worktree 的稳定入口，入口的 `published` 是唯一绑定提交点。消费者在启动时解析一次 publication，再 source 其中的 `env.sh`；所有配置路径指向同一不可变 publication。`NOVA_ENV_RUNTIME_DIR` 保存 SQLite 等稳定运行数据，不能拼接成 `NOVA_ENV_RUNTIME_DIR/env.sh`。推荐：
-
-```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-```
-
-Do not guess the NovaRocks server port. Always discover the active worktree
-environment from the fixed generated entry:
-
-```bash
-source docker/iceberg-rest/runtime/current/env.sh
-```
-
-Important generated locations:
-
-- `docker/iceberg-rest/runtime/current/env.sh`
-  Shell exports for the active worktree. Prefer this for commands.
-- `docker/iceberg-rest/runtime/current/manifest.json`
-  Machine-readable endpoints, ports, Docker Compose project, warehouses, and config paths.
-- `docker/iceberg-rest/runtime/current/README.md`
-  Human-readable summary of the active worktree environment.
-
-Important environment variables after sourcing `env.sh`:
-
-- `NOVA_ENV_SHARED_DOCKER`, `NOVA_ENV_COMPOSE_PROJECT`, `NOVA_ENV_CONFIG_FILE`
-- `NOVA_ENV_OBJECT_STORE_RUNTIME`, `NOVA_ENV_CATALOG_RUNTIME`, `NOVA_ENV_OBJECT_STORE_CONTAINER`
-- `NOVA_ENV_REST_ENV_FILE`（本次 publication 的不可变 `env.sh` 路径）
-- `NOVA_ENV_MINIO_PORT`, `NOVA_ENV_REST_PORT`, `NOVA_ENV_TRINO_PORT`
-- `NOVA_ENV_REST_MV_PORT`, `NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI`
-- `NOVA_ENV_SPARK_UI_PORT`
-- `AWS_S3_ENDPOINT`, `AWS_S3_ACCESS_KEY_ID`, `AWS_S3_SECRET_ACCESS_KEY`
-- `NOVAROCKS_ICEBERG_REST_URI`
-- `NOVAROCKS_ICEBERG_REST_WAREHOUSE`
-- `NOVAROCKS_ICEBERG_REST_MV_URI`, `NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE`
-- `NOVAROCKS_COORDINATOR_ETC_DIR`, `NOVAROCKS_WORKER_ETC_DIR`
-- `NOVAROCKS_SQL_TEST_CONFIG`
-- `NOVAROCKS_SPARK_DEFAULTS`
-- `NOVAROCKS_SPARK_REST_MV_URI`
-- `NOVAROCKS_SPARK_V3_SMOKE_SQL`
-- `NOVAROCKS_SPARK_SQL`
-
-If the fixed entry is missing, initialize or inspect the environment with:
-
-```bash
-docker/iceberg-rest/up.sh --prepare-only
-docker/iceberg-rest/status.sh
-```
+共享 MinIO、stock/MV REST 和 Spark 使用 `nr-fixture-shared`。按
+[测试环境说明](docker/iceberg-rest/README.md) 显式供给镜像、用
+`docker compose up -d --wait --no-recreate` 启动并生成本工作树配置。工作树
+使用 `docker/iceberg-rest/runtime/local/env.sh` 中的准确端点与角色目录。
+维护者在升级窗口操作共享项目。独占用例消费 `nr-fixture-exclusive` 的独立端点、卷和网络。
+专用 CI 可明确授权独占重置，一般开发在人工独占窗口使用该项目。
+规则见 [ADR-0323](docs/adr/ADR-0323-consume-documented-sql-fixture-inputs.md)。
 
 Start standalone against the generated config:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- all-in-one \
   --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
@@ -1042,9 +1002,7 @@ runner 负责分句，`@expect_trino_error` 比较实际协议错误。
 Run SQL tests with the generated runner config:
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3
@@ -1054,8 +1012,7 @@ Run cross-engine Iceberg compatibility tests where Spark writes through REST
 Catalog + MinIO and NovaRocks reads the table:
 
 ```bash
-docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg-compatibility --include-explicit --mode verify
@@ -1065,8 +1022,7 @@ Run NovaRocks-only Iceberg REST end-to-end smoke (no Spark, NovaRocks both
 writes and reads):
 
 ```bash
-docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg-rest --mode verify
@@ -1076,8 +1032,7 @@ Generate an Iceberg format-v3 table through Spark against the same REST Catalog
 and MinIO services:
 
 ```bash
-docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 docker/iceberg-rest/spark-sql.sh "$NOVAROCKS_SPARK_V3_SMOKE_SQL"
 ```
 
@@ -1086,13 +1041,12 @@ and `http://minio:9000` for object storage. NovaRocks should use the host
 endpoints from `env.sh`. Do not mix container endpoints into NovaRocks catalog
 SQL.
 
-`docker/iceberg-rest/down.sh --runtime-only` 发布unbound，保留固定锁、SQLite及旧不可变publication。共享 `--purge` 不删除整个worktree的S3前缀；正常运行按原身份精确清理，崩溃遗留由显式 `fixture-runtime.sh sweep` 按TTL回收。benchmark根及全部对象（包括staging）受保护，不能按旧owner/data_locations删除。共享模式拒绝 `down.sh --docker/--volumes`。
-
-机器维护使用 `docker/iceberg-rest/fixture-runtime.sh [--root <control-root>] start/status/upgrade/sweep`，不再提供多版本stop/delete或owner locator协议。升级保存maintenance，停止共享writers、轮换旧root并撤销原IAM/STS后，先移除准确旧REST实例/状态卷，确认absence并持久记录catalog屏障，再保持MinIO在线清理准确scratch，切换并记录实际创建目标后才提交ready，不附加全环境健康预检。失败保持maintenance，真实unknown不猜成功；历史项目/网络/卷不自动接管或删除。HMS拥有自己的项目与Derby卷，只接入机器的外部网络；私有stock/publication-hook保留原生命周期，vended只共享准确MinIO。
-
-SQL/System/Spark/直接producer在首次scratch副作用前准入整次预算，默认3600秒、不得超过机器max-run（默认86400），原完整期限内预留300秒清理；嵌套继承同一run ID与期限。到期由原进程owner停止真实writer、确认退出并保留清理失败，不能只杀Docker客户端。scratch资源保留完整时间/run ID，`NOVA_FIXTURE_RUN_STORAGE`在开始前固定原run root与两个REST warehouse的run名称前缀；JDBC默认表/view位置、rename、显式位置与CTAS统一检查属于这三个范围，不依赖namespace location继承。正常/TTL递归删除文件前须完成跨两个共享REST的整运行catalog屏障及IAM撤销；未知命名不自动删除，共享Spark凭证不受运行IAM全面约束。只读READY warehouse保持原绑定。TTL默认604800秒，不替代正常teardown。
-
-真实验收基准仍为 1FE+3BE；all-in-one 只作 smoke。普通入口不做环境预检；缺失输入按推荐构建，已有环境的实际失败保留原命令、退出和阶段，交人工维护，不因历史 fixture exit 75 改判为 BOM 前检 BLOCKED。原预算的零副作用拒绝、原 owner/generation/scope、IAM/catalog 屏障和真实退出仍由各 owner 严格维护。
+SQL runner 在写结果和启动角色前检查全部所选成员的输入。调用为普通 schema 分配
+唯一运行前缀，先执行原有 case/suite 清理，再针对实际可写 catalog 尽力清理本前缀。
+READY 数据由 producer 深检，消费者保留同一次读取的 warehouse 和 manifest，
+只注册本次独立 schema，清理时非 purge 解除登记并 RESTRICT 删除空 schema。
+HMS 显式用例消费手工准备结果。System 场景仍拥有私有 REST/MinIO 与真实角色退出。
+命名空间诊断和角色、用例及 fixture 的实际退出各自记录。真实验收基准为 1FE+3BE。
 
 ---
 
@@ -1162,7 +1116,7 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
 
 The SQL runner is under `tests/sql/runner`; its only suite root is `tests/sql/correctness`.
 It requires a running NovaRocks FE with the Trino HTTP entrypoint. Do not assume a fixed port in Codex
-workspaces; source `docker/iceberg-rest/runtime/current/env.sh` when that
+workspaces; source `docker/iceberg-rest/runtime/local/env.sh` when that
 entry exists.
 
 **Start standalone (no external FE needed):**
@@ -1190,7 +1144,7 @@ NO_PROXY=127.0.0.1,localhost cargo run --release -p novarocks-server -- all-in-o
 When the local test environment is active:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- all-in-one \
   --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
@@ -1205,7 +1159,7 @@ Non-isolated runs require an explicit runner config with fixture endpoints and
 the exact publication env file. The default config does not supply them.
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite <suite> --mode <verify|record> [--query-timeout 60] [-j 4]
@@ -1214,7 +1168,7 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 With a generated runner config:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg --mode verify --cluster-mode cross-process --cluster-size 3
@@ -1239,7 +1193,7 @@ Cluster mode and backend count come from runner CLI; no suite owns an alternate 
 **Run specific cases:**
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite join --only join_cross_join_small,join_array_type --mode verify
@@ -1279,7 +1233,7 @@ do not establish formal admission. See [layer rules](docs/guides/development/tes
 
 用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
 `run` 冻结声明和选集，并在启动集群或 fixture 前完成所有选中侧的原生只读预检。每个有活动成员的 SQL/System 侧调用一次 runner，
-共享该侧的 `--fixture-budget-secs`，原有父期限和清理预留继续生效。`resume` 只在当前 worktree 的同一运行内补未完成的义务。
+每个 SQL 操作和 System 场景使用其自身期限。`resume` 只在当前 worktree 的同一运行内补未完成的义务。
 未完成侧在旧资源收束确认后整侧重跑。`compose` 读取原生材料。全空义务返回 `NO_OBLIGATIONS` 和退出码 0，确认通过须读取状态。
 详见 [CI README](tools/ci/README.md#development-selection-and-evidence-composition)。
 

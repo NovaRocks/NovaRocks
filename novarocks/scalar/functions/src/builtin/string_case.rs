@@ -19,7 +19,8 @@
 
 pub(super) mod unicode;
 
-use super::string_measure::{SelectedStrings, fixed_char_width};
+use super::string_measure::SelectedStrings;
+use crate::character_value::fixed_char_width;
 use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,

@@ -57,6 +57,8 @@ pub const CLOCK_KIND: u8 = 2;
 #[cfg(target_os = "linux")]
 pub const CLOCK_KIND: u8 = 1;
 
+pub const KILL_AND_OBSERVE: u8 = b'G';
+
 /// Fixed 16-byte v1 frames stay below POSIX PIPE_BUF. No argv or paths enter
 /// this protocol, and the native monotonic clock is explicit.
 pub fn control_frame(operation: u8, deadline: u64) -> [u8; 16] {

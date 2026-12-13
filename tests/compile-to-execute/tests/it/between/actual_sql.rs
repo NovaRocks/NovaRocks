@@ -63,7 +63,7 @@ fn evaluate(sql: &str, input: ArrayRef, expected: &[Option<bool>], truth: bool) 
         2,
         "fixture must preserve both authored range comparisons"
     );
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_scan_residuals(&source, &functions);
     let mut found = None;
     for program in programs.values() {

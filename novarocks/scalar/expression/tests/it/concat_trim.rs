@@ -49,7 +49,8 @@ fn compiled_slot_program(
     constant: Option<(usize, Option<&str>)>,
     trim_child: bool,
 ) -> StringFixture {
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let inputs = arrays
         .iter()
         .enumerate()

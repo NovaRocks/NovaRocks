@@ -22,13 +22,12 @@ writer 使用独立镜像与一次性容器，不向共享 Iceberg Spark 安装 
 
 ## 准备数据
 
-以下是暂停前保留的显式数据生成流程；缺失输入可由同一推荐 builder 创建，已有环境直接复用：
+按 [共享 fixture 的准备文档](../iceberg-rest/README.md) 启动 MinIO 和容器网络，再使用以下显式数据生成流程。已有服务可复用。
 
 生成器会直接检查 Parquet footer 与 Avro OCF header；运行它的 Python 环境必须安装 [requirements.txt](requirements.txt) 中固定版本的 `pyarrow` 和 `fastavro`。
 
 ```bash
-docker/iceberg-rest/up.sh
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 docker/paimon-read/prepare.sh \
   --run-id "$PAI_RUN_ID" \
   --output-dir "$PAI_REPORT_ROOT/fixture"
@@ -112,14 +111,11 @@ docker/paimon-read/cleanup.sh \
 docker/paimon-read/tests/run.sh
 ```
 
-### 共享机器运行预算
+### 端点与对象范围
 
-共享消费者通过本次不可变 publication 读取机器事实，继承
-`NOVA_FIXTURE_RUN_CONTEXT` 的 run 身份与原截止时间。嵌套 Spark 调用不会重置
-预算；容器内 owner 负责准确进程组的终止与实际 wait。正常清理失败会返回失败，
-不能以未来 TTL 清扫代替本次清理。私有 publication 保留其原有资源 owner。
+准备和清理读取所选的普通 env 文件。用 `--env-file` 指定已有环境时，该文件提供
+MinIO 端点和凭证、Compose 项目及网络。writer 容器只使用已供给的镜像。每个 run
+使用自己的 warehouse 前缀，清理前按该次 manifest 核对实际对象。
 
-此处仅更新运行工具、共享网络和输入绑定；Paimon SQL/System 与原产品测试仍暂停。
-`tests/test_runtime_binding.py` 独立验证预算、准确 scratch scope 和拒绝越界路径。
-
-共享模式下继续 `prepare` 或执行 `cleanup` 会恢复 `state.json` / `manifest.json` 保存的原 run context，沿用同一个绝对期限；过期后拒绝续写或重新准入清理。已完成且目标 stage 不再前进的 READY 只按原 warehouse、definition、input lock 和 inventory 只读复核。此处只说明 runtime tooling，Paimon 产品测试仍保持暂停。
+`tests/test_runtime_binding.py` 验证端点校验、独立的前缀和按实际清单回收。
+Paimon SQL 和 System 产品用例的暂停状态由原生声明报告。

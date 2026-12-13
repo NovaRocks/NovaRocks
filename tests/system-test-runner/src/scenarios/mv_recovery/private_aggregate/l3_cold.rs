@@ -54,8 +54,12 @@ impl Scenario for AggregateResetColdRecovery {
             ))
     }
 
-    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(root)?;
+    fn launch_config_until(
+        &self,
+        root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), root, "l3-cold-a")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(

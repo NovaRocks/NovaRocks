@@ -357,8 +357,7 @@ mod tests {
     fn row_constructor_constraint_rebinds_actual_nullability_in_original_positions() {
         let control = crate::compiler::SqlCompileControl::unbounded();
         let catalogue =
-            novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                .unwrap();
+            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
         let original = FunctionValueType::new(
             DataType::Struct(
                 vec![

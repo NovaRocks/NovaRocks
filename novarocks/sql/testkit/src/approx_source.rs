@@ -61,7 +61,7 @@ fn approx_sql_source_with_semantics(
         },
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
             max_rows: 64,

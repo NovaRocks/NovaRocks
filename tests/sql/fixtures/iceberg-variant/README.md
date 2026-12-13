@@ -21,8 +21,7 @@ independent type matrix is a separate validation boundary described below.
 
 ```bash
 # Resolve the generated immutable fixture publication once before invoking consumers.
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+source docker/iceberg-rest/runtime/local/env.sh
 receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
 mkdir -p "$receipt_parent"
 out="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
@@ -31,7 +30,8 @@ tests/sql/fixtures/iceberg-variant/run.sh \
 ```
 
 Modes `unshredded`, `shredded`, `bounds`, `nested`, `uuid`, and `write-target`
-create one new table. `observe` prints sorted IDs through `IcebergGenerics`.
+create one new table. A creating mode accepts `--location` when its caller owns
+an explicit S3 table location. `observe` prints sorted IDs through `IcebergGenerics`.
 `unchanged` compares both the current snapshot and the physical object-store
 `data/` listing with facts saved before the rejected operations. The shredded
 mode supplies an explicit `VariantShreddingFunction`; its manifest omits Variant
@@ -92,9 +92,8 @@ classpath override is used. Generation receipts depend on successful Java writes
 actual writer metrics/bounds, and catalog publication; NovaRocks reads the fixed
 fixture values in the SQL cases.
 
-### 共享机器运行预算
+### Spark 端点与收尾
 
-共享消费者通过本次不可变 publication 读取机器事实，继承
-`NOVA_FIXTURE_RUN_CONTEXT` 的 run 身份与原截止时间。嵌套 Spark 调用不会重置
-预算；容器内 owner 负责准确进程组的终止与实际 wait。正常清理失败会返回失败，
-不能以未来 TTL 清扫代替本次清理。私有 publication 保留其原有资源 owner。
+先按 [Iceberg fixture 文档](../../../../docker/iceberg-rest/README.md) 准备服务。
+Spark 读取所选项目的配置，在调用者传入的 namespace 处理具名表。容器内 owner
+负责 Spark 进程组的终止与实际 wait。调用者负责自己创建的表与 namespace。

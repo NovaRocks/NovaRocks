@@ -26,7 +26,7 @@ use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_execution_types::{AdmissionEpochCapability, TaskOperationId};
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     ObservationAction, WORKER_DRAIN_ACQUIRE_REFUSED, WORKER_DRAIN_ESTABLISH_DELIVERY,
 };
 use novarocks_proto::novarocks as proto;
@@ -70,14 +70,14 @@ impl Scenario for WorkerDrainShutdown {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let source = self
-            .rest_catalogs
-            .catalog(root, budget, CATALOG, "worker-drain-warehouse")?;
+        let source =
+            self.rest_catalogs
+                .catalog(root, deadline, CATALOG, "worker-drain-warehouse")?;
         let definition = std::slice::from_ref(&source);
         let fe = PreparedRoleCatalogDirectory::prepare(&root.join("catalogs-fe"), definition)?;
         let mut launch = ScenarioLaunchConfig::default();

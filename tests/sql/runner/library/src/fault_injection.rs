@@ -85,7 +85,7 @@ const POST_FRAGMENT_START_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const RESTART_AFTER_ESTABLISH_PARTICIPATION: &str = "restart-after-establish-participation";
 /// The token-scoped marker that rendezvous publishes.
 const PARTICIPATION_ESTABLISH_OBSERVED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_OBSERVED;
+    novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED;
 /// The coordinator phase barrier retains its frozen wire action label. The runner
 /// sends client DELETE for its own Trino statement before releasing the barrier.
 const LIFECYCLE_PHASE_ACTION: &str = "kill_query";
@@ -101,7 +101,7 @@ const LIFECYCLE_PHASE_ACTION: &str = "kill_query";
 struct RestartNonRestoreContract {
     kind: &'static str,
     forbidden: &'static [&'static str],
-    families: &'static [novarocks_failpoint::observation_marker::MarkerFamily],
+    families: &'static [novarocks_observation_markers::MarkerFamily],
     identity_field: &'static str,
 }
 
@@ -115,12 +115,12 @@ struct RestartNonRestoreContract {
 const TASK_RESTART_CONTRACT: RestartNonRestoreContract = RestartNonRestoreContract {
     kind: "be-restart-after-establish-participation",
     forbidden: &[
-        novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED,
-        novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
+        novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED,
+        novarocks_observation_markers::TASK_CREATE_APPLIED,
     ],
     families: &[
-        novarocks_failpoint::observation_marker::MarkerFamily::Task,
-        novarocks_failpoint::observation_marker::MarkerFamily::Participation,
+        novarocks_observation_markers::MarkerFamily::Task,
+        novarocks_observation_markers::MarkerFamily::Participation,
     ],
     identity_field: "backend",
 };
@@ -145,7 +145,7 @@ impl RestartAfterEstablishRendezvous {
     const QUERY_COMPLETED: &'static [u8] = b"query-completed";
 
     fn bind(token: &str) -> Result<Self> {
-        let path = novarocks_failpoint::restart_after_establish_rendezvous_socket_path(token)
+        let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(token)
             .map_err(anyhow::Error::msg)?;
         if path.exists() {
             std::fs::remove_file(&path)
@@ -542,7 +542,7 @@ pub(crate) fn apply_pre_query_with_token(
     }
     for fault in configured_query_lifecycle_faults(meta) {
         if fault.kind
-            == novarocks_failpoint::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
+            == novarocks_dev_controls::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
         {
             // The exact MV action belongs to the selected FE role grant.
             continue;
@@ -764,7 +764,7 @@ where
             PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
                 FaultBaseline::MvKnownCommittedBeforeProjectorCas {
                     marker_count: server
-                        .fe_log_count(novarocks_failpoint::observation_marker::MV_PROJECTOR_PHASE)?
+                        .fe_log_count(novarocks_observation_markers::MV_PROJECTOR_PHASE)?
                         as u64,
                 }
             }
@@ -839,9 +839,8 @@ where
                             > *marker_count as usize
                     }
                     FaultBaseline::MvKnownCommittedBeforeProjectorCas { marker_count } => {
-                        server.fe_log_count(
-                            novarocks_failpoint::observation_marker::MV_PROJECTOR_PHASE,
-                        )? > *marker_count as usize
+                        server.fe_log_count(novarocks_observation_markers::MV_PROJECTOR_PHASE)?
+                            > *marker_count as usize
                     }
                     FaultBaseline::BeLogPatternOnBackend {
                         index,
@@ -1283,7 +1282,7 @@ fn validate_restarted_process_has_no_attempt_evidence(
         }
     }
     if new_log.lines().any(|line| {
-        novarocks_failpoint::observation_marker::markers()
+        novarocks_observation_markers::markers()
             .iter()
             .any(|marker| contract.families.contains(&marker.family) && line.contains(marker.name))
             && marker_field(line, contract.identity_field).as_deref()
@@ -1701,7 +1700,7 @@ mod tests {
             kill_be_index: Some(0),
             kill_be_after_be_log_contains: Some(crate::types::KillBeAfterBeLogDirective {
                 be_index: 1,
-                pattern: novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.to_string(),
+                pattern: novarocks_observation_markers::TASK_CREATE_APPLIED.to_string(),
             }),
             ..QueryMeta::default()
         };
@@ -1760,10 +1759,7 @@ mod tests {
 
         fn be_log_count(&self, index: usize, needle: &str) -> Result<usize> {
             assert_eq!(index, 1);
-            assert_eq!(
-                needle,
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
-            );
+            assert_eq!(needle, novarocks_observation_markers::TASK_CREATE_APPLIED);
             let (lock, _) = self.state.as_ref();
             let mut state = lock.lock().expect("active query state");
             let event = if state.fragment_started {
@@ -1790,7 +1786,7 @@ mod tests {
         QueryMeta {
             kill_be_after_be_log_contains: Some(crate::types::KillBeAfterBeLogDirective {
                 be_index: 1,
-                pattern: novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.to_string(),
+                pattern: novarocks_observation_markers::TASK_CREATE_APPLIED.to_string(),
             }),
             ..QueryMeta::default()
         }
@@ -1875,7 +1871,7 @@ mod tests {
     }
 
     /// A fresh BE marker protects the original query's client cancellation.
-    const CANCEL_QUERY_MARKER: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+    const CANCEL_QUERY_MARKER: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 
     struct CancelQueryServerHandle {
         state: Arc<(Mutex<CancelQueryState>, Condvar)>,
@@ -2376,8 +2372,8 @@ mod tests {
         let old = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");
         let new = restart_process_id("018f3d8a-2b4c-7d6f-8f90-123456789abc");
         for marker in [
-            novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED,
-            novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
+            novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED,
+            novarocks_observation_markers::TASK_CREATE_APPLIED,
         ] {
             let log = format!("{marker} execution_id=10:20:1 coordinator=fe backend={new}\n");
             let error = validate_restarted_process_has_no_attempt_evidence(
@@ -2398,7 +2394,7 @@ mod tests {
         let new = restart_process_id("018f3d8a-2b4c-7d6f-8f90-123456789abc");
         let log = format!(
             "{marker} execution_id=other stage=1 task=2 backend={old}\n",
-            marker = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+            marker = novarocks_observation_markers::TASK_CREATE_APPLIED
         );
         let error = validate_restarted_process_has_no_attempt_evidence(
             &log,
@@ -2453,7 +2449,7 @@ mod tests {
         let meta = QueryMeta {
             restart_be_after_establish_participation_index: Some(1),
             kill_fe_after_be_log_contains: Some(
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.to_string(),
+                novarocks_observation_markers::TASK_CREATE_APPLIED.to_string(),
             ),
             ..QueryMeta::default()
         };

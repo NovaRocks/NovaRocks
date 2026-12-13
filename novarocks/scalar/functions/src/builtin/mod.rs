@@ -21,7 +21,6 @@
 pub mod intrinsic;
 pub mod registry;
 pub mod resolver;
-pub mod signature;
 
 #[cfg(novarocks_dev_controls)]
 mod array_invocation_diagnostic_probe_owner;
@@ -40,8 +39,6 @@ mod value_conversion_kernel;
 mod value_conversion_owner;
 mod value_conversion_temporal;
 pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCast};
-
-pub(crate) mod binding_control;
 
 #[cfg(test)]
 mod binding_control_tests;
@@ -131,9 +128,6 @@ mod negation;
 mod negation_owner;
 pub mod nullif;
 mod nullif_owner;
-mod numeric_binary;
-pub mod numeric_binary_core;
-mod numeric_binary_owner;
 pub mod numeric_elementary;
 mod numeric_elementary_owner;
 mod numeric_text;
@@ -169,8 +163,6 @@ mod string_pad;
 mod string_pad_owner;
 mod string_replace;
 mod string_replace_owner;
-mod string_reverse;
-mod string_reverse_owner;
 pub mod string_split;
 mod string_split_owner;
 mod string_split_part;
@@ -291,8 +283,6 @@ pub mod string_concat_core;
 
 pub mod array_repeat_core;
 mod parametric_aggregate_construction;
-mod scalar_construction;
-mod scalar_type_recipe;
 
 #[cfg(test)]
 mod array_struct_subfield_owner_tests;

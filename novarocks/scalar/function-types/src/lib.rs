@@ -282,7 +282,10 @@ pub enum FunctionBindingError {
     DuplicateOverload(FunctionOverloadId),
     NoMatchingOverload,
     OperatorNotFound,
-    AmbiguousOverload,
+    AmbiguousOverload {
+        arguments: Box<[String]>,
+        candidates: Box<[String]>,
+    },
     /// The declared special argument form was violated at the call site.
     InvalidArguments(Box<str>),
     InvalidBinding(Box<str>),
@@ -323,8 +326,19 @@ impl fmt::Display for FunctionBindingError {
             Self::OperatorNotFound => {
                 formatter.write_str("no CAST operator for the selected element type")
             }
-            Self::AmbiguousOverload => {
-                formatter.write_str("multiple declared overloads match ambiguously")
+            Self::AmbiguousOverload {
+                arguments,
+                candidates,
+            } => {
+                write!(
+                    formatter,
+                    "Could not choose a best candidate for arguments ({}). Add explicit type casts",
+                    arguments.join(", "),
+                )?;
+                if !candidates.is_empty() {
+                    write!(formatter, ". Candidates are: {}", candidates.join(", "))?;
+                }
+                Ok(())
             }
             Self::InvalidArguments(message) => formatter.write_str(message),
             Self::ValueType(source) => write!(formatter, "invalid function binding: {source}"),
@@ -411,7 +425,7 @@ impl novarocks_failure_types::FailureProjection for FunctionBindingError {
             Self::DuplicateOverload(_) => (FailureClass::Invariant, 7),
             Self::NoMatchingOverload => (FailureClass::Data, 8),
             Self::OperatorNotFound => (FailureClass::Data, 11),
-            Self::AmbiguousOverload => (FailureClass::Data, 9),
+            Self::AmbiguousOverload { .. } => (FailureClass::Data, 9),
             Self::InvalidArguments(_) => (FailureClass::Data, 12),
             Self::InvalidBinding(_) => (FailureClass::Invariant, 10),
         };

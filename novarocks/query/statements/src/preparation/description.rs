@@ -57,9 +57,6 @@ impl OutputContract {
             .map(|fragment| fragment.sink());
         match sink {
             Some(FragmentSink::RootResult(contract)) => {
-                contract
-                    .validate_purpose()
-                    .map_err(|error| error.to_string())?;
                 let profile = if contract.kind() == RootOutputKind::ClientRows {
                     Some(
                         ClientRowProfile::try_new(
@@ -430,20 +427,6 @@ impl FrozenExecutionDescription {
 
     pub const fn output(&self) -> &OutputContract {
         &self.output
-    }
-    /// The exact frozen typed scalar contract, without exposing the plan owner.
-    pub fn scalar_schema(&self) -> Option<&novarocks_result_types::ScalarSchema> {
-        use novarocks_physical_plan::FragmentSink;
-        use novarocks_result_types::FrozenRootOutput;
-        let plan = self.candidate.plan();
-        let fragment = plan.fragments().get(&plan.result_port()?.fragment)?;
-        match fragment.sink() {
-            FragmentSink::RootResult(contract) => match contract.output() {
-                FrozenRootOutput::ScalarValue(schema) => Some(schema),
-                _ => None,
-            },
-            _ => None,
-        }
     }
     pub fn row_carrier(&self) -> Result<crate::api::ResultRowCarrier, String> {
         self.row_carrier

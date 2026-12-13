@@ -48,3 +48,31 @@ ci_suite_exists() {
 
   [ -d "$repo_root/tests/sql/correctness/$suite/sql" ]
 }
+
+# Dedicated CI owns the exclusive project. The native member list uses the
+# same selection as the following invocation, independently of launch batches.
+ci_maybe_reset_exclusive_fixture() {
+  local enabled="$1" runner="$2" root="$3" declarations="$4"
+  shift 4
+  [ "$enabled" = true ] || return 0
+  "$runner" "$@" --list-declarations >"$declarations" || return $?
+  local needs_reset
+  needs_reset="$(python3 - "$declarations" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1]) as source:
+    declarations = json.load(source)
+if declarations["schema"] != 1:
+    raise SystemExit("unsupported native SQL declarations schema")
+print(any(case["conditions"].get("rest_isolation") == "mv"
+          for suite in declarations["suites"] for case in suite["cases"]))
+PY
+)" || return $?
+  [ "$needs_reset" = True ] || return 0
+
+  local fixture_dir="$root/docker/iceberg-rest"
+  local -a compose=(docker compose --env-file "$fixture_dir/runtime/local/compose-exclusive.env"
+    -p nr-fixture-exclusive -f "$fixture_dir/compose-exclusive.yml")
+  "${compose[@]}" down -v && "${compose[@]}" up -d --wait
+}

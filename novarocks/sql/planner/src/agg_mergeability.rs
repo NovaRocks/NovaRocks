@@ -288,7 +288,8 @@ mod tests {
         // necessary-not-sufficient guard: adding another family still requires
         // result-equality tests for its merge semantics.
         let catalog: EngineFunctionCatalog =
-            crate::functions::build_builtin_engine_function_catalog().expect("builtin catalog");
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
+                .expect("builtin catalog");
         for name in ["sum", "min", "max", "count", "avg"] {
             let args: &[DataType] = if name == "count" {
                 &[]

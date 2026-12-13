@@ -4024,7 +4024,7 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {
@@ -5492,7 +5492,6 @@ mod tests {
         plan.add_fragment(deep_fragment)
             .expect("deep fragment in plan");
         plan.set_result_port(novarocks_physical_plan::ResultPort {
-            scalar_schema: None,
             fragment: fragment_id,
             output,
             fields: Box::from([novarocks_physical_plan::ResultField {

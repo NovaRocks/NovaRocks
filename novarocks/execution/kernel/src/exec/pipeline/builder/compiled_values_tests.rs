@@ -296,7 +296,6 @@ fn package_with_parameters(
     crate::exec::operators::family_fixture::constant_sources::merge(&mut constants, &sources);
     let output = fragment.nodes()[&fragment.root()].output.clone();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output

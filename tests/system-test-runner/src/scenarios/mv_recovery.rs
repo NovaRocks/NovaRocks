@@ -27,7 +27,7 @@ use novarocks_cluster_harness::publication_catalog::{
 use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::{ClusterTestSessionPlan, RoleSlot};
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
     RF_SPLIT_INITIAL_WAIT_RESOLVED, WRITER_DIAGNOSTIC,
 };
@@ -50,7 +50,7 @@ const TASK_EXECUTION_FAILURE: &str = "task-execution-failure";
 
 /// Stable evidence that the injection above actually fired.
 const TASK_EXECUTION_FAILURE_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED;
+    novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -127,8 +127,12 @@ impl Scenario for MvExternallyTriggeredRefresh {
         "mv/external-refresh-and-cold-recovery"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_properties(
@@ -890,8 +894,12 @@ impl Scenario for MvConcurrentExternalRefresh {
         "mv/concurrent-external-refresh"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
         let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
         let mut launch = rest.static_launch_with_s3(
@@ -2222,7 +2230,7 @@ fn verify_shared_pending_landing(
                 &actor_a,
                 &format!(
                     "{} phase=data-prepared token=shared-pending-cancel",
-                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
+                    novarocks_observation_markers::MV_RECOVERY_PHASE,
                 ),
                 "wait for actor A before it can dispatch the original data",
             )?;
@@ -2545,8 +2553,12 @@ impl Scenario for MvNameGraceRestart {
         "mv/name-grace-restart"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(rest.rest_uri().to_owned())?;
         let launch = rest.static_launch(scenario_root, "system_mv_name_grace", proxy.uri())?;
         let mut slot = self
@@ -2854,8 +2866,12 @@ impl Scenario for MvContentEffect {
         }
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        self.owner.launch_config(scenario_root)
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        self.owner.launch_config_until(scenario_root, deadline)
     }
 
     fn test_session_plan(
@@ -2868,7 +2884,8 @@ impl Scenario for MvContentEffect {
         if self.kind != RetainedMvCommit::Retirement {
             return Ok(None);
         }
-        let fault = novarocks_failpoint::QueryLifecycleFaultKind::MvContentApplyDropInsert.as_str();
+        let fault =
+            novarocks_dev_controls::QueryLifecycleFaultKind::MvContentApplyDropInsert.as_str();
         let mut plan = self.initial_fault.freeze(
             vec![super::sql_execution_controls::StatementSpec {
                 sql: Self::REFRESH.into(),
@@ -3478,8 +3495,12 @@ impl Scenario for MvContentPendingRecovery {
         }
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
@@ -3700,9 +3721,9 @@ impl Scenario for MvContentPendingRecovery {
         );
         let log = context.handle().fe_server_info_log()?;
         ensure!(
-            log.lines().any(|line| line.contains(
-                novarocks_failpoint::observation_marker::MV_CONTENT_TARGET_ENUMERATION_CLOSED
-            ) && line.contains(Self::CLOSE_TOKEN)),
+            log.lines().any(|line| line
+                .contains(novarocks_observation_markers::MV_CONTENT_TARGET_ENUMERATION_CLOSED)
+                && line.contains(Self::CLOSE_TOKEN)),
             "the exact content-target control did not consume its grant"
         );
         let unchanged = storage.load(context, &rest_uri)?;
@@ -4007,7 +4028,7 @@ impl MvContentPendingRecovery {
             &producer,
             &format!(
                 "{} phase={} token={}",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE,
+                novarocks_observation_markers::MV_RECOVERY_PHASE,
                 window.phase,
                 window.token,
             ),
@@ -4452,8 +4473,13 @@ impl Scenario for MvStateStoreRestart {
         "mv/state-store-restart"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_restart")?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_restart", deadline)?;
 
         let mut slot = self
             .fixture
@@ -4842,7 +4868,11 @@ impl Scenario for MvRewriteBindingBarrier {
         }
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let barrier_dir = scenario_root.join("mv-rewrite-barrier");
         fs::create_dir_all(&barrier_dir).with_context(|| {
             format!(
@@ -4850,7 +4880,7 @@ impl Scenario for MvRewriteBindingBarrier {
                 barrier_dir.display()
             )
         })?;
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root)?;
+        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let reader_proxy = self
             .selective_projection
             .then(|| PublicationCatalogFixture::start(rest.rest_uri().to_owned()))
@@ -5055,7 +5085,7 @@ fn source_window_interleavings(
                 &held,
                 &format!(
                     "{} phase={phase} token=source-window-{mv}",
-                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                    novarocks_observation_markers::MV_RECOVERY_PHASE
                 ),
                 "wait for exact original source window boundary",
             )?;
@@ -5170,7 +5200,7 @@ fn source_window_interleavings(
                 &held,
                 &format!(
                     "{} phase=source-prepared token=source-window-{mv}",
-                    novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                    novarocks_observation_markers::MV_RECOVERY_PHASE
                 ),
                 "wait for negative exact prepared-source boundary",
             )?;
@@ -5600,11 +5630,15 @@ impl Scenario for MvCurrentDependencyRecheck {
         "mv/current-dependency-recheck"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
         let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck")?;
+            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck", deadline)?;
         let mut slot = self
             .fixture
             .lock()
@@ -5709,7 +5743,7 @@ impl Scenario for MvCurrentDependencyRecheck {
             &held_refresh,
             &format!(
                 "{} phase=data-prepared token=before-current-dependency-recheck",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                novarocks_observation_markers::MV_RECOVERY_PHASE
             ),
             "wait for BE computation before Current recheck",
         )?;
@@ -5792,12 +5826,17 @@ impl Scenario for MvStagedPublishedRecovery {
         "mv/staged-published-recovery"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_recovery")?;
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery", deadline)?;
 
         let mut slot = self
             .fixture
@@ -5880,7 +5919,7 @@ impl Scenario for MvStagedPublishedRecovery {
             &staged_refresh,
             &format!(
                 "{} phase=write-committed token=staged-before-publication",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                novarocks_observation_markers::MV_RECOVERY_PHASE
             ),
             "wait for committed-before-record barrier",
         )?;
@@ -5937,7 +5976,7 @@ impl Scenario for MvStagedPublishedRecovery {
             &published_refresh,
             &format!(
                 "{} phase=publication-committed token=published-before-cleanup",
-                novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+                novarocks_observation_markers::MV_RECOVERY_PHASE
             ),
             "wait for publication recovery barrier",
         )?;
@@ -6004,8 +6043,13 @@ impl Scenario for MvFirstRefreshStaging {
         "mv/first-refresh-staging"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let (fixture, launch) = ManagedMvRestFixture::start(scenario_root, "system_mv_staging")?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let (fixture, launch) =
+            ManagedMvRestFixture::start(scenario_root, "system_mv_staging", deadline)?;
         let mut slot = self
             .fixture
             .lock()
@@ -6237,9 +6281,13 @@ impl Scenario for MvBaseIdentityReplacement {
         "mv/base-identity-replacement"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
         let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity")?;
+            ManagedMvRestFixture::start(scenario_root, "system_mv_base_identity", deadline)?;
 
         let mut slot = self
             .fixture
@@ -6459,8 +6507,12 @@ impl Scenario for MvLakePublicationRestartRebuild {
         "mv/lake-publication-restart-rebuild"
     }
 
-    fn launch_config(&self, scenario_root: &Path) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root)?;
+    fn launch_config_until(
+        &self,
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<ScenarioLaunchConfig> {
+        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
         let launch = fixture.static_launch_at(
             &scenario_root.join("lake-publication-catalog"),
             "system_mv_lake_rebuild",

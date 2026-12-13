@@ -85,10 +85,9 @@ impl Scenario for LiveWorkerPartition {
         let baseline = resource_snapshot(context)?;
         let create_counts = (0..context.handle().be_count())
             .map(|index| {
-                context.handle().be_log_count(
-                    index,
-                    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
-                )
+                context
+                    .handle()
+                    .be_log_count(index, novarocks_observation_markers::TASK_CREATE_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
 

@@ -95,7 +95,13 @@ impl Scenario for ResourceRecoveryPolicy {
             faults: vec![],
             observations: (0..BACKENDS)
                 .flat_map(|index| {
-                    [1, 2].map(move |attempt| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(attempt)))
+                    [1, 2].map(move |attempt| {
+                        (
+                            index,
+                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                            Some(attempt),
+                        )
+                    })
                 })
                 .collect(),
         };
@@ -106,8 +112,7 @@ impl Scenario for ResourceRecoveryPolicy {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     )
                 })
@@ -240,7 +245,7 @@ fn prepared_join_tasks(
     selected: &SelectedStatement,
     terminal: &QueryLifecycleStructuredSnapshot,
 ) -> Result<Vec<Value>> {
-    use novarocks_failpoint::observation_marker::{ObservationAction, TASK_PREPARED_DOP};
+    use novarocks_observation_markers::{ObservationAction, TASK_PREPARED_DOP};
     let execution = terminal
         .execution_id
         .as_deref()
@@ -490,19 +495,19 @@ fn run_rejection_body(
     for index in 0..BACKENDS {
         let first = context.handle().selected_execution_observation_binding(
             index,
-            novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
             &resource.token,
             Some(1),
         )?;
         let replacement = context.handle().selected_execution_observation_binding(
             index,
-            novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
             &resource.token,
             Some(2),
         )?;
         replacement_observed |= replacement.is_some();
         let binding_json =
-            |binding: novarocks_failpoint::target_binding::StatementExecutionBinding| {
+            |binding: novarocks_dev_controls::target_binding::StatementExecutionBinding| {
                 json!({"backend_index":binding.backend_index,"worker_process_id":binding.worker_process_id,
                 "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,"attempt_id":binding.attempt_id})
             };

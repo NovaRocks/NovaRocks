@@ -744,7 +744,6 @@ fn fixture(spec: Spec) -> Fixture {
             })
             .unwrap();
             plan.set_result_port(ResultPort {
-                scalar_schema: None,
                 fragment: CONSUMER,
                 output: OutputPort {
                     node: RECEIVER,
@@ -766,7 +765,6 @@ fn fixture(spec: Spec) -> Fixture {
         }
         Sink::Result(labels) => {
             plan.set_result_port(ResultPort {
-                scalar_schema: None,
                 fragment: PRODUCER,
                 output: OutputPort {
                     node: root,
@@ -942,7 +940,7 @@ pub(super) fn seal_fixture_node(
 }
 
 pub(super) fn functions() -> PureEngineFunctionCatalog {
-    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
         .as_ref()
         .clone()
 }

@@ -128,7 +128,6 @@ fn result_port(
     types: &[FunctionValueType],
 ) -> ResultPort {
     ResultPort {
-        scalar_schema: None,
         fragment,
         fields: output
             .columns

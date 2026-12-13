@@ -379,7 +379,7 @@ impl<'a> AggregateTypeRecipe<'a> {
                 for index in 0..source.len() {
                     let source = value(*source, index)?;
                     retain(source)?;
-                    let list = crate::builtin::signature::declared_list(source, true)?;
+                    let list = crate::signature::declared_list(source, true)?;
                     let name = format!("c{index}");
                     fields.push(Arc::new(Field::new(&name, list.data_type().clone(), true)));
                     semantics.push(ValueField::new(

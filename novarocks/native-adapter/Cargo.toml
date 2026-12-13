@@ -32,7 +32,8 @@ novarocks-connector-types.workspace = true
 novarocks-functions.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
-novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-rpc-codec.workspace = true
 novarocks-proto.workspace = true
@@ -68,6 +69,7 @@ protoc-bin-vendored.workspace = true
 tonic-build.workspace = true
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 novarocks-expression.workspace = true

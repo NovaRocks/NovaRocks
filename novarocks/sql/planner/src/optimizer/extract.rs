@@ -1519,7 +1519,7 @@ mod tests {
                     requires_power_of_two: true,
                 },
                 crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(), // This test authors a statement with throwing disabled.
                 &control,
             )

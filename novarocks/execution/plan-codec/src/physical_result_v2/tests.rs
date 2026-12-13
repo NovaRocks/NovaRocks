@@ -186,7 +186,6 @@ impl Fixture {
     }
     fn result(&self) -> p::ResultPort {
         p::ResultPort {
-            scalar_schema: None,
             fragment: p::FragmentId::new(0),
             output: p::OutputPort {
                 node: p::NodeId::new(u32::MAX),
@@ -226,7 +225,6 @@ impl Fixture {
             .1
             .clone();
         p::ResultPort {
-            scalar_schema: None,
             fragment: p::FragmentId::new(u32::MAX),
             output: p::OutputPort {
                 node: p::NodeId::new(0),
@@ -298,7 +296,6 @@ fn decode(
 }
 fn expected() -> wire::ResultPort {
     wire::ResultPort {
-        scalar_schema: None,
         fragment_id: Some(0),
         output: Some(wire::OutputPort {
             node_id: Some(u32::MAX),
@@ -375,7 +372,6 @@ fn result_none_and_present_empty_preserve_distinct_options() {
             Err(Error::InvalidShape(_))
         ));
         let empty = p::ResultPort {
-            scalar_schema: None,
             fragment: p::FragmentId::new(0),
             output: p::OutputPort {
                 node: p::NodeId::new(0),
@@ -390,7 +386,6 @@ fn result_none_and_present_empty_preserve_distinct_options() {
         assert_eq!(
             raw,
             wire::ResultPort {
-                scalar_schema: None,
                 fragment_id: Some(0),
                 output: Some(wire::OutputPort {
                     node_id: Some(0),

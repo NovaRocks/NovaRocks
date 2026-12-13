@@ -93,7 +93,7 @@ fn aggregate(
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let resolved = crate::functions::builtin_engine_function_catalog()
+    let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
         .resolve_aggregate_binding(name, arguments.len(), &request, &control)
         .unwrap();
     let FunctionResultType::Scalar(result) = &resolved.selected.result_type else {
@@ -267,7 +267,7 @@ pub fn ordinary_union_source(
             requires_power_of_two: true,
         },
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         crate::constant::test_constant_policy(),
         control,
     )
@@ -318,7 +318,7 @@ pub fn ordinary_extrema_constant_state_source_for_test(
             requires_power_of_two: true,
         },
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         crate::constant::test_constant_policy(),
         control,
     )
@@ -379,7 +379,7 @@ pub fn ordered_array_source_for_test(
             requires_power_of_two: true,
         },
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         crate::constant::test_constant_policy(),
         control,
     )

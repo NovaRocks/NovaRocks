@@ -36,17 +36,25 @@ mod value_conversion;
 
 use std::{sync::Arc, time::Duration};
 
+use crate::legacy_catalogue::builtin_engine_function_catalog;
 use arrow_array::ArrayRef;
 use arrow_schema::DataType;
-use novarocks_functions::{
-    CallArgumentUses, CallEffectInput, EvaluatedArgument, FunctionArgument, FunctionBindingRequest,
-    FunctionIntrinsicRowError, FunctionKind, KernelEvaluationControl, KernelFailure,
-    PreparedPureKernel, PureCallPreparation, RowDataError, ScalarEvaluationInstance,
-    ScopedExpressionEffects, Selection,
-    builtin::{
-        catalogue::builtin_engine_function_catalog, value_conversion::VALUE_CONVERSION_NAME,
-    },
-};
+use novarocks_functions::CallArgumentUses;
+use novarocks_functions::CallEffectInput;
+use novarocks_functions::EvaluatedArgument;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionIntrinsicRowError;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::PreparedPureKernel;
+use novarocks_functions::PureCallPreparation;
+use novarocks_functions::RowDataError;
+use novarocks_functions::ScalarEvaluationInstance;
+use novarocks_functions::ScopedExpressionEffects;
+use novarocks_functions::Selection;
+use novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,

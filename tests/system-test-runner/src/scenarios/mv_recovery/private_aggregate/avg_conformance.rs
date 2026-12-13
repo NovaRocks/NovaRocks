@@ -20,7 +20,7 @@ use super::distinct_fixture::{
 };
 use super::*;
 use crate::{actors::trino_protocol::TrinoClient, scenarios::trino_protocol as raw_trino};
-use novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED;
+use novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED;
 use serde_json::json;
 use std::collections::BTreeSet;
 

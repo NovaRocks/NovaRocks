@@ -17,9 +17,10 @@
 
 //! Real SQL -> frozen package -> LocalCompiler partition ranking contract.
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_local_program::{LocalSortMode, PartitionRank, ProgramNodeKind};
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source};
+use novarocks_sql_testkit::sql_source;
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 #[test]

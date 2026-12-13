@@ -278,7 +278,8 @@ fn resolve_catalogue_operator(
     (ResolvedFunctionBinding, Vec<FunctionArgument>),
     novarocks_functions::FunctionBindingError,
 > {
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let control = &crate::testkit::HarnessControl;
     let mut work = CompileCheckpoints::try_new(
         control,
@@ -447,7 +448,8 @@ pub fn seal_catalogue_fixture(
     parameters: &SemanticParameters,
     control: &dyn PureCompileControl,
 ) -> BoundExprSet {
-    let catalogue = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalogue =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut work =
         CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)
             .unwrap();

@@ -117,7 +117,7 @@ const PAIMON_CANDIDATES: [&str; 5] = [
     "pk_default",
     "pk_sequence",
 ];
-const SPLIT_MARKER: &str = novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
+const SPLIT_MARKER: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
 const HOLD_ENTRY_TIMEOUT: Duration = Duration::from_secs(30);
 const MARKER_TIMEOUT: Duration = Duration::from_secs(15);
 const MARKER_POLL: Duration = Duration::from_millis(25);
@@ -707,8 +707,7 @@ fn scan_specs(sqls: Vec<String>, cluster_size: usize) -> Vec<StatementSpec> {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                         None,
                     )
                 })
@@ -1276,8 +1275,7 @@ mod tests {
                 assert_eq!(grants.len(), 14);
                 assert!(grants.iter().all(|grant| {
                     grant["action"]
-                        == novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                            .as_str()
+                        == novarocks_observation_markers::ObservationAction::ReaderMarker.as_str()
                 }));
             }
         }
@@ -1320,21 +1318,21 @@ mod tests {
                 0,
                 &*format!(
                     "{} execution_id=-1:7:1 task_key=1:2 plan_node=3 enqueued=1 duplicate=0 accepted_through=1",
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED
+                    novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
                 ),
             ),
             line(
                 1,
                 &*format!(
                     "{} execution_id=-1:7:1 task_key=1:3 plan_node=3 enqueued=0 duplicate=0 accepted_through=0",
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED
+                    novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
                 ),
             ),
             line(
                 2,
                 &*format!(
                     "{} execution_id=-1:7:1 task_key=1:4 plan_node=3",
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_NO_MORE
+                    novarocks_observation_markers::TASK_SPLIT_NO_MORE
                 ),
             ),
         ];
@@ -1347,7 +1345,7 @@ mod tests {
     fn marker_fields_come_from_the_marker_line_only() {
         let text = &*format!(
             "prefix enqueued=9 {} execution_id=a enqueued=2",
-            novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED
+            novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
         );
         assert_eq!(marker_field(text, SPLIT_MARKER, "enqueued"), Some("2"));
         assert_eq!(

@@ -19,7 +19,6 @@
 #![cfg(novarocks_dev_controls)]
 
 use super::filter_conjunction_actual_sql_compiler_tests::compiler_results_with_declared_read_fields;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use super::sql_test_source::sql_source_with_declared_fields;
 use crate::exec::chunk::{
     Chunk, ChunkSchema, RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage,
@@ -37,6 +36,7 @@ use crate::runtime::{
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, StaticSinkProgram};
 use novarocks_memory::{AccountKind, ExternalRef};

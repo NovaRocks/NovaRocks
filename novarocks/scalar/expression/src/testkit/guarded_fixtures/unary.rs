@@ -60,7 +60,7 @@ fn unary(builder: &mut BoundExprSetBuilder, child: ExprId, negated: bool) -> Exp
 pub fn unary_program(case: UnaryCase) -> Fixture {
     let mut source_pools = ConstantPools::empty();
     let functions = if matches!(case, UnaryCase::NotFilter) {
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
     } else {
         Arc::new(catalogue(Shape::Decimal))
     };

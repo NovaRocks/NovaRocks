@@ -49,7 +49,8 @@ novarocks-memory.workspace = true
 novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
-novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 novarocks-rpc-trust.workspace = true
 novarocks-rpc-codec.workspace = true
 novarocks-proto.workspace = true
@@ -80,6 +81,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-attempt = { workspace = true, features = ["test-support"] }
 novarocks-plan-codec = { workspace = true }

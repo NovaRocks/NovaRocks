@@ -46,7 +46,8 @@ pub enum EqualityCase {
 }
 pub fn equality_program(kind: EqualityCase) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut builder = unit_draft();
     let floating = FunctionValueType::new(DataType::Float64, true);
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);

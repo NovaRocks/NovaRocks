@@ -23,10 +23,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use novarocks_connector_api::connector::ConnectorStopView;
+use novarocks_dev_controls::scope::{ControlCancellation, ProcessBinding};
 use novarocks_execution::connector::SplitQueues;
 use novarocks_execution::connector::scan_queue::TestSplitConsumptionGate;
 use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity, TaskOperationId, UpdateTask};
-use novarocks_failpoint::scope::{ControlCancellation, ProcessBinding};
 use novarocks_worker::TestTaskUpdateConsumptionReservation;
 use tokio::sync::Notify;
 
@@ -379,6 +379,7 @@ mod tests {
     };
     use novarocks_cluster_types::UniqueId;
     use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_dev_controls::QueryLifecycleFaultKind;
     use novarocks_execution::connector::{
         ScheduledSplitFacts, SplitPoll, SplitQueueConfig, SplitQueueKey, SplitQueueRegistry,
     };
@@ -386,7 +387,6 @@ mod tests {
         CodecOwnedContent, ContentFingerprint, PlanNodeId, SplitAssignmentIntent, SplitOffer,
         SplitSequence,
     };
-    use novarocks_failpoint::QueryLifecycleFaultKind;
 
     #[derive(Debug)]
     struct Content;

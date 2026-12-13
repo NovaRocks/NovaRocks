@@ -21,7 +21,6 @@
 import argparse
 import hashlib
 import json
-import os
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import sys
@@ -88,26 +87,6 @@ def source_input_digests(workspace_root, producer_inputs):
             raise ValueError(f"producer input {label} is missing: {relative_path}")
         digests.append({"label": label, "sha256": digest_file(candidate)})
     return digests
-
-
-def validate_producer(workspace_root, resolved, publication, actual_image, actual_container):
-    """Check the bound producer before consulting or publishing a READY object."""
-    manifest = json.loads((publication / "manifest.json").read_text())
-    runtime = manifest["runtime"]
-    if not manifest.get("ready") or Path(runtime["publication_dir"]).resolve() != publication.resolve():
-        raise ValueError("ProducerIdentityMismatch: publication is not ready or has moved")
-    catalog = runtime["machine"] if manifest.get("shared_docker", "catalog" not in runtime) else runtime["catalog"]
-    saved = catalog["images"]["spark"]
-    object_store_kind = "aliyun-oss" if catalog.get("config", {}).get("object_store", {}).get("kind") == "aliyun-oss" else "minio"
-    if resolved["producer_fingerprint"].get("object_store_kind", "minio") != object_store_kind:
-        raise ValueError("ProducerIdentityMismatch: object-store provider differs from resolved producer")
-    model = load_model(workspace_root / "tests/sql/fixtures/benchmarks/benchmark_tools.toml")
-    if resolved["producer_fingerprint"]["source_inputs"] != source_input_digests(workspace_root, model["fixture"]["producer_inputs"]):
-        raise ValueError("ProducerIdentityMismatch: dataset producer source recipe changed")
-    # Bind this actual producer to its original publication, not today's recommendations.
-    if (actual_container != catalog["containers"]["spark"] or not actual_image
-            or actual_image != saved["image_id"]):
-        raise ValueError("ProducerIdentityMismatch: actual Spark differs from the original publication")
 
 
 def normalized_layouts(layouts):
@@ -239,17 +218,9 @@ def main():
     parser.add_argument("--object-store-kind", choices=("minio", "aliyun-oss"), default="minio")
     parser.add_argument("--validate-ensure-result", type=Path)
     parser.add_argument("--validate-error", type=Path)
-    parser.add_argument("--validate-producer", type=Path)
-    parser.add_argument("--resolved-dataset", type=Path)
-    parser.add_argument("--actual-image")
-    parser.add_argument("--actual-container")
     args = parser.parse_args()
     workspace_root = args.workspace_root.resolve()
     config_path = args.config or workspace_root / "tests/sql/fixtures/benchmarks/benchmark_tools.toml"
-    if args.validate_producer:
-        validate_producer(workspace_root, json.loads(args.resolved_dataset.read_text()),
-                          args.validate_producer.resolve(), args.actual_image, args.actual_container)
-        return
     if args.validate_ensure_result or args.validate_error:
         source = args.validate_ensure_result or args.validate_error
         value = json.loads(source.read_text(encoding="utf-8"))

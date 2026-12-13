@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::legacy_catalogue::builtin_engine_function_catalog;
 use arrow_schema::DataType;
-use novarocks_functions::builtin::catalogue::builtin_engine_function_catalog;
 use novarocks_functions::{
     FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionValueType, PureCallLifecycle,
     ResolvedFunctionBinding,

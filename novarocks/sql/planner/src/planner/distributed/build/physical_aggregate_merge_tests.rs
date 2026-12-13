@@ -457,7 +457,7 @@ fn merge_real_count_attachment_frozen_preparation_preserves_same_arc_and_state_d
         PureImplementationId,
     };
     use novarocks_scalar_types::{AggregateStateFormatId, FunctionId, FunctionOverloadId};
-    let original = crate::functions::builtin_engine_function_catalog();
+    let original = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(

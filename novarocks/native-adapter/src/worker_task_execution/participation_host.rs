@@ -711,7 +711,7 @@ impl RpcParticipationHost {
                 accounted_bytes,
                 peak_bytes,
                 limit_bytes,
-                "{}", novarocks_failpoint::observation_marker::QUERY_MEMORY_RELEASED,
+                "{}", novarocks_observation_markers::QUERY_MEMORY_RELEASED,
             );
         }
         self.publish_catalog_lease_metrics();
@@ -1032,8 +1032,7 @@ impl RpcParticipationHost {
         if let Some(controls) = self.observations.as_deref() {
             if let Some(observer) = controls
                 .observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::CatalogLifecycle
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::CatalogLifecycle.as_str(),
                     execution_id,
                 )
                 .map_err(|error| {
@@ -1060,7 +1059,10 @@ impl RpcParticipationHost {
                 )
             })? {
                 if let Some(observer) = controls
-                    .observation_for(novarocks_failpoint::observation_marker::ObservationAction::CatalogLifecycle.as_str(), execution_id)
+                    .observation_for(
+                        novarocks_observation_markers::ObservationAction::CatalogLifecycle.as_str(),
+                        execution_id,
+                    )
                     .map_err(|error| {
                         catalog_rejection(
                             installed,
@@ -1069,7 +1071,8 @@ impl RpcParticipationHost {
                     })?
                 {
                     observer.observe(&format!(
-                        "{} execution_id={}:{}:{}", novarocks_failpoint::observation_marker::CATALOG_INSTALL_FAILED,
+                        "{} execution_id={}:{}:{}",
+                        novarocks_observation_markers::CATALOG_INSTALL_FAILED,
                         execution_id.query_id().high(),
                         execution_id.query_id().low(),
                         execution_id.attempt_id().get()
@@ -1090,7 +1093,13 @@ impl RpcParticipationHost {
             let observation = self
                 .observations
                 .as_deref()
-                .map(|controls| controls.observation_for(novarocks_failpoint::observation_marker::ObservationAction::CatalogMaterialization.as_str(), execution_id))
+                .map(|controls| {
+                    controls.observation_for(
+                        novarocks_observation_markers::ObservationAction::CatalogMaterialization
+                            .as_str(),
+                        execution_id,
+                    )
+                })
                 .transpose()
                 .map_err(|error| {
                     catalog_rejection(
@@ -1689,7 +1698,7 @@ fn emit_catalog_install_started(
 ) {
     observer.observe(&format!(
         "{} execution_id={}:{}:{} catalog_count={catalog_count}",
-        novarocks_failpoint::observation_marker::CATALOG_INSTALL_STARTED,
+        novarocks_observation_markers::CATALOG_INSTALL_STARTED,
         execution_id.query_id().high(),
         execution_id.query_id().low(),
         execution_id.attempt_id().get(),

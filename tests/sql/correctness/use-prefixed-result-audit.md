@@ -15,7 +15,7 @@ SQL 验证使用本 worktree 的生成配置，每次由 harness 启动新 1FE+3
 启动日志确认四个进程的构建身份均为上述 SHA。harness 分配并记录实际端口。
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 NOVAROCKS_BIN="$PWD/target/dev-opt/novarocks" \
 NO_PROXY=127.0.0.1,localhost \
 target/debug/novarocks-sql-test \

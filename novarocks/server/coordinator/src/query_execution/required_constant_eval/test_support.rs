@@ -29,9 +29,8 @@ pub(crate) fn test_required_constant_interpreter() -> RequiredConstantInterprete
 
 pub(super) fn test_product() -> (RequiredConstantInterpreter, Arc<EngineFunctionCatalog>) {
     let compile = SqlCompileControl::unbounded();
-    let metadata = Arc::new(
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap(),
-    );
+    let metadata =
+        Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
     // A small real catalogue fixture, not a second production seal.
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = Vec::new();

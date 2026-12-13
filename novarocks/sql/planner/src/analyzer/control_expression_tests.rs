@@ -485,7 +485,7 @@ fn case_result_cast_path_preserves_original_constant_ordinal() {
 #[test]
 fn named_arguments_and_processing_modes_refuse_before_ordinary_lookup() {
     let source = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = crate::compiler::build_builtin_engine_function_catalog().unwrap();
+    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let control = crate::compiler::SqlCompileControl::unbounded();
     for (sql, expected) in [
         (

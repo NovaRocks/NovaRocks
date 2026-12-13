@@ -17,7 +17,6 @@
 
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{RUN_CONTEXT_ENV, RUN_STORAGE_ENV, RunBudget};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::reference_inputs::TrinoImageRef;
 use novarocks_cluster_harness::resource_registration::{Registration, register};
@@ -76,7 +75,7 @@ fn executable(path: &Path) -> bool {
 pub(super) struct ReferenceRun {
     publication: PathBuf,
     root: PathBuf,
-    budget: RunBudget,
+    deadline: Instant,
     name: String,
     namespace: String,
     image: TrinoImageRef,
@@ -87,17 +86,20 @@ impl ReferenceRun {
     pub(super) fn register(
         scenario: &Path,
         rest: &IsolatedIcebergRestFixture,
-        budget: &RunBudget,
+        deadline: Instant,
         image: &TrinoImageRef,
     ) -> Result<Self> {
-        budget.check_work()?;
+        crate::scenario::check_scenario_deadline(deadline)?;
         ensure!(
             image.version == "484",
             "manifest pruning requires Trino 484"
         );
         let root = scenario.join("reference");
         fs::create_dir(&root)?;
-        let namespace = budget.identity().resource_name("mp")?;
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let namespace = format!("mp_{}_{nonce:x}", std::process::id());
         let name = format!("nr-{namespace}");
         let registration = register(
             scenario,
@@ -108,7 +110,7 @@ impl ReferenceRun {
         Ok(Self {
             publication: rest.runtime_env_file()?,
             root,
-            budget: budget.clone(),
+            deadline,
             name,
             namespace,
             image: image.clone(),
@@ -121,7 +123,7 @@ impl ReferenceRun {
             "run",
             &format!("http://127.0.0.1:{}", context.trino_port()),
             context.sql_user(),
-            self.budget.work_deadline().min(context.deadline()),
+            self.deadline.min(context.deadline()),
         )
     }
 
@@ -130,14 +132,18 @@ impl ReferenceRun {
             "cleanup",
             "http://127.0.0.1:1",
             "unused",
-            self.budget.deadline(),
+            Instant::now() + Duration::from_secs(30),
         );
         let settled = self.registration.settle(&cleaned);
         with_cleanup(cleaned, settled)
     }
 
     fn invoke(&self, mode: &str, nova: &str, user: &str, work: Instant) -> Result<()> {
-        let complete = self.budget.deadline();
+        let complete = if mode == "cleanup" {
+            work
+        } else {
+            work + Duration::from_secs(30)
+        };
         let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .canonicalize()?;
@@ -152,7 +158,7 @@ impl ReferenceRun {
             .arg(&self.root)
             .args([
                 "--image",
-                &self.image.image_id,
+                &self.image.alias,
                 "--name",
                 &self.name,
                 "--namespace",
@@ -166,11 +172,8 @@ impl ReferenceRun {
                 "--work-deadline-ms",
                 &unix_millis(work)?.to_string(),
                 "--complete-deadline-ms",
-                &self.budget.context().deadline_unix_ms.to_string(),
+                &unix_millis(complete)?.to_string(),
             ])
-            .env_remove(RUN_CONTEXT_ENV)
-            .env_remove(RUN_STORAGE_ENV)
-            .env_remove("NOVA_FIXTURE_CLEANUP_MODE")
             .observe_group_exit_until(complete);
         if mode != "cleanup" {
             command.terminate_at(work, complete);
@@ -181,7 +184,7 @@ impl ReferenceRun {
             diagnostics.join("input.json"),
             serde_json::to_vec_pretty(&json!({
                 "script": script, "mode": mode, "private_publication": self.publication,
-                "image": self.image, "original_fixture_run": self.budget.context(),
+                "image": self.image, "work_deadline_unix_ms": unix_millis(work)?,
             }))?,
         )?;
         let outcome = capture_command_until(

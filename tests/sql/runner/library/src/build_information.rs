@@ -22,7 +22,7 @@ mod information;
 pub use information::BuildInformation;
 
 fn owners() -> Vec<(&'static str, &'static [&'static str])> {
-    vec![novarocks_failpoint::compiled_test_capabilities()]
+    vec![novarocks_dev_controls::compiled_test_capabilities()]
 }
 
 fn known(value: &str) -> serde_json::Value {

@@ -45,6 +45,7 @@ use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, LaunchProfile, TestClusterOwner,
 };
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultRead};
+use novarocks_observation_markers::ObservationAction;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::root_result::transport::{decode_read, encode_read};
@@ -166,12 +167,12 @@ impl Scenario for HeldLateAck {
         );
         Ok(Some(self.intent.freeze_root_observation(
             vec![StatementSpec {
-                    sql: SQL.into(),
-                    faults: vec![],
-                    observations: (0..cluster_size)
-                        .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(1)))
-                        .collect(),
-                }],
+                sql: SQL.into(),
+                faults: vec![],
+                observations: (0..cluster_size)
+                    .map(|index| (index, ObservationAction::TaskProtocol.as_str(), Some(1)))
+                    .collect(),
+            }],
             cluster_size,
             deadline,
         )?))

@@ -50,28 +50,27 @@ const QUERY_ACTIVE_TASKS_RESOURCE: &str = "native_query_active_tasks";
 /// closed a plan node was applied and only its answer is dropped.
 const TASK_UPDATE_TERMINAL_ACK_DROP: &str = "task-update-terminal-ack-drop";
 const TASK_UPDATE_TERMINAL_ACK_DROPPED_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_UPDATE_TERMINAL_ACK_DROPPED;
+    novarocks_observation_markers::TASK_UPDATE_TERMINAL_ACK_DROPPED;
 /// The replay verdict the resend must reach: the same splits recognised again,
 /// not assigned twice.
 const TASK_SPLIT_ASSIGNMENT_DUPLICATE_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_DUPLICATE;
+    novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_DUPLICATE;
 /// Delivery of a client cancellation to a backend.
 const PARTICIPATION_ABORT_APPLIED_MARKER: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
+    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
 /// A task was admitted and is running on this backend.
-const TASK_CREATE_APPLIED_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+const TASK_CREATE_APPLIED_MARKER: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 /// The three dynamic-filter feedback perturbations, each emitted by the task
 /// carrier at the publication it perturbed. They are asserted alongside every
 /// client-visible outcome below: a fault whose claim did not move emits
 /// nothing, and a case that only reads the client's side cannot tell that
 /// apart from the fault firing.
 const TASK_FEEDBACK_CONTRACT_DIGEST_CORRUPT_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT;
+    novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT;
 const TASK_FEEDBACK_UNAVAILABLE_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE;
+    novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE;
 const TASK_FEEDBACK_FOREIGN_ATTEMPT_MARKER: &str =
-    novarocks_failpoint::observation_marker::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT;
+    novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
@@ -1010,8 +1009,7 @@ fn retry_spec() -> StatementSpec {
             .map(|i| {
                 (
                     i,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     None,
                 )
             })
@@ -1029,14 +1027,12 @@ fn cancel_spec() -> StatementSpec {
                 [
                     (
                         i,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     ),
                     (
                         i,
-                        novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                         None,
                     ),
                 ]

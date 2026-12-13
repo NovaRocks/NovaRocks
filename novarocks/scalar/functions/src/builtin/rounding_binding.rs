@@ -107,7 +107,7 @@ pub(super) fn bind<H>(
     let digits_nullable =
         digits.is_some_and(|digits| digits.nullable() || digits.data_type() == &DataType::Null);
     work.step()?;
-    super::scalar_construction::with_binding_creation(creation, work, |cx| {
+    crate::scalar_construction::with_binding_creation(creation, work, |cx| {
         cx.array::<FunctionArgumentType>(request.arguments.len())?;
         let mut args = Vec::with_capacity(request.arguments.len());
         args.push(FunctionArgumentType::Value(cx.value(

@@ -15,11 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Runner-owned shared REST namespace and fixed run-storage checks.
+//! Case namespace ownership and exact REST fixture bindings.
 use crate::types::{ConnectionConfig, IcebergViewFixtureTarget};
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{RunStorageScope, ScratchIdentity};
-use novarocks_cluster_harness::isolated_iceberg_rest::{RestObjectStoreOwner, RestStorageBinding};
 use novarocks_sql_parser::ast::{
     Expr, LiteralKind, ObjectName, Relation, TrinoCreateCatalog, TrinoStatement,
 };
@@ -36,24 +34,11 @@ pub(crate) enum Catalog {
 }
 
 #[derive(Debug)]
-pub(crate) enum RestObjectKind {
-    Table,
-    View,
-    MaterializedView,
-}
-
-#[derive(Debug)]
 pub(crate) enum PreparedTrinoNamespace {
     None,
     RejectedSyntax,
     CatalogCreated(String, Catalog),
     CatalogDropped(String),
-    VerifyObject {
-        base: String,
-        namespace: String,
-        object: String,
-        kind: RestObjectKind,
-    },
 }
 
 fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
@@ -101,7 +86,7 @@ fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
 #[derive(Clone, Default, Debug)]
 pub(crate) struct CatalogFacts(
     Arc<Mutex<BTreeMap<String, Catalog>>>,
-    Arc<Mutex<BTreeMap<String, RestObjectStoreOwner>>>,
+    Arc<Mutex<BTreeMap<String, String>>>,
 );
 impl CatalogFacts {
     pub(crate) fn bind_preconfigured(&self, name: &str, fact: Catalog) -> Result<()> {
@@ -117,81 +102,87 @@ impl CatalogFacts {
         Ok(())
     }
 
-    pub fn bind_fixture_storage(&self, binding: &RestStorageBinding) -> Result<()> {
-        self.bind_origins(&binding.rest_uris(), binding.owner())
+    pub fn bind_fixture_rest(&self, origins: &[&str]) -> Result<()> {
+        for origin in origins {
+            self.bind_physical_origin(origin, origin)?;
+        }
+        Ok(())
     }
-    fn bind_origins(&self, origins: &[&str], owner: RestObjectStoreOwner) -> Result<()> {
+    fn bind_physical_origin(&self, origin: &str, physical: &str) -> Result<()> {
+        let origin = origin.trim_end_matches('/');
+        let physical = physical.trim_end_matches('/');
+        ensure!(
+            !origin.is_empty() && !physical.is_empty(),
+            "owned REST endpoint is empty"
+        );
         let mut facts = self
             .1
             .lock()
             .map_err(|_| anyhow::anyhow!("SQL REST owner facts lock poisoned"))?;
-        for origin in origins {
-            ensure!(!origin.trim().is_empty(), "owned REST endpoint is empty");
-            if let Some(previous) = facts.get(origin.trim_end_matches('/')) {
-                ensure!(
-                    *previous == owner,
-                    "owned REST endpoint changed its storage owner"
-                );
-            }
-        }
-        for origin in origins {
-            facts.insert(origin.trim_end_matches('/').to_string(), owner);
-        }
+        ensure!(
+            facts.get(origin).is_none_or(|prior| prior == physical),
+            "owned REST endpoint changed its physical catalog"
+        );
+        facts.insert(origin.to_string(), physical.to_string());
         Ok(())
     }
     pub fn bind_owned_proxy_alias(&self, alias: &str, downstream: &str) -> Result<()> {
-        let owner = self
-            .1
-            .lock()
-            .map_err(|_| anyhow::anyhow!("SQL REST owner facts lock poisoned"))?
-            .get(downstream.trim_end_matches('/'))
-            .copied()
-            .context("owned REST proxy downstream has no fixture storage binding")?;
-        self.bind_origins(&[alias], owner)
+        let physical = self
+            .physical_origin(downstream)?
+            .context("owned REST proxy downstream has no fixture binding")?;
+        self.bind_physical_origin(alias, &physical)
     }
-    fn rest_storage_owner(&self, origin: &str) -> Result<Option<RestObjectStoreOwner>> {
+    fn physical_origin(&self, origin: &str) -> Result<Option<String>> {
         Ok(self
             .1
             .lock()
             .map_err(|_| anyhow::anyhow!("SQL REST owner facts lock poisoned"))?
             .get(origin.trim_end_matches('/'))
-            .copied())
+            .cloned())
     }
-    fn private_rest(&self, origin: &str) -> Result<bool> {
-        Ok(self.rest_storage_owner(origin)? == Some(RestObjectStoreOwner::PrivateObjectStore))
+
+    /// Installed writable catalogs keyed by the physical REST they reach.
+    /// A transient SQL-created alias and a READY-only catalog do not acquire
+    /// cleanup authority over an otherwise unselected physical service.
+    pub(crate) fn cleanup_catalogs(&self, installed: &[&str]) -> Result<BTreeMap<String, String>> {
+        let catalogs = self
+            .0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("SQL catalog facts lock poisoned"))?;
+        let mut by_origin = BTreeMap::new();
+        for &name in installed {
+            if let Some(Catalog::Rest(origin)) = catalogs.get(name)
+                && let Some(physical) = self.physical_origin(origin)?
+            {
+                by_origin.entry(physical).or_insert_with(|| name.to_owned());
+            }
+        }
+        Ok(by_origin)
     }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct NamespaceGuard {
-    identity: ScratchIdentity,
-    storage: Option<RunStorageScope>,
+    run_id: String,
     facts: CatalogFacts,
     catalog: Option<String>,
     namespace: Option<String>,
     case_scope: Option<BTreeSet<(String, String)>>,
     add_files_targets: BTreeSet<(String, String, String)>,
     local_views: BTreeSet<(String, String, crate::suite_manifest::LocalViewOperation)>,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 impl NamespaceGuard {
-    pub fn new(
-        identity: &ScratchIdentity,
-        storage: Option<&RunStorageScope>,
-        facts: CatalogFacts,
-        conn: &ConnectionConfig,
-        deadline: Instant,
-    ) -> Self {
+    pub fn new(run_id: &str, facts: CatalogFacts, conn: &ConnectionConfig) -> Self {
         Self {
-            identity: identity.clone(),
-            storage: storage.cloned(),
+            run_id: run_id.to_owned(),
             facts,
             catalog: conn.catalog.clone(),
             namespace: conn.db.clone(),
             case_scope: None,
             add_files_targets: BTreeSet::new(),
             local_views: BTreeSet::new(),
-            deadline,
+            deadline: None,
         }
     }
     pub(crate) fn with_case_scope(mut self, owned: BTreeSet<(String, String)>) -> Self {
@@ -248,7 +239,8 @@ impl NamespaceGuard {
     ) -> Result<()> {
         if self.case_scope.is_some() {
             ensure!(
-                Instant::now() < self.deadline,
+                self.deadline
+                    .is_none_or(|deadline| Instant::now() < deadline),
                 "original SQL namespace clock expired"
             );
             let catalog = self
@@ -266,7 +258,7 @@ impl NamespaceGuard {
     }
     pub fn for_cleanup(&self, deadline: Instant) -> Self {
         let mut guard = self.clone();
-        guard.deadline = deadline;
+        guard.deadline = Some(deadline);
         guard
     }
     pub fn set_session_context(&mut self, catalog: Option<String>, schema: Option<String>) {
@@ -318,14 +310,11 @@ impl NamespaceGuard {
         })
     }
     fn owned(&self, namespace: &str) -> bool {
-        if let Some(storage) = &self.storage {
-            return storage.owns_namespace(namespace);
-        }
         namespace
-            .strip_prefix(&format!("{}_", self.identity.run_id))
+            .strip_prefix(&format!("{}_", self.run_id))
             .is_some_and(|purpose| {
                 namespace.len() <= 63
-                    && !purpose.is_empty()
+                    && (1..=5).contains(&purpose.len())
                     && purpose.as_bytes()[0].is_ascii_lowercase()
                     && purpose
                         .bytes()
@@ -347,7 +336,7 @@ impl NamespaceGuard {
     fn require_writable_catalog(&self, catalog: &str, namespace: &str) -> Result<()> {
         match self.catalog_fact(catalog)? {
             Some(Catalog::ReadyDataset) => anyhow::bail!("prepared benchmark catalog is read-only"),
-            Some(Catalog::Rest(base)) if !self.facts.private_rest(&base)? => {
+            Some(Catalog::Rest(_)) => {
                 ensure!(
                     self.owned(namespace),
                     "shared REST write requires an exact namespace of the admitted run"
@@ -363,7 +352,8 @@ impl NamespaceGuard {
         enrolled_syntax_negative: bool,
     ) -> Result<PreparedTrinoNamespace> {
         ensure!(
-            Instant::now() < self.deadline,
+            self.deadline
+                .is_none_or(|deadline| Instant::now() < deadline),
             "original SQL namespace clock expired"
         );
         let parsed = match parser::parse_statement(sql) {
@@ -409,23 +399,19 @@ impl NamespaceGuard {
                 }
                 (&value.source, true)
             }
-            CreateTable(value) => return self.prepare_verify(&value.name, RestObjectKind::Table),
-            CreateTableAsSelect(value) => {
-                return self.prepare_verify(&value.name, RestObjectKind::Table);
-            }
+            CreateTable(value) => (&value.name, false),
+            CreateTableAsSelect(value) => (&value.name, false),
             CreateView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
                 return Ok(PreparedTrinoNamespace::None);
             }
-            CreateView(value) => return self.prepare_verify(&value.name, RestObjectKind::View),
+            CreateView(value) => (&value.name, false),
             CreateMaterializedView(value)
                 if self
                     .owns_local_view(&value.name, LocalViewOperation::CreateMaterializedView)? =>
             {
                 return Ok(PreparedTrinoNamespace::None);
             }
-            CreateMaterializedView(value) => {
-                return self.prepare_verify(&value.name, RestObjectKind::MaterializedView);
-            }
+            CreateMaterializedView(value) => (&value.name, false),
             DropTable(value) => (&value.table_name, false),
             DropView(value) if self.owns_local_view(&value.name, LocalViewOperation::View)? => {
                 return Ok(PreparedTrinoNamespace::None);
@@ -494,26 +480,6 @@ impl NamespaceGuard {
         Ok(PreparedTrinoNamespace::None)
     }
 
-    fn prepare_verify(
-        &self,
-        name: &ObjectName,
-        kind: RestObjectKind,
-    ) -> Result<PreparedTrinoNamespace> {
-        self.ensure_write(name, false)?;
-        if let Some((catalog, namespace, Some(object))) = self.target(name, false)?
-            && let Some(Catalog::Rest(base)) = self.catalog_fact(&catalog)?
-            && !self.facts.private_rest(&base)?
-        {
-            return Ok(PreparedTrinoNamespace::VerifyObject {
-                base,
-                namespace,
-                object,
-                kind,
-            });
-        }
-        Ok(PreparedTrinoNamespace::None)
-    }
-
     pub(crate) fn complete_trino(&mut self, prepared: PreparedTrinoNamespace) -> Result<()> {
         match prepared {
             PreparedTrinoNamespace::None => {}
@@ -533,25 +499,6 @@ impl NamespaceGuard {
                     .lock()
                     .map_err(|_| anyhow::anyhow!("SQL catalog facts lock poisoned"))?
                     .remove(&name);
-            }
-            PreparedTrinoNamespace::VerifyObject {
-                base,
-                namespace,
-                object,
-                kind,
-            } => {
-                let collection = match kind {
-                    RestObjectKind::Table => "tables",
-                    RestObjectKind::View | RestObjectKind::MaterializedView => "views",
-                };
-                let response = self.verify_object(&base, &namespace, &object, collection)?;
-                if matches!(kind, RestObjectKind::MaterializedView) {
-                    // The public view and its result table have separate REST identities.
-                    let storage = crate::mv_rest_document_graph::materialized_view_storage_table(
-                        &response, &namespace, &object,
-                    )?;
-                    self.verify_object(&base, &namespace, storage, "tables")?;
-                }
             }
         }
         Ok(())
@@ -574,11 +521,6 @@ impl NamespaceGuard {
         Ok(())
     }
 
-    fn remaining(&self) -> Result<std::time::Duration> {
-        let left = self.deadline.saturating_duration_since(Instant::now());
-        ensure!(!left.is_zero(), "original REST namespace deadline expired");
-        Ok(left)
-    }
     fn namespace_url(base: &str, namespace: &str) -> Result<reqwest::Url> {
         let mut url = reqwest::Url::parse(&format!("{base}/v1/namespaces/"))?;
         url.path_segments_mut()
@@ -607,7 +549,7 @@ impl NamespaceGuard {
         };
         ensure!(
             base == rest_endpoint.trim_end_matches('/')
-                && self.facts.rest_storage_owner(&base)?.is_some(),
+                && self.facts.physical_origin(&base)?.is_some(),
             "orphan fixture catalog differs from the original REST fixture"
         );
         let mut url = Self::namespace_url(&base, namespace)?;
@@ -647,7 +589,7 @@ impl NamespaceGuard {
         };
         ensure!(
             base == rest_endpoint.trim_end_matches('/')
-                && (self.facts.rest_storage_owner(&base)?.is_some() || self.storage.is_some()),
+                && self.facts.physical_origin(&base)?.is_some(),
             "Iceberg view fixture catalog differs from the original REST fixture"
         );
         let mut url = Self::namespace_url(&base, namespace)?;
@@ -657,60 +599,17 @@ impl NamespaceGuard {
             .push(&target.view);
         Ok(url)
     }
-
-    fn verify_object(
-        &self,
-        base: &str,
-        namespace: &str,
-        object: &str,
-        collection: &str,
-    ) -> Result<serde_json::Value> {
-        ensure!(
-            self.owned(namespace),
-            "REST object validation refused a foreign namespace"
-        );
-        let mut url = Self::namespace_url(base, namespace)?;
-        url.path_segments_mut()
-            .unwrap()
-            .push(collection)
-            .push(object);
-        let response: serde_json::Value = reqwest::blocking::Client::new()
-            .get(url)
-            .timeout(self.remaining()?)
-            .send()?
-            .error_for_status()?
-            .json()?;
-        let location = response["metadata"]["location"]
-            .as_str()
-            .context("REST object metadata omitted actual location")?;
-        ensure!(
-            self.storage
-                .as_ref()
-                .context("shared REST verification omitted original storage projection")?
-                .belongs(location)?,
-            "REST object actual location lies outside its admitted run storage scope"
-        );
-        Ok(response)
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::Duration;
 
     fn guard() -> NamespaceGuard {
-        let identity = ScratchIdentity::create("s3://novarocks/guard-tests").unwrap();
-        let vectors: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../../docker/iceberg-rest/tests/run_storage_scope_vectors.json"
-        ))
-        .unwrap();
-        let storage = RunStorageScope::from_record(&identity, &vectors["record"]).unwrap();
         NamespaceGuard::new(
-            &identity,
-            Some(&storage),
+            "nr_sql_001",
             CatalogFacts::default(),
             &ConnectionConfig {
                 time_zone: "Asia/Shanghai".into(),
@@ -722,13 +621,12 @@ mod tests {
                 catalog: Some("catalog".into()),
                 db: None,
             },
-            Instant::now() + Duration::from_secs(10),
         )
     }
     #[test]
     fn orphan_fixture_requires_the_bound_rest_catalog_and_exact_case_namespace() {
         let mut guard = guard();
-        let namespace = format!("{}_case", guard.identity.run_id);
+        let namespace = format!("{}_case", guard.run_id);
         guard.set_session_context(Some("catalog".into()), Some(namespace.clone()));
         let endpoint = "http://127.0.0.1:1";
         guard
@@ -746,10 +644,7 @@ mod tests {
                 .orphan_fixture_table_url(Some("owned_rest"), &namespace, "test", endpoint)
                 .is_err()
         );
-        guard
-            .facts
-            .bind_origins(&[endpoint], RestObjectStoreOwner::MachineScratch)
-            .unwrap();
+        guard.facts.bind_fixture_rest(&[endpoint]).unwrap();
         let url = guard
             .orphan_fixture_table_url(Some("owned_rest"), &namespace, "test", endpoint)
             .unwrap();
@@ -767,7 +662,7 @@ mod tests {
                 )
                 .is_err()
         );
-        let foreign_case = format!("{}_peer", guard.identity.run_id);
+        let foreign_case = format!("{}_peer", guard.run_id);
         assert!(guard.owned(&foreign_case));
         assert!(
             guard
@@ -781,7 +676,7 @@ mod tests {
         let mut guard = guard();
         let endpoint = "http://127.0.0.1:1";
         let different_endpoint = "http://127.0.0.1:2";
-        let namespace = format!("{}_case", guard.identity.run_id);
+        let namespace = format!("{}_case", guard.run_id);
         let mut target = IcebergViewFixtureTarget {
             catalog: None,
             namespace: namespace.clone(),
@@ -791,17 +686,10 @@ mod tests {
         guard
             .after("CREATE CATALOG mv USING iceberg WITH (\"iceberg.catalog.type\" = 'rest', \"uri\" = 'http://127.0.0.1:1')")
             .unwrap();
-        // Shared publications carry original run storage and pass their exact
-        // published origin, while private fixtures bind their origins directly.
-        assert!(guard.view_fixture_url(&target, endpoint, |_| true).is_ok());
-        guard.storage = None;
         assert!(guard.view_fixture_url(&target, endpoint, |_| true).is_err());
         guard
             .facts
-            .bind_origins(
-                &[endpoint, different_endpoint],
-                RestObjectStoreOwner::MachineScratch,
-            )
+            .bind_fixture_rest(&[endpoint, different_endpoint])
             .unwrap();
         let url = guard
             .view_fixture_url(&target, endpoint, |name| name == namespace)
@@ -827,61 +715,6 @@ mod tests {
         assert!(guard.view_fixture_url(&target, endpoint, |_| true).is_err());
     }
 
-    fn server(responses: Vec<serde_json::Value>) -> (String, std::thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        listener.set_nonblocking(true).unwrap();
-        let thread = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for response in responses {
-                let deadline = Instant::now() + Duration::from_secs(5);
-                let (mut stream, _) = loop {
-                    match listener.accept() {
-                        Ok(value) => break value,
-                        Err(error)
-                            if error.kind() == std::io::ErrorKind::WouldBlock
-                                && Instant::now() < deadline =>
-                        {
-                            std::thread::sleep(Duration::from_millis(5))
-                        }
-                        Err(error) => panic!("expected REST request before deadline: {error}"),
-                    }
-                };
-                stream.set_nonblocking(false).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut chunk = [0; 1024];
-                loop {
-                    let n = stream.read(&mut chunk).unwrap();
-                    if n == 0 {
-                        break;
-                    }
-                    bytes.extend_from_slice(&chunk[..n]);
-                    if let Some(end) = bytes.windows(4).position(|v| v == b"\r\n\r\n") {
-                        let head = String::from_utf8_lossy(&bytes[..end]);
-                        let size = head
-                            .lines()
-                            .find_map(|line| {
-                                line.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|n| n.trim().parse::<usize>().ok())
-                            })
-                            .unwrap_or(0);
-                        if bytes.len() >= end + 4 + size {
-                            break;
-                        }
-                    }
-                }
-                requests.push(String::from_utf8(bytes).unwrap());
-                let body = response.to_string();
-                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
-            }
-            requests
-        });
-        (base, thread)
-    }
     #[test]
     fn declared_local_view_does_not_grant_other_objects_or_schema_cleanup() {
         use crate::suite_manifest::LocalViewOperation;
@@ -915,153 +748,38 @@ mod tests {
     }
 
     #[test]
-    fn exact_private_rest_owner_preserves_ordinary_names_and_does_not_relocate_tables() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let mut guard = guard();
-        guard
-            .facts
-            .bind_origins(&[&base], RestObjectStoreOwner::PrivateObjectStore)
-            .unwrap();
-        guard.after(&format!(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '{base}');"#)).unwrap();
-        for sql in [
-            "CREATE SCHEMA ordinary_private_namespace;",
-            "CREATE TABLE ordinary_private_namespace.t (id INT);",
-            "INSERT INTO ordinary_private_namespace.t VALUES (1);",
-        ] {
-            guard.before(sql).unwrap();
-            guard.after(sql).unwrap();
-        }
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-        // An independently declared catalog does not inherit the private owner
-        // merely because it shares the invocation, loopback host or URI prefix.
-        guard.after(&format!(r#"CREATE CATALOG unrelated USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '{base}/unowned');"#)).unwrap();
-        assert!(
-            guard
-                .before("CREATE SCHEMA unrelated.foreign_namespace;")
-                .unwrap_err()
-                .to_string()
-                .contains("exact namespace")
-        );
-    }
-    #[test]
-    fn owned_proxy_alias_requires_an_exact_previously_bound_downstream() {
+    fn owned_proxy_alias_requires_exact_downstream_and_shares_cleanup_identity() {
         let facts = CatalogFacts::default();
+        let physical = "http://127.0.0.1:38001";
+        let proxy = "http://127.0.0.1:38002";
+        assert!(facts.bind_owned_proxy_alias(proxy, physical).is_err());
+        facts.bind_fixture_rest(&[physical]).unwrap();
+        facts
+            .bind_owned_proxy_alias(proxy, &format!("{physical}/"))
+            .unwrap();
+        facts
+            .bind_preconfigured("ice_rest", Catalog::Rest(proxy.into()))
+            .unwrap();
+        facts
+            .bind_preconfigured("ice_rest_stock", Catalog::Rest(physical.into()))
+            .unwrap();
+        facts
+            .bind_preconfigured("ice_tpch", Catalog::ReadyDataset)
+            .unwrap();
+        assert_eq!(
+            facts
+                .cleanup_catalogs(&["ice_rest", "ice_rest_stock", "ice_tpch"])
+                .unwrap(),
+            BTreeMap::from([(physical.to_owned(), "ice_rest".to_owned())])
+        );
+        assert!(facts.cleanup_catalogs(&["ice_tpch"]).unwrap().is_empty());
         assert!(
             facts
-                .bind_owned_proxy_alias("http://127.0.0.1:38002", "http://127.0.0.1:38001")
-                .is_err()
-        );
-        assert!(!facts.private_rest("http://127.0.0.1:38002").unwrap());
-        facts
-            .bind_origins(
-                &["http://127.0.0.1:38001"],
-                RestObjectStoreOwner::PrivateObjectStore,
-            )
-            .unwrap();
-        facts
-            .bind_owned_proxy_alias("http://127.0.0.1:38002", "http://127.0.0.1:38001/")
-            .unwrap();
-        assert!(facts.private_rest("http://127.0.0.1:38002").unwrap());
-        facts
-            .bind_origins(
-                &["http://127.0.0.1:38004"],
-                RestObjectStoreOwner::MachineScratch,
-            )
-            .unwrap();
-        facts
-            .bind_owned_proxy_alias("http://127.0.0.1:38005", "http://127.0.0.1:38004")
-            .unwrap();
-        assert!(!facts.private_rest("http://127.0.0.1:38005").unwrap());
-        assert!(!facts.private_rest("http://127.0.0.1:38003").unwrap());
-        assert!(!facts.private_rest("http://127.0.0.1:38002/other").unwrap());
-        assert!(
-            facts
-                .bind_origins(
-                    &["http://127.0.0.1:38002"],
-                    RestObjectStoreOwner::MachineScratch
-                )
-                .is_err()
-        );
-        let mut guard = guard();
-        guard.facts = facts;
-        guard.after(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = 'http://127.0.0.1:38002');"#).unwrap();
-        guard
-            .before("CREATE SCHEMA private_through_owned_proxy;")
-            .unwrap();
-        guard
-            .after("CREATE SCHEMA private_through_owned_proxy;")
-            .unwrap();
-        guard
-            .after("CREATE TABLE private_through_owned_proxy.t (id INT);")
-            .unwrap();
-    }
-    #[test]
-    fn registered_shared_storage_still_validates_actual_table_scope_in_a_private_invocation() {
-        let mut guard = guard();
-        let namespace = guard.identity.resource_name("d0000").unwrap();
-        let (base, thread) = server(vec![
-            serde_json::json!({"metadata":{"location":"s3://foreign/table"}}),
-        ]);
-        guard
-            .facts
-            .bind_origins(
-                &[&format!("{base}/private")],
-                RestObjectStoreOwner::PrivateObjectStore,
-            )
-            .unwrap();
-        guard
-            .facts
-            .bind_origins(&[&base], RestObjectStoreOwner::MachineScratch)
-            .unwrap();
-        guard.after(&format!(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = '{base}');"#)).unwrap();
-        assert!(guard.before("CREATE SCHEMA catalog.foreign;").is_err());
-        let error = guard
-            .after(&format!("CREATE TABLE {namespace}.t (id INT);"))
-            .unwrap_err();
-        assert!(error.to_string().contains("outside"), "{error:#}");
-        assert_eq!(thread.join().unwrap().len(), 1);
-    }
-    #[test]
-    fn private_storage_binding_does_not_bypass_original_work_or_cleanup_deadlines() {
-        let mut guard = guard();
-        guard
-            .facts
-            .bind_origins(
-                &["http://127.0.0.1:38001"],
-                RestObjectStoreOwner::PrivateObjectStore,
-            )
-            .unwrap();
-        guard.after(r#"CREATE CATALOG catalog USING iceberg WITH ("iceberg.catalog.type" = 'rest', "uri" = 'http://127.0.0.1:38001');"#).unwrap();
-        guard.deadline = Instant::now();
-        assert!(
-            guard
-                .before("CREATE SCHEMA original_private_name;")
-                .unwrap_err()
-                .to_string()
-                .contains("clock expired")
-        );
-        let cleanup = guard.for_cleanup(Instant::now() + Duration::from_secs(10));
-        cleanup
-            .before("DROP SCHEMA original_private_name;")
-            .unwrap();
-        assert!(
-            cleanup
-                .facts
-                .private_rest("http://127.0.0.1:38001")
-                .unwrap()
-        );
-        let expired_cleanup = guard.for_cleanup(Instant::now());
-        assert!(
-            expired_cleanup
-                .before("DROP SCHEMA original_private_name;")
+                .bind_owned_proxy_alias(proxy, "http://127.0.0.1:38003")
                 .is_err()
         );
     }
+
     #[test]
     fn rest_catalog_aliases_follow_provider_uri_precedence() {
         for (properties, expected) in [
@@ -1104,7 +822,7 @@ mod tests {
             "catalog".into(),
             Catalog::Rest(format!("http://{}", listener.local_addr().unwrap())),
         );
-        let namespace = guard.identity.resource_name("db").unwrap();
+        let namespace = format!("{}_db", guard.run_id);
         guard
             .before(&format!("CREATE SCHEMA {namespace};"))
             .unwrap();
@@ -1114,130 +832,47 @@ mod tests {
             std::io::ErrorKind::WouldBlock
         );
         for bad in [
-            &guard.identity.run_id,
-            &format!("{}_123", guard.identity.run_id),
-            &format!("{}_a12345", guard.identity.run_id),
+            &guard.run_id,
+            &format!("{}_123", guard.run_id),
+            &format!("{}_a12345", guard.run_id),
         ] {
             assert!(guard.before(&format!("CREATE SCHEMA {bad};")).is_err());
         }
     }
 
     #[test]
-    fn ordinary_rename_explicit_and_ctas_locations_share_one_run_predicate() {
-        for category in ["ordinary", "renamed", "explicit", "ctas", "view"] {
-            let mut guard = guard();
-            let namespace = guard.identity.resource_name("now").unwrap();
-            let old = guard.identity.resource_name("old").unwrap();
-            let location = match category {
-                "ordinary" => format!("s3://warehouse/service/{namespace}/table"),
-                "renamed" => format!("s3a://warehouse/service/{old}/table"),
-                "view" => format!("s3://warehouse/service-mv/{old}/view"),
-                _ => format!("{}/{category}/staged/table", guard.identity.scope_root),
-            };
-            let (base, thread) =
-                server(vec![serde_json::json!({"metadata":{"location":location}})]);
-            guard
-                .facts
-                .0
-                .lock()
-                .unwrap()
-                .insert("catalog".into(), Catalog::Rest(base));
-            let sql = match category {
-                "view" => format!("CREATE VIEW {namespace}.t AS SELECT 1"),
-                "ctas" => format!("CREATE TABLE {namespace}.t AS SELECT 1"),
-                _ => format!("CREATE TABLE {namespace}.t (id INT)"),
-            };
-            let frames = crate::session::split_trino_sql_statements(&sql).unwrap();
-            for frame in frames {
-                parser::parse_statement(&frame).expect("test SQL is admitted parser input");
-            }
-            guard.after(&sql).unwrap();
-            let requests = thread.join().unwrap();
-            assert_eq!(requests.len(), 1);
-            let collection = if category == "view" {
-                "views"
-            } else {
-                "tables"
-            };
-            assert!(
-                requests[0].starts_with(&format!("GET /v1/namespaces/{namespace}/{collection}/t "))
-            );
-        }
-    }
-
-    #[test]
-    fn materialized_view_verifies_the_public_view_and_its_storage_location() {
-        let storage = "__novarocks_mv_storage_fixture";
-        for in_scope in [true, false] {
-            let mut guard = guard();
-            let namespace = guard.identity.resource_name("now").unwrap();
-            let old = guard.identity.resource_name("old").unwrap();
-            let view = serde_json::json!({"metadata":{
-                "view-uuid":"b2a12651-3038-4a72-8a31-5027ab84da35",
-                "location":format!("s3://warehouse/service-mv/{old}/view"),
-                "current-version-id":1,
-                "versions":[{
-                    "version-id":1,
-                    "schema-id":1,
-                    "default-namespace":[namespace],
-                    "representations":[{"type":"sql","dialect":"trino","sql":"SELECT 1 AS id"}],
-                    "storage-table":{"namespace":[namespace],"name":storage}
-                }],
-                "schemas":[{"schema-id":1,"fields":[{"name":"id","type":"int","required":true}]}]
-            }});
-            let storage_namespace = if in_scope { &old } else { "foreign" };
-            let table = serde_json::json!({"metadata":{
-                "location":format!("s3://warehouse/service-mv/{storage_namespace}/result")
-            }});
-            let (base, thread) = server(vec![view, table]);
-            guard
-                .facts
-                .0
-                .lock()
-                .unwrap()
-                .insert("catalog".into(), Catalog::Rest(base));
-
-            let result = guard.after(&format!(
-                "CREATE MATERIALIZED VIEW {namespace}.t WITH (refresh_policy = 'MANUAL') AS SELECT 1 AS id"
-            ));
-            if in_scope {
-                result.unwrap();
-            } else {
-                assert!(result.unwrap_err().to_string().contains("outside"));
-            }
-            let requests = thread.join().unwrap();
-            assert_eq!(requests.len(), 2);
-            assert!(requests[0].starts_with(&format!("GET /v1/namespaces/{namespace}/views/t ")));
-            assert!(
-                requests[1]
-                    .starts_with(&format!("GET /v1/namespaces/{namespace}/tables/{storage} "))
-            );
-        }
-    }
-
-    #[test]
-    fn actual_table_location_outside_original_scope_is_a_failure() {
-        let guard = guard();
-        let namespace = guard.identity.resource_name("d0000").unwrap();
-        let (base, thread) = server(vec![
-            serde_json::json!({"metadata":{"location":"s3://novarocks/default/table"}}),
-        ]);
+    fn table_and_view_creation_validate_names_without_rest_requests() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut guard = guard();
         guard
             .facts
-            .0
-            .lock()
-            .unwrap()
-            .insert("catalog".into(), Catalog::Rest(base));
-        let mut guard = guard;
+            .bind_preconfigured(
+                "catalog",
+                Catalog::Rest(format!("http://{}", listener.local_addr().unwrap())),
+            )
+            .unwrap();
+        let schema = format!("{}_d0000", guard.run_id);
+        for sql in [
+            format!("CREATE TABLE {schema}.t (id INT)"),
+            format!("CREATE TABLE {schema}.t AS SELECT 1"),
+            format!("CREATE VIEW {schema}.t AS SELECT 1"),
+            format!("CREATE MATERIALIZED VIEW {schema}.t AS SELECT 1"),
+            format!("ALTER TABLE {schema}.t RENAME TO {schema}.u"),
+        ] {
+            guard.after(&sql).unwrap();
+        }
         assert!(
             guard
-                .after(&format!("CREATE TABLE {namespace}.t (id INT);"))
-                .unwrap_err()
-                .to_string()
-                .contains("outside")
+                .before(&format!("ALTER TABLE {schema}.t RENAME TO another.t"))
+                .is_err()
         );
-        thread.join().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
+
     #[test]
     fn readonly_warehouses_and_foreign_rest_namespaces_reject_mutation() {
         let guard = guard();
@@ -1267,7 +902,7 @@ mod tests {
     #[test]
     fn qualified_branch_writes_require_the_original_rest_namespace() {
         let guard = guard();
-        let namespace = guard.identity.resource_name("d0000").unwrap();
+        let namespace = format!("{}_d0000", guard.run_id);
         guard
             .facts
             .0
@@ -1305,21 +940,18 @@ mod tests {
     #[test]
     fn expired_clock_rejects_before_rest_network_access() {
         let mut guard = guard();
-        let namespace = guard.identity.resource_name("d0000").unwrap();
+        let namespace = format!("{}_d0000", guard.run_id);
         guard
             .facts
             .0
             .lock()
             .unwrap()
             .insert("catalog".into(), Catalog::Rest("http://127.0.0.1:1".into()));
-        guard.deadline = Instant::now();
+        guard.deadline = Some(Instant::now());
         assert!(guard.before(&format!("CREATE SCHEMA {namespace}")).is_err());
-        assert!(
-            guard
-                .remaining()
-                .unwrap_err()
-                .to_string()
-                .contains("expired")
-        );
+        guard
+            .for_cleanup(Instant::now() + Duration::from_secs(10))
+            .before(&format!("DROP SCHEMA {namespace}"))
+            .unwrap();
     }
 }

@@ -1037,7 +1037,7 @@ mod intrinsic_error_consumer_tests {
                 constant: None,
             })
             .collect::<Vec<_>>();
-        let catalog = crate::functions::builtin_engine_function_catalog();
+        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
         let binding = catalog
             .resolve_bound_trusted(
                 name,
@@ -1126,7 +1126,7 @@ mod intrinsic_error_consumer_tests {
             logical_argument_count: arguments.len(),
         };
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let catalog = crate::functions::builtin_engine_function_catalog();
+        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
         let operator = OperatorFunction::Add;
         let selected = catalog
             .resolve_bound_trusted_by_id(
@@ -1201,7 +1201,7 @@ mod intrinsic_error_consumer_tests {
             logical_argument_count: arguments.len(),
         };
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let catalog = crate::functions::builtin_engine_function_catalog();
+        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
         let operator = OperatorFunction::Modulo;
         let selected = catalog
             .resolve_bound_trusted_by_id(

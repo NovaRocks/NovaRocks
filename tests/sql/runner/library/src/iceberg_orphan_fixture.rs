@@ -27,10 +27,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_cluster_harness::fixture_run::canonical_s3;
+
 use novarocks_fs::{FileCancellation, FileErrorKind, FileIdentity, FsAccessHandle};
 
-use crate::fixture_object_store::FixtureObjectStore;
+use crate::fixture_object_store::{FixtureObjectStore, canonical_fixture_s3};
 use crate::namespace_guard::NamespaceGuard;
 
 #[derive(Clone, Debug)]
@@ -156,8 +156,8 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 
 fn scoped_table_location(warehouse: &str, namespace: &str, location: &str) -> Result<String> {
-    let warehouse = canonical_s3(warehouse)?;
-    let location = canonical_s3(location)?;
+    let warehouse = canonical_fixture_s3(warehouse)?;
+    let location = canonical_fixture_s3(location)?;
     let scope = format!("{warehouse}/{namespace}/");
     ensure!(
         location.starts_with(&scope),

@@ -841,7 +841,8 @@ fn compile_catalogue_predicate_fixture(
     parameters: &SemanticParameters,
 ) -> (BoundExprSet, Arc<CompiledExprSet>) {
     use novarocks_expression::testkit::{declare_call_controls, finish_unit};
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     declare_call_controls(&mut draft, &functions, pools, parameters, &mut work);
@@ -920,7 +921,7 @@ fn non_topological_dense_definitions_compile_to_exact_source_mapping() {
 }
 
 fn scalar_catalogue() -> PureEngineFunctionCatalog {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut b = EngineFunctionCatalogBuilder::new();
     b.register(
         actual
@@ -2100,7 +2101,7 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingRequest,
         PureCallPreparation, ScopedExpressionEffects,
     };
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut registry = EngineFunctionCatalogBuilder::new();
     registry
         .register(

@@ -12,9 +12,10 @@ use novarocks_cluster_harness::{
     preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
+use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution_types::QueryId;
 use novarocks_execution_types::TaskFailurePhase;
-use novarocks_failpoint::{QueryLifecycleFaultKind, observation_marker::REPLACEMENT_QUERY_BACKING};
+use novarocks_observation_markers::REPLACEMENT_QUERY_BACKING;
 use serde_json::json;
 use std::path::Path;
 
@@ -97,17 +98,17 @@ impl Scenario for ReplacementMemory {
         .with_observation(ScenarioObservation::Prelaunch("original fixed and peer catalog statements and selected replacement-memory observation"))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let fixed = self
             .rest_catalogs
-            .catalog(root, budget, "memory_fixed", "memory-fixed")?;
+            .catalog(root, deadline, "memory_fixed", "memory-fixed")?;
         let peer = self
             .rest_catalogs
-            .catalog(root, budget, "memory_peer", "memory-peer")?;
+            .catalog(root, deadline, "memory_peer", "memory-peer")?;
         let fe = PreparedRoleCatalogDirectory::prepare(
             &root.join("catalogs-fe"),
             &[fixed.clone(), peer.clone()],

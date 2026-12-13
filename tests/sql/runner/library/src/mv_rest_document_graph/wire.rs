@@ -656,7 +656,7 @@ fn required<'a>(fields: &[(u32, Field<'a>)], number: u32) -> Result<&'a [u8]> {
         .bytes()
 }
 
-// Design: ADR-0322 (docs/adr/ADR-0322-mv-source-counts-follow-the-record-format.md)
+// Design: ADR-0326 (docs/adr/ADR-0326-mv-source-counts-follow-the-record-format.md)
 pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     let fields = proto(
         raw,

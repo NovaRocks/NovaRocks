@@ -151,7 +151,7 @@ pub(crate) fn emit_prepared_task_dop(
     let execution = identity.query_execution_id();
     observer.observe(&format!(
         "{} execution_id={}:{}:{} stage={} task={} backend={} task_key={:x}:{:x} dop={dop}",
-        novarocks_failpoint::observation_marker::TASK_PREPARED_DOP,
+        novarocks_observation_markers::TASK_PREPARED_DOP,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -180,7 +180,7 @@ pub(crate) fn emit_prepared_client_root(
     {
         emit_task(
             observer.as_ref(),
-            novarocks_failpoint::observation_marker::TASK_PREPARED_CLIENT_ROOT,
+            novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT,
             identity,
         );
     }
@@ -217,21 +217,21 @@ fn emit(
         TaskProtocolEvent::ParticipationEstablishApplied { participation } => {
             emit_participation(
                 observer.as_ref(),
-                novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED,
+                novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED,
                 participation,
             );
         }
         TaskProtocolEvent::ParticipationEstablishIdempotent { participation } => {
             emit_participation(
                 observer.as_ref(),
-                novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_IDEMPOTENT,
+                novarocks_observation_markers::PARTICIPATION_ESTABLISH_IDEMPOTENT,
                 participation,
             );
         }
         TaskProtocolEvent::ParticipationEstablishConflict { participation } => {
             emit_participation(
                 observer.as_ref(),
-                novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_CONFLICT,
+                novarocks_observation_markers::PARTICIPATION_ESTABLISH_CONFLICT,
                 participation,
             );
         }
@@ -242,7 +242,7 @@ fn emit(
             let execution = participation.query_execution_id();
             observer.observe(&format!(
                 "{} execution_id={}:{}:{} coordinator={} backend={} sequence={}",
-                novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWED,
+                novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -253,12 +253,12 @@ fn emit(
         }
         TaskProtocolEvent::TaskCreateApplied { identity } => emit_task(
             observer.as_ref(),
-            novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
+            novarocks_observation_markers::TASK_CREATE_APPLIED,
             identity,
         ),
         TaskProtocolEvent::TaskCreateIdempotent { identity } => emit_task(
             observer.as_ref(),
-            novarocks_failpoint::observation_marker::TASK_CREATE_IDEMPOTENT,
+            novarocks_observation_markers::TASK_CREATE_IDEMPOTENT,
             identity,
         ),
         TaskProtocolEvent::ParticipationReleaseApplied {
@@ -272,7 +272,7 @@ fn emit(
             };
             emit_participation_with(
                 observer.as_ref(),
-                novarocks_failpoint::observation_marker::PARTICIPATION_RELEASE_APPLIED,
+                novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED,
                 participation,
                 &format!("runtime_filter={runtime_filter}"),
             );
@@ -281,7 +281,7 @@ fn emit(
             let execution = identity.query_execution_id();
             observer.observe(&format!(
                 "{} execution_id={}:{}:{} stage={} task={} backend={} state={state}",
-                novarocks_failpoint::observation_marker::TASK_TERMINAL_RETAINED,
+                novarocks_observation_markers::TASK_TERMINAL_RETAINED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -294,7 +294,7 @@ fn emit(
             let execution = participation.query_execution_id();
             observer.observe(&format!(
                 "{} execution_id={}:{}:{} coordinator={} backend={}",
-                novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED,
+                novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -311,7 +311,7 @@ fn resolve_observer(
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> Option<Arc<dyn novarocks_execution::runtime::exchange::TestEventObserver>> {
     match controls.observation_for(
-        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
         execution,
     ) {
         Ok(observer) => observer,
@@ -403,7 +403,7 @@ impl PreparedTaskValueObservation {
                     })
             };
             self.emit(
-                novarocks_failpoint::observation_marker::TASK_PREPARED_LIMIT,
+                novarocks_observation_markers::TASK_PREPARED_LIMIT,
                 fragment.id().get(),
                 format_args!(
                     "plan_version={plan_version:032x} node_id={} root={} input_node={:?} phase={phase} sequence={sequence:?} row_limit={limit:?} offset={offset} edge={:?} scope={scope:?}",
@@ -420,11 +420,11 @@ impl PreparedTaskValueObservation {
         program: &novarocks_local_program::LocalProgram,
     ) {
         use novarocks_expression_types::ExprKind;
-        use novarocks_failpoint::observation_marker::{
+        use novarocks_local_program::ProgramNodeKind;
+        use novarocks_observation_markers::{
             TASK_CONSTANT_IPC_RECORD, TASK_VALUES_BACKING, TASK_VALUES_CAST_SOURCE,
             TASK_VALUES_SOURCE,
         };
-        use novarocks_local_program::ProgramNodeKind;
         use novarocks_physical_plan::{ConstantReference, NodeId, NodeKind};
         let fragment = package.fragment();
         let fragment_id = fragment.id().get();

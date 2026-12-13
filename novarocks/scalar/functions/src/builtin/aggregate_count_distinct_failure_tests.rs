@@ -929,7 +929,7 @@ fn count_variant_distinct_keeps_nested_sql_null_and_variant_null_separate() {
     use arrow_array::ListArray;
     use arrow_buffer::OffsetBuffer;
 
-    let list_type = super::super::signature::declared_list(&variant_type(), true).unwrap();
+    let list_type = crate::signature::declared_list(&variant_type(), true).unwrap();
     let DataType::List(item) = list_type.data_type() else {
         panic!("expected Variant list");
     };

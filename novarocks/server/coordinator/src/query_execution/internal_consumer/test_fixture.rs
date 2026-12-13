@@ -126,7 +126,7 @@ async fn original_literal_completed_plan(
         },
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         crate::application::test_constant_policy(),
         SqlCompileControl::unbounded(),
         PipelineDopDomain {
@@ -336,7 +336,6 @@ fn internal_description_with_recovery_and_candidate(
     let mut plan = PlanBuilder::new(PlanVersionId::try_new([151; 16]).unwrap());
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: OutputPort {
             node,

@@ -28,14 +28,13 @@ Catalog 决定 Iceberg 元数据如何发现和提交。当前 provider 的 `Nov
 已有 fixture 直接使用，确实缺失时按中央推荐配方创建；不做自动 digest/BOM/版本/健康/能力预检。绑定并解析一次 publication：
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+# Prepare the shared project as described in docker/iceberg-rest/README.md.
+source docker/iceberg-rest/runtime/local/env.sh
 ```
 
 SQL runner 用本次 publication 的 REST endpoint、warehouse 和角色本地配置，在启动前为每个角色准备本轮需要的 catalog。直接启动生成的角色 TOML 时，使用同一 publication 内各自的 `catalog/` 和 `novarocks/` 目录。REST catalog 的 FE owner 保管每个 generation 的连接池与认证会话。BE 需要获取本机存储凭据时，在已安装的 catalog 下建立本角色的认证 owner。查询使用 FE 冻结的原表和准确路由。
 
-`runtime/current` 只是定位器，入口的 `published` 原子发布绑定和配置。`NOVA_ENV_REST_ENV_FILE` 和 `[env].fixture_env_file` 固定到本次 publication；`NOVA_ENV_RUNTIME_DIR` 存 SQLite 等稳定数据，不能用来拼接 env.sh。Spark 使用生成的容器网络端点，NovaRocks 使用 host 端点。
+本地角色目录、SQL 配置和 Spark 配置由同一工作树的 `runtime/local/env.sh` 绑定。宿主角色和容器客户端使用各自的端点。
 
 `up.sh --prepare-only` 不调用 Docker，只发布 unbound 入口并清除端点；实际消费须正常 up 并固定一次 publication。测试 fixture 的凭证不能被当作生产鉴权模型。REST 存储访问支持的静态/vended 模式由 provider 配置和消费方 `StorageAuthority` 契约决定，参见 [ADR-0151](../../adr/ADR-0151-credential-renewal-is-driven-by-the-consumer.md)；本指南不据本地匿名 fixture 推断全部远程服务的鉴权能力。
 
@@ -126,10 +125,10 @@ FE 的认证 owner 处理 `/v1/config`、目录读取与变更请求，以及本
 
 这三项是为不维护补丁而接受的回退，取舍与重新评估条件见 [HMS 版 ADR-0216](../../adr/ADR-0216-hms-uses-upstream-catalog-with-read-fallbacks.md)。系统关系与无视图列举能力时的语义见 [ADR-0226](../../adr/ADR-0226-engine-metadata-through-typed-system-relations.md)，固定列举额度的退役范围见 [ADR-0227](../../adr/ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md)。
 
-Hive 的 provider 实现与 runtime 构造入口为 `catalog/hive.rs` 和 `catalog_runtime::build_hms_catalog`。本地 HMS fixture 由 `docker/iceberg-hive/` 管理，连接选定的版本化 REST fixture 网络供 Spark/对象存储访问。运行 `iceberg-hms` 前先按该目录操作说明启动 HMS。HMS 等外部 endpoint 尚在时，普通与 force catalog 删除均拒绝；先退出 HMS 自己的精确项目与连接。
+Hive 的 provider 实现与 runtime 构造入口为 `catalog/hive.rs` 和 `catalog_runtime::build_hms_catalog`。本地 HMS fixture 由 `docker/iceberg-hive/` 管理，连接选定的版本化 REST fixture 网络供 Spark/对象存储访问。运行 `iceberg-hms` 前先按该目录操作说明启动 HMS。HMS 用例按显式准备结果运行，准备者负责异常收尾。
 
 ## 生命周期与边界
 
-`down.sh --runtime-only` 解绑并保留历史数据引用；加 `--purge` 才在全部私有位置清理成功后释放引用。共享实例停止/删除必须使用 `fixture-runtime.sh` 的精确 runtime ID，不能按旧项目名猜测。force catalog 删除仅条件解绑目标、保留 worktree 数据引用；对象存储任何删除都受 catalog/数据引用保护。
-
-新对象存储会重建 benchmark READY 数据。旧 `nr-iceberg-rest`、`nr-iceberg-hive` 和卷保留，退役由用户另行安排。完整命令、owner locator 与操作保护见 [fixture README](../../../docker/iceberg-rest/README.md) 和 [ADR-0165](../../adr/ADR-0165-versioned-fixture-runtime-ownership.md)。其它 catalog 的支持面应查当前 provider 配置与测试，不能从旧 TODO 清单推断。
+共享项目升级由维护者用 Compose 在维护窗口操作。开发运行按选集消费共享或独占端点。
+普通用例使用唯一 schema，READY 清理解除登记并保留发布数据。各 catalog 的支持面以
+当前 provider 配置与原生验证为准。参见 [fixture 文档](../../../docker/iceberg-rest/README.md)。

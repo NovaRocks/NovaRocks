@@ -40,7 +40,7 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
-use novarocks_failpoint::observation_marker::{
+use novarocks_observation_markers::{
     CONNECTOR_READER_CLOSE_HELD, ObservationAction, TASK_CONVERGENCE_OBSERVED,
     TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED, TASK_PREPARED_CLIENT_ROOT,
 };

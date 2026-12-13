@@ -227,15 +227,9 @@ Iru5SparkCommitInterop.checked("RWM18_YEAR9_FIXTURE_OK") {
 
   val namespace = "c3_nano_${uuid0}"
   val name = "rwm18_zoned_year9"
-  val scope = spark.conf.getOption("spark.novarocks.fixture.scopeRoot")
-  val run = spark.conf.getOption("spark.novarocks.fixture.runId")
-  require(scope.isDefined == run.isDefined, "Incomplete shared fixture ownership")
-  require(namespace.length <= 63 && namespace.matches("[a-z][a-z0-9_]*") &&
-    run.forall(id => namespace.startsWith(id + "_") &&
-      namespace.substring(id.length + 1).matches("[a-z][a-z0-9]*")),
+  require(namespace.length <= 63 && namespace.matches("[a-z][a-z0-9_]*"),
     "The SQL runner must bind the seed to its owned REST namespace")
   require(IcebergBuild.version() == "1.11.0", "This seed requires pinned Iceberg 1.11.0")
-  val requestedLocation = scope.map(root => s"$root/rest/$namespace/$name")
   val identifier = TableIdentifier.of(namespace, name)
   val catalog = Spark3Util.loadIcebergCatalog(spark, "ice_rest")
   require(!catalog.tableExists(identifier), "The seed table already exists in this fixture scope")
@@ -245,9 +239,9 @@ Iru5SparkCommitInterop.checked("RWM18_YEAR9_FIXTURE_OK") {
     Types.NestedField.optional(2, "ts", nanos))
   val spec = PartitionSpec.builderFor(schema).year("ts").build()
   val properties = Map("format-version" -> "3", "write.metadata.metrics.default" -> "full")
-  val t = catalog.createTable(identifier, schema, spec, requestedLocation.orNull, properties.asJava)
+  val t = catalog.createTable(identifier, schema, spec, null, properties.asJava)
   val location = t.location()
-  require(requestedLocation.forall(expected => location == expected) && t.schema().findType("ts") == nanos &&
+  require(t.schema().findType("ts") == nanos &&
     t.spec().fields().size() == 1 && t.spec().fields().get(0).transform().toString == "year",
     "The REST-created table must expose the original zoned nanosecond year partition")
 

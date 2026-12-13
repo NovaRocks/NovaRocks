@@ -60,7 +60,7 @@ fn table_changes_describe_refuses_an_unbound_selector() {
     let Err(SqlCompileError::Analyze(error)) = capture.prepare_description_table_changes(
         &parameters,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         novarocks_sql_testkit::sql_fixture_constant_policy(),
     ) else {
         panic!("describe requires actual table_changes selectors");
@@ -76,7 +76,7 @@ fn describe_with_materialized_constants(
 ) -> Result<SqlPreparedDescription, SqlCompileError> {
     let (preparation, parameters, session) = capture(sql)?;
     let functions = builtin_sql_function_catalog().snapshot_with_execution(
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
     );
     preparation.describe(
         &parameters,

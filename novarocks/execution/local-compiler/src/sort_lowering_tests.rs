@@ -164,7 +164,9 @@ pub(super) fn package(
         .columns
         .iter()
         .map(|&value| ResultField {
-            domain: novarocks_physical_plan::ResultValueDomain::Plain,
+            domain: novarocks_physical_plan::ResultValueDomain::from_logical_type(
+                fragment.values()[&value].ty.logical_type(),
+            ),
             name: "result".into(),
             alias: Some("original-label".into()),
             value,
@@ -172,7 +174,6 @@ pub(super) fn package(
         })
         .collect();
     input.result = Some(ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output,
         fields,

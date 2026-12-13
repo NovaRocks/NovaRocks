@@ -11,13 +11,14 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-connector-types.workspace = true
 roaring.workspace = true
 novarocks-arrow-batch-codec.workspace = true
-novarocks-failpoint.workspace = true
+novarocks-observation-markers.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-control-runtime-core.workspace = true
 novarocks-failure-types.workspace = true

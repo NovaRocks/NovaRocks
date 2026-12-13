@@ -1066,12 +1066,7 @@ impl novarocks_functions::AggregateSignatureResolver for OrderedOwner {
         if args == [DataType::Int64, DataType::Int32] {
             Ok(self.signature())
         } else {
-            Err(
-                novarocks_functions::FunctionResolutionError::NoMatchingSignature {
-                    candidates: 1,
-                    binding_enforced: true,
-                },
-            )
+            Err(novarocks_functions::FunctionResolutionError::NoMatchingSignature { candidates: 1 })
         }
     }
     fn produces_null(&self) -> bool {

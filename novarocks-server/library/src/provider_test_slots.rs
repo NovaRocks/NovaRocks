@@ -16,7 +16,7 @@
 // under the License.
 
 //! Role-local inert provider observation slots and post-identity activation.
-use novarocks_failpoint::scope::SessionScope;
+use novarocks_dev_controls::scope::SessionScope;
 use novarocks_iceberg::test_observation::IcebergObservationSlot;
 use std::sync::{Arc, Mutex};
 #[derive(Clone, Default)]

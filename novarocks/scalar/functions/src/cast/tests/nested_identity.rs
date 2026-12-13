@@ -16,7 +16,7 @@
 // under the License.
 
 use super::super::*;
-use crate::builtin::signature::declared_list;
+use crate::signature::declared_list;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 struct Control;
 impl PureCompileControl for Control {

@@ -447,8 +447,7 @@ pub(crate) fn bind_compiled_writer(
             .as_ref()
             .map(|controls| {
                 controls.observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::WriterMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::WriterMarker.as_str(),
                     execution_id,
                 )
             })

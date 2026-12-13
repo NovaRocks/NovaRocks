@@ -7,11 +7,10 @@
 use std::fs::{self, OpenOptions};
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_cluster_harness::fixture_run::{RunBudget, rejected};
 use novarocks_cluster_harness::process_resources::ProcessLaunchIdentity;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::register;
@@ -98,21 +97,17 @@ impl Scenario for RoleHealthTrino484 {
         declaration
     }
 
-    fn check_static_run_inputs(&self, cluster_size: usize, budget: &RunBudget) -> Result<()> {
-        self.0.check_static_run_inputs(cluster_size, budget)
+    fn check_static_run_inputs(&self, cluster_size: usize) -> Result<()> {
+        self.0.check_static_run_inputs(cluster_size)
     }
 
-    fn launch_config_with_fixture_run(
-        &self,
-        root: &Path,
-        budget: &RunBudget,
-    ) -> Result<ScenarioLaunchConfig> {
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         if !cfg!(target_os = "linux") {
-            return Err(rejected(anyhow::anyhow!(
+            bail!(
                 "Trino localhost health checks require Linux process and network namespace evidence"
-            )));
+            );
         }
-        self.0.launch_config_with_fixture_run(root, budget)
+        self.0.launch_config_until(root, deadline)
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
@@ -124,13 +119,29 @@ impl Scenario for RoleHealthTrino484 {
         let prepared = slot
             .as_ref()
             .context("missing prepared role health publication")?;
-        let image = context
+        let declared = context
             .reference()
             .trino_image
             .as_ref()
-            .context("missing pinned Trino image")?
-            .image_id
-            .clone();
+            .context("missing pinned Trino image")?;
+        let image_observation = docker(
+            prepared,
+            &prepared.root,
+            "declared-reference-image",
+            &["image", "inspect", "--format", "{{.Id}}", &declared.alias],
+            false,
+        )?;
+        let image = check_command(&image_observation, "resolve the actual reference image")?
+            .trim()
+            .to_owned();
+        ensure!(
+            super::valid_image_id(&image)
+                && declared
+                    .image_id
+                    .as_ref()
+                    .is_none_or(|expected| expected == &image),
+            "reference image ID does not match the supplied binding",
+        );
         let versions = observed_versions(context)?;
         let roles = context.recheck_live_process_launch_identities()?;
         ensure!(roles.len() == INSTANCES.len(), "health requires 1FE+3BE");
@@ -290,7 +301,7 @@ impl Scenario for RoleHealthTrino484 {
         verify_restart(prepared, context, &image, &versions, &roles[1])?;
         context.shutdown()?;
         context.action("Observed the original and replacement NovaRocks role processes exit");
-        edge::verify(prepared, &binary, &image, &versions["be0"])?;
+        edge::verify(prepared, &binary, &image, &versions[INSTANCES[1]])?;
         context.action("Verified the published port of a non-loopback BE and its disabled HTTP self-reporting policy");
         Ok(())
     }
@@ -316,7 +327,7 @@ fn verify_restart(
         .ready
         .as_ref()
         .context("missing replacement BE ready identity")?;
-    let expected_id = &prepared.installation_ids["be0"];
+    let expected_id = &prepared.installation_ids[INSTANCES[1]];
     let port = prepared.deployment.runtime.be[0].http;
     ensure!(
         replacement_process_id != previous_process_id
@@ -343,7 +354,7 @@ fn verify_restart(
         responses.get("info").context("replacement BE HTTP info")?,
         200,
     )?;
-    let uptime = verify_info(prepared, versions, "be0", body)?;
+    let uptime = verify_info(prepared, versions, INSTANCES[1], body)?;
     ensure!(
         uptime <= elapsed,
         "replacement uptime {uptime}ms started before the observed replacement operation ({elapsed}ms)"
@@ -422,10 +433,7 @@ fn run_probe(
         "bridge" => "b",
         _ => bail!("unexpected Trino probe network {network}"),
     };
-    let name = prepared
-        .budget
-        .identity()
-        .resource_name(&format!("{instance}{network_suffix}"))?;
+    let name = format!("{}_{}{}", prepared.scope, instance, network_suffix).replace('_', "-");
     let label = format!("{RUN_LABEL}={name}");
     let root = prepared.root.join(&purpose);
     fs::create_dir(&root)?;
@@ -584,10 +592,13 @@ fn docker(
     };
     let mut command = ManagedCommand::new("docker");
     command.args(args);
-    let deadline = prepared.budget.deadline();
-    if !cleanup {
-        command.terminate_at(prepared.budget.work_deadline(), deadline);
-    }
+    let deadline = if cleanup {
+        Instant::now() + Duration::from_secs(30)
+    } else {
+        let complete = prepared.deadline + Duration::from_secs(20);
+        command.terminate_at(prepared.deadline, complete);
+        complete
+    };
     command.observe_group_exit_until(deadline);
     let output = capture_command_until(
         command,

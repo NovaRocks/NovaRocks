@@ -28,7 +28,6 @@ prefix=""
 output=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --fixture-budget-secs) export NOVA_FIXTURE_BUDGET_SECS="$2"; shift 2 ;;
     --mutation-seed-receipt) mutation_seed_receipt="$2"; shift 2 ;;
     --lineage-seed-receipt) lineage_seed_receipt="$2"; shift 2 ;;
     --lineage-phase) lineage_phase="$2"; shift 2 ;;
@@ -63,27 +62,19 @@ elif [[ -n "$mutation_seed_receipt" ]]; then
 fi
 [[ -n "$output" ]] || { echo "--output is required" >&2; exit 2; }
 run_uuid="$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
-NOVA_FIXTURE_RUN_CONTEXT="$(python3 "$WORKSPACE_ROOT/docker/iceberg-rest/fixture_run.py" context --env-file "${NOVA_ENV_REST_ENV_FILE:-$WORKSPACE_ROOT/docker/iceberg-rest/runtime/current/env.sh}")"
-export NOVA_FIXTURE_RUN_CONTEXT
-NOVA_FIXTURE_RUN_STORAGE="$(python3 "$WORKSPACE_ROOT/docker/iceberg-rest/fixture_run.py" storage --env-file "${NOVA_ENV_REST_ENV_FILE:-$WORKSPACE_ROOT/docker/iceberg-rest/runtime/current/env.sh}")"
-export NOVA_FIXTURE_RUN_STORAGE
-if [[ "$NOVA_FIXTURE_RUN_CONTEXT" != null ]]; then
-  namespace="${namespace:-$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["identity"]["run_id"]+"_del")' "$NOVA_FIXTURE_RUN_CONTEXT")}"
-else
+if [[ -z "$namespace" ]]; then
+  namespace="${NOVA_SQL_RUN_ID:+${NOVA_SQL_RUN_ID}_del}"
   namespace="${namespace:-uea4g_${run_uuid}}"
 fi
 prefix="${prefix:-g02}"
 [[ "$namespace" =~ ^[a-zA-Z0-9_]+$ && "$prefix" =~ ^[a-zA-Z0-9_]+$ ]] || { echo "Invalid fixture identifier" >&2; exit 2; }
 NOVA_ENV_REST_ENV_FILE="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' \
-  "${NOVA_ENV_REST_ENV_FILE:-$WORKSPACE_ROOT/docker/iceberg-rest/runtime/current/env.sh}")"
+  "${NOVA_ENV_REST_ENV_FILE:-$WORKSPACE_ROOT/docker/iceberg-rest/runtime/local/env.sh}")"
 export NOVA_ENV_REST_ENV_FILE
 [[ -f "$NOVA_ENV_REST_ENV_FILE" ]] || { echo "Missing resolved fixture environment" >&2; exit 1; }
 mkdir -p "$output"
 output="$(cd "$output" && pwd)"
 [[ ! -e "$output/receipt.json" && ! -e "$output/spark.log" ]] || { echo "Use a fresh output directory" >&2; exit 1; }
-if [[ "$mode" == mutation-seed || "$mode" == mutation-check ]]; then
-  printf '%s\n' "$NOVA_FIXTURE_RUN_CONTEXT" >"$output/run-context.json"
-fi
 scala_file="$output/fixture.scala"
 python3 - "$SCRIPT_DIR" "$scala_file" "$namespace" "$prefix" "$mode" "$lineage_phase" <<'PY'
 import json

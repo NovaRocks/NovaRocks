@@ -525,7 +525,6 @@ fn plan_with_cells(
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FragmentId::new(2),
         output: OutputPort {
             node: finish,
@@ -1611,7 +1610,7 @@ mod statistics {
     /// No erased aggregate implementation or legacy adapter is registered.
     fn theta_function_set() -> Arc<SealedExecutionFunctionSet> {
         let mut builder = ExecutionFunctionSetBuilder::new();
-        novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut())
+        novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
             .unwrap();
         IcebergFunctionBundle
             .contribute(builder.catalog_builder_mut())
@@ -2261,7 +2260,6 @@ mod statistics {
         })
         .unwrap();
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: FragmentId::new(2),
             output: OutputPort {
                 node: finish,

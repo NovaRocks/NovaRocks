@@ -618,7 +618,7 @@ impl ManagedProcess {
         self.wait_until(Instant::now() + Duration::from_secs(10))?;
         Ok(())
     }
-    /// Kill a still-live original payload and wait for its monitor's Final fact.
+    /// Kill a still-live original payload and observe its original process group through exit.
     pub fn kill_live_until(&mut self, deadline: Instant) -> Result<ManagedKillReceipt> {
         ensure!(!self.settled, "cannot kill {} after final stop", self.label);
         ensure!(
@@ -626,7 +626,7 @@ impl ManagedProcess {
             "cannot kill {} after the original payload exited",
             self.label
         );
-        self.owner.send_until(b'K', deadline)?;
+        self.owner.send_until(unix::KILL_AND_OBSERVE, deadline)?;
         let final_record = self.wait_until(deadline)?;
         Ok(ManagedKillReceipt {
             pid: self.owner.pid,
@@ -925,9 +925,7 @@ mod lifetime_tests {
         let directory = Directory::new();
         let mut request = ManagedCommand::new("/bin/sh");
         let deadline = Instant::now() + Duration::from_secs(5);
-        request
-            .args(["-c", "sleep 30 & printf 'READY\n'; wait"])
-            .observe_group_exit_until(deadline);
+        request.args(["-c", "sleep 30 & printf 'READY\n'; wait"]);
         let mut process = ManagedProcess::spawn(
             "strong-kill role".into(),
             request,

@@ -298,7 +298,6 @@ impl AggregateSignatureResolver for Owner {
             })
             .ok_or(FunctionResolutionError::NoMatchingSignature {
                 candidates: self.selections.len(),
-                binding_enforced: true,
             })?;
         Ok(ResolvedAggregateSignature {
             overload: AggregateOverloadIdentity::try_new(selected.overload.as_str()).unwrap(),

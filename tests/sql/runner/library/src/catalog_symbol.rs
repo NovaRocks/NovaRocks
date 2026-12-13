@@ -149,21 +149,7 @@ fn ranges(sql: &str) -> Result<Vec<std::ops::Range<usize>>> {
 impl CatalogSymbols {
     #[cfg(test)]
     pub fn seal(run: &str, sources: &[String]) -> Result<Self> {
-        let identity = run
-            .strip_prefix("nr_scratch_")
-            .context("catalog symbols require admitted identity")?;
-        let (epoch, nonce) = identity
-            .split_once('_')
-            .context("catalog identity lacks timestamp")?;
-        ensure!(
-            epoch.len() == 13
-                && epoch.bytes().all(|c| c.is_ascii_digit())
-                && nonce.len() == 32
-                && nonce
-                    .bytes()
-                    .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
-            "invalid admitted catalog identity"
-        );
+        crate::fixture_context::validate_run_id(run)?;
         let mut declared = BTreeSet::new();
         for source in sources {
             let masked = trino_catalog_source(source);
@@ -196,10 +182,7 @@ impl CatalogSymbols {
                 }
                 (
                     old,
-                    format!(
-                        "nc_{epoch}_{nonce}_{}",
-                        std::str::from_utf8(&suffix).unwrap()
-                    ),
+                    format!("nc_{run}_{}", std::str::from_utf8(&suffix).unwrap()),
                 )
             })
             .collect();
@@ -999,12 +982,9 @@ fn output_positions(plan: &[OutputColumn], header: &[String], relations: bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    const RUN: &str = "nr_scratch_1792540800000_0123456789abcdef0123456789abcdef";
+    const RUN: &str = crate::fixture_context::TEST_RUN_ID;
     fn symbols() -> CatalogSymbols {
-        CatalogSymbols(BTreeMap::from([(
-            "owned".into(),
-            "nc_1792540800000_0123456789abcdef0123456789abcdef_0000".into(),
-        )]))
+        CatalogSymbols(BTreeMap::from([("owned".into(), format!("nc_{RUN}_0000"))]))
     }
     #[test]
     fn qualified_database_control_maps_only_its_typed_catalog_span() {
@@ -1054,8 +1034,7 @@ mod tests {
         assert_eq!(a.0.len(), 2);
         assert!(
             a.0.values()
-                .all(|v| v.len() == 54
-                    && v.contains("1792540800000_0123456789abcdef0123456789abcdef"))
+                .all(|v| v.len() == RUN.len() + 8 && v.contains(RUN))
         );
         let b = CatalogSymbols::seal(
             &RUN.replace(
@@ -1602,7 +1581,6 @@ SET SESSION external.owned = 'owned';"#
     }
     #[test]
     fn hms_deferred_numeric_version_cannot_borrow_an_undeclared_catalog() {
-        use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let mut suites = crate::config::build_suite_configs(&repo).unwrap();
         let suite = &suites[crate::hms_case_input::SUITE];
@@ -1628,15 +1606,9 @@ SET SESSION external.owned = 'owned';"#
             crate::hms_case_input::SUITE.to_string(),
             crate::hms_case_input::CASE.to_string(),
         )]);
-        let budget = RunBudget::admit(
-            FixturePolicy::default(),
-            ScratchIdentity::create("s3://novarocks/catalog-definition-unit").unwrap(),
-            600,
-            None,
-        )
-        .unwrap();
+        let run_id = crate::fixture_context::TEST_RUN_ID;
         let mut names =
-            crate::fixture_context::RunNames::prepare_with_case_inputs(&budget, &sources, &units)
+            crate::fixture_context::RunNames::prepare_with_case_inputs(run_id, &sources, &units)
                 .unwrap();
         let error = names
             .seal_catalogs(&crate::types::RunnerConfig::default(), &sources, &suites)
@@ -1651,7 +1623,6 @@ SET SESSION external.owned = 'owned';"#
     }
     #[test]
     fn actual_candidate_corpus_and_hooks_seal_without_changing_case_ordinals_or_scratch_names() {
-        use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
         let suites = crate::config::build_suite_configs(&repo).unwrap();
         let sources: BTreeMap<_, _> = suites
@@ -1663,14 +1634,8 @@ SET SESSION external.owned = 'owned';"#
                 )
             })
             .collect();
-        let budget = RunBudget::admit(
-            FixturePolicy::default(),
-            ScratchIdentity::create("s3://novarocks/catalog-unit").unwrap(),
-            600,
-            None,
-        )
-        .unwrap();
-        let original_names = crate::fixture_context::RunNames::prepare(&budget, &sources).unwrap();
+        let run_id = crate::fixture_context::TEST_RUN_ID;
+        let original_names = crate::fixture_context::RunNames::prepare(run_id, &sources).unwrap();
         let case_inputs = sources
             .iter()
             .flat_map(|(name, files)| {
@@ -1688,7 +1653,7 @@ SET SESSION external.owned = 'owned';"#
             })
             .collect();
         let mut names = crate::fixture_context::RunNames::prepare_with_case_inputs(
-            &budget,
+            run_id,
             &sources,
             &case_inputs,
         )
@@ -1719,9 +1684,15 @@ SET SESSION external.owned = 'owned';"#
         let mut variables = HashMap::new();
         names.extend_suite_variables(suite, &mut variables).unwrap();
         let vars = crate::config::case_placeholder_variables(&variables, case).unwrap();
-        assert_eq!(vars["uuid0"].len(), 63);
-        assert_eq!(vars["case_db"].len(), 63);
-        assert!(names.catalogs.0.values().all(|name| name.len() == 54));
+        assert_eq!(vars["uuid0"].len(), run_id.len() + 6);
+        assert_eq!(vars["case_db"].len(), run_id.len() + 6);
+        assert!(
+            names
+                .catalogs
+                .0
+                .values()
+                .all(|name| name.len() == run_id.len() + 8)
+        );
         // The preconfigured identity is admitted independently from the
         // numeric VERSION slot, whose value still comes from the original receipt.
         let hms_source = &sources[crate::hms_case_input::SUITE][0];
@@ -1761,7 +1732,7 @@ SET SESSION external.owned = 'owned';"#
             "the pure definition must not masquerade as fully bound executable SQL"
         );
         // A hermetic syntax input is not an SDK fact or a native readiness claim.
-        let syntax_warehouse = format!("{}/hms", budget.identity().scope_root);
+        let syntax_warehouse = format!("s3://novarocks/catalog-unit/{run_id}/hms");
         hms_vars.insert("iceberg_hms_warehouse".into(), syntax_warehouse.clone());
         hms_vars.insert("hms_first_snapshot_id".into(), "731".into());
         hms_vars.insert(

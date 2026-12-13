@@ -56,7 +56,8 @@ fn analyze(
         current_database: DATABASE.into(),
         catalog: &catalog,
         functions: builtin_sql_function_catalog(),
-        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sealed_functions:
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy: sql_fixture_constant_policy(),
         control,
     })
@@ -129,7 +130,7 @@ impl StoredViewCatalog {
             SqlPlanningEnvironment::Distributed,
             &catalog,
             builtin_sql_function_catalog(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             sql_fixture_constant_policy(),
             SqlCompileControl::unbounded(),

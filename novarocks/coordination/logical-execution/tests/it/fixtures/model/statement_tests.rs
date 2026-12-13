@@ -17,14 +17,14 @@
 
 use super::{
     CommitOutcome, FinalizeOutcome, PublicationRefusal, StatementPublicationPort,
-    audit_consumer_effects, internal_tests::accepted_scalar,
+    audit_consumer_effects, internal_tests::accepted_verification,
 };
 use crate::support::*;
 
 #[test]
 fn seeded_external_publication_outcomes_never_reauthor_the_lp_ready_cut() {
     for seed in 0..12 {
-        let (mut f, internal, accepted) = accepted_scalar(seed);
+        let (mut f, internal, accepted) = accepted_verification(seed);
         let cut = accepted.cut();
         let mut port = StatementPublicationPort::new(accepted, seed);
         let payload = port.weak_payload();
@@ -67,7 +67,7 @@ fn seeded_external_publication_outcomes_never_reauthor_the_lp_ready_cut() {
         assert!(port.advance_cleanup());
         assert!(
             payload.upgrade().is_none(),
-            "the SAME complete scalar payload actually leaves the model"
+            "the SAME complete verification payload actually leaves the model"
         );
         assert_eq!(f.core.facts().ready_cut(), Some(cut));
         assert_eq!(
@@ -82,7 +82,8 @@ fn seeded_external_publication_outcomes_never_reauthor_the_lp_ready_cut() {
 #[test]
 fn seeded_post_ready_cancellation_blocks_only_unissued_external_publication() {
     for after_authorization in [false, true] {
-        let (mut f, internal, accepted) = accepted_scalar(u64::from(after_authorization) + 100);
+        let (mut f, internal, accepted) =
+            accepted_verification(u64::from(after_authorization) + 100);
         let cut = accepted.cut();
         let mut port = StatementPublicationPort::new(accepted, 70);
         if after_authorization {

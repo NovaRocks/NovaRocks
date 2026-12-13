@@ -18,12 +18,13 @@
 use super::{
     DefinitionAnalysisFailure, RefreshError, definition_analysis_failure, stale_definition_error,
 };
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{
     analyze_error::{AnalyzeError, AnalyzeErrorKind},
     compiler::{
         SqlCompileControl, SqlCompileError, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
-        analyze_mv_refresh_input, build_builtin_engine_function_catalog,
+        analyze_mv_refresh_input,
     },
     planning::catalog::PlannerMemoryCatalog,
 };
@@ -40,7 +41,8 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
         current_database: "db".to_owned(),
         catalog: &catalog,
         functions: &functions,
-        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sealed_functions:
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy: crate::application::test_constant_policy(),
         control: SqlCompileControl::unbounded(),
     })

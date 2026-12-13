@@ -124,7 +124,7 @@ impl RewriteCohortComputation {
         &self,
         original: novarocks_connector_api::connector::ConnectorRequestContext,
         #[cfg(novarocks_dev_controls)] nomination: Option<
-            &Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
+            &Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>,
         >,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorRequestContext,

@@ -763,6 +763,36 @@ mod tests {
             );
             assert!(installed.effects().environment_dependencies.is_empty());
         }
+        let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
+        for (name, count, support) in [
+            ("atan2", 1, "numeric-binary-profile-v1"),
+            ("pow", 1, "numeric-binary-profile-v1"),
+            ("power", 1, "numeric-binary-profile-v1"),
+            ("reverse", 3, "string-reverse-profile-v1"),
+            ("last_day_of_month", 3, "date-shift-profile-v1"),
+        ] {
+            let scalar = catalog.definition(name, FunctionKind::Scalar).unwrap();
+            let declaration = scalar.binding_declaration().unwrap();
+            assert_eq!(declaration.overloads().len(), count);
+            for overload in declaration.overloads() {
+                let installed = seal
+                    .catalog
+                    .installed_overload_observed(
+                        declaration.function_id(),
+                        FunctionKind::Scalar,
+                        &overload.identity,
+                        &control,
+                    )
+                    .unwrap();
+                let (kernel, version) = installed.checked_installation().unwrap();
+                assert_eq!(version, support);
+                assert_eq!(kernel.implementation.overload, overload.identity);
+                assert_eq!(
+                    kernel.implementation.abi,
+                    novarocks_functions::PureKernelAbi::ScalarV1
+                );
+            }
+        }
         assert_ne!(catalog.digest(), [0; 32]);
     }
 }

@@ -5,6 +5,10 @@ domain: [test-fixtures]
 status: active
 supersedes: [ADR-0141]
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0323
+    scope: "Explicit callers that provision shared fixture and reference inputs."
+    link: "ADR-0323-consume-documented-sql-fixture-inputs.md"
 date: 2026-09-20
 updated: 2026-11-03
 provenance:

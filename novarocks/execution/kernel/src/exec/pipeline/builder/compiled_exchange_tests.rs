@@ -290,7 +290,6 @@ fn plan_with_local_nullability(
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: consumer_id,
         output,
         fields: Box::from([
@@ -1358,7 +1357,6 @@ fn drop_distribution_key_project_plan(
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: result_id,
         output,
         fields: Box::from([ResultField {

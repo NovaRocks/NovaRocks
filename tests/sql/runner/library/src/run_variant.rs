@@ -25,65 +25,54 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RestFixture {
     Shared,
-    Private,
     Mv,
-    Dataset(PreparedDatasetRequirement),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FixtureVariant {
     pub rest: RestFixture,
+    pub prepared_dataset: Option<PreparedDatasetRequirement>,
     pub publication_proxy: bool,
     pub mv_hook: bool,
 }
 
 impl FixtureVariant {
     fn bind(requirements: &CaseRequirements, storage: FixtureStorageKind) -> Result<Self> {
-        let minio = storage == FixtureStorageKind::Minio;
-        let rest = if let Some(dataset) = &requirements.conditions.prepared_dataset {
-            ensure!(minio, "prepared_dataset requires MinIO with private REST");
-            RestFixture::Dataset(dataset.clone())
-        } else if requirements.conditions.rest_isolation == Some(RestIsolation::Mv) {
-            ensure!(minio, "private MV REST isolation requires MinIO");
-            RestFixture::Mv
-        } else if minio
-            && requirements
-                .catalogs()
-                .iter()
-                .any(|purpose| purpose.uses_rest())
-        {
-            RestFixture::Private
-        } else {
-            RestFixture::Shared
+        let rest = match requirements.conditions.rest_isolation {
+            Some(RestIsolation::Mv) => RestFixture::Mv,
+            _ => RestFixture::Shared,
         };
+        let exclusive = rest == RestFixture::Mv;
+        let minio = exclusive || storage == FixtureStorageKind::Minio;
+        ensure!(
+            requirements.conditions.prepared_dataset.is_none()
+                || (!exclusive && storage == FixtureStorageKind::Minio),
+            "prepared_dataset requires the shared MinIO fixture"
+        );
         ensure!(
             minio || !requirements.requires_minio_static_credentials,
             "Iceberg orphan fixture requires MinIO static credentials"
         );
         Ok(Self {
             rest,
+            prepared_dataset: requirements.conditions.prepared_dataset.clone(),
             publication_proxy: requirements.publication_proxy,
             mv_hook: requirements.mv_hook,
         })
     }
 
     pub(crate) fn label(&self) -> String {
-        self.label_with_base(None)
-    }
-
-    fn label_with_base(&self, base: Option<&str>) -> String {
-        let mut label = match base {
-            Some(base) => base.to_owned(),
-            None => match &self.rest {
-                RestFixture::Shared => "shared-rest".into(),
-                RestFixture::Private => "private-rest".into(),
-                RestFixture::Mv => "mv-rest".into(),
-                RestFixture::Dataset(requirement) => format!(
-                    "dataset/{}/{}",
-                    requirement.dataset.as_str(),
-                    requirement.scale,
-                ),
-            },
+        let mut label = if let Some(requirement) = &self.prepared_dataset {
+            format!(
+                "dataset/{}/{}",
+                requirement.dataset.as_str(),
+                requirement.scale
+            )
+        } else {
+            match self.rest {
+                RestFixture::Shared => "shared-rest".to_owned(),
+                RestFixture::Mv => "mv-rest".to_owned(),
+            }
         };
         if self.publication_proxy {
             label.push_str("+publication");
@@ -94,8 +83,8 @@ impl FixtureVariant {
         label
     }
 
-    pub(crate) fn private_rest(&self) -> bool {
-        self.rest != RestFixture::Shared
+    pub(crate) fn exclusive(&self) -> bool {
+        self.rest == RestFixture::Mv
     }
 }
 
@@ -136,12 +125,9 @@ pub(crate) fn default_profile(requirements: &CaseRequirements) -> LaunchProfile 
 }
 
 pub(crate) fn offline_fixture_label(requirements: &CaseRequirements) -> String {
-    let fixture = FixtureVariant::bind(requirements, FixtureStorageKind::Minio)
-        .expect("all declared SQL fixture variants support MinIO");
-    let base = (fixture.rest == RestFixture::Private
-        && !requirements.requires_minio_static_credentials)
-        .then_some("private-rest-on-minio");
-    fixture.label_with_base(base)
+    FixtureVariant::bind(requirements, FixtureStorageKind::Minio)
+        .expect("all declared SQL fixture variants support MinIO")
+        .label()
 }
 
 pub(crate) fn fixture_by_storage(
@@ -191,17 +177,14 @@ mod tests {
         let mut req = CaseRequirements::default();
         req.conditions.catalogs = Some(vec![CatalogPurpose::Rest]);
         req.publication_proxy = true;
-        assert_eq!(
-            offline_fixture_label(&req),
-            "private-rest-on-minio+publication"
-        );
+        assert_eq!(offline_fixture_label(&req), "shared-rest+publication");
         let labels = fixture_by_storage(&req);
-        assert_eq!(labels["minio"], "private-rest+publication");
+        assert_eq!(labels["minio"], "shared-rest+publication");
         assert_eq!(labels["aliyun-oss"], "shared-rest+publication");
         req.conditions.rest_isolation = Some(RestIsolation::Mv);
         req.mv_hook = true;
         let labels = fixture_by_storage(&req);
         assert_eq!(labels["minio"], "mv-rest+publication+mv-hook");
-        assert!(!labels.contains_key("aliyun-oss"));
+        assert_eq!(labels["aliyun-oss"], "mv-rest+publication+mv-hook");
     }
 }

@@ -198,7 +198,6 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         Distribution::Singleton
     });
     let result = ResultPort {
-        scalar_schema: None,
         fragment: CONSUMER,
         output: consumer.construction_node(receiver).unwrap().output.clone(),
         fields: Box::from([ResultField {

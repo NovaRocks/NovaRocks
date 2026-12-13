@@ -283,6 +283,13 @@ CONSUMER_INPUT_ROOTS = {
         ("derived_images", "iceberg-spark"),
         ("derived_images", "rest-mv"),
     ),
+    "iceberg-rest-exclusive": (
+        ("derived_images", "minio"),
+        ("derived_images", "minio-mc"),
+        ("images", "iceberg-rest"),
+        ("derived_images", "iceberg-spark"),
+        ("derived_images", "rest-mv-publication"),
+    ),
     "iceberg-rest-oss": (
         ("derived_images", "iceberg-rest-oss"),
         ("derived_images", "iceberg-spark-oss"),

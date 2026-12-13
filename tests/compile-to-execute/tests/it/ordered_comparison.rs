@@ -22,6 +22,7 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::{
     CompiledExpressionInstance, EvaluationInput, testkit::PassThroughCallHost,
 };
@@ -32,7 +33,7 @@ use novarocks_functions::{
 };
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_scalar_types::OperatorFunction;
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source};
+use novarocks_sql_testkit::sql_source;
 use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 
 struct Control;

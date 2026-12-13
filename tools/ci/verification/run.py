@@ -74,7 +74,6 @@ def prepared_inventory(repo, inputs):
 
 
 RUNNERS = {'sql': 'novarocks-sql-test', 'system': 'novarocks-system-tests'}
-FIXTURE_PARENT_INPUTS = ('NOVA_FIXTURE_RUN_CONTEXT', 'NOVA_FIXTURE_RUN_STORAGE')
 
 
 def runner_declarations(repo, receipt, program, arguments=()):
@@ -122,13 +121,13 @@ def selection(repo, base, native, declaration):
     return chosen
 
 
-FROZEN_SELECTION_SCHEMA = 6
-READABLE_FROZEN_SELECTION_SCHEMAS = (5, FROZEN_SELECTION_SCHEMA)
+FROZEN_SELECTION_SCHEMA = 7
+READABLE_FROZEN_SELECTION_SCHEMAS = (5, 6, FROZEN_SELECTION_SCHEMA)
 DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
 
 
 def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system_role_template_dir=None,
-                     profile=None, fixture_budget_secs=3600):
+                     profile=None):
     native = inventory(repo, inputs)
     chosen = selection(repo, base, native, declaration)
     scope_values = scopes(repo, native, chosen)
@@ -150,8 +149,6 @@ def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system
         'system_role_template_dir': role_template,
         'system_role_template_sha256': identity_snapshot.role_template_digest(role_template),
         'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
-        'fixture_budget_secs': fixture_budget_secs,
-        'fixture_parent_environment': {key: os.environ.get(key) for key in FIXTURE_PARENT_INPUTS},
     }
     native['stage_specs'] = {
         item['name']: stage_spec(repo, native, item, STAGE_OUTPUT)
@@ -320,7 +317,6 @@ def functional_argv(native, chosen, side, *, output=None):
             raise ValueError('NOVAROCKS_SQL_TEST_CONFIG or --sql-config is required')
         argv += ['--config', config]
     argv += settings[side + '_arguments']
-    argv += ['--fixture-budget-secs', str(settings['fixture_budget_secs'])]
     selected = chosen['functional_verification'][side]
     # Schema 5 saved its only argv in arguments. Resume keeps those bytes.
     dispatch_arguments = selected.get('execution_arguments', selected['arguments'])
@@ -367,16 +363,6 @@ def functional_preflight(repo, attempt, native, chosen, selected, environment):
     if checks:
         write_record(attempt / 'functional-preflight.json', {'schema': 1, 'checks': checks})
     return checks
-
-
-def functional_environment(native, environment):
-    result = dict(environment)
-    for key, value in native['settings']['fixture_parent_environment'].items():
-        if value is None:
-            result.pop(key, None)
-        else:
-            result[key] = value
-    return result
 
 
 def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
@@ -802,9 +788,10 @@ def _producer_cleanup_checks(observation, attempt, run_command, cache):
     if observation.unit.kind=='sql-case':
         if invocation.get('kind') == 'functional-sql' and (
                 observation.detail.get('invocation_exited') is not True
-                or observation.detail.get('scratch_cleanup') not in {'ok', 'not_needed'}):
+                or ('scratch_cleanup' in observation.detail
+                    and observation.detail['scratch_cleanup'] not in {'ok', 'not_needed'})):
             return [{'ref': observation.ref, 'ok': False,
-                     'reason': 'the original SQL process exit and run scratch cleanup are required'}]
+                     'reason': 'original SQL process exit and applicable historical cleanup are required'}]
         path=Path(observation.ref.split('#',1)[0])
         try:
             raw=path.read_bytes()
@@ -1118,9 +1105,7 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
                          'adopted': target['adopted_preparation']}
         code=invoke(attempt,repo,'stage',item['name'],[unit],stage_argv(repo,native,item,output),spec,materials,env)
         if code:record_error('stage',item['name'],code=code)
-    side_env = (functional_environment(native, env) if any(
-        key.startswith('functional:') for key in selected_keys) else env)
-    checks = functional_preflight(repo, attempt, native, chosen, selected_keys, side_env)
+    checks = functional_preflight(repo, attempt, native, chosen, selected_keys, env)
     if any(result['exit'] != 0 for result in checks.values()):
         for side, result in checks.items():
             if result['exit'] != 0:
@@ -1193,7 +1178,7 @@ def execute(repo, root, native, chosen, scope_values, target, pending=None, prio
                     materials = {'system_invocation': str(output / 'system-invocation.json')}
                 argv = functional_argv(native, chosen, side, output=output)
                 code = invoke(attempt, repo, kind, side, scope.units, argv,
-                              functional_spec(native, chosen, side), materials, side_env)
+                              functional_spec(native, chosen, side), materials, env)
                 if code != 0:
                     record_error(kind, side, code=code)
             except (OSError, ValueError, subprocess.SubprocessError) as error:

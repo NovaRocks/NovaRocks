@@ -50,15 +50,13 @@ fixture_publication_get "$uri"
 [[ "$FIXTURE_PUBLICATION_BODY" == "$(cat "$TMP/ready-one")" ]] || fail 'published READY body'
 [[ -n "$FIXTURE_PUBLICATION_ETAG" ]] || fail 'published READY identity'
 
-# The injected binder returns one immutable publication. Docker is a local
-# command fake that checks every project/path and returns the exact image ID.
-python3 "$ROOT/tests/sql/fixtures/benchmarks/tests/producer-binding-test.py" --prepare "$ROOT" "$TMP/binding"
+# A Docker command fake makes any unexpected producer access observable.
+python3 "$ROOT/tests/sql/fixtures/benchmarks/tests/producer-binding-test.py" --prepare "$TMP/binding"
 export PATH="$TMP/binding/bin:$PATH"
 
 # Runner-facing --check is typed JSON and uses only direct storage objects.
 env_file="$TMP/env.sh"
 cat > "$env_file" <<EOF
-NOVA_ENV_READY=true
 NOVA_ENV_COMPOSE_ENV=$TMP/compose.env
 NOVA_ENV_COMPOSE_PROJECT=fake-project
 NOVA_ENV_COMPOSE_FILE=$TMP/compose.yml
@@ -69,7 +67,6 @@ AWS_S3_ACCESS_KEY_ID=test-key
 AWS_S3_SECRET_ACCESS_KEY=test-secret
 EOF
 : > "$TMP/compose.env"; : > "$TMP/compose.yml"
-cp "$TMP/binding/r2-publication/manifest.json" "$TMP/manifest.json"
 resolved="$TMP/resolved.json"
 python3 "$ROOT/tests/sql/fixtures/benchmarks/resolve_benchmark_fixture.py" --workspace-root "$ROOT" --suite ssb --scale 1 --shared-root s3://fixture/shared/benchmarks > "$resolved"
 python3 - "$resolved" "$BENCHMARK_FIXTURE_STORAGE_DIR" <<'PY'
@@ -90,7 +87,7 @@ part.write_text(json.dumps({'dataset_key':r['dataset_key'], 'fixture_contract':r
 ready={"schema_version":1,"dataset_key":r['dataset_key'],"state":"ReadyValid","exact_warehouse":warehouse,"manifest_uri":manifest,"contract":r['contract'],"producer_fingerprint":r['producer_fingerprint'],"publication":{"ready_uri":r['ready_uri'],"identity":"writer-a"}}
 p=path(r['ready_uri']); p.parent.mkdir(parents=True, exist_ok=True); p.write_text(json.dumps(ready), encoding='utf-8')
 PY
-output="$(NOVA_ENV_REST_ENV_FILE="$env_file" BENCHMARK_FIXTURE_STORAGE_DIR="$BENCHMARK_FIXTURE_STORAGE_DIR" BENCHMARK_FIXTURE_UP_COMMAND="$TMP/binding/bind" "$BOOTSTRAP" --suite ssb --scale 1 --resolved-dataset "$resolved" --check)"
+output="$(NOVA_ENV_REST_ENV_FILE="$env_file" BENCHMARK_FIXTURE_STORAGE_DIR="$BENCHMARK_FIXTURE_STORAGE_DIR" "$BOOTSTRAP" --suite ssb --scale 1 --resolved-dataset "$resolved" --check)"
 python3 "$ROOT/tests/sql/fixtures/benchmarks/resolve_benchmark_fixture.py" --suite ssb --scale 1 --shared-root s3://fixture/shared/benchmarks --validate-ensure-result <(printf '%s\n' "$output")
 [[ "$output" != *test-secret* ]] || fail 'credential leaked to stdout'
 [[ ! -f "$TMP/binding/calls.jsonl" ]] || fail 'read-only check bound or inspected a producer'
@@ -157,7 +154,7 @@ ready_body="$FIXTURE_PUBLICATION_BODY"
 mv "$BENCHMARK_FIXTURE_STORAGE_DIR/${warehouse#s3://}/customer/metadata/stats.puffin" "$TMP/missing-stats"
 if check_readiness; then fail 'broken statistics accepted'; else [[ "$?" == 2 ]] || fail 'broken statistics status'; fi
 [[ "$ready_etag" == "$observed_ready_etag" && -n "$ready_etag" ]] || fail 'invalid READY ETag was not preserved'
-if invalid_output="$(NOVA_ENV_REST_ENV_FILE="$env_file" BENCHMARK_FIXTURE_STORAGE_DIR="$BENCHMARK_FIXTURE_STORAGE_DIR" BENCHMARK_FIXTURE_UP_COMMAND="$TMP/binding/bind" "$BOOTSTRAP" --suite ssb --scale 1 --resolved-dataset "$resolved" --check)"; then
+if invalid_output="$(NOVA_ENV_REST_ENV_FILE="$env_file" BENCHMARK_FIXTURE_STORAGE_DIR="$BENCHMARK_FIXTURE_STORAGE_DIR" "$BOOTSTRAP" --suite ssb --scale 1 --resolved-dataset "$resolved" --check)"; then
   fail 'read-only check accepted incomplete data'
 fi
 python3 - "$invalid_output" <<'PY'

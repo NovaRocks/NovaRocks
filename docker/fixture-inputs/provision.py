@@ -419,16 +419,57 @@ def prepare_inputs(store, repo_root, *, consumer="iceberg-rest", platform=None, 
                             url_prefixes=prefixes, timeout=pull_timeout_seconds).prepare(consumer)
 
 
+_COMPOSE_IMAGES = {
+    "iceberg-rest": {
+        "MINIO_IMAGE": ("derived_images", "minio"),
+        "MC_IMAGE": ("derived_images", "minio-mc"),
+        "REST_IMAGE": ("images", "iceberg-rest"),
+        "REST_MV_IMAGE": ("derived_images", "rest-mv"),
+        "SPARK_IMAGE": ("derived_images", "iceberg-spark"),
+    },
+    "iceberg-rest-exclusive": {
+        "MINIO_IMAGE": ("derived_images", "minio"),
+        "MC_IMAGE": ("derived_images", "minio-mc"),
+        "REST_IMAGE": ("images", "iceberg-rest"),
+        "REST_MV_IMAGE": ("derived_images", "rest-mv-publication"),
+        "SPARK_IMAGE": ("derived_images", "iceberg-spark"),
+    },
+    "iceberg-rest-oss": {
+        "REST_IMAGE": ("derived_images", "iceberg-rest-oss"),
+        "REST_MV_IMAGE": ("derived_images", "rest-mv-oss"),
+        "SPARK_IMAGE": ("derived_images", "iceberg-spark-oss"),
+    },
+}
+
+
+def write_compose_env(path: Path, result: dict, consumer: str) -> None:
+    """Write aliases from the actual successful platform-specific build result."""
+    entries = {
+        key: result[kind][name]["alias"]
+        for key, (kind, name) in _COMPOSE_IMAGES[consumer].items()
+    }
+    if consumer == "iceberg-rest-oss":
+        entries["NOVA_OSS_OPS_PYTHON"] = result["python_environments"]["oss-sdk"]["path"]
+    for key, value in entries.items():
+        if not isinstance(value, str) or not value or any(c in value for c in "\r\n'\\"):
+            raise FixtureInputError(f"invalid Compose environment value for {key}")
+    # Compose single quotes retain literal values, including a path with spaces.
+    atomic_text(path, "".join(f"{key}='{value}'\n" for key, value in sorted(entries.items())))
+
+
 def write_result(path: Path, result: dict) -> None:
     """Publish a complete result atomically, separately from child diagnostics."""
+    atomic_text(path, json.dumps(result, sort_keys=True) + "\n")
+
+
+def atomic_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.",
                                          suffix=".tmp", delete=False) as target:
             temporary = Path(target.name)
-            json.dump(result, target, sort_keys=True)
-            target.write("\n")
+            target.write(content)
         temporary.replace(path)
     except OSError as error:
         raise FixtureInputError(f"cannot publish fixture result: {path}: {error}") from error
@@ -452,7 +493,13 @@ def main():
     parser.add_argument("--context-only")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--result", type=Path)
+    parser.add_argument("--compose-env", type=Path)
     args = parser.parse_args()
+    if args.compose_env is not None:
+        if args.context_only or args.consumer not in _COMPOSE_IMAGES:
+            parser.error("--compose-env requires an Iceberg REST Compose consumer")
+        if args.result is not None and args.result.resolve() == args.compose_env.resolve():
+            parser.error("--result and --compose-env require distinct output paths")
     try:
         if args.context_only:
             if args.result is not None: parser.error("--result cannot be used with --context-only")
@@ -479,6 +526,8 @@ def main():
                 versions_path=args.versions,
                 image_source_specs=args.image_source, artifact_url_prefix_specs=args.artifact_url_prefix,
                 pull_timeout_seconds=args.docker_pull_timeout_seconds)
+            if args.compose_env is not None:
+                write_compose_env(args.compose_env, result, args.consumer)
             if args.result is not None:
                 write_result(args.result, result)
             else:

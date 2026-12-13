@@ -97,7 +97,7 @@ pub(super) fn primitive(
             all_ports: None,
         },
         constant_policy(),
-        &novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         &mut work,
     );
     work.finish_result(compiled, ExprCompileError::from)

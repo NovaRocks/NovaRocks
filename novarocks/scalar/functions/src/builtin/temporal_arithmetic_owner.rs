@@ -29,7 +29,9 @@ use novarocks_scalar_types::{
 };
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 
-use super::{binding_control, temporal_output::TemporalOutputBuilder};
+use super::temporal_output::TemporalOutputBuilder;
+use crate::binding_control;
+
 use crate::{
     CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, EvaluatedArgument,
     FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration, FunctionBindingError,

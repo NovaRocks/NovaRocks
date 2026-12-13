@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import trino_client_owner as owner
-import fixture_runtime
+import trino_fixture
 
 
 class ClientIntentTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class ClientIntentTests(unittest.TestCase):
         cidfile.read_text.return_value = ""
         child = Mock()
         child.poll.return_value = 1
-        with self.assertRaisesRegex(fixture_runtime.RuntimeFailure, "ContainerCreationUnknown"):
+        with self.assertRaisesRegex(trino_fixture.RuntimeFailure, "ContainerCreationUnknown"):
             owner._wait_for_container_id(cidfile, child, Mock())
 
     def test_cli_file_and_literal_arguments_keep_image_local_program(self):

@@ -216,7 +216,6 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&final_node].output.clone(),
         fields: Box::from([ResultField {
@@ -298,8 +297,7 @@ fn catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
         FunctionId, FunctionKind, FunctionOverloadId, InstalledPureKernel,
         PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
     };
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(

@@ -717,11 +717,7 @@ fn multicast_observer_records_only_the_first_successful_positive_enqueue() {
     let [event] = events.as_slice() else {
         panic!("expected one multicast driver enqueue event, got {events:?}");
     };
-    assert!(
-        event.starts_with(
-            novarocks_failpoint::observation_marker::EXCHANGE_MULTICAST_DRIVER_ENQUEUED
-        )
-    );
+    assert!(event.starts_with(novarocks_observation_markers::EXCHANGE_MULTICAST_DRIVER_ENQUEUED));
     assert!(event.contains(" task_key=1:2 driver_id=0 edge_id=1 "));
     assert!(event.ends_with(" destination_task_key=9:9 node_id=1 rows=8"));
 }
@@ -3077,7 +3073,6 @@ mod conditional_compiled_selection {
             .unwrap();
         let (fragment, constants) = fragment.into_parts();
         let result = ResultPort {
-            scalar_schema: None,
             fragment: fragment_id,
             output: fragment.nodes()[&output].output.clone(),
             fields: fields.into_boxed_slice(),
@@ -3137,7 +3132,8 @@ mod conditional_compiled_selection {
         let providers =
             PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
                 .unwrap();
-        let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
         Arc::new(
             compile_fragment(
                 validate_fragment_providers(package, &providers, &FixtureControl).unwrap(),

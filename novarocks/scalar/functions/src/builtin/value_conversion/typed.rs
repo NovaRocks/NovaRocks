@@ -92,8 +92,8 @@ pub(super) fn same_shape_pair(
 pub(super) fn same_shape_intermediate_with_construction<E>(
     source: &FunctionValueType,
     target: &FunctionValueType,
-    creation: &mut super::super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<FunctionValueType, super::super::scalar_construction::OwnerFailure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<FunctionValueType, crate::scalar_construction::OwnerFailure<E>> {
     use novarocks_scalar_types::ValueField;
     let no_match = || FunctionBindingError::NoMatchingOverload;
     let Some(changed) = opaque_binary_pair(source.logical_type(), target.logical_type()) else {
@@ -157,8 +157,7 @@ pub(super) fn same_shape_intermediate_with_construction<E>(
                             creation.observer(),
                         )?)
                     })
-                    .collect::<Result<Vec<_>, super::super::scalar_construction::OwnerFailure<E>>>(
-                    )?;
+                    .collect::<Result<Vec<_>, crate::scalar_construction::OwnerFailure<E>>>()?;
                 ValueKind::Struct(fields.into())
             }
             (ValueKind::Map { .. }, ValueKind::Map { .. }) => ValueKind::Map {

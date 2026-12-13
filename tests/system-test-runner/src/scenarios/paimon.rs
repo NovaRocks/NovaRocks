@@ -37,10 +37,10 @@ use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, Tr
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::preconfigured_catalog::{
     PreparedRoleCatalogDirectory, RoleCatalogFixture,
 };
+use novarocks_observation_markers::ObservationAction;
 use scan_statement_actor::ScanActor;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -66,12 +66,10 @@ const FIXTURE_ENV_FILE_INPUT: ScenarioEnv = ScenarioEnv::new(
     "REST machine publication override for the owned Paimon producer",
 );
 const FIXTURE_KIND: &str = "novarocks-paimon-read-v1";
-const SPLIT_ACCEPTED: &str =
-    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
-const SPLIT_NO_MORE: &str = novarocks_failpoint::observation_marker::TASK_SPLIT_NO_MORE;
-const PAGE_SOURCE_OPEN: &str = novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_OPEN;
-const PAGE_SOURCE_CLOSE: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_CLOSE;
+const SPLIT_ACCEPTED: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
+const SPLIT_NO_MORE: &str = novarocks_observation_markers::TASK_SPLIT_NO_MORE;
+const PAGE_SOURCE_OPEN: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN;
+const PAGE_SOURCE_CLOSE: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE;
 pub(super) const PAIMON_S3_ACCESS_KEY: ScenarioEnv =
     ScenarioEnv::required_value("AWS_S3_ACCESS_KEY_ID", "Paimon backend data access key");
 pub(super) const PAIMON_S3_SECRET_KEY: ScenarioEnv =
@@ -108,14 +106,7 @@ fn reader_spec(sql: String, cluster_size: usize) -> StatementSpec {
         sql,
         faults: vec![],
         observations: (0..cluster_size)
-            .map(|index| {
-                (
-                    index,
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
-                    None,
-                )
-            })
+            .map(|index| (index, ObservationAction::ReaderMarker.as_str(), None))
             .collect(),
     }
 }
@@ -853,15 +844,15 @@ impl Scenario for IcebergPaimonRead {
         true
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let fixture = load_shared_fixture("schema")?;
         let iceberg =
             self.rest_catalogs
-                .catalog(root, budget, "iceberg_cross", "iceberg-paimon-read")?;
+                .catalog(root, deadline, "iceberg_cross", "iceberg-paimon-read")?;
         paimon_launch_config(root, "paimon_cross", &fixture, Some(iceberg))
     }
 
@@ -878,12 +869,12 @@ impl Scenario for IcebergPaimonRead {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![StatementSpec {
-                    sql: cross_provider_sql(),
-                    faults: vec![],
-                    observations: (0..cluster_size)
-                        .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), None))
-                        .collect(),
-                }],
+                sql: cross_provider_sql(),
+                faults: vec![],
+                observations: (0..cluster_size)
+                    .map(|index| (index, ObservationAction::TaskProtocol.as_str(), None))
+                    .collect(),
+            }],
             &[],
             cluster_size,
             deadline,
@@ -1627,7 +1618,7 @@ fn fixture_env_file() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../docker/iceberg-rest/runtime/current/env.sh")
+                .join("../../docker/iceberg-rest/runtime/local/env.sh")
         })
 }
 
@@ -1793,12 +1784,12 @@ mod tests {
                 assert_eq!(grants.len(), 13);
             } else {
                 assert_eq!(grants.len(), 4);
-                assert!(
-                    grants
-                        .iter()
-                        .all(|grant| grant["domain"] == "execution-observation"
-                            && grant["action"] == novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker.as_str())
-                );
+                assert!(grants.iter().all(|grant| {
+                    grant["domain"] == "execution-observation"
+                        && grant["action"]
+                            == novarocks_observation_markers::ObservationAction::ReaderMarker
+                                .as_str()
+                }));
             }
             assert!(!grants.iter().any(|grant| grant["domain"] == "native"));
         }

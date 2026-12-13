@@ -17,7 +17,7 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
-use novarocks_failpoint::observation_marker::{ObservationAction, TASK_PREPARED_DOP};
+use novarocks_observation_markers::{ObservationAction, TASK_PREPARED_DOP};
 use novarocks_test_trino_client::{ClientConfig, StatementDetailView, TrinoClient, TrinoError};
 use serde_json::json;
 use std::{path::Path, time::Instant};
@@ -101,19 +101,19 @@ impl Scenario for NodeQueryLimits {
         .with_observation(ScenarioObservation::Prelaunch("Task and query-work observations for the selected narrow and wide worker statements"))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalogs = [
             self.rest_catalogs
-                .catalog(root, budget, CATALOGS[0], "memory-narrow")?,
+                .catalog(root, deadline, CATALOGS[0], "memory-narrow")?,
             self.rest_catalogs
-                .catalog(root, budget, CATALOGS[1], "memory-wide")?,
+                .catalog(root, deadline, CATALOGS[1], "memory-wide")?,
             self.rest_catalogs.catalog(
                 root,
-                budget,
+                deadline,
                 CATALOGS[DEFAULT_BACKEND],
                 "memory-default",
             )?,

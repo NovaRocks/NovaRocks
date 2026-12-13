@@ -26,8 +26,8 @@ use novarocks_scalar_types::{
 };
 
 use super::catalogue::BuiltinScalarResolver;
-use super::signature::{Signature, TypeSpec};
 use crate::kernel_control::{compile_failure, invalid};
+use crate::signature::{Signature, TypeSpec};
 use crate::{
     CallEffectInput, FunctionBindingDeclaration, FunctionBindingError, FunctionBindingRequest,
     FunctionBindingResolver, FunctionBindingSelection, FunctionCatalogError, FunctionDefinition,
@@ -60,7 +60,8 @@ pub(super) fn signatures() -> impl Iterator<Item = (Signature, FunctionIntrinsic
 
 pub(super) fn effects(signature: &str) -> Option<FunctionEffectDeclaration> {
     let own_row_error = signatures().find_map(|(candidate, row_error)| {
-        (candidate.canonical() == signature).then_some(row_error)
+        (super::registry::legacy_signature_identity(&candidate, false, false) == signature)
+            .then_some(row_error)
     })?;
     Some(FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,

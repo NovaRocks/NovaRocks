@@ -14,13 +14,13 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_constant_types::ConstantValidation;
 use novarocks_function_types::json_path::{
     JsonPathDataFailure, JsonPathDispatch, JsonPathDispatchRules, JsonPathDynamicDispatch,
     JsonPathEncoding, JsonPathInputFormat, JsonPathOutput, JsonPathScalarRecipe,
     JsonPathStaticRecipe, JsonPathTypeDomain,
 };
-use novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog;
 use novarocks_scalar_types::{
     CompilePhase, DecimalOverflowPolicy, FunctionId, FunctionOverloadId, PureCompileControl,
     ValueLogicalType,

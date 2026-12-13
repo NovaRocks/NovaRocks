@@ -543,7 +543,7 @@ fn validate_record(value: &AggregateStateRecord) -> Result<(), PersistenceCodecE
     Ok(())
 }
 
-// Design: ADR-0322 (docs/adr/ADR-0322-mv-source-counts-follow-the-record-format.md)
+// Design: ADR-0326 (docs/adr/ADR-0326-mv-source-counts-follow-the-record-format.md)
 fn validate_endpoints(inputs: &[PublicationInput]) -> Result<(), PersistenceCodecError> {
     if inputs.is_empty() {
         return malformed("aggregate endpoint vector is empty");

@@ -1544,7 +1544,7 @@ impl CoordinatorApplicationHost {
                 let namespace = host.execution_runtime_owner.namespace;
                 eprintln!(
                     "{} query_process_namespace={namespace}",
-                    novarocks_failpoint::observation_marker::QUERY_PROCESS_NAMESPACE
+                    novarocks_observation_markers::QUERY_PROCESS_NAMESPACE
                 );
             }
         }
@@ -2867,7 +2867,8 @@ mod tests {
                 CoordinatorExecutionConfig::new_for_test(
                     NonZeroUsize::new(1).unwrap(),
                     std::sync::Arc::new(
-                        novarocks_sql::compiler::build_builtin_engine_function_catalog().unwrap(),
+                        novarocks_builtin_functions::build_builtin_engine_function_catalog()
+                            .unwrap(),
                     ),
                     crate::application::test_constant_policy(),
                 ),
@@ -2978,7 +2979,7 @@ mod tests {
                 CoordinatorExecutionConfig::new_for_test(
                     NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                     std::sync::Arc::new(
-                        novarocks_sql::compiler::build_builtin_engine_function_catalog()
+                        novarocks_builtin_functions::build_builtin_engine_function_catalog()
                             .expect("builtin function catalog"),
                     ),
                     crate::application::test_constant_policy(),

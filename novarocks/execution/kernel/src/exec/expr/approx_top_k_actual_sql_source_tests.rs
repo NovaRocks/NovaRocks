@@ -98,7 +98,7 @@ fn approx_most_frequent_actual_sql_complete_compilation() {
     let source = source(true);
     let results = super::filter_conjunction_actual_sql_compiler_tests::compiler_results(
         &source,
-        &super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
     );
     assert!(!results.is_empty());
     for (fragment, result) in results {

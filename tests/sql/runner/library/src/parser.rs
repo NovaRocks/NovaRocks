@@ -23,7 +23,7 @@ use crate::statement_detail_directive::StatementDetailDirective;
 use crate::statement_stats_directive::{StatementStatsDirective, StatementStatsScope};
 use crate::types::*;
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     QueryLifecycleFaultKind, cleanup_fault_directive_names, parse_cleanup_fault_directive,
     parse_runner_rfo_kind, runner_rfo_kind_names,
 };
@@ -513,10 +513,10 @@ fn parse_kill_be_at_lifecycle_phase(raw: &str) -> anyhow::Result<KillBeAtLifecyc
 /// SQL case loading calls this before observation grants can be planned.
 pub(crate) fn parse_observation_marker(
     pattern: &str,
-) -> Result<&'static novarocks_failpoint::observation_marker::ObservationMarker> {
+) -> Result<&'static novarocks_observation_markers::ObservationMarker> {
     let mut fields = pattern.split_whitespace();
     let name = fields.next().unwrap_or_default();
-    let marker = novarocks_failpoint::observation_marker::lookup(name)
+    let marker = novarocks_observation_markers::lookup(name)
         .ok_or_else(|| anyhow::anyhow!("unregistered marker {name:?} in pattern {pattern:?}"))?;
     for field in fields {
         if let Some((key, _)) = field.split_once('=')
@@ -2846,7 +2846,7 @@ mod opt5_directive_tests {
             "-- @restart_be_after_establish_participation_index=1".to_string(),
             format!(
                 "-- @cancel_query_after_be_log_contains={} plan_node=0",
-                novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED
+                novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
             ),
             "-- @terminal_snapshot_conflict_be_index=2".to_string(),
             "-- @kill_query_at_lifecycle_phase=starting".to_string(),
@@ -2862,7 +2862,7 @@ mod opt5_directive_tests {
             Some(
                 format!(
                     "{} plan_node=0",
-                    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED
+                    novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED
                 )
                 .as_str()
             )
@@ -3368,19 +3368,19 @@ mod opt5_directive_tests {
         let lines = vec![
             format!(
                 "-- @be_log_contains={}",
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                novarocks_observation_markers::TASK_CREATE_APPLIED
             ),
             format!(
                 "-- @be_log_not_contains={}",
-                novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED
+                novarocks_observation_markers::CONNECTOR_WRITER_OPENED
             ),
             format!(
                 "-- @be_log_count_at_least={},2",
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                novarocks_observation_markers::TASK_CREATE_APPLIED
             ),
             format!(
                 "-- @be_log_be_count_at_least={},2",
-                novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT
+                novarocks_observation_markers::EXCHANGE_SNAPSHOT
             ),
         ];
 
@@ -3388,23 +3388,23 @@ mod opt5_directive_tests {
 
         assert_eq!(
             meta.be_log_contains,
-            vec![novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.to_string()]
+            vec![novarocks_observation_markers::TASK_CREATE_APPLIED.to_string()]
         );
         assert_eq!(
             meta.be_log_not_contains,
-            vec![novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED.to_string()]
+            vec![novarocks_observation_markers::CONNECTOR_WRITER_OPENED.to_string()]
         );
         assert_eq!(
             meta.be_log_count_at_least,
             vec![(
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.to_string(),
+                novarocks_observation_markers::TASK_CREATE_APPLIED.to_string(),
                 2
             )]
         );
         assert_eq!(
             meta.be_log_be_count_at_least,
             vec![(
-                novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT.to_string(),
+                novarocks_observation_markers::EXCHANGE_SNAPSHOT.to_string(),
                 2
             )]
         );
@@ -3415,7 +3415,7 @@ mod opt5_directive_tests {
         let re = meta_re();
         let lines = vec![format!(
             "-- @be_log_count_at_least={},zero",
-            novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+            novarocks_observation_markers::TASK_CREATE_APPLIED
         )];
 
         let error = parse_meta(&lines, &re).expect_err("invalid count must fail");
@@ -3443,17 +3443,13 @@ mod opt5_directive_tests {
             for (pattern, expected) in [
                 ("NOVAROCKS_NO_SUCH_MARKER", "unregistered marker"),
                 (
-                    format!(
-                        "{}typo",
-                        novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
-                    )
-                    .as_str(),
+                    format!("{}typo", novarocks_observation_markers::TASK_CREATE_APPLIED).as_str(),
                     "unregistered marker",
                 ),
                 (
                     format!(
                         "{} 123=1",
-                        novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                        novarocks_observation_markers::TASK_CREATE_APPLIED
                     )
                     .as_str(),
                     "unregistered field",
@@ -3461,7 +3457,7 @@ mod opt5_directive_tests {
                 (
                     format!(
                         "{} unknown-task=1",
-                        novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                        novarocks_observation_markers::TASK_CREATE_APPLIED
                     )
                     .as_str(),
                     "unregistered field",
@@ -3469,7 +3465,7 @@ mod opt5_directive_tests {
                 (
                     format!(
                         "{} no_such_field=1",
-                        novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                        novarocks_observation_markers::TASK_CREATE_APPLIED
                     )
                     .as_str(),
                     "unregistered field",
@@ -3492,7 +3488,7 @@ mod opt5_directive_tests {
 
     #[test]
     fn log_patterns_preserve_registered_empty_and_partial_field_values() {
-        use novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+        use novarocks_observation_markers::TASK_CREATE_APPLIED;
         for pattern in [
             format!("{TASK_CREATE_APPLIED} task="),
             format!("{TASK_CREATE_APPLIED} task=1"),
@@ -3510,7 +3506,7 @@ mod opt5_directive_tests {
         let meta = parse_meta(
             &[format!(
                 "-- @kill_be_after_be_log_contains=1,{}",
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                novarocks_observation_markers::TASK_CREATE_APPLIED
             )],
             &re,
         )
@@ -3519,7 +3515,7 @@ mod opt5_directive_tests {
         assert_eq!(trigger.be_index, 1);
         assert_eq!(
             trigger.pattern,
-            novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+            novarocks_observation_markers::TASK_CREATE_APPLIED
         );
     }
 
@@ -3530,7 +3526,7 @@ mod opt5_directive_tests {
             "-- @expect_error=planned rejection".to_string(),
             format!(
                 "-- @be_log_contains={}",
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED
+                novarocks_observation_markers::TASK_CREATE_APPLIED
             ),
         ];
 
@@ -3540,7 +3536,7 @@ mod opt5_directive_tests {
         assert!(meta.has_be_log_directives());
         assert_eq!(
             meta.be_log_contains,
-            vec![novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED.to_string()]
+            vec![novarocks_observation_markers::TASK_CREATE_APPLIED.to_string()]
         );
     }
 

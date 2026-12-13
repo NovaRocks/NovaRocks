@@ -17,7 +17,7 @@
 // Transitional re-export: chain inputs live in the compile-to-execute lib.
 // The NDV test remains here until its separate source fixture migrates.
 use super::ndv_filter_actual_sql_source_tests::ndv_sql_source;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_physical_plan::NodeKind;
 pub(super) use novarocks_test_compile_to_execute::compiler_results::{

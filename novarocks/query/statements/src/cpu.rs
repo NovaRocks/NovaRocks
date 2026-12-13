@@ -1638,7 +1638,7 @@ mod tests {
                     SqlPlanningEnvironment::Distributed,
                     &EmptyCatalog,
                     builtin_sql_function_catalog(),
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                     None,
                     crate::completed_plan_fixture::test_constant_policy(),
                     SqlCompileControl::unbounded(),

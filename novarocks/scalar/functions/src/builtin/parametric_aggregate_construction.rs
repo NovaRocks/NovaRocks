@@ -16,10 +16,9 @@
 // under the License.
 
 //! Optional construction in the original parametric aggregate binding author.
-use super::{
-    binding_control,
-    scalar_construction::{borrow_creator, with_binding_creation},
-};
+use crate::binding_control;
+use crate::scalar_construction::{borrow_creator, with_binding_creation};
+
 use crate::binding::{ParametricAggregateBindingResolver, invalid_binding as invalid};
 use crate::{
     AggregateOverloadIdentity, AggregateUpdateSignatureRecipe, FunctionArgument,
@@ -299,7 +298,7 @@ impl AggregateUpdateSignatureRecipe<'_> {
     pub fn materialize_pure(
         self,
     ) -> Result<ResolvedAggregateSignature, crate::FunctionResolutionError> {
-        let mut construction = super::scalar_construction::ScalarConstruction::new(
+        let mut construction = crate::scalar_construction::ScalarConstruction::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         );
@@ -319,8 +318,8 @@ impl AggregateUpdateSignatureRecipe<'_> {
 
 fn materialize_signature<E>(
     recipe: AggregateUpdateSignatureRecipe<'_>,
-    construction: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<ResolvedAggregateSignature, super::scalar_construction::OwnerFailure<E>> {
+    construction: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<ResolvedAggregateSignature, crate::scalar_construction::OwnerFailure<E>> {
     // The original clone author handles private Dictionary Box roots. Field,
     // Fields, UnionFields and timezone handles keep their original shared Arc;
     // no family-specific clone grammar or guessed backing fee is introduced.
@@ -368,10 +367,10 @@ fn materialize_scoped_signature<H>(
 ) -> Result<ResolvedAggregateSignature, FunctionBindingCreationFailure<H>> {
     with_binding_creation(Some(creation), work, |construction| {
         materialize_signature(recipe, construction).map_err(|error| match error {
-            super::scalar_construction::OwnerFailure::Binding(error) => {
+            crate::scalar_construction::OwnerFailure::Binding(error) => {
                 novarocks_scalar_types::ValueConstructionFailure::Observer(error.into())
             }
-            super::scalar_construction::OwnerFailure::Construction(error) => error,
+            crate::scalar_construction::OwnerFailure::Construction(error) => error,
         })
     })
 }

@@ -74,7 +74,8 @@ fn text_program(
     sql: &str,
     columns: &[TextColumn],
 ) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

@@ -42,10 +42,10 @@ pub(super) const ACTION: &str = "task-execution-failure-after-visible-prefix";
 const REQUIRED_BACKENDS: usize = 3;
 
 const BEFORE_SCHEMA_ACTION: &str = "root-task-execution-failure-before-data";
-const PROPOSED: &str = novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED;
+const PROPOSED: &str = novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 const ACCEPTED: &str =
-    novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED;
-const CREATED: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+    novarocks_observation_markers::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED;
+const CREATED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 const DETAIL: &str = "Unexpected failure (reason 13:20)";
 // The first small row is flushed while the first long row is still being
 // scanned in the renderer's Small/Count phase. Each repeated value respects
@@ -145,7 +145,14 @@ impl Scenario for ExecutionFailureScene {
                 faults: (0..3).map(|index| (index, self.stage.action())).collect(),
                 observations: (0..cluster_size)
                     .flat_map(|index| {
-                        [1, 2].map(move |attempt| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(attempt)))
+                        [1, 2].map(move |attempt| {
+                            (
+                                index,
+                                novarocks_observation_markers::ObservationAction::TaskProtocol
+                                    .as_str(),
+                                Some(attempt),
+                            )
+                        })
                     })
                     .collect(),
             },
@@ -445,7 +452,7 @@ pub(super) fn await_original_visible_page(
 // This marker proves only that the finite FE handoff action observed its
 // original failure watch. The Task snapshot remains the acceptance authority.
 fn handoff_terminal_marker_matches(log: &str, token: &str, expected: (u64, u64)) -> Result<bool> {
-    const MARKER: &str = novarocks_failpoint::observation_marker::RESULT_HANDOFF_TERMINAL_OBSERVED;
+    const MARKER: &str = novarocks_observation_markers::RESULT_HANDOFF_TERMINAL_OBSERVED;
     let token = format!("token={token}");
     let matches = log
         .lines()
@@ -725,8 +732,7 @@ mod handoff_marker_tests {
     #[test]
     fn marker_requires_the_authenticated_session_generation_and_one_selected_hit() {
         let expected = (1, 5);
-        const MARKER: &str =
-            novarocks_failpoint::observation_marker::RESULT_HANDOFF_TERMINAL_OBSERVED;
+        const MARKER: &str = novarocks_observation_markers::RESULT_HANDOFF_TERMINAL_OBSERVED;
         let marker = |statement: &str| format!("{MARKER} token=selected statement={statement}\n");
         assert!(handoff_terminal_marker_matches(&marker("1:5"), "selected", expected).unwrap());
         for foreign in [

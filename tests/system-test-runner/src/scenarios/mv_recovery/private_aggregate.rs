@@ -795,7 +795,7 @@ fn hold_original_refresh(
         &original,
         &format!(
             "{} phase={phase} token={token}",
-            novarocks_failpoint::observation_marker::MV_RECOVERY_PHASE
+            novarocks_observation_markers::MV_RECOVERY_PHASE
         ),
         "hold the original aggregate refresh",
     )?;
@@ -1067,9 +1067,7 @@ fn verify_new_window(
                 let prefix: Vec<_> = appended
                     .lines()
                     .filter(|line| {
-                        line.contains(
-                            novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED,
-                        )
+                        line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
                     })
                     .collect();
                 if leading {
@@ -1339,7 +1337,7 @@ fn require_strategy(
         .lines()
         .rev()
         .find(|line| {
-            line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED)
+            line.contains(novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED)
                 && strict_replay_marker_field(line, "table") == Some(RESULT)
         })
         .context("ordinary REFRESH has no recorded aggregate strategy")?;

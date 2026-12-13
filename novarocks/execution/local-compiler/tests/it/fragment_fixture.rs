@@ -42,8 +42,7 @@ use novarocks_scalar_types::{
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 pub(super) fn numeric_catalogue() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut manifest = vec![];
     for (name, overloads, abi) in [
@@ -146,7 +145,6 @@ pub(super) fn package(
 ) -> Arc<FragmentPackage> {
     let fragment_id = builder.id();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: builder.construction_node(root_node).unwrap().output.clone(),
         fields,

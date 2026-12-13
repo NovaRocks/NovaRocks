@@ -763,19 +763,18 @@ mod tests {
                 value_type: ty.clone(),
                 constant: None,
             }];
-            let resolved =
-                novarocks_functions::builtin::catalogue::builtin_engine_function_catalog()
-                    .resolve_bound_trusted_by_id(
-                        &operator.function_id(),
-                        novarocks_functions::FunctionKind::Scalar,
-                        novarocks_functions::FunctionBindingRequest {
-                            arguments: &arguments,
-                            logical_argument_count: arguments.len(),
-                            expected_result_type: None,
-                        },
-                        &crate::compiler::SqlCompileControl::unbounded(),
-                    )
-                    .unwrap();
+            let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
+                .resolve_bound_trusted_by_id(
+                    &operator.function_id(),
+                    novarocks_functions::FunctionKind::Scalar,
+                    novarocks_functions::FunctionBindingRequest {
+                        arguments: &arguments,
+                        logical_argument_count: arguments.len(),
+                        expected_result_type: None,
+                    },
+                    &crate::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
             TypedExpr {
                 kind: ExprKind::FunctionCall {
                     name: "fixture_display_name".into(),

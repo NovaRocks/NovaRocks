@@ -28,9 +28,7 @@ object ManifestLineageFixture {
   private def name(label: String): String = s"ice_rest.$namespace.${prefix}_$label"
 
   private def load(label: String): Table = {
-    val table = Spark3Util.loadIcebergTable(fixtureSpark, name(label))
-    require(ownedLocation(table.location()), "Table is outside this fixture's storage scope")
-    table
+    Spark3Util.loadIcebergTable(fixtureSpark, name(label))
   }
 
   private def mergePolicy(table: Table, enabled: Boolean): Unit = {

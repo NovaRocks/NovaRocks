@@ -30,6 +30,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true

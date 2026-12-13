@@ -454,7 +454,7 @@ impl ExecutionExchangeRegistry {
                     bytes += unit.range.wire_bytes;
                     #[cfg(novarocks_dev_controls)]
                     receiver.observe_unit(
-                        novarocks_failpoint::observation_marker::EXCHANGE_CUSTODY_COMMITTED,
+                        novarocks_observation_markers::EXCHANGE_CUSTODY_COMMITTED,
                         stream,
                         unit.range.sequence,
                         || {
@@ -720,7 +720,7 @@ impl ExchangeReceiverPin {
         let actual_decode = owner.slots.observe_decoder();
         #[cfg(novarocks_dev_controls)]
         self.receiver.observe_unit(
-            novarocks_failpoint::observation_marker::EXCHANGE_DECODE_BEGIN,
+            novarocks_observation_markers::EXCHANGE_DECODE_BEGIN,
             stream,
             sequence,
             || format!(" wire_bytes={}", payload.as_slice().len()),
@@ -741,7 +741,7 @@ impl ExchangeReceiverPin {
         drop(actual_decode);
         #[cfg(novarocks_dev_controls)]
         self.receiver.observe_unit(
-            novarocks_failpoint::observation_marker::EXCHANGE_DECODE_EXITED,
+            novarocks_observation_markers::EXCHANGE_DECODE_EXITED,
             stream,
             sequence,
             || match &decoded {
@@ -768,7 +768,7 @@ impl ExchangeReceiverPin {
                     if let Some(limit) = LocalMemoryLimitFacts::from_failure(fact, detail.as_str())
                     {
                         self.receiver.observe_unit(
-                            novarocks_failpoint::observation_marker::EXCHANGE_QUERY_MEMORY_REFUSED,
+                            novarocks_observation_markers::EXCHANGE_QUERY_MEMORY_REFUSED,
                             stream,
                             sequence,
                             || {

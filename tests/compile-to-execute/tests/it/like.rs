@@ -52,7 +52,7 @@ fn evaluate(
     // the default producer emitted this exact residual site.
     let source = sql_source_with_single_field_and_core_residuals(sql, field);
     assert!(inspect_like_source(&source) > 0);
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     // This actual package effects author is deliberately RED before LIKE support.
     let programs = original_source_programs(&source, &functions);
     let mut found = None;

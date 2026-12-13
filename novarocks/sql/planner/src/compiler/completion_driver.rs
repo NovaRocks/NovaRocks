@@ -1683,7 +1683,7 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::constant::test_constant_policy(),
             control,
             PipelineDopDomain {
@@ -4477,32 +4477,32 @@ mod tests {
     #[test]
     fn m07_scalar_root_identity_survives_owned_final_completion() {
         use novarocks_physical_plan::ResultValueDomain as D;
-        use novarocks_result_types::ScalarValueType as V;
+        use novarocks_scalar_types::{ValueKind as V, ValueLogicalType as L};
         for (sql, domain, value) in [
             (
                 "select json_object('k': 1 RETURNING JSON) as j",
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select coalesce(json_object('k': 1 RETURNING JSON), null) as j",
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select if(true, json_object('k': 1 RETURNING JSON), null) as j",
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select case when true then json_object('k': 1 RETURNING JSON) else null end as j",
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "with q as (select json_object('k': 1 RETURNING JSON) as j) select j from q",
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select cast(json_object('k': 1 RETURNING JSON) as varchar) as j",
@@ -4517,7 +4517,7 @@ mod tests {
             (
                 "select json_object('k': 1 RETURNING JSON) as j union all select null",
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
         ] {
             let progress = SqlCompiler::start(
@@ -4532,37 +4532,9 @@ mod tests {
             };
             let result = completed.plan().result_port().unwrap();
             assert_eq!(result.fields[0].domain, domain, "{sql}");
-            let schema = completed.scalar_schema().unwrap();
-            assert_eq!(schema.field().value_type, value, "{sql}");
-            assert_eq!(
-                schema.field().nullable,
-                result.fields[0].ty.nullable(),
-                "{sql}"
-            );
-            assert_eq!(schema.source_slot(), None);
-            let plan = completed
-                .into_plan()
-                .with_root_output(novarocks_result_types::RootOutputContract::new(
-                    novarocks_result_types::RootProfileId::V1,
-                    novarocks_result_types::FrozenRootOutput::ScalarValue(schema),
-                ))
-                .unwrap();
-            novarocks_physical_plan::validate_plan(plan.plan()).unwrap();
+            assert_eq!(*result.fields[0].ty.value_type().kind(), value, "{sql}");
+            novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
         }
-    }
-
-    #[test]
-    fn m07_scalar_schema_refuses_multiple_root_occurrences() {
-        let SqlCompileProgress::Complete(completed) = SqlCompiler::start(
-            request("select 1, 2", SqlCompileIntent::Query)
-                .try_into_completion()
-                .unwrap(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap() else {
-            panic!("unexpected observation");
-        };
-        assert!(completed.scalar_schema().is_err());
     }
 }
 

@@ -30,44 +30,28 @@ Iceberg 官方 REST fixture 发版并通过本配方的合约与生命周期检�
 
 ## 运行与端点
 
-从仓库根目录直接使用已有 fixture；确实缺失时按推荐创建，随后固定本次 publication：
-
-```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-```
-
-共享 catalog 和 runner 管理的私有隔离栈都包含 `rest-mv`；已有环境不做自动 digest/BOM/版本/健康/能力检查，缺失项才按推荐构建，实际失败交人工维护。服务使用独立 SQLite 卷，服务端 warehouse 与 stock `rest` 同级、以 `rest-mv` 结尾。接口如下：
-
-| 消费者 | 端点与 warehouse |
-|---|---|
-| Host | `NOVAROCKS_ICEBERG_REST_MV_URI`、`NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE` |
-| publication | `NOVA_ENV_REST_MV_PORT`、`NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI` |
-| manifest | `iceberg_rest_mv.uri`、`iceberg_rest_mv.warehouse`、`iceberg_rest_mv.server_default_warehouse` |
-| SQL runner | `[env].iceberg_rest_mv_uri`、`[env].iceberg_rest_mv_warehouse`；同时投影为上述 Host 环境变量 |
-| Spark | `ice_rest_mv` catalog、`NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181`；默认 catalog 仍为 `ice_rest` |
-
-客户端 warehouse 为 `s3://warehouse/<env-id>/rest-mv`。端口从 publication 读取；客户端 warehouse 与共享 catalog 的服务端默认 warehouse 各有所有者，不能互换。隔离 publication-hook profile 仅替换 `rest`，保留 `rest-mv` 的普通服务定义。
+按 [共享和独占项目说明](../README.md) 准备所需服务。共享与独占项目都包含
+stock REST 和 MV REST，两个 catalog 使用各自 SQLite 卷。stock 和 MV 的宿主端口、
+实际 warehouse 与 Spark 的容器端点来自所选项目的 `env.sh`。
 
 ## 合约与生命周期检查
 
 ```bash
-python3 docker/iceberg-rest/rest-mv/probe.py contract --manifest "$NOVA_ENV_MANIFEST"
+python3 docker/iceberg-rest/rest-mv/probe.py contract --env-file docker/iceberg-rest/runtime/local/env.sh
 ```
 
-`contract` 创建带随机后缀的 namespace，检查创建、只改指针的新 version、历史、显式 null 和普通 view/table 行为；stock `rest` 必须丢弃 `storage-table`。探针在 `finally` 中清理本次对象，清理失败给出告警，不打印凭证，也不重启服务。它是显式业务合约探针，普通 CI 不在准备阶段自动调用；只有明确选择相应验证时才运行。
+`contract` 创建带随机后缀的 namespace，检查创建、只改指针的新 version、历史、显式 null 和普通 view/table 行为；stock `rest` 必须丢弃 `storage-table`。探针在 `finally` 中清理本次对象，清理失败保留为环境错误，不打印凭证，也不重启服务。它是显式业务合约探针，普通 CI 不在准备阶段自动调用；只有明确选择相应验证时才运行。
 
-`lifecycle` 还检查非法形状返回 400、对象存储 metadata 与 REST 读回的一致性，以及重建 `rest-mv` 容器后 UUID 与历史仍可读取。它只接受 manifest 中 `shared_docker=false` 且项目名以 `nr-isolated-rest-` 开头的栈，通过该栈保存的 Compose 定义操作：
+`lifecycle` 还检查非法形状返回 400、对象存储 metadata 与 REST 读回的一致性，以及重建 `rest-mv` 容器后 UUID 与历史仍可读取。在独占窗口把 `env-exclusive.sh` 传给探针，它使用同一项目的 Compose 定义重建 MV REST。
 
 ```bash
-python3 docker/iceberg-rest/rest-mv/probe.py lifecycle --manifest /path/to/isolated/manifest.json
+python3 docker/iceberg-rest/rest-mv/probe.py lifecycle --env-file docker/iceberg-rest/runtime/local/env-exclusive.sh
 ```
 
-`parity` 用于参考构建；将 manifest 的 `iceberg_rest_mv` 端点指向使用同一配方、去掉补丁的参考镜像，然后检查普通行为与 stock 相同，并且同样丢弃字段：
+`parity` 用于参考构建；将输入的 `NOVAROCKS_ICEBERG_REST_MV_URI` 指向使用同一配方、去掉补丁的参考镜像，然后检查普通行为与 stock 相同，并且同样丢弃字段：
 
 ```bash
-python3 docker/iceberg-rest/rest-mv/probe.py parity --manifest /path/to/reference/manifest.json --expect-dropped
+python3 docker/iceberg-rest/rest-mv/probe.py parity --env-file /path/to/reference/env.sh --expect-dropped
 ```
 
 `--expect-dropped` 仅用于 `parity`。退出码为 0（通过）、1（合约不符）、2（环境或参数错误）；保留实际结果与清理事实，不借历史 BOM exit 75 改判为环境前检 BLOCKED。
@@ -87,10 +71,7 @@ git diff -- docker/iceberg-rest/rest-mv/build/verification-metadata.xml
 
 维护者审查新增依赖、插件、来源与校验和后提交变更。正常 provision 使用严格校验，缺项或不符即失败；BuildKit 的 `/home/gradle/.gradle` 缓存可在严格校验下复用。修改探针或本 README 不改变构建身份；`build/` 中全部文件仍属于构建 recipe 的定义输入。
 
-## 机器切换与旧实例退出
+## 服务维护
 
-输入推荐统一由 `versions.json` 维护。已有目标镜像直接复用，缺失时才构建其依赖并记录实际 image ID；构建中断或已有损坏保留实际失败，交人工维护，不建立自动重建或环境准入协议。
-
-推荐值变化不阻止使用已有机器；需要切换时维护者显式执行 `fixture-runtime.sh upgrade`。worktree 普通 up 使用保存配置并发布不可变输入，不比较当前推荐值或重新检查全环境。机器固定运行stock rest和rest-mv，各有准确SQLite状态卷。维护保存MinIO整卷及benchmark全部对象，撤销旧访问材料并在线清理scratch、切换并记录实际创建目标后才提交ready；不按旧catalog ID创建并存栈或执行stop/delete。
-
-旧项目和卷先形成准确保留清单，在维护窗口另行处理，不自动认领或删除。privatelifecycle探针仍只操作自身准确项目；共享contract探针使用本run namespace/location及原预算。回退代码本身不会恢复机器输入、凭证或已清理scratch。详见 [fixture README](../README.md#输入与机器维护) 和 [ADR-0191](../../../docs/adr/ADR-0191-machine-shared-fixture-and-bounded-scratch.md)。
+共享日常启动保留原容器，升级由维护者安排窗口。合约探针清理自身唯一 namespace，
+生命周期探针只操作所选独占项目。旧环境的资源清理参见 [fixture 文档](../README.md)。

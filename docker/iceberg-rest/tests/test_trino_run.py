@@ -13,26 +13,25 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import fixture_run
-import fixture_runtime
+import trino_fixture
 import trino_run
 
 class TrinoTests(unittest.TestCase):
     def setUp(self):
-        sweep = patch.object(fixture_run, "startup_sweep", return_value={"complete": True})
-        self.sweep = sweep.start()
-        self.addCleanup(sweep.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         self.env = self.root / "env.sh"
-        self.env.write_text("export NOVA_ENV_ID=worktree\nexport NOVAROCKS_SPARK_REST_URI=http://rest:8181\nexport NOVA_ENV_REST_WAREHOUSE_URI=s3://novarocks/worktree/rest\nexport AWS_S3_ACCESS_KEY_ID=private-key\nexport AWS_S3_SECRET_ACCESS_KEY=private-secret\n")
-        self.manifest = {"ready":True, "shared_docker":True,"runtime":{"machine":{"id":"exact-machine","control_root":"/owned/machine","daemon_id":"exact-daemon","version":"exact-version","generation":"exact-generation", "config":{"minio_volume":"exact-volume"},"server_warehouses":{"rest":"s3://warehouse/machine/rest","rest-mv":"s3://warehouse/machine/rest-mv"},
-            "network":"captured-machine-network", "policy":{"max_run_seconds":86400,
-            "cleanup_grace_seconds":300,"scratch_ttl_seconds":604800}}}}
-        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
+        self.env.write_text(
+            "export NOVA_ENV_COMPOSE_NETWORK=selected-network\n"
+            "export NOVAROCKS_SPARK_REST_URI=http://rest:8181\n"
+            "export NOVAROCKS_SPARK_S3_ENDPOINT=http://minio:9000\n"
+            "export NOVAROCKS_ICEBERG_REST_WAREHOUSE=s3://novarocks/worktree/rest\n"
+            "export AWS_S3_ACCESS_KEY_ID=private-key\n"
+            "export AWS_S3_SECRET_ACCESS_KEY=private-secret\n"
+        )
 
-    def test_start_binds_exact_network_image_argv_and_original_deadline(self):
+    def test_start_binds_selected_network_and_exact_image_argv(self):
         calls=[]
         image={"Id":"sha256:captured", "Config":{"Entrypoint":["/bin/original", "two words"], "Cmd":["$(literal)"]}}
         class Backend:
@@ -40,7 +39,6 @@ class TrinoTests(unittest.TestCase):
             def inspect(inner,kind,identity,**kwargs):
                 return image if kind=="image" else {"Id":"c"*64,"Image":image["Id"]}
             def command(inner,args):
-                self.sweep.assert_called_once()
                 calls.append(args)
                 envfile=Path(args[args.index("--env-file")+1])
                 self.assertEqual(envfile.stat().st_mode & 0o777,0o600)
@@ -50,19 +48,14 @@ class TrinoTests(unittest.TestCase):
                 self.assertIn("NOVA_TRINO_REST_WAREHOUSE=s3://novarocks/worktree/rest\n", settings)
                 return "c"*64
         with patch.dict(os.environ,{},clear=True):
-            context=fixture_run.admit(self.env)[2].as_dict()
-            os.environ["NOVA_FIXTURE_RUN_CONTEXT"]=json.dumps(context)
             result=trino_run.start(self.env,"local-pin","unique-run",self.root,Backend())
         args=calls[0]
         self.assertEqual(result,"c"*64)
-        self.assertEqual(args[args.index("--network")+1],"captured-machine-network")
+        self.assertEqual(args[args.index("--network")+1],"selected-network")
         self.assertEqual(args[args.index("--pull")+1],"never")
-        self.assertEqual(args[-3:],["/bin/original","two words","$(literal)"])
-        self.assertIn("nr_end=" + str(context["deadline_unix_ms"]//1000), "\n".join(args))
+        self.assertEqual(args[-5:], ["--entrypoint", "/bin/original", "sha256:captured", "two words", "$(literal)"])
         self.assertNotIn("private-secret",json.dumps(args))
         self.assertFalse(envfile_exists(args))
-        self.sweep.assert_called_once()
-        self.assertEqual(self.sweep.call_args.kwargs["budget"].as_dict(), context)
 
     def test_start_uses_the_same_mv_rest_catalog_as_spark(self):
         image = {"Id": "sha256:captured", "Config": {"Cmd": ["/bin/entry"]}}
@@ -81,24 +74,31 @@ class TrinoTests(unittest.TestCase):
                          "export NOVAROCKS_SPARK_REST_MV_URI=http://rest-mv:8181\n"
                          "export NOVAROCKS_ICEBERG_REST_MV_WAREHOUSE=s3://novarocks/worktree/rest-mv\n")
         with patch.dict(os.environ, {}, clear=True):
-            context = fixture_run.admit(self.env)[2].as_dict()
-            os.environ["NOVA_FIXTURE_RUN_CONTEXT"] = json.dumps(context)
             trino_run.start(self.env, "pin", "unique", self.root, backend)
+
+    def test_missing_declared_image_reaches_docker_with_pull_never(self):
+        backend = Mock(timeout=90)
+        backend.inspect.return_value = None
+        backend.command.side_effect = trino_fixture.RuntimeFailure("DockerOperationFailed", "missing:declared")
+        with self.assertRaisesRegex(trino_fixture.RuntimeFailure, "missing:declared"):
+            trino_run.start(self.env, "missing:declared", "unique", self.root, backend)
+        argv = backend.command.call_args.args[0]
+        self.assertEqual(argv[argv.index("--pull") + 1], "never")
+        self.assertEqual(argv[-1], "missing:declared")
 
     def test_malformed_image_command_is_rejected(self):
         for command in ({"Entrypoint":"/bin/guess"},{"Entrypoint":[]},{"Cmd":[None]}):
-            with self.subTest(command=command), self.assertRaises(fixture_runtime.RuntimeFailure):
+            with self.subTest(command=command), self.assertRaises(trino_fixture.RuntimeFailure):
                 trino_run.image_command({"Config":command})
 
     def test_exec_rejects_replaced_identity_before_command(self):
         class Backend:
             def __init__(inner,**kwargs): pass
             def inspect(inner,*args,**kwargs): return {"Id":"replacement"}
-        with patch.dict(os.environ,{},clear=True), patch.object(trino_run.runtime,"Docker",Backend), patch.object(fixture_run,"communicate") as run:
-            with self.assertRaisesRegex(fixture_runtime.RuntimeFailure,"exact container"):
+        with patch.dict(os.environ,{},clear=True), patch.object(trino_run.runtime,"Docker",Backend), patch.object(trino_fixture,"communicate") as run:
+            with self.assertRaisesRegex(trino_fixture.RuntimeFailure,"exact container"):
                 trino_run.main(["exec","--env-file",str(self.env),"--container","c"*64,"--","true"])
             run.assert_not_called()
-        self.sweep.assert_not_called()
 
     def test_stop_preserves_native_cleanup_failure(self):
         class Backend:
@@ -106,14 +106,11 @@ class TrinoTests(unittest.TestCase):
             def inspect(inner,*args,**kwargs): return {"Id":"c"*64}
             def command(inner,args):
                 self.assertEqual(args,["container","rm","--force","c"*64])
-                raise fixture_runtime.RuntimeFailure("DockerOperationFailed","native cleanup exit 13")
+                raise trino_fixture.RuntimeFailure("DockerOperationFailed","native cleanup exit 13")
         with patch.dict(os.environ,{},clear=True):
-            context=fixture_run.admit(self.env)[2].as_dict()
-            os.environ["NOVA_FIXTURE_RUN_CONTEXT"]=json.dumps(context)
             with patch.object(trino_run.runtime,"Docker",Backend):
-                with self.assertRaisesRegex(fixture_runtime.RuntimeFailure,"native cleanup exit 13"):
+                with self.assertRaisesRegex(trino_fixture.RuntimeFailure,"native cleanup exit 13"):
                     trino_run.main(["stop","--env-file",str(self.env),"--container","c"*64])
-        self.sweep.assert_not_called()
 
     def test_failed_start_settles_only_returned_full_id(self):
         calls=[]
@@ -123,17 +120,17 @@ class TrinoTests(unittest.TestCase):
             def inspect(inner,kind,identity,**kwargs):
                 if kind=="image": return {"Id":"sha256:captured","Config":{"Cmd":["/bin/entry"]}}
                 inner.count+=1
-                return {"Id":identity,"Image":"wrong"} if inner.count==1 else None
+                return {"Id":identity,"Image":"wrong","Name":"/unique"} if inner.count <= 2 else None
             def command(inner,args):
                 calls.append(args)
                 return "c"*64
-        with patch.dict(os.environ,{},clear=True),self.assertRaisesRegex(fixture_runtime.RuntimeFailure,"captured image"):
+        with patch.dict(os.environ,{},clear=True),self.assertRaisesRegex(trino_fixture.RuntimeFailure,"captured image"):
             trino_run.start(self.env,"pin","unique",self.root,Backend())
         self.assertEqual(calls[-1],["container","rm","--force","c"*64])
 
-    def publish_cluster_inputs(self):
+    def write_cluster_inputs(self):
         root = self.root.resolve()
-        hashes, etc, data, endpoints = {}, {}, {}, {}
+        etc, data = {}, {}
         with self.env.open("a") as output:
             output.write(
                 "export NOVAROCKS_SPARK_REST_URI=http://rest:8181\n"
@@ -151,15 +148,11 @@ class TrinoTests(unittest.TestCase):
                 path = place / name
                 body = content.encode()
                 path.write_bytes(body)
-                hashes[str(path.relative_to(root))] = hashlib.sha256(body).hexdigest()
             etc[instance] = str(place)
             data[instance] = str(root / "data" / instance)
-            endpoints[instance] = {"installation_id": instance}
-        self.manifest["novarocks"] = {
-            "role_etc_dirs": etc, "role_data_dirs": data, "role_endpoints": endpoints,
-        }
-        (root / "files.json").write_text(json.dumps(hashes))
-        (root / "manifest.json").write_text(json.dumps(self.manifest))
+        with self.env.open("a") as output:
+            for instance, key in trino_run.ROLE_VARIABLES.items():
+                output.write(f"export {key}={etc[instance]}\n")
         return etc, data
 
     def migrated_inputs(self, etc):
@@ -182,7 +175,7 @@ class TrinoTests(unittest.TestCase):
         return path, manifest
 
     def stock_backend(self, *, unavailable_mount_at=None, migrated=False, on_launch=None):
-        etc, data = self.publish_cluster_inputs()
+        etc, data = self.write_cluster_inputs()
         migrated_path, migrated_manifest = self.migrated_inputs(etc) if migrated else (None, None)
         if migrated_manifest:
             etc = {instance: row["etc_dir"] for instance, row in migrated_manifest["roles"].items()}
@@ -252,7 +245,7 @@ class TrinoTests(unittest.TestCase):
         self.assertTrue(all(row["etc_read_only"] for row in receipt["instances"].values()))
         self.assertFalse(any(path.exists() for path in private_files.values()))
         self.assertNotIn("private-secret", path.read_text())
-        self.assertTrue(trino_run.settle_cluster(backend, None, receipt))
+        self.assertTrue(trino_run.settle_cluster(backend, receipt))
         self.assertFalse(live)
         self.assertEqual([identity for event, identity in events if event == "exit"],
                          [identity for event, identity in reversed(events) if event == "launch"])
@@ -261,7 +254,7 @@ class TrinoTests(unittest.TestCase):
         backend, events, live, _, _, _ = self.stock_backend(unavailable_mount_at="worker1")
         path = self.root / "cluster.json"
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
-                fixture_runtime.RuntimeFailure, "unexpected role mount"):
+                trino_fixture.RuntimeFailure, "unexpected role mount"):
             trino_run.start_cluster(self.env, "pin", "cluster", path, backend)
         receipt = json.loads(path.read_text())
         self.assertEqual(events, [("launch", "1" * 64), ("launch", "2" * 64), ("launch", "3" * 64),
@@ -286,8 +279,8 @@ class TrinoTests(unittest.TestCase):
             for instance, row in receipt["instances"].items():
                 expected = manifest["roles"][instance]
                 self.assertEqual(row["etc_dir"], expected["etc_dir"])
-                self.assertEqual(row["sha256"], fixture_runtime.digest(expected["files"]))
-                self.assertEqual(row["data_dir"], self.manifest["novarocks"]["role_data_dirs"][instance])
+                self.assertEqual(row["sha256"], trino_fixture.digest(expected["files"]))
+                self.assertEqual(row["data_dir"], str(self.root / "data" / instance))
                 self.assertEqual(row["installation_id"], instance)
                 self.assertTrue(row["etc_read_only"])
             manifest_path.unlink()
@@ -296,21 +289,20 @@ class TrinoTests(unittest.TestCase):
         self.assertCountEqual([i for event, i in events if event == "exit"],
                               [i for event, i in events if event == "launch"])
 
-    def test_migrated_cluster_rejects_changed_publication_before_alternate_inputs(self):
-        etc, _ = self.publish_cluster_inputs()
+    def test_migrated_cluster_rejects_nonregular_role_files_before_alternate_inputs(self):
+        etc, _ = self.write_cluster_inputs()
         alternate, _ = self.migrated_inputs(etc)
-        (Path(etc["worker2"]) / "config.properties").write_text("changed")
+        (Path(etc["worker2"]) / "unexpected").symlink_to(Path(etc["worker2"]) / "config.properties")
         backend = Mock()
         path = alternate.with_name("cluster.json")
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
-                fixture_runtime.RuntimeFailure, "IncompletePublication"):
+                trino_fixture.RuntimeFailure, "non-regular input"):
             trino_run.start_cluster(self.env, "pin", "cluster", path, backend, migrated_role_manifest=alternate)
         self.assertFalse(path.exists())
-        self.sweep.assert_not_called()
         self.assertEqual(backend.mock_calls, [])
 
     def test_migrated_cluster_rejects_invalid_paths_and_manifests_before_docker(self):
-        etc, _ = self.publish_cluster_inputs()
+        etc, _ = self.write_cluster_inputs()
         alternate, valid = self.migrated_inputs(etc)
         original_json = alternate.read_text()
         path = alternate.with_name("cluster.json")
@@ -321,11 +313,10 @@ class TrinoTests(unittest.TestCase):
 
         def rejects(pattern, manifest_path=alternate):
             with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
-                    fixture_runtime.RuntimeFailure, pattern):
+                    trino_fixture.RuntimeFailure, pattern):
                 trino_run.start_cluster(self.env, "pin", "cluster", path, backend,
                                         migrated_role_manifest=manifest_path)
             self.assertFalse(path.exists())
-            self.sweep.assert_not_called()
             self.assertEqual(backend.mock_calls, [])
 
         fe_file.write_bytes(b"wrong")
@@ -352,7 +343,9 @@ class TrinoTests(unittest.TestCase):
         alias = alternate.with_name("manifest-link.json")
         alias.symlink_to(alternate)
         rejects("canonical under", alias)
-        rejects("canonical under", self.root.resolve() / "files.json")
+        outside = self.root / "outside.json"
+        outside.write_text(original_json)
+        rejects("canonical under", outside)
         rejects("canonical under", str(alternate.parent) + "/./migrated.json")
         alternate.write_text(original_json.replace('"schema_version": 2', '"schema_version": 2, "schema_version": 2'))
         rejects("unreadable migrated")
@@ -374,17 +367,14 @@ class TrinoTests(unittest.TestCase):
         alternate.write_text(json.dumps(valid))
         rejects("four exact roles")
 
-    def test_migrated_cluster_requires_original_admitted_deadline(self):
-        etc, _ = self.publish_cluster_inputs()
+    def test_migrated_cluster_rejects_invalid_time_limit_before_docker(self):
+        etc, _ = self.write_cluster_inputs()
         alternate, _ = self.migrated_inputs(etc)
-        self.manifest["runtime"]["catalog"] = self.manifest["runtime"].pop("machine")
-        (self.root / "manifest.json").write_text(json.dumps(self.manifest))
         backend = Mock()
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
-                fixture_runtime.RuntimeFailure, "bounded fixture run"):
+                trino_fixture.RuntimeFailure, "positive time limit"):
             trino_run.start_cluster(self.env, "pin", "cluster", alternate.with_name("cluster.json"), backend,
-                                    migrated_role_manifest=alternate)
-        self.sweep.assert_not_called()
+                                    migrated_role_manifest=alternate, remaining=-1)
         self.assertEqual(backend.mock_calls, [])
 
     def test_migrated_cluster_settles_owned_ids_when_inputs_change_during_start(self):
@@ -394,7 +384,7 @@ class TrinoTests(unittest.TestCase):
         backend, events, live, _, manifest_path, _ = self.stock_backend(migrated=True, on_launch=mutate)
         path = manifest_path.with_name("cluster.json")
         with patch.dict(os.environ, {}, clear=True), self.assertRaisesRegex(
-                fixture_runtime.RuntimeFailure, "inventory or hashes"):
+                trino_fixture.RuntimeFailure, "inventory or hashes"):
             trino_run.start_cluster(self.env, "pin", "cluster", path, backend, migrated_role_manifest=manifest_path)
         self.assertFalse(live)
         self.assertEqual(events, [("launch", "1" * 64), ("launch", "2" * 64),

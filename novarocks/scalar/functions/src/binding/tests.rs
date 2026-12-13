@@ -741,7 +741,6 @@ fn bound_catalog_rejects_unmigrated_definitions_without_inventing_identities() {
             Ok(crate::ResolvedFunctionSignature {
                 argument_types: arguments.to_vec(),
                 return_type: DataType::Int64,
-                enforce_argument_binding: true,
             })
         }
     }
@@ -1291,7 +1290,7 @@ fn frozen_bindings_refuse_root_and_nested_logical_identity_drift() {
             "unknown".into(),
         )]));
     assert!(FunctionValueType::try_from_legacy_field_projection(&unknown).is_err());
-    let nested_json = crate::builtin::signature::declared_list(
+    let nested_json = crate::signature::declared_list(
         &FunctionValueType::try_with_logical_type(
             DataType::LargeBinary,
             true,

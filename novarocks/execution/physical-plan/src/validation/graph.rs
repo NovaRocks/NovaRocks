@@ -210,11 +210,6 @@ pub(crate) fn exact_stream_value_origin<'a>(
 
 pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut ValidationContext) {
     let path = format!("fragments[{}].sink", fragment.id().get());
-    if let FragmentSink::RootResult(contract) = fragment.sink()
-        && let Err(error) = contract.validate_purpose()
-    {
-        errors.push(ValidationError::new(&path, error.to_string()));
-    }
     let root_output = fragment
         .nodes()
         .get(&fragment.root())
@@ -1677,44 +1672,6 @@ pub(crate) fn validate_result_port_fields(
             }
         }
     }
-    if let FragmentSink::RootResult(contract) = fragment.sink()
-        && let novarocks_result_types::FrozenRootOutput::ScalarValue(schema) = contract.output()
-    {
-        match result.fields.as_ref() {
-            [field]
-                if result
-                    .scalar_schema
-                    .as_ref()
-                    .is_some_and(|frozen| frozen.field() == schema.field())
-                    && field.domain.matches_scalar(&schema.field().value_type)
-                    && novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
-                        schema.field(),
-                        field.ty.typed_binding(),
-                    ) => {}
-            _ => errors.push(ValidationError::new(
-                "result_port.scalar_schema",
-                "scalar schema differs from the sole ordered root occurrence",
-            )),
-        }
-    }
-    if let Some(schema) = &result.scalar_schema {
-        let consistent = match result.fields.as_ref() {
-            [field] => {
-                field.domain.matches_scalar(&schema.field().value_type)
-                    && novarocks_scalar_types::result_scalar_type::scalar_field_matches_binding(
-                        schema.field(),
-                        field.ty.typed_binding(),
-                    )
-            }
-            _ => false,
-        };
-        if !consistent {
-            errors.push(ValidationError::new(
-                "result_port.scalar_schema",
-                "compiler scalar identity differs from the final result carrier",
-            ));
-        }
-    }
     if result.fields.len() != result.output.columns.len() {
         errors.push(ValidationError::new(
             "result_port.fields",
@@ -1726,6 +1683,12 @@ pub(crate) fn validate_result_port_fields(
             errors.push(ValidationError::new(
                 "result_port.fields",
                 format!("result value differs at ordinal {ordinal}"),
+            ));
+        }
+        if field.domain != crate::ResultValueDomain::from_logical_type(field.ty.logical_type()) {
+            errors.push(ValidationError::new(
+                "result_port.fields",
+                format!("result domain differs from logical type at ordinal {ordinal}"),
             ));
         }
         if !field.domain.matches_storage(field.ty.data_type()) {
@@ -1883,27 +1846,29 @@ pub(crate) fn validate_cross_fragment_value_origins(
 }
 
 #[cfg(test)]
-mod scalar_binding_tests {
+mod result_binding_tests {
     use super::*;
     use crate::{FragmentBuilder, PipelineDopDomain, ResultField, ResultPort, ResultValueDomain};
-    use novarocks_result_types::{ScalarField, ScalarSchema, ScalarValueType};
     use novarocks_scalar_types::{
         FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
         ValueTypeStorageLifetime as Hold,
     };
     use std::sync::Arc;
 
-    fn list(json: bool) -> FunctionValueType {
+    fn json(nested: bool) -> FunctionValueType {
         let item = ValueTypeRef::try_new(
-            if json {
-                ValueKind::Nominal(ValueLogicalType::Json)
-            } else {
-                ValueKind::Binary
-            },
+            ValueKind::Nominal(ValueLogicalType::Json),
             true,
             Hold::pure(),
         )
         .unwrap();
+        if !nested {
+            return FunctionValueType::try_from_value(
+                item,
+                ValueLayout::try_new(&arrow_schema::DataType::LargeBinary, Hold::pure()).unwrap(),
+            )
+            .unwrap();
+        }
         let root = ValueTypeRef::try_new(ValueKind::List(item), false, Hold::pure()).unwrap();
         let layout = arrow_schema::DataType::List(Arc::new(arrow_schema::Field::new(
             "item",
@@ -1918,12 +1883,11 @@ mod scalar_binding_tests {
     }
 
     #[test]
-    fn actual_result_port_rejects_nested_json_domain_drift_on_the_same_value_layout() {
-        let expected = list(true);
-        for json in [false, true] {
-            let actual = list(json);
-            assert_eq!(expected.data_type(), actual.data_type());
-            assert!(!expected.value_type().shares_storage(actual.value_type()));
+    fn result_port_checks_the_top_level_domain_even_when_storage_matches() {
+        for (actual, domain) in [
+            (json(false), ResultValueDomain::Json),
+            (json(true), ResultValueDomain::Plain),
+        ] {
             let id = FragmentId::new(0);
             let root = NodeId::new(1);
             let mut builder = FragmentBuilder::new(id);
@@ -1951,35 +1915,29 @@ mod scalar_binding_tests {
                     crate::StagePlacementPolicy::Singleton,
                 )
                 .unwrap();
-            let result = ResultPort {
+            let mut result = ResultPort {
                 fragment: id,
                 output: fragment.nodes()[&root].output.clone(),
                 fields: Box::from([ResultField {
-                    domain: ResultValueDomain::Plain,
-                    name: "nested".into(),
+                    domain,
+                    name: "result".into(),
                     alias: None,
                     value,
                     ty: actual,
                 }]),
-                scalar_schema: Some(
-                    ScalarSchema::try_new(ScalarField {
-                        nullable: false,
-                        value_type: ScalarValueType::List(Box::new(ScalarField {
-                            nullable: true,
-                            value_type: ScalarValueType::Json,
-                        })),
-                    })
-                    .unwrap(),
-                ),
             };
             let mut errors = ValidationContext::new();
             validate_result_port_fields(&fragment, &result, &mut errors);
-            assert_eq!(
-                errors.is_empty(),
-                json,
-                "actual result publication checks complete child semantics: {:?}",
-                *errors
-            );
+            assert!(errors.is_empty(), "{:?}", *errors);
+            if domain == ResultValueDomain::Json {
+                result.fields[0].domain = ResultValueDomain::Variant;
+                assert!(
+                    ResultValueDomain::Variant.matches_storage(result.fields[0].ty.data_type())
+                );
+                validate_result_port_fields(&fragment, &result, &mut errors);
+                assert_eq!(errors.len(), 1);
+                assert_eq!(errors[0].path(), "result_port.fields");
+            }
         }
     }
 }

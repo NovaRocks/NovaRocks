@@ -76,11 +76,8 @@ def fixture_transport_facts(publication, environment, desired, runner):
     if environment.get('AWS_S3_ENDPOINT') != compatible:
         raise ValueError(f'fixture S3 endpoint must be {compatible}')
 
-    manifest = read_json(publication / 'manifest.json')
-    store = manifest['object_store']
-    if (store['config'] != desired or store['native_endpoint'] != native or store['endpoint'] != compatible
-            or environment.get('NOVAROCKS_SPARK_S3_ENDPOINT') != compatible):
-        raise ValueError('published native OSS and compatible endpoints differ from the task')
+    if environment.get('NOVAROCKS_SPARK_S3_ENDPOINT') != compatible:
+        raise ValueError('Spark S3 endpoint differs from the task')
     expected_runner = {'oss_endpoint': compatible, 'oss_native_endpoint': native,
                        'oss_region': region, 'oss_path_style': 'false'}
     if any(runner.get(key) != value for key, value in expected_runner.items()):
@@ -89,7 +86,7 @@ def fixture_transport_facts(publication, environment, desired, runner):
     endpoints = {'s3.endpoint': native, 's3.region': region, 's3.path-style-access': 'false', 'fs.s3.enabled': 'true',
                  'iceberg.catalog.type': 'rest'}
     transport_keys = set(endpoints) | {STORAGE_PROTOCOL}
-    catalogs = ['ice_rest', 'ice_rest_mv'] if 'iceberg_rest_mv' in manifest else ['ice_rest']
+    catalogs = ['ice_rest', 'ice_rest_mv']
     role_facts = {}
     for role, variable in ROLE_ETC.items():
         root = publication / 'roles' / role
@@ -107,13 +104,16 @@ def fixture_transport_facts(publication, environment, desired, runner):
              'spark.hadoop.fs.s3a.endpoint': compatible, 'spark.hadoop.fs.s3a.endpoint.region': region}
     if selected_properties(publication / 'spark-defaults.conf', set(spark), separator=' ') != spark:
         raise ValueError('effective Spark storage configuration differs from the compatible endpoint')
-    rest = selected_properties(Path(environment['NOVA_ENV_COMPOSE_ENV']), {'NOVA_OSS_S3_ENDPOINT', 'NOVA_OSS_REGION'})
-    if rest != {'NOVA_OSS_S3_ENDPOINT': f"'{compatible}'", 'NOVA_OSS_REGION': f"'{region}'"}:
-        raise ValueError('effective REST storage configuration differs from the compatible endpoint')
+    compose_env = (publication / 'compose.env').resolve(strict=True)
+    if (Path(environment['NOVA_ENV_COMPOSE_ENV']).resolve(strict=True) != compose_env
+            or environment['NOVA_ENV_COMPOSE_PROJECT'] != 'nr-fixture-shared'
+            or environment['NOVA_OSS_S3_ENDPOINT'] != compatible
+            or environment['NOVA_OSS_REGION'] != region):
+        raise ValueError('REST Compose binding differs from the task OSS configuration')
     return {'endpoint': s3_host, 'native_endpoint': oss_host, 'role_storage': role_facts}
 
 
-def sql_verdict(path, sha):
+def sql_verdict(path, sha, selected):
     """Evaluate original runner records independently of live timing."""
     records = [json.loads(line) for line in path.read_bytes().splitlines()]
 
@@ -123,7 +123,9 @@ def sql_verdict(path, sha):
             raise ValueError(f'expected one SQL {kind} record, found {len(items)}')
         return items[0]
 
-    run, case, suite, server, end = map(single, ('run', 'case', 'suite', 'server', 'end'))
+    run, case, suite, server, fixture, end = map(single, ('run', 'case', 'suite', 'server', 'fixture', 'end'))
+    if selected != {CASE}:
+        raise ValueError(f'unexpected OSS smoke selection: {sorted(selected)}')
     topology = run['topology']
     launches = server.get('role_launches', [])
     coordinators = [p for p in launches if p['role'] == 'coordinator']
@@ -141,7 +143,7 @@ def sql_verdict(path, sha):
     writers = (server['cleanup']['writer_exit_observed'] is True
                and server['cleanup']['residual_pids'] == [])
     cleaned = (writers and server['cleanup']['status'] == 'ok' and suite['cleanup']['status'] == 'ok'
-               and end['scratch_cleanup']['status'] == 'ok' and not end['scratch_cleanup']['errors'])
+               and fixture['shutdown']['status'] == 'ok' and not fixture['shutdown']['errors'])
     return {'sql': 'passed' if passed else 'failed', 'writers_exited': writers,
             'cleanup': 'passed' if cleaned else 'failed', 'runner_exit': end['exit_code']}
 
@@ -190,7 +192,7 @@ class Workload:
     def prepare_fixture(self):
         cfg = self.directory / 'object-store.json'
         write_json(cfg, self.request['object_store'])
-        install = self.preparation / 'tools/dev/linux-env.sh'
+        install = self.checkout / 'tools/dev/linux-env.sh'
         installed = self.directory.parent.parent / '.installed-fixture.json'
         binding = {k: self.request[k] for k in ('instance_id', 'preparation_sha', 'object_store')}
         if installed.exists() and read_json(installed) != binding:
@@ -199,10 +201,10 @@ class Workload:
         self.event('fixture_start', action='prepare' if cold else 'activate')
         self.cleanup = 'unknown'
         install_args = self.privileged('prepare') if cold else [
-            install, 'activate', '--user', getpass.getuser(), '--profile', self.preparation / PROFILE,
+            install, 'activate', '--user', getpass.getuser(), '--profile', self.checkout / PROFILE,
             '--fixture', 'iceberg-rest', '--object-store-config', cfg, '--worktree', self.checkout]
         host = json.loads(self.command(install_args, output=True).stdout)['host']
-        pub = (self.checkout / 'docker/iceberg-rest/runtime/current/published').resolve(strict=True)
+        pub = (self.checkout / 'docker/iceberg-rest/runtime/local').resolve(strict=True)
         # The runner consumes fixture secrets in its environment. Archive only the named public facts.
         output = self.command(['bash', '-ec', 'source "$1"; source "$2"; env -0', 'fixture-env',
                                Path.home() / '.config/novarocks/linux-env.sh', pub / 'env.sh'], output=True)
@@ -213,20 +215,21 @@ class Workload:
         actual = read_json(Path(self.env['NOVA_ENV_OBJECT_STORE_CONFIG']))
         config = Path(self.env['NOVAROCKS_SQL_TEST_CONFIG']).resolve(strict=True)
         if config != pub / 'sql-test.toml':
-            raise ValueError('SQL runner configuration is outside the current fixture publication')
+            raise ValueError('SQL runner configuration is outside the generated fixture directory')
         with config.open('rb') as stream:
             runner = tomllib.load(stream)['env']
         sdk_host = f"oss-{desired['region']}-internal.aliyuncs.com"
         s3_host = f's3.{sdk_host}'
-        if (actual != desired or self.env.get('NOVA_ENV_READY') != 'true' or runner['fixture_object_store_kind'] != 'aliyun-oss'
+        if (actual != desired or runner['fixture_object_store_kind'] != 'aliyun-oss'
                 or self.env.get('NOVA_ENV_OBJECT_STORE_KIND') != 'aliyun-oss'
                 or self.env.get('NOVA_OSS_ROLE_NAME') != desired['role_name']):
-            raise ValueError('fixture publication differs from the task OSS configuration')
+            raise ValueError('generated fixture differs from the task OSS configuration')
         transport = fixture_transport_facts(pub, self.env, desired, runner)
         self.env['NO_PROXY'] = self.env['no_proxy'] = ','.join(filter(None, [
             self.env.get('NO_PROXY', ''), 'localhost', '127.0.0.1', '::1', sdk_host, s3_host,
             f"{desired['bucket']}.{sdk_host}", f"{desired['bucket']}.{s3_host}"]))
-        facts = {'publication': str(pub), 'machine_id': self.env['NOVA_FIXTURE_MACHINE_ID'],
+        facts = {'fixture_directory': str(pub), 'compose_project': self.env['NOVA_ENV_COMPOSE_PROJECT'],
+                 'installer_sha': self.request['preparation_sha'] if cold else self.request['sha'],
                  'object_store': actual, 'runner_config': str(config), **transport,
                  'preparation_sha': self.request['preparation_sha'], 'candidate_sha': self.request['sha'],
                  'sdk_python': self.env['NOVA_OSS_OPS_PYTHON'], 'cargo_build_jobs': self.env['CARGO_BUILD_JOBS'],
@@ -235,7 +238,7 @@ class Workload:
         if cold:
             write_json(installed, binding)
         self.cleanup = 'passed'
-        self.event('fixture_ready', machine_id=facts['machine_id'])
+        self.event('fixture_ready', compose_project=facts['compose_project'])
         if self.request['qualify']:
             self.qualify_sdk(cfg, desired)
 
@@ -336,6 +339,15 @@ class Workload:
         self.env['NOVAROCKS_BIN'] = str(self.binary('novarocks', receipt))
         runner = self.binary('novarocks-sql-test', receipt)
         self.event('binary_ready', source_commit=self.request['sha'])
+        selectors = ['--suite', SUITE, '--include-explicit']
+        declarations = self.command([runner, *selectors, '--list-declarations'],
+                                    cwd=self.checkout, output=True)
+        (self.directory / 'sql-declarations.json').write_bytes(declarations.stdout)
+        source = json.loads(declarations.stdout)
+        [suite] = source['suites']
+        selected = {item['case'] for item in suite['cases']}
+        if source['schema'] != 1 or suite['name'] != SUITE or selected != {CASE}:
+            raise ValueError('native OSS smoke declarations differ from the required suite')
         help_text = self.command([runner, '--help'], output=True).stdout
         notify = []
         if b'--notify-verified-step' in help_text and b'--verified-step-output' in help_text:
@@ -344,13 +356,13 @@ class Workload:
         path = self.directory / 'results.jsonl'
         self.sql, self.cleanup, self.writers_exited = 'unknown', 'unknown', False
         self.event('sql_start', milestone_supported=bool(notify))
-        result = self.command([runner, '--config', self.env['NOVAROCKS_SQL_TEST_CONFIG'], '--suite', SUITE,
-                               '--only', CASE, '--mode', 'verify', '--cluster-mode', 'cross-process',
+        result = self.command([runner, '--config', self.env['NOVAROCKS_SQL_TEST_CONFIG'], *selectors,
+                               '--mode', 'verify', '--cluster-mode', 'cross-process',
                                '--cluster-size', '3', '-j', '1', *notify, '--results-file', path,
                                '--failure-artifact-dir', self.directory / 'failures'],
                               cwd=self.checkout, check=False, with_docker=True)
         self.event('sql_exit', exit_code=result.returncode)
-        verdict = sql_verdict(path, self.request['sha'])
+        verdict = sql_verdict(path, self.request['sha'], selected)
         self.sql, self.cleanup, self.writers_exited = verdict['sql'], verdict['cleanup'], verdict['writers_exited']
         if result.returncode or verdict['runner_exit'] != 0 or self.sql != 'passed' or self.cleanup != 'passed':
             raise RuntimeError(f'native SQL round failed, runner exit {result.returncode}')

@@ -272,7 +272,7 @@ fn literal_query_request(version: [u8; 16], sql: &str) -> SqlFinalPlanCompileReq
         },
         SqlPlanningEnvironment::Distributed,
         builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         test_constant_policy(),
         SqlCompileControl::unbounded(),
         PipelineDopDomain {

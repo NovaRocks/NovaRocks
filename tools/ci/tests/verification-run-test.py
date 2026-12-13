@@ -123,9 +123,7 @@ class Run(unittest.TestCase):
             'sql_arguments': ['--mode', 'verify', '--cluster-mode', 'cross-process', '--cluster-size', '3'],
             'system_role_template_dir': str(template),
             'system_role_template_sha256': run.identity_snapshot.role_template_digest(template),
-            'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900'],
-            'fixture_budget_secs': 120,
-            'fixture_parent_environment': {key: None for key in run.FIXTURE_PARENT_INPUTS}}
+            'system_arguments': ['--cluster-size', '3', '--timeout-secs', '900']}
         self.native['stage_specs'] = {}
         self.target = {'run_id': 'run', 'inputs': str(self.inputs), 'adopted_preparation': False,
                        'source_start': run.identity_snapshot.source_snapshot(self.repo)}
@@ -278,7 +276,7 @@ class Run(unittest.TestCase):
         )
         self.assertEqual(len({scope.key for scope in scopes}), 2)
 
-    def test_sql_mixed_profiles_use_one_native_invocation_and_one_budget(self):
+    def test_sql_mixed_profiles_use_one_native_invocation(self):
         self.native['receipt']['novarocks-sql-test'] = {'path': sys.executable}
         members = ('sql-case:fixture-suite/recover', 'sql-case:dataset/q2')
         scopes = [Scope('functional:sql', members)]
@@ -304,7 +302,7 @@ class Run(unittest.TestCase):
         self.assertEqual(tuple(str(unit) for unit in units), members)
         self.assertIn('--feature', argv)
         self.assertEqual(argv[argv.index('--member') + 1], members[1])
-        self.assertEqual(argv[argv.index('--fixture-budget-secs') + 1], '120')
+        self.assertNotIn('--fixture-budget-secs', argv)
         self.assertEqual(argv[argv.index('--cluster-mode') + 1], 'cross-process')
         self.assertNotIn('--cluster-launch-profile', argv)
         self.assertNotIn('--suite', argv)
@@ -711,7 +709,6 @@ class Run(unittest.TestCase):
         before = receipt.read_bytes()
         members = ('system-scenario:fixture/one', 'system-scenario:fixture/two')
         scope = Scope('functional:system', members)
-        self.native['settings']['fixture_parent_environment']['NOVA_FIXTURE_RUN_CONTEXT'] = 'original deadline'
         chosen = dict(self.chosen, functional_verification={'system': {
             'arguments': ['--member', members[0], '--member', members[1]],
             'batch_requirements': []}})
@@ -723,8 +720,7 @@ class Run(unittest.TestCase):
             self.assertEqual(argv.count('--binary'), 1)
             self.assertEqual(environment['NOVAROCKS_BIN'], str(server))
             self.assertEqual(environment['NOVA_CI_ARTIFACT_RECEIPT'], str(receipt))
-            self.assertEqual(environment['NOVA_FIXTURE_RUN_CONTEXT'], 'original deadline')
-            self.assertNotIn('NOVA_FIXTURE_RUN_STORAGE', environment)
+            self.assertEqual(environment['NOVA_ENV_REST_ENV_FILE'], 'fixture.env')
             self.assertEqual(argv.count('--member'), 2)
             self.assertIn('system_invocation', materials)
             calls.append(tuple(str(unit) for unit in units))
@@ -732,8 +728,7 @@ class Run(unittest.TestCase):
 
         with (mock.patch.object(run, 'invoke', side_effect=invoke),
               mock.patch.object(run, 'functional_preflight', return_value={}),
-              mock.patch.dict(os.environ, {'NOVA_FIXTURE_RUN_CONTEXT': 'different deadline',
-                                          'NOVA_FIXTURE_RUN_STORAGE': 'different storage',
+              mock.patch.dict(os.environ, {'NOVA_ENV_REST_ENV_FILE': 'fixture.env',
                                           'NOVA_CI_ARTIFACT_RECEIPT': 'different receipt'})):
             _, _, first = self.execute(self.base / 'system', self.native, chosen, [scope])
             _, _, resumed = self.execute(self.base / 'system', self.native, chosen, [scope], {scope.key})
@@ -872,12 +867,12 @@ class RunEntry(unittest.TestCase):
             'paused': [{'id': paused, 'reason': 'paused provider'}],
             'empty': [], 'batch_requirements': [],
         }
-        for schema in (5, 6):
+        for schema in (5, 6, 7):
             with self.subTest(schema=schema):
                 frozen = self.freeze([])
                 frozen['schema'] = schema
                 side = dict(report)
-                if schema == 6:
+                if schema >= 6:
                     side.update(execution_arguments=[], execution_members=[])
                 frozen['selection']['functional_verification'] = {'system': side}
                 with mock.patch.object(cli, 'freeze', return_value=frozen):

@@ -100,7 +100,7 @@ impl RequestAdmission {
 pub struct StatementAdmissionContext {
     #[cfg(novarocks_dev_controls)]
     test_statement_nomination:
-        Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
+        Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     session: RequestSessionContext,
     role: ClusterRole,
     deadline: Option<Instant>,
@@ -112,7 +112,7 @@ impl StatementAdmissionContext {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_statement_nomination(
         mut self,
-        nomination: Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
+        nomination: Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     ) -> Result<Self, String> {
         if let Some(nomination) = &nomination {
             nomination.validate().map_err(|error| error.to_string())?;
@@ -725,7 +725,7 @@ pub struct QueryExecutionContext {
     prepared_parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     #[cfg(novarocks_dev_controls)]
     test_statement_nomination:
-        Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
+        Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     result_capacity: Option<QueryResultCapacityBinding>,
     role: ClusterRole,
     topology: WorkerTopologySnapshot,
@@ -740,7 +740,7 @@ impl QueryExecutionContext {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_statement_nomination(
         mut self,
-        nomination: Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
+        nomination: Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>,
     ) -> Result<Self, String> {
         nomination.validate().map_err(|error| error.to_string())?;
         if self
@@ -756,7 +756,7 @@ impl QueryExecutionContext {
     #[cfg(novarocks_dev_controls)]
     pub fn test_statement_nomination(
         &self,
-    ) -> Option<&Arc<novarocks_failpoint::target_binding::StatementWorkNomination>> {
+    ) -> Option<&Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>> {
         self.test_statement_nomination.as_ref()
     }
 
@@ -976,7 +976,7 @@ impl RequestContext {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_statement_nomination(
         mut self,
-        nomination: Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
+        nomination: Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>,
     ) -> Result<Self, String> {
         self.execution = self.execution.with_test_statement_nomination(nomination)?;
         Ok(self)

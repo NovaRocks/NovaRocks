@@ -17,8 +17,8 @@
 # under the License.
 
 # Direct S3 publication helpers.  The local storage mode exists only for the
-# hermetic lifecycle tests. OSS uses the original machine's supervised SDK
-# entrypoint; static MinIO retains its SigV4 transport.
+# hermetic lifecycle tests. OSS uses the fixture's explicit SDK configuration;
+# static MinIO retains its SigV4 transport.
 
 fixture_publication_uri_path() {
   local uri="$1" root="${BENCHMARK_FIXTURE_STORAGE_DIR:?local storage root is required}"
@@ -33,29 +33,24 @@ fixture_publication_curl_capable() {
 fixture_publication_capable() {
   [[ -n "${BENCHMARK_FIXTURE_STORAGE_DIR:-}" ]] && return 0
   if [[ "${NOVA_ENV_OBJECT_STORE_KIND:-minio}" == aliyun-oss ]]; then
-    [[ -n "${NOVA_ENV_OBJECT_STORE_CONFIG:-}" && -x "${NOVA_OSS_OPS_PYTHON:-}" && -n "${NOVA_FIXTURE_MACHINE_ROOT:-}" ]]
+    [[ -n "${NOVA_ENV_OBJECT_STORE_CONFIG:-}" && -x "${NOVA_OSS_OPS_PYTHON:-}" ]]
   else
     fixture_publication_curl_capable
   fi
 }
 
 fixture_publication_oss_operation() {
-  # No SDK process is launched here. The existing machine owner revalidates
-  # this exact benchmark contract, original budget and actual child exit.
   local operation="$1" uri="$2" file="${3:-}"
-  python3 - "${resolved_dataset_file:?resolved benchmark contract is required}" "$operation" "$uri" "$file" <<'PYREQUEST' | \
-    python3 "$SOURCE_ROOT/docker/iceberg-rest/machine_mc.py" \
-      --root "${NOVA_FIXTURE_MACHINE_ROOT:?original machine root is required}" \
-      --daemon "${NOVA_FIXTURE_MACHINE_DAEMON:?original machine daemon is required}" \
-      --expected-generation "${NOVA_FIXTURE_MACHINE_GENERATION:?original machine generation is required}" \
-      --benchmark-oss
-import json, sys
-resolved, operation, uri, path = sys.argv[1:]
-request = dict(resolved=json.load(open(resolved)), operation=operation, uri=uri)
-if operation == 'put': request['input'] = path
-elif operation == 'get': request['output'] = path
-print(json.dumps(request, separators=(',', ':')))
-PYREQUEST
+  [[ "$uri" == "${dataset_root:?resolved benchmark root is required}/"* ]] || return 64
+  local -a args=("$operation" --uri "$uri")
+  case "$operation" in
+    put) args+=(--input "$file");;
+    get) args+=(--output "$file");;
+    list|stat) ;;
+    *) return 64;;
+  esac
+  "${NOVA_OSS_OPS_PYTHON:?OSS SDK Python is required}"     "$SOURCE_ROOT/docker/iceberg-rest/oss_ops.py"     --config "${NOVA_ENV_OBJECT_STORE_CONFIG:?OSS configuration is required}" "${args[@]}"
+
 }
 
 fixture_publication_s3_url() {
@@ -71,11 +66,6 @@ fixture_publication_make_curl_config() {
   chmod 600 "$config"
   {
     printf 'silent\nshow-error\nfail-with-body\nrequest = "%s"\n' "$method"
-    if [[ -n "${NOVA_FIXTURE_RUN_CONTEXT:-}" && "$NOVA_FIXTURE_RUN_CONTEXT" != null ]]; then
-      local remaining
-      remaining="$(python3 "$SOURCE_ROOT/docker/iceberg-rest/fixture_run.py" remaining --env-file "$ENV_FILE")" || return
-      printf 'max-time = %s\nconnect-timeout = %s\n' "$remaining" "$remaining"
-    fi
     printf 'url = "%s%s"\n' "$(fixture_publication_s3_url "$uri")" "$query"
     printf 'aws-sigv4 = "aws:amz:%s:s3"\n' "${AWS_REGION:-us-east-1}"
     # curl config keeps this credential out of argv and out of command logs.
@@ -156,7 +146,18 @@ fixture_publication_get() {
   if [[ "${NOVA_ENV_OBJECT_STORE_KIND:-minio}" == aliyun-oss ]]; then
     local body receipt
     body="$(mktemp)"
-    if ! receipt="$(fixture_publication_oss_operation get "$uri" "$body")"; then rm -f "$body"; return 44; fi
+    if ! receipt="$(fixture_publication_oss_operation get "$uri" "$body")"; then
+      rm -f "$body"
+      python3 - "$receipt" <<'PYGETSTATUS' && return 44
+import json, sys
+try:
+    missing = json.loads(sys.argv[1]).get("status") == 404
+except (ValueError, TypeError, AttributeError):
+    missing = False
+raise SystemExit(0 if missing else 1)
+PYGETSTATUS
+      return 1
+    fi
     if ! FIXTURE_PUBLICATION_ETAG="$(python3 - "$receipt" <<'PYGET'
 import json, sys
 value=json.loads(sys.argv[1])
@@ -175,7 +176,8 @@ PYGET
   status="$(curl --config "$config" --dump-header "$headers" --output "$body" --write-out '%{http_code}' 2>/dev/null || true)"
   if [[ "$status" != 200 ]]; then
     rm -f "$config" "$headers" "$body"
-    return 44
+    [[ "$status" != 404 ]] || return 44
+    return 1
   fi
   FIXTURE_PUBLICATION_ETAG="$(awk 'tolower($1) == "etag:" {gsub("\\r", ""); sub(/^[^:]*:[[:space:]]*/, ""); gsub(/\"/, ""); print; exit}' "$headers")"
   if [[ -z "$FIXTURE_PUBLICATION_ETAG" ]]; then

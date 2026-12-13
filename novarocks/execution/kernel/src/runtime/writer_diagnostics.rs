@@ -47,7 +47,7 @@ impl WriterDiagnostics {
             let fields = sample();
             self.observer.observe(&format!(
                 "{} event={event} task={} {fields}",
-                novarocks_failpoint::observation_marker::WRITER_DIAGNOSTIC,
+                novarocks_observation_markers::WRITER_DIAGNOSTIC,
                 self.task
             ));
         }
@@ -62,7 +62,7 @@ impl WriterDiagnostics {
             let execution = self.task.query_execution_id();
             self.observer.observe(&format!(
                 "{} execution_id={}:{}:{} task={} digest={:x} path_digest={path_digest}",
-                novarocks_failpoint::observation_marker::WRITER_SEALED_FRAGMENT,
+                novarocks_observation_markers::WRITER_SEALED_FRAGMENT,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -92,7 +92,7 @@ impl WriterDiagnostics {
             let execution = self.task.query_execution_id();
             self.observer.observe(&format!(
                 "{} execution_id={}:{}:{} task={} backend={} destination={} fragment_bytes={} encoded_bytes={encoded} limit={limit} digest={digest} status={status}",
-                novarocks_failpoint::observation_marker::WRITER_RESULTS_UNIT,
+                novarocks_observation_markers::WRITER_RESULTS_UNIT,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),

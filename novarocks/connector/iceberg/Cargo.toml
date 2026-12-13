@@ -35,7 +35,8 @@ rest-test-catalog = ["dep:tempfile"]
 novarocks-resource-api.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
-novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 anyhow.workspace = true
 apache-avro.workspace = true
 base64.workspace = true
@@ -88,11 +89,9 @@ protoc-bin-vendored.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = [
-    "docker/iceberg-rest/tests/run_storage_scope_vectors.json",
     "docker/iceberg-rest/*.sh",
     "docker/iceberg-rest/*.py",
-    "docker/iceberg-rest/templates/catalog.yml",
-    "docker/iceberg-rest/templates/object-store.yml",
+    "docker/iceberg-rest/compose*.yml",
     "docker/iceberg-rest/spark/Dockerfile",
     "docker/fixture-inputs/*.sh",
     "docker/fixture-inputs/*.py",

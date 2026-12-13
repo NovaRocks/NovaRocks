@@ -11,7 +11,6 @@ use crate::scenario::{
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -231,12 +230,12 @@ impl Scenario for CatalogDropWithMvReference {
             })
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = LocalWarehouseRestFixture::start_mv(root, budget)?;
+        let fixture = LocalWarehouseRestFixture::start_mv(root, deadline)?;
         let mut slot = self
             .fixture
             .lock()

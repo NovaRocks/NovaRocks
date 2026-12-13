@@ -17,7 +17,6 @@
 //! Actual SQL-authored Window input roots at the runtime funding boundary.
 use super::filter_conjunction_actual_sql_compiler_tests::compiler_results;
 use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use crate::{
     exec::{
         chunk::{Chunk, ChunkSchema},
@@ -31,6 +30,7 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_memory::{AccountKind, ExternalRef};
 

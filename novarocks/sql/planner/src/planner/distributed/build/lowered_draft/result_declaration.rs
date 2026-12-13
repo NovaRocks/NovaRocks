@@ -114,7 +114,6 @@ impl SqlResultDeclaration {
                 declared.ty = actual.ty.clone_observed(|| work.step())?;
             }
             work.flush()?;
-            self.original.scalar_schema = computed.scalar_schema.clone();
             work.step()?;
             Ok::<_, ResultDeclarationError>(())
         })();
@@ -254,7 +253,6 @@ mod tests {
     }
     fn port(ty: FunctionValueType) -> ResultPort {
         ResultPort {
-            scalar_schema: None,
             fragment: FragmentId::new(0),
             output: OutputPort {
                 node: NodeId::new(1),

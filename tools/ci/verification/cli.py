@@ -67,7 +67,7 @@ def preparation(repo, root, options, target=None, record_path=None):
 def freeze(repo, options, inputs, declaration):
     return run.freeze_selection(repo, inputs, options.base or 'origin/main',
         declaration, sql_config=options.sql_config, system_role_template_dir=options.system_role_template_dir,
-        profile=options.profile, fixture_budget_secs=options.fixture_budget_secs)
+        profile=options.profile)
 
 
 def declarations(repo, inputs):
@@ -113,16 +113,6 @@ def outcome(value, path, target, attempt=None):
     return 0 if value['layer_ok'] else 1
 
 
-def positive_seconds(value):
-    try:
-        seconds = int(value)
-    except ValueError:
-        seconds = 0
-    if seconds < 1:
-        raise argparse.ArgumentTypeError('expected a positive duration in seconds')
-    return seconds
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='action', required=True)
@@ -136,7 +126,6 @@ def main(argv=None):
         command.add_argument('--system-role-template-dir', type=Path)
         if name in ('plan', 'run'):
             command.add_argument('--declaration', type=Path, required=True)
-            command.add_argument('--fixture-budget-secs', type=positive_seconds, default=3600)
         if name in ('resume', 'compose'):
             command.add_argument('--run-id')
         if name == 'compose':
@@ -165,12 +154,8 @@ def main(argv=None):
         declaration = functional.read_declaration(options.declaration)
         inputs = preparation(repo, root, options)
         saved = freeze(repo, options, inputs, declaration)
-        settings = dict(saved['native']['settings'])
-        parent = settings.pop('fixture_parent_environment')
         print(json.dumps(dict(saved['selection'], scopes=saved['scopes'], prepared=str(inputs),
-                              settings=dict(settings,
-                                            inherits_fixture_budget=parent['NOVA_FIXTURE_RUN_CONTEXT'] is not None)),
-                         indent=2))
+                              settings=saved['native']['settings']), indent=2))
         return 0
     if options.action == 'run':
         directory = run_store.create_run(repo, root)

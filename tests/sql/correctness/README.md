@@ -105,7 +105,7 @@ position/DV/equality sequence boundaries with independent Java row bags and
 a real writer/manifest closure on 1FE+3BE.
 
 The runner selects Iceberg REST fixtures from suite and case catalog
-declarations. Prepare the shared fixture with `docker/iceberg-rest/up.sh`.
+declarations. Prepare the shared project using the [fixture guide](../../../docker/iceberg-rest/README.md).
 `iceberg-hms` also needs `docker/iceberg-hive/up.sh`. Suites with their own
 `README.md` document their remaining prerequisites.
 

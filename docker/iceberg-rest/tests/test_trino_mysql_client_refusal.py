@@ -53,11 +53,10 @@ class MySqlClientRefusalTests(unittest.TestCase):
         identity = "b" * 64
         args = SimpleNamespace(image="sha256:" + "c" * 64, image_alias="mysql:8.4.10",
                                nova="http://127.0.0.1:30303")
-        context = {"schema": 1}
         deadline = time.monotonic() + 10
         owner = {"phase": "creating", "token": token, "name": name, "container_id": None,
                  "image_id": args.image, "image_alias": args.image_alias,
-                 "target": args.nova, "run_context": context}
+                 "target": args.nova, "image_input": args.image}
         late_container = {"Id": identity, "Name": "/" + name, "Image": args.image,
                           "Config": {"Labels": {CLIENT_LABEL: token}},
                           "HostConfig": {"NetworkMode": "host"}}
@@ -67,13 +66,13 @@ class MySqlClientRefusalTests(unittest.TestCase):
             (root / "container-id").touch()
             runtime.atomic_json(root / "owner.json", owner)
             with patch("mysql_client_refusal.inspect", return_value=None) as inspect:
-                self.assertFalse(cleanup(root, args, context, deadline))
+                self.assertFalse(cleanup(root, args, deadline))
                 inspect.assert_called_once_with(root, name, deadline, required=False)
                 self.assertEqual(runtime.read_json(root / "cleanup.json")["errors"],
                                  ["MySQL client creation outcome is unknown"])
             with patch("mysql_client_refusal.inspect", side_effect=[late_container, None]) as inspect, \
                  patch("mysql_client_refusal.docker", return_value=SimpleNamespace(returncode=0)) as docker:
-                self.assertTrue(cleanup(root, args, context, deadline))
+                self.assertTrue(cleanup(root, args, deadline))
                 self.assertEqual([call.args[1] for call in inspect.call_args_list], [name, identity])
                 docker.assert_called_once_with(root, "remove", ["container", "rm", "--force", identity], deadline)
                 self.assertEqual(runtime.read_json(root / "cleanup.json")["container_absent"], identity)

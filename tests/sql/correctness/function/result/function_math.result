@@ -149,3 +149,11 @@ largest	precision_overflow	alias_precision_overflow	integer_overflow	width_overf
 -- types	varchar	varchar	varchar	varchar	varchar	varchar	varchar
 negative	below_tie	exact_tie	rounded_without_rescaling	not_a_number	positive_infinity	negative_infinity
 -12.35K	1K	1.13K	1000K	0	9223Q	-9223.37Q
+
+-- query 30
+-- types	integer	double	double	double
+id	angle	powered	alias_powered
+1	0.785	1.0	1.0
+2	-2.356	2.0	2.0
+3	0.785	9.0	9.0
+4	NULL	NULL	NULL

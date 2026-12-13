@@ -52,9 +52,6 @@ pub mod rpc;
 
 pub mod root_result;
 
-/// Private ScalarValueV1 semantic schema codec.
-pub mod scalar_result;
-
 pub mod budget;
 pub mod creation;
 pub mod descriptor;

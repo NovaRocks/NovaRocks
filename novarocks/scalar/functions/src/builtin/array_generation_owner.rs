@@ -29,12 +29,13 @@ use novarocks_scalar_types::{
 
 use super::{
     array_generation::{self, Operation},
-    binding_control,
     catalogue::{BuiltinScalarResolver, public_signature_error},
     date_shift_owner::temporal_argument,
-    scalar_construction::{ScalarConstruction, pure_value},
-    signature::declared_list_exact_with_construction,
 };
+use crate::binding_control;
+use crate::scalar_construction::{ScalarConstruction, pure_value};
+use crate::signature::declared_list_exact_with_construction;
+
 use crate::{
     AggregateStateAllocator, CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure,
     FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration, FunctionBindingError,
@@ -149,11 +150,15 @@ impl SequenceShape {
             .ok_or(FunctionBindingError::NoMatchingOverload)?;
         let step_kind = step.map(|step| step.value_type().kind());
         if step_kind.is_none() && endpoint == UNKNOWN {
-            return Err(FunctionBindingError::AmbiguousOverload);
+            return Err(crate::signature::ambiguous_overload(
+                [start, stop].into_iter().chain(step),
+            ));
         }
         if bigint_endpoints && step_kind.is_none_or(|kind| trino_can_coerce_scalar(kind, &BIGINT)) {
             if endpoint == UNKNOWN && step_kind == Some(&UNKNOWN) {
-                return Err(FunctionBindingError::AmbiguousOverload);
+                return Err(crate::signature::ambiguous_overload(
+                    [start, stop].into_iter().chain(step),
+                ));
             }
             return Ok(Self {
                 overload: if step.is_some() {
@@ -192,7 +197,9 @@ impl SequenceShape {
                 if *kind == UNKNOWN
                     && matches!(&endpoint, ValueKind::Temporal(TemporalType::Timestamp(_))) =>
             {
-                return Err(FunctionBindingError::AmbiguousOverload);
+                return Err(crate::signature::ambiguous_overload(
+                    [start, stop].into_iter().chain(step),
+                ));
             }
             _ => return Err(FunctionBindingError::NoMatchingOverload),
         };

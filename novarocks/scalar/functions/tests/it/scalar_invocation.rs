@@ -15,18 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::legacy_catalogue::build_builtin_engine_function_catalog;
+use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_schema::{DataType, Field};
-use novarocks_functions::builtin::catalogue::{
-    array_projection_diagnostic_private_test_catalog, build_builtin_engine_function_catalog,
-};
-use novarocks_functions::{
-    ConstantPolicy, ConstantValue, FunctionArgument, FunctionBindingRequest, FunctionKind,
-    FunctionResultType, PureKernelAbi, PurePreparationSource,
-    testkit::{
-        CallBinding, CallCase, ControlEvent, PreparedCallPair, check_compile,
-        shared_installed_builtin_owner_catalogue,
-    },
-};
+use novarocks_functions::ConstantPolicy;
+use novarocks_functions::ConstantValue;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::FunctionBindingRequest;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::FunctionResultType;
+use novarocks_functions::PureKernelAbi;
+use novarocks_functions::PurePreparationSource;
+use novarocks_functions::builtin::catalogue::array_projection_diagnostic_private_test_catalog;
+use novarocks_functions::testkit::CallBinding;
+use novarocks_functions::testkit::CallCase;
+use novarocks_functions::testkit::ControlEvent;
+use novarocks_functions::testkit::PreparedCallPair;
+use novarocks_functions::testkit::check_compile;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };

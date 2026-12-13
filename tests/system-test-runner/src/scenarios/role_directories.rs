@@ -12,7 +12,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::resource_registration::{Registration, register};
 use novarocks_cluster_harness::{BePorts, CrossProcessRuntime, PublishedRoleDirectories};
@@ -25,8 +24,8 @@ use sha2::{Digest, Sha256};
 use crate::actors::sql::{SqlSession, integer_column};
 use crate::actors::trino_protocol::TrinoClient as RawTrinoClient;
 use crate::scenario::{
-    SUPPLIED_REST_PUBLICATION, Scenario, ScenarioContext, ScenarioDeclaration, ScenarioEnv,
-    ScenarioEnvRequirement, ScenarioFeatures, ScenarioFixture, ScenarioHeavyReason,
+    PUBLISHED_ROLE_DIRECTORIES, SUPPLIED_REST_PUBLICATION, Scenario, ScenarioContext,
+    ScenarioDeclaration, ScenarioEnv, ScenarioFeatures, ScenarioFixture, ScenarioHeavyReason,
     ScenarioLaunchConfig,
 };
 
@@ -42,16 +41,7 @@ const ROLE_MOUNT: ScenarioEnv = ScenarioEnv::optional_value(
     "NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT",
     "path to the existing read-only mount of the NovaRocks roles",
 );
-const ROLE_PUBLICATION_ENVIRONMENT: &[ScenarioEnv] = &[
-    SUPPLIED_REST_PUBLICATION,
-    ScenarioEnv::new(
-        "NOVA_ENV_MANIFEST",
-        "file-content",
-        ScenarioEnvRequirement::Optional,
-        "published fixture manifest evidence",
-    ),
-    ROLE_MOUNT,
-];
+const ROLE_PUBLICATION_ENVIRONMENT: &[ScenarioEnv] = &[SUPPLIED_REST_PUBLICATION, ROLE_MOUNT];
 const ROLE_DIRECTORIES_REFERENCES: &[ReferenceInput] = &[
     ReferenceInput::TrinoImage,
     ReferenceInput::TrinoHelmDirectories,
@@ -63,11 +53,11 @@ pub(super) struct RoleDirectories {
 }
 
 struct Prepared {
-    budget: RunBudget,
+    deadline: Instant,
+    scope: String,
     env_file: PathBuf,
     nova_role_mount: PathBuf,
     root: PathBuf,
-    storage: String,
     deployment: PublishedRoleDirectories,
     installation_ids: BTreeMap<&'static str, String>,
     original_files: BTreeMap<String, String>,
@@ -104,29 +94,28 @@ impl Scenario for RoleDirectories {
                 path: "docker/iceberg-rest/trino_run.py".into(),
                 kind: InputKind::Container,
             },
+            OwnedInput {
+                path: "docker/iceberg-rest/trino_fixture.py".into(),
+                kind: InputKind::Container,
+            },
         ]);
         declaration
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        read_role_publication(budget)?;
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        read_role_publication()?;
         Ok(())
     }
 
-    fn launch_config_with_fixture_run(
-        &self,
-        root: &Path,
-        budget: &RunBudget,
-    ) -> Result<ScenarioLaunchConfig> {
-        budget.check_work()?;
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        crate::scenario::check_scenario_deadline(deadline)?;
         let RolePublication {
             env_file,
-            storage,
             nova_role_mount,
             roles,
             installation_ids,
             role_files,
-        } = read_role_publication(budget)?;
+        } = read_role_publication()?;
         let working_directory = root.join("nova-role-work");
         fs::create_dir(&working_directory)?;
         // Select the host address on its actual routed interface without sending a packet.
@@ -166,11 +155,16 @@ impl Scenario for RoleDirectories {
             .lock()
             .map_err(|_| anyhow::anyhow!("role-directory scenario lock poisoned"))? =
             Some(Prepared {
-                budget: budget.clone(),
+                deadline,
+                scope: {
+                    let time = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)?
+                        .as_nanos();
+                    format!("cfg3d_{}_{time:x}", std::process::id())
+                },
                 env_file,
                 nova_role_mount,
                 root: root.canonicalize()?,
-                storage,
                 deployment,
                 installation_ids,
                 original_files: role_files,
@@ -191,21 +185,17 @@ impl Scenario for RoleDirectories {
             .reference()
             .trino_image
             .as_ref()
-            .context("Trino reference image was not resolved")?
-            .image_id;
+            .context("Trino reference image was not resolved")?;
         let (handwritten, stock_inputs, stock_manifest) =
             migration::prepare_handwritten(context, &prepared.root, &prepared.deployment)?;
         prepared.registration = Some(register(
             &prepared.root,
             "role-directories",
             "trino-and-rest",
-            "Exact Trino containers in trino-cluster.json and the original fixture-run REST namespace",
+            "Exact Trino containers recorded in trino-cluster.json",
         )?);
         let receipt = prepared.root.join(STOCK_RECEIPT);
-        let name = format!(
-            "cfg3d-{}",
-            &prepared.budget.identity().run_id[prepared.budget.identity().run_id.len() - 12..]
-        );
+        let name = prepared.scope.replace('_', "-");
         invoke(
             prepared,
             "trino_run.py",
@@ -217,7 +207,7 @@ impl Scenario for RoleDirectories {
                 "--name",
                 &name,
                 "--image",
-                image,
+                &image.alias,
                 "--migrated-role-manifest",
                 path_text(&stock_manifest)?,
             ],
@@ -225,7 +215,12 @@ impl Scenario for RoleDirectories {
         )?;
         let stock: Value = serde_json::from_slice(&fs::read(&receipt)?)?;
         ensure!(
-            stock["started"] == true && stock["image_id"] == *image,
+            stock["started"] == true
+                && stock["image_id"].as_str().is_some_and(valid_image_id)
+                && image
+                    .image_id
+                    .as_ref()
+                    .is_none_or(|expected| stock["image_id"] == expected.as_str()),
             "stock cluster receipt is incomplete"
         );
         stock_inputs.verify_receipt(&stock_manifest, &stock)?;
@@ -348,185 +343,208 @@ impl Scenario for RoleDirectories {
             migrated.runtime().fe_trino_port,
             deadline,
         )?;
-        let schema = prepared.budget.identity().resource_name("cfg3d")?;
+        let schema = prepared.scope.clone();
         let table = format!("ice_rest.{schema}.physical_rows");
-        writer.execute(format!("CREATE SCHEMA ice_rest.{schema}"))?;
-        writer.execute(format!(
-            "CREATE TABLE {table} (value INTEGER) WITH (format_version = 2)"
-        ))?;
-        writer.execute(format!("INSERT INTO {table} VALUES (13), (37), (484)"))?;
-        let query = format!("SELECT value FROM {table} ORDER BY value");
-        let actor = RawTrinoClient::new(
-            migrated.runtime().fe_trino_port,
-            migrated.sql_user(),
-            deadline,
-            &prepared.root.join("nova-physical-select-http"),
+        let stock_port = port(&stock, "coordinator_host_port")?;
+        let mut schema_owner = register(
+            &prepared.root,
+            "role-directories-shared-schema",
+            &schema,
+            &format!("ice_rest.{schema}"),
         )?;
-        let nova_errors = object_errors::observe(
-            &RawTrinoClient::new(
+        let result = (|| -> Result<()> {
+            writer.execute(format!("CREATE SCHEMA ice_rest.{schema}"))?;
+            writer.execute(format!(
+                "CREATE TABLE {table} (value INTEGER) WITH (format_version = 2)"
+            ))?;
+            writer.execute(format!("INSERT INTO {table} VALUES (13), (37), (484)"))?;
+            let query = format!("SELECT value FROM {table} ORDER BY value");
+            let actor = RawTrinoClient::new(
                 migrated.runtime().fe_trino_port,
                 migrated.sql_user(),
                 deadline,
-                &prepared.root.join("nova-object-errors-http"),
-            )?,
-            &schema,
-        )?;
-        save(&prepared.root, "nova-object-errors.json", &nova_errors)?;
-        let pages = super::trino_protocol::success(&actor, &query)?;
-        let terminal = super::trino_protocol::terminal(&pages)?.json()?;
-        let query_id = required_text(&terminal, "id")?;
-        let mut rows = Vec::new();
-        for page in &pages {
-            let body = page.json()?;
-            ensure!(body["id"] == query_id, "physical SELECT changed query ID");
-            if let Some(data) = body["data"].as_array() {
-                rows.extend(data.iter().cloned());
-            }
-        }
-        ensure!(
-            rows == [json!([13]), json!([37]), json!([484])],
-            "NovaRocks physical row oracle failed: {rows:?}"
-        );
-        ensure!(
-            terminal["stats"]["nodes"]
-                .as_u64()
-                .is_some_and(|nodes| nodes > 0)
-                && terminal["stats"]["physicalInputBytes"]
-                    .as_u64()
-                    .is_some_and(|bytes| bytes > 0),
-            "physical SELECT had no remote input on its successful terminal page: {terminal}"
-        );
-        let files_query = format!(
-            "SELECT file_path, record_count FROM ice_rest.{schema}.\"physical_rows$files\" ORDER BY file_path"
-        );
-        let files = writer.execute(&files_query)?;
-        ensure!(
-            !files.rows.is_empty(),
-            "fixture table has no data file identity"
-        );
-        save(
-            &prepared.root,
-            "nova-scan.json",
-            &json!({
-                "query_id": query_id, "rows": rows, "terminal": terminal, "data_files": json_rows(&files.rows)?,
-            }),
-        )?;
-
-        // Each engine owns its original lifecycle. The shared table remains until both reads have completed.
-        migrated.shutdown()?;
-        context.action("Observed migrated NovaRocks FE and three BE exits before the stock scan");
-        let host_port = port(&stock, "coordinator_host_port")?;
-        let client = TrinoClient::new(ClientConfig {
-            host: "127.0.0.1".into(),
-            port: host_port,
-            user: "root".into(),
-            source: "novarocks-cfg3d".into(),
-        })?;
-        let mut session = ClientSession::new("UTC");
-        let nodes_sql = "SELECT node_id, coordinator FROM system.runtime.nodes WHERE state = 'active' ORDER BY node_id";
-        let expected: BTreeSet<_> = prepared
-            .installation_ids
-            .iter()
-            .map(|(role, id)| (id.clone(), *role == "coordinator"))
-            .collect();
-        loop {
-            prepared.budget.check_work()?;
-            let poll_deadline = deadline.min(Instant::now() + Duration::from_secs(3));
-            if let Ok(nodes) = client.execute(&mut session, nodes_sql, poll_deadline) {
-                let found: BTreeSet<_> = nodes
-                    .rows
-                    .iter()
-                    .filter_map(|row| match row.as_slice() {
-                        [TrinoValue::Text(id), TrinoValue::Boolean(coordinator)] => {
-                            Some((id.clone(), *coordinator))
-                        }
-                        _ => None,
-                    })
-                    .collect();
-                ensure!(
-                    found.is_subset(&expected),
-                    "stock Trino admitted an unexpected member: {found:?}"
-                );
-                save(&prepared.root, "stock-nodes.json", &json_rows(&nodes.rows)?)?;
-                if found == expected && nodes.rows.len() == 4 {
-                    break;
+                &prepared.root.join("nova-physical-select-http"),
+            )?;
+            let nova_errors = object_errors::observe(
+                &RawTrinoClient::new(
+                    migrated.runtime().fe_trino_port,
+                    migrated.sql_user(),
+                    deadline,
+                    &prepared.root.join("nova-object-errors-http"),
+                )?,
+                &schema,
+            )?;
+            save(&prepared.root, "nova-object-errors.json", &nova_errors)?;
+            let pages = super::trino_protocol::success(&actor, &query)?;
+            let terminal = super::trino_protocol::terminal(&pages)?.json()?;
+            let query_id = required_text(&terminal, "id")?;
+            let mut rows = Vec::new();
+            for page in &pages {
+                let body = page.json()?;
+                ensure!(body["id"] == query_id, "physical SELECT changed query ID");
+                if let Some(data) = body["data"].as_array() {
+                    rows.extend(data.iter().cloned());
                 }
             }
             ensure!(
-                Instant::now() < deadline,
-                "stock Trino did not converge to the four exact installation IDs"
+                rows == [json!([13]), json!([37]), json!([484])],
+                "NovaRocks physical row oracle failed: {rows:?}"
             );
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        let stock_errors = object_errors::observe(
-            &RawTrinoClient::new(
-                host_port,
-                "root",
-                deadline,
-                &prepared.root.join("stock-object-errors-http"),
-            )?,
-            &schema,
-        )?;
-        save(&prepared.root, "stock-object-errors.json", &stock_errors)?;
-        ensure!(
-            nova_errors == stock_errors,
-            "candidate SQL object responses differ from stock Trino 484: candidate={nova_errors}, stock={stock_errors}"
-        );
-        let stock_result = client.execute(&mut session, &query, deadline)?;
-        ensure!(
-            integer_column(&stock_result)? == [13, 37, 484],
-            "stock Trino physical row oracle failed"
-        );
-        ensure!(
-            stock_result
-                .query_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
-            "invalid observed Trino query ID"
-        );
-        let physical_input = client.execute(&mut session, &format!(
-            "SELECT node_id, physical_input_bytes FROM system.runtime.tasks WHERE query_id = '{}' AND physical_input_bytes > 0",
-            stock_result.query_id,
-        ), deadline)?;
-        let stock_files = client.execute(&mut session, &files_query, deadline)?;
-        ensure!(
-            json_rows(&stock_files.rows)? == json_rows(&files.rows)?,
-            "the same Iceberg table exposed different data file identities"
-        );
-        save(
-            &prepared.root,
-            "stock-scan.json",
-            &json!({
-                "query_id": stock_result.query_id, "rows": integer_column(&stock_result)?,
-                "physical_input": json_rows(&physical_input.rows)?, "data_files": json_rows(&stock_files.rows)?,
-            }),
-        )?;
-        ensure!(
-            physical_input
-                .rows
-                .iter()
-                .any(|row| matches!(row.as_slice(),
-            [TrinoValue::Text(id), TrinoValue::Integer(bytes)] if *bytes > 0
-            && expected.contains(&(id.clone(), false)))),
-            "no expected Trino worker physically read the target query's data"
-        );
-        verify_files(
-            prepared
-                .env_file
-                .parent()
-                .context("fixed publication directory")?,
-            &prepared.original_files,
-        )?;
-        verify_files(&prepared.nova_role_mount, &prepared.original_files)?;
-        stock_inputs.verify_files()?;
-        context.action("Verified byte-identical inputs and the stock Trino worker's physical scan for the exact statement");
-        if prepared.env_file.parent() != Some(prepared.nova_role_mount.as_path()) {
             ensure!(
-                role_mounts,
-                "an explicit alternate role mount must be read-only"
+                terminal["stats"]["nodes"]
+                    .as_u64()
+                    .is_some_and(|nodes| nodes > 0)
+                    && terminal["stats"]["physicalInputBytes"]
+                        .as_u64()
+                        .is_some_and(|bytes| bytes > 0),
+                "physical SELECT had no remote input on its successful terminal page: {terminal}"
             );
+            let files_query = format!(
+                "SELECT file_path, record_count FROM ice_rest.{schema}.\"physical_rows$files\" ORDER BY file_path"
+            );
+            let files = writer.execute(&files_query)?;
+            ensure!(
+                !files.rows.is_empty(),
+                "fixture table has no data file identity"
+            );
+            save(
+                &prepared.root,
+                "nova-scan.json",
+                &json!({
+                    "query_id": query_id, "rows": rows, "terminal": terminal, "data_files": json_rows(&files.rows)?,
+                }),
+            )?;
+
+            // Each engine owns its original lifecycle. The shared table remains until both reads have completed.
+            migrated.shutdown()?;
+            context
+                .action("Observed migrated NovaRocks FE and three BE exits before the stock scan");
+            let client = TrinoClient::new(ClientConfig {
+                host: "127.0.0.1".into(),
+                port: stock_port,
+                user: "root".into(),
+                source: "novarocks-cfg3d".into(),
+            })?;
+            let mut session = ClientSession::new("UTC");
+            let nodes_sql = "SELECT node_id, coordinator FROM system.runtime.nodes WHERE state = 'active' ORDER BY node_id";
+            let expected: BTreeSet<_> = prepared
+                .installation_ids
+                .iter()
+                .map(|(role, id)| (id.clone(), *role == "coordinator"))
+                .collect();
+            loop {
+                crate::scenario::check_scenario_deadline(deadline)?;
+                let poll_deadline = deadline.min(Instant::now() + Duration::from_secs(3));
+                if let Ok(nodes) = client.execute(&mut session, nodes_sql, poll_deadline) {
+                    let found: BTreeSet<_> = nodes
+                        .rows
+                        .iter()
+                        .filter_map(|row| match row.as_slice() {
+                            [TrinoValue::Text(id), TrinoValue::Boolean(coordinator)] => {
+                                Some((id.clone(), *coordinator))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    ensure!(
+                        found.is_subset(&expected),
+                        "stock Trino admitted an unexpected member: {found:?}"
+                    );
+                    save(&prepared.root, "stock-nodes.json", &json_rows(&nodes.rows)?)?;
+                    if found == expected && nodes.rows.len() == 4 {
+                        break;
+                    }
+                }
+                ensure!(
+                    Instant::now() < deadline,
+                    "stock Trino did not converge to the four exact installation IDs"
+                );
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let stock_errors = object_errors::observe(
+                &RawTrinoClient::new(
+                    stock_port,
+                    "root",
+                    deadline,
+                    &prepared.root.join("stock-object-errors-http"),
+                )?,
+                &schema,
+            )?;
+            save(&prepared.root, "stock-object-errors.json", &stock_errors)?;
+            ensure!(
+                nova_errors == stock_errors,
+                "candidate SQL object responses differ from stock Trino 484: candidate={nova_errors}, stock={stock_errors}"
+            );
+            let stock_result = client.execute(&mut session, &query, deadline)?;
+            ensure!(
+                integer_column(&stock_result)? == [13, 37, 484],
+                "stock Trino physical row oracle failed"
+            );
+            ensure!(
+                stock_result
+                    .query_id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'),
+                "invalid observed Trino query ID"
+            );
+            let physical_input = client.execute(&mut session, &format!(
+                "SELECT node_id, physical_input_bytes FROM system.runtime.tasks WHERE query_id = '{}' AND physical_input_bytes > 0",
+                stock_result.query_id,
+            ), deadline)?;
+            let stock_files = client.execute(&mut session, &files_query, deadline)?;
+            ensure!(
+                json_rows(&stock_files.rows)? == json_rows(&files.rows)?,
+                "the same Iceberg table exposed different data file identities"
+            );
+            save(
+                &prepared.root,
+                "stock-scan.json",
+                &json!({
+                    "query_id": stock_result.query_id, "rows": integer_column(&stock_result)?,
+                    "physical_input": json_rows(&physical_input.rows)?, "data_files": json_rows(&stock_files.rows)?,
+                }),
+            )?;
+            ensure!(
+                physical_input
+                    .rows
+                    .iter()
+                    .any(|row| matches!(row.as_slice(),
+                [TrinoValue::Text(id), TrinoValue::Integer(bytes)] if *bytes > 0
+                && expected.contains(&(id.clone(), false)))),
+                "no expected Trino worker physically read the target query's data"
+            );
+            verify_files(
+                prepared
+                    .env_file
+                    .parent()
+                    .context("fixed publication directory")?,
+                &prepared.original_files,
+            )?;
+            verify_files(&prepared.nova_role_mount, &prepared.original_files)?;
+            stock_inputs.verify_files()?;
+            context.action("Verified byte-identical inputs and the stock Trino worker's physical scan for the exact statement");
+            if prepared.env_file.parent() != Some(prepared.nova_role_mount.as_path()) {
+                ensure!(
+                    role_mounts,
+                    "an explicit alternate role mount must be read-only"
+                );
+            }
+            Ok(())
+        })();
+        let cleanup = (|| -> Result<()> {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let mut cleanup = SqlSession::new("root", stock_port, deadline)?;
+            cleanup.execute(format!("DROP TABLE IF EXISTS {table}"))?;
+            cleanup.execute(format!("DROP SCHEMA IF EXISTS ice_rest.{schema}"))?;
+            Ok(())
+        })();
+        let settled = schema_owner.settle(&cleanup);
+        match (result, cleanup, settled) {
+            (result, Ok(()), Ok(())) => result,
+            (primary, cleanup, settled) => Err(anyhow::anyhow!(
+                "role-directories shared schema {schema}: scenario={primary:?}, cleanup={cleanup:?}, registration={settled:?}"
+            )),
         }
-        Ok(())
     }
 
     fn teardown(&self) -> Result<()> {
@@ -554,29 +572,9 @@ impl Scenario for RoleDirectories {
         } else {
             Ok(())
         };
-        let outcome = if stop.is_ok() {
-            invoke(
-                &prepared,
-                "fixture_run.py",
-                "cleanup-run",
-                "rest-cleanup",
-                &[],
-                true,
-            )
-            .and_then(|body| {
-                let cleanup: Value = serde_json::from_str(&body)?;
-                ensure!(
-                    cleanup["complete"] == true,
-                    "fixture run cleanup did not settle"
-                );
-                Ok(())
-            })
-        } else {
-            stop
-        };
         let mut registration = prepared.registration.expect("tracked external fixture");
-        let settlement = registration.settle(&outcome);
-        outcome?;
+        let settlement = registration.settle(&stop);
+        stop?;
         settlement
     }
 }
@@ -584,6 +582,7 @@ impl Scenario for RoleDirectories {
 fn role_declaration(declaration: ScenarioDeclaration) -> ScenarioDeclaration {
     declaration
         .with_environment(ROLE_PUBLICATION_ENVIRONMENT)
+        .with_environment(PUBLISHED_ROLE_DIRECTORIES)
         .with_environment(super::declarations::DOCKER_ENVIRONMENT)
         .with_workers(WORKERS)
         .with_fixture(ScenarioFixture::PublishedRest)
@@ -603,79 +602,89 @@ struct PublishedRoles {
 
 struct RolePublication {
     env_file: PathBuf,
-    storage: String,
     nova_role_mount: PathBuf,
     roles: PublishedRoles,
     installation_ids: BTreeMap<&'static str, String>,
     role_files: BTreeMap<String, String>,
 }
 
-fn read_role_publication(budget: &RunBudget) -> Result<RolePublication> {
-    let (env_file, storage) = crate::scenario::supplied_rest_publication(budget)?;
+fn read_role_publication() -> Result<RolePublication> {
+    let env_file = crate::scenario::shared_fixture_environment()?;
     let publication = env_file
         .parent()
-        .context("role-directory publication parent")?;
+        .context("shared fixture environment parent")?;
     let nova_role_mount = std::env::var_os(ROLE_MOUNT.input.name)
         .map(PathBuf::from)
         .map_or_else(|| Ok(publication.to_path_buf()), fs::canonicalize)
-        .context("resolve the NovaRocks mount of the role publication")?;
-    let storage = storage.to_json()?;
-    let manifest: Value = serde_json::from_slice(&fs::read(publication.join("manifest.json"))?)?;
-    let settings = &manifest["novarocks"];
-    let roles = &settings["role_endpoints"];
+        .context("resolve the NovaRocks role mount")?;
     let mut installation_ids = BTreeMap::new();
-    let mut directories = BTreeMap::new();
-    for instance in INSTANCES {
-        let etc = PathBuf::from(required_text(&settings["role_etc_dirs"], instance)?);
+    let mut role_directories = Vec::with_capacity(INSTANCES.len());
+    let mut backend_ports = Vec::new();
+    let mut coordinator_ports = None;
+    let mut environment = None;
+    for (instance, input) in INSTANCES.into_iter().zip(PUBLISHED_ROLE_DIRECTORIES) {
+        let relative = Path::new("roles").join(instance);
+        let supplied = PathBuf::from(input.read()?);
+        let directory = publication.join(&relative);
         ensure!(
-            etc.canonicalize()? == etc && etc.starts_with(publication),
-            "role {instance} escaped its fixed publication"
+            supplied.canonicalize()? == directory && directory.canonicalize()? == directory,
+            "role {instance} is outside its documented fixture directory"
         );
-        directories.insert(
-            instance,
-            nova_role_mount.join(etc.strip_prefix(publication)?),
+        let config = fs::read_to_string(directory.join("config.properties"))?;
+        let node = fs::read_to_string(directory.join("node.properties"))?;
+        let sidecar = fs::read_to_string(directory.join("novarocks.properties"))?;
+        let front = instance == "coordinator";
+        ensure!(
+            exact_property(&config, "coordinator")? == if front { "true" } else { "false" },
+            "role {instance} has the wrong coordinator option"
         );
-        installation_ids.insert(
-            instance,
-            required_text(&roles[instance], "installation_id")?.to_owned(),
+        installation_ids.insert(instance, exact_property(&node, "node.id")?.to_owned());
+        let shared_environment = exact_property(&node, "node.environment")?;
+        ensure!(
+            environment
+                .get_or_insert_with(|| shared_environment.to_owned())
+                .as_str()
+                == shared_environment,
+            "role {instance} has a different node environment"
         );
+        let http = exact_property(&config, "http-server.http.port")?.parse()?;
+        if front {
+            coordinator_ports = Some((
+                http,
+                exact_property(&sidecar, "novarocks.local-client.port")?.parse()?,
+                exact_property(&sidecar, "novarocks.local-client.user")?.to_owned(),
+            ));
+        } else {
+            backend_ports.push(BePorts {
+                http,
+                grpc: exact_property(&sidecar, "novarocks.internal-communication.port")?.parse()?,
+                control_grpc: exact_property(
+                    &sidecar,
+                    "novarocks.internal-communication.control-port",
+                )?
+                .parse()?,
+            });
+        }
+        role_directories.push(nova_role_mount.join(relative));
     }
+    let (fe_http_port, fe_trino_port, local_sql_user) =
+        coordinator_ports.context("missing coordinator fixture ports")?;
     let roles = PublishedRoles {
-        coordinator: directories
-            .remove("coordinator")
-            .context("FE role directory")?,
-        backends: INSTANCES[1..]
-            .iter()
-            .map(|instance| directories.remove(instance).context("BE role directory"))
-            .collect::<Result<_>>()?,
+        coordinator: role_directories.remove(0),
+        backends: role_directories,
         runtime: CrossProcessRuntime {
-            fe_http_port: port(&roles["coordinator"], "http_port")?,
-            fe_trino_port: port(&roles["coordinator"], "local_sql_port")?,
-            be: INSTANCES[1..]
-                .iter()
-                .map(|instance| {
-                    Ok(BePorts {
-                        http: port(&roles[instance], "http_port")?,
-                        grpc: port(&roles[instance], "native_port")?,
-                        control_grpc: port(&roles[instance], "control_port")?,
-                    })
-                })
-                .collect::<Result<_>>()?,
+            fe_http_port,
+            fe_trino_port,
+            be: backend_ports,
         },
-        environment: required_text(settings, "node_environment")?.to_owned(),
-        local_sql_user: required_text(&roles["coordinator"], "local_sql_user")?.to_owned(),
+        environment: environment.context("missing role fixture environment")?,
+        local_sql_user,
     };
-    let files: BTreeMap<String, String> =
-        serde_json::from_slice(&fs::read(publication.join("files.json"))?)?;
-    let role_files: BTreeMap<_, _> = files
-        .into_iter()
-        .filter(|(name, _)| name.starts_with("roles/"))
-        .collect();
+    let role_files = read_role_files(publication)?;
     ensure!(
         !role_files.is_empty(),
-        "fixture omitted role-file content identities"
+        "fixture omitted role configuration files"
     );
-    verify_files(publication, &role_files)?;
     if nova_role_mount != publication {
         verify_files(&nova_role_mount, &role_files)?;
         for instance in INSTANCES {
@@ -687,11 +696,31 @@ fn read_role_publication(budget: &RunBudget) -> Result<RolePublication> {
     }
     Ok(RolePublication {
         env_file,
-        storage,
         nova_role_mount,
         roles,
         installation_ids,
         role_files,
+    })
+}
+
+fn exact_property<'a>(properties: &'a str, key: &str) -> Result<&'a str> {
+    let mut entries = properties
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .filter_map(|(name, value)| (name == key).then_some(value));
+    let value = entries
+        .next()
+        .with_context(|| format!("role configuration omitted {key}"))?;
+    ensure!(
+        entries.next().is_none() && !value.is_empty(),
+        "invalid role configuration property {key}"
+    );
+    Ok(value)
+}
+
+fn valid_image_id(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|digest| {
+        digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
     })
 }
 
@@ -949,22 +978,36 @@ fn invoke(
         "command.json",
         &json!({
             "program": program, "operation": operation, "args": args, "publication": prepared.env_file,
-            "run": prepared.budget.identity().run_id,
+            "scope": prepared.scope,
         }),
     )?;
     let mut command = ManagedCommand::new("python3");
+    let work = if cleanup {
+        Instant::now() + Duration::from_secs(30)
+    } else {
+        prepared.deadline
+    };
+    let deadline = if cleanup {
+        work
+    } else {
+        work + Duration::from_secs(20)
+    };
+    crate::scenario::check_scenario_deadline(work)?;
     command
         .arg(program)
         .arg(operation)
         .arg("--env-file")
         .arg(&prepared.env_file)
+        .arg("--remaining")
+        .arg(
+            work.saturating_duration_since(Instant::now())
+                .as_secs_f64()
+                .to_string(),
+        )
         .args(args)
-        .env("NOVAROCKS_WORKSPACE_ROOT", &repository)
-        .env("NOVA_FIXTURE_RUN_CONTEXT", prepared.budget.to_json()?)
-        .env("NOVA_FIXTURE_RUN_STORAGE", &prepared.storage);
-    let deadline = prepared.budget.deadline();
+        .env("NOVAROCKS_WORKSPACE_ROOT", &repository);
     if !cleanup {
-        command.terminate_at(prepared.budget.work_deadline(), deadline);
+        command.terminate_at(work, deadline);
     }
     command.observe_group_exit_until(deadline);
     let new_log = |name| {
@@ -1019,13 +1062,21 @@ fn path_text(path: &Path) -> Result<&str> {
 }
 
 fn verify_files(root: &Path, expected: &BTreeMap<String, String>) -> Result<()> {
+    ensure!(
+        read_role_files(root)? == *expected,
+        "frozen role files changed"
+    );
+    Ok(())
+}
+
+fn read_role_files(root: &Path) -> Result<BTreeMap<String, String>> {
     let roles = root.join("roles");
     ensure!(
         roles.canonicalize()? == roles,
         "role directory tree must be canonical"
     );
     let mut pending = vec![roles];
-    let mut count = 0;
+    let mut files = BTreeMap::new();
     while let Some(directory) = pending.pop() {
         for entry in fs::read_dir(directory)? {
             let entry = entry?;
@@ -1037,16 +1088,11 @@ fn verify_files(root: &Path, expected: &BTreeMap<String, String>) -> Result<()> 
                 let name = path_text(path.strip_prefix(root)?)?;
                 ensure!(kind.is_file(), "invalid frozen role file {name}");
                 let digest = format!("{:x}", Sha256::digest(fs::read(&path)?));
-                ensure!(
-                    expected.get(name) == Some(&digest),
-                    "unexpected or changed frozen role file: {name}"
-                );
-                count += 1;
+                files.insert(name.to_owned(), digest);
             }
         }
     }
-    ensure!(count == expected.len(), "frozen role files are missing");
-    Ok(())
+    Ok(files)
 }
 
 fn json_rows(rows: &[Vec<TrinoValue>]) -> Result<Vec<Vec<Value>>> {

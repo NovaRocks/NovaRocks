@@ -36,7 +36,7 @@ The bootstrap path supports these standard benchmark data sets:
 - TPC-H SF1 through `tpch-dbgen`
 - TPC-DS 1GB through `dsdgen`
 
-Spark producer 从固定机器容器的 AWS 环境读取访问材料，bootstrap 不把凭证拼入 Spark 命令行。`NOVAROCKS_BENCHMARK_SPARK_MEMORY` 可显式设置当前环境所需的 driver/executor heap；它不改变数据规模、p4布局、fixture key判据或结果oracle。
+Spark producer 从配置所选的 Spark 容器读取访问材料，bootstrap 不把凭证拼入 Spark 命令行。`NOVAROCKS_BENCHMARK_SPARK_MEMORY` 可显式设置当前环境所需的 driver/executor heap；它不改变数据规模、p4布局、fixture key判据或结果oracle。
 
 Benchmark data must come from standard generators. Spark is only used to
 convert generated pipe-delimited raw files into Iceberg tables. TPC-H and
@@ -58,70 +58,43 @@ The standard SF1/1GB fixture also pins the tested `p4` table layout:
 These values are part of the immutable fixture contract. Changing them creates
 a new fixture key; it never mutates or deletes an existing READY fixture.
 
-## Manual Bootstrap
+## 显式准备和深检
 
-Start or reuse the shared Iceberg REST, MinIO, and Spark test fixture:
-
-```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-```
-
-Start NovaRocks standalone with the generated worktree config:
+先按 [共享 fixture 文档](../../../../docker/iceberg-rest/README.md) 启动 MinIO、REST 和 Spark。
+在同一工作树生成三个标准比例的 resolver 输入。
 
 ```bash
-NO_PROXY=127.0.0.1,localhost \
-cargo run -p novarocks-server -- all-in-one \
-  --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
+fixture=docker/iceberg-rest
+python3 "$fixture/generate-config.py" --dataset ssb=1 --dataset tpc-h=1 --dataset tpc-ds=1GB
+source "$fixture/runtime/local/env.sh"
+producer=tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh
+for dataset in ssb:1 tpc-h:1 tpc-ds:1GB; do
+  suite="${dataset%:*}"
+  scale="${dataset#*:}"
+  spec="$fixture/runtime/local/datasets/$suite-$scale.json"
+  "$producer" --suite "$suite" --scale "$scale" --resolved-dataset "$spec" --ensure
+  "$producer" --suite "$suite" --scale "$scale" --resolved-dataset "$spec" --check
+done
 ```
 
-In another shell, resolve the immutable fixture key and run the bootstrap
-driver with that exact resolver output. This path does not connect to the
-NovaRocks MySQL endpoint or create an external catalog:
-
-```bash
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-resolved_dataset="$(mktemp)"
-python3 tests/sql/fixtures/benchmarks/resolve_benchmark_fixture.py \
-  --suite ssb --scale 1 \
-  --shared-root "$NOVA_ENV_SHARED_BENCHMARK_ROOT" > "$resolved_dataset"
-tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
-  --suite ssb \
-  --scale 1 \
-  --resolved-dataset "$resolved_dataset" \
-  --ensure
-rm -f "$resolved_dataset"
-```
-
-Use `--suite tpc-h --scale 1` for TPC-H SF1 and `--suite tpc-ds --scale 1GB`
-for TPC-DS 1GB. The TPC-DS `1GB` label is passed to `dsdgen` as scale `1`.
-
-`--check` reports a typed READY result without building. `--ensure` reuses a
-valid READY and builds only when READY is absent; a malformed READY fixture
-fails closed. Each build writes its own staging prefix and publishes READY
-with a normal PUT after the manifest and referenced objects are complete.
-READY records the completed data location; simultaneous manual producers are
-not coordinated. Published data and sibling contract keys are retained.
+环境中的 Compose 与 Spark 配置决定实际客户端指向。供给者自行保管 staging 的数据和发布标记。
+现有数据可按同一 resolver 合同显式导入。导入完整对象后运行独立 `--check`，核对完成标记、
+manifest、metadata 和统计对象。producer 完成检查后以普通 PUT 发布 READY。
 
 ## 通过 SQL runner 读取 READY 数据集
 
-在已准备好 MinIO READY 输入的工作树启动 fixture，再运行套件。
+生成的 `[prepared_datasets."<suite>"]` 按比例指定 resolver 文件。手写相同 TOML
+时，输入路径可相对该 TOML。真实验证使用 1FE+3BE 和准备好的 runner、Server。
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite ssb \
-  --mode verify
+"$sql_runner" --config "$NOVAROCKS_SQL_TEST_CONFIG" --suite tpc-h --include-explicit \
+  --cluster-mode cross-process --cluster-size 3 --cluster-launch-profile performance --mode verify
 ```
 
-TPC-H 与 TPC-DS 分别选择 `--suite tpc-h` 和 `--suite tpc-ds`。标准比例来自各套件的 `[prepared_dataset]` 声明。
-
-runner 通过 `--check` 绑定已有 READY，读取 manifest 中每张表的元数据地址，并把地址登记到本批私有 REST catalog 的 `ssb`、`tpch` 或 `tpcds` schema。REST 服务与角色继续读取原 MinIO 中的元数据和数据文件，catalog 在 SQL runner 中保持只读。运行结束后私有 REST 的登记随容器回收，原 READY 对象保留。准备输入仍使用上面的手动 `--ensure` 命令。基准登记需要 MinIO，OSS 的共享 REST 环境在启动套件前拒绝该用途。
+消费者按所选比例读一次 READY，绑定同一个响应给出的准确 warehouse 与 manifest。
+通过共享 stock REST 在独立 schema 注册表，读取实际 SQL 数据并对比原 golden。
+收尾以实际 REST 登记列表为准。解除登记省略 purge，之后通过 SQL RESTRICT 删除空 schema。
+READY schema 独立于普通前缀 CASCADE。发布内容按独立的保留安排保护，以便已绑定的调用完成读取。
 
 ## Manual Generator Cache Recovery
 
@@ -153,38 +126,5 @@ TPC-H and TPC-DS archives are pinned by commit and downloaded from GitHub
 
 ## Dry Run
 
-The bootstrap script can print resolved paths without generating data,
-uploading data, or invoking Spark:
-
-```bash
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
-tests/sql/fixtures/benchmarks/bootstrap_benchmark_data.sh \
-  --suite ssb \
-  --scale 1 \
-  --dry-run
-```
-
-Expected output includes:
-
-```text
-DRY_RUN suite=ssb scale=1
-```
-
-For TPC-DS, dry-run output also shows the normalized generator scale:
-
-```text
-DRY_RUN suite=tpc-ds scale=1GB generator_scale=1
-```
-
-### 共享机器运行预算
-
-共享消费者通过本次不可变 publication 读取机器事实，继承
-`NOVA_FIXTURE_RUN_CONTEXT` 的 run 身份与原截止时间。嵌套 Spark 调用不会重置
-预算；容器内 owner 负责准确进程组的终止与实际 wait。正常清理失败会返回失败，
-不能以未来 TTL 清扫代替本次清理。私有 publication 保留其原有资源 owner。
-
-benchmark root 内全部对象（包括 READY 引用的 warehouse 和未引用 staging）均为
-保留输入；TTL 与机器升级不删除它们。bootstrap 只向本次新 staging 条件上传 raw
-对象，不先递归删除 prefix。迁移前后使用 resolver、bootstrap `--check` 和完整
-对象清单/内容核验确认输入；临时容器目录与本地构建文件不属于这些持久数据。
+`--dry-run` 展示选中 resolver 的具体路径。调用方式与准备命令一致，将
+`--ensure` 改为 `--dry-run`。深检、SQL 读回和清理各自需要相应的实际调用。

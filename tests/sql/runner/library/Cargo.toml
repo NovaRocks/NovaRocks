@@ -39,7 +39,8 @@ chrono.workspace = true
 chrono-tz.workspace = true
 novarocks-cluster-harness.workspace = true
 novarocks-test-support.workspace = true
-novarocks-failpoint.workspace = true
+novarocks-dev-controls.workspace = true
+novarocks-observation-markers.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-sql.workspace = true
 rayon = "1.10"
@@ -49,6 +50,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 toml.workspace = true
 tempfile.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 novarocks-fs.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "sync", "signal"] }

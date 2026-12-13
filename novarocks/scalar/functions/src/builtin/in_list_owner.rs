@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::binding_control;
+use crate::binding_control;
 use crate::{
     CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingDeclaration,
     FunctionBindingError, FunctionBindingRequest, FunctionBindingResolver,

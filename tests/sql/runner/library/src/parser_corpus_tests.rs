@@ -7,7 +7,7 @@ use crate::session::split_trino_step_sql;
 use crate::shell::is_shell_step;
 use crate::types::RunnerConfig;
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
+
 use novarocks_sql_parser::{ParserError, ast::TrinoStatement, parser::parse_statement};
 use regex::Regex;
 use std::path::Path;
@@ -109,13 +109,8 @@ fn bound_complex_type_corpus_preserves_original_step_and_error_ordinals() -> Res
         suite_name.to_owned(),
         list_sql_files(&suite.sql_dir, &suite.sql_glob)?,
     )]);
-    let budget = RunBudget::admit(
-        FixturePolicy::default(),
-        ScratchIdentity::create("s3://novarocks/runner-corpus-unit")?,
-        600,
-        None,
-    )?;
-    let mut names = RunNames::prepare(&budget, &sources)?;
+    let run_id = crate::fixture_context::TEST_RUN_ID;
+    let mut names = RunNames::prepare(run_id, &sources)?;
     let mut config = RunnerConfig::default();
     names.seal_catalogs(&config, &sources, &suites)?;
     config.fixture_names = Some(Arc::new(names));

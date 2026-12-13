@@ -53,8 +53,7 @@ impl PureCompileControl for FixtureControl {
 }
 
 fn rng_subset() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let definition = actual
         .definition("rand", FunctionKind::Scalar)
         .unwrap()
@@ -414,7 +413,6 @@ fn package_with_case(
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: fragment.nodes()[&limit_node].output.clone(),
         fields: output

@@ -126,7 +126,6 @@ pub(super) fn description(
     })
     .unwrap();
     plan.set_result_port(p::ResultPort {
-        scalar_schema: None,
         fragment: root_id,
         output: p::OutputPort {
             node: receiving,

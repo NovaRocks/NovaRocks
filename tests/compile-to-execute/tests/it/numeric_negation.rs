@@ -19,13 +19,13 @@ mod scalar {
         array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array},
         datatypes::DataType,
     };
+    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
     use novarocks_execution::runtime::task::execution_failure::ExecutionFailure;
     use novarocks_expression::testkit::PassThroughCallHost;
     use novarocks_expression::{
         CompiledExpressionInstance, EvaluationInput, ExprEvaluationFailure,
         RequiredExpressionRowError,
     };
-    use novarocks_functions::testkit::shared_installed_builtin_owner_catalogue;
     use novarocks_functions::*;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql_testkit::sql_source;
@@ -374,10 +374,10 @@ mod scalar {
 }
 mod ordered {
     use arrow::datatypes::DataType;
+    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
     use novarocks_physical_plan::{
         FunctionArgumentType, NodeKind, PhysicalCallSite, StaticFunctionArgument,
     };
-    use novarocks_sql_testkit::installed_builtin_owner_catalogue;
     use novarocks_sql_testkit::sql_source_with_semantics;
     use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
 

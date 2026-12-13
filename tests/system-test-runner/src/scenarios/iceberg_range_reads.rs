@@ -36,7 +36,6 @@ use novarocks_cluster_harness::delayed_s3::{
     DelayedS3Config, DelayedS3EventKind, DelayedS3HoldMode, DelayedS3Proxy, DelayedS3ReadHold,
     DelayedS3ReadMatch,
 };
-use novarocks_cluster_harness::fixture_run::{RunBudget, canonical_s3};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use serde::{Deserialize, Serialize};
@@ -90,7 +89,7 @@ WHERE id BETWEEN 0 AND {rows} - 1 AND value = {value};
 fn seed_source(
     rest: &IsolatedIcebergRestFixture,
     root: &Path,
-    budget: &RunBudget,
+    deadline: std::time::Instant,
     short: bool,
 ) -> Result<Vec<SeedFile>> {
     use novarocks_test_support::{ManagedCommand, capture_command_until};
@@ -116,7 +115,7 @@ fn seed_source(
         .env("NOVA_ENV_REST_ENV_FILE", &env_file)
         .env("NOVAROCKS_WORKSPACE_ROOT", rest.workspace_root())
         .env("NOVAROCKS_SPARK_EXTRA_DEFAULTS", &spark_defaults)
-        .terminate_at(budget.work_deadline(), budget.deadline());
+        .terminate_at(deadline, deadline + std::time::Duration::from_secs(20));
     let open_log = |name: &str| {
         fs::OpenOptions::new()
             .read(true)
@@ -136,7 +135,7 @@ fn seed_source(
         command,
         open_log("range-source.stdout")?,
         open_log("range-source.stderr")?,
-        budget.work_deadline(),
+        deadline,
     )?;
     fs::write(
         root.join("range-source-exit.json"),
@@ -167,7 +166,7 @@ fn seed_source(
 fn seed_source(
     _: &IsolatedIcebergRestFixture,
     _: &Path,
-    _: &RunBudget,
+    _: std::time::Instant,
     _: bool,
 ) -> Result<Vec<SeedFile>> {
     anyhow::bail!("private Spark fixture process ownership requires Unix")
@@ -207,7 +206,7 @@ fn parse_source(
                 && file.size > 0
                 && file.path.starts_with(&scope)
                 && file.path.ends_with(".parquet")
-                && canonical_s3(&file.path).is_ok_and(|path| path == file.path)
+                && exact_s3_path(&file.path).is_ok()
                 && paths.insert(&file.path)),
         "Spark source did not publish the required physical Iceberg files",
     );
@@ -288,7 +287,7 @@ impl Scenario for RangeFunctional {
         true
     }
 
-    fn check_static_run_inputs(&self, _: usize, _: &RunBudget) -> Result<()> {
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
         ensure!(
             cfg!(unix),
             "private Spark fixture process ownership requires Unix"
@@ -296,19 +295,18 @@ impl Scenario for RangeFunctional {
         Ok(())
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("range fixture lock poisoned"))?;
         ensure!(slot.is_none(), "range fixture initialized twice");
-        let (rest, _) =
-            IsolatedIcebergRestFixture::start_private_with_budget(scenario_root, budget, false)
-                .context("start private range fixture")?;
+        let rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
+            .context("start private range fixture")?;
         // The runner can settle the private owner even if Spark or proxy setup fails.
         let fixture = slot.insert(LiveFixture {
             rest,
@@ -318,7 +316,7 @@ impl Scenario for RangeFunctional {
         let files = seed_source(
             &fixture.rest,
             scenario_root,
-            budget,
+            deadline,
             self.case == RangeCase::ShortConcurrent,
         )?;
         let proxy = fixture.proxy.insert(DelayedS3Proxy::start(DelayedS3Config {
@@ -667,13 +665,27 @@ fn single_snapshot(session: &mut SqlSession, sql: String) -> Result<i64> {
     Ok(*snapshot)
 }
 
+fn exact_s3_path(location: &str) -> Result<&str> {
+    let path = location
+        .strip_prefix("s3://")
+        .context("expected an S3 object")?;
+    let (bucket, key) = novarocks_fs::parse_object_store_path_parse_only(location)?;
+    ensure!(
+        path.split_once('/') == Some((bucket.as_str(), key.as_str()))
+            && !key.is_empty()
+            && !key
+                .bytes()
+                .any(|byte| byte <= 32 || b"%*?#".contains(&byte))
+            && key
+                .split('/')
+                .all(|segment| !matches!(segment, "" | "." | "..")),
+        "expected the exact canonical S3 object locator",
+    );
+    Ok(path)
+}
+
 fn proxy_object_path(location: &str) -> Result<String> {
-    let path = canonical_s3(location)?;
-    Ok(format!(
-        "/{}",
-        path.strip_prefix("s3://")
-            .context("expected an S3 object")?
-    ))
+    Ok(format!("/{}", exact_s3_path(location)?))
 }
 
 fn run_held_event_round(

@@ -571,7 +571,6 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
                 runtime_filter_bindings: Box::default(),
             },
             result: Some(p::ResultPort {
-                scalar_schema: None,
                 fragment: fragment.id(),
                 output: fragment.nodes()[&fragment.root()].output.clone(),
                 fields: fragment.nodes()[&fragment.root()]
@@ -753,7 +752,6 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([4; 16]).unwrap(),
             result: Some(p::ResultPort {
-                scalar_schema: None,
                 fragment: fragment.id(),
                 output: fragment.nodes()[&source].output.clone(),
                 fields: values
@@ -916,7 +914,6 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([5; 16]).unwrap(),
             result: Some(p::ResultPort {
-                scalar_schema: None,
                 fragment: fragment.id(),
                 output: fragment.nodes()[&source].output.clone(),
                 fields: values

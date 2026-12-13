@@ -123,7 +123,8 @@ fn context<'a>(
         environment: SqlPlanningEnvironment::Distributed,
         catalog,
         functions: crate::functions::builtin_sql_function_catalog(),
-        sealed_functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        sealed_functions:
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy: crate::constant::test_constant_policy(),
         control: SqlCompileControl::unbounded(),
     }

@@ -5,7 +5,7 @@
 ```bash
 python3 tests/benchmarks/uea4a2/fixtures/baselines/verify.py
 
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 python3 tests/benchmarks/uea4a2/fixtures/baselines/verify.py --online \
   --ssb-file /private/tmp/uea4a2-spark-20260923/spark-parquet-mr-1.17.1.parquet
 ```

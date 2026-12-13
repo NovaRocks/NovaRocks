@@ -187,3 +187,11 @@ SELECT parse_data_size('170141183460469231731687303715884105728B');
 -- query 29
 -- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
 SELECT TRY(parse_presto_data_size('170141183460469231731687303715884105728B'));
+
+-- query 30
+SELECT id,
+       round(atan2(approximate, approximate), 3) AS angle,
+       power(CAST(id AS DOUBLE), CAST(bits % 3 AS DOUBLE)) AS powered,
+       pow(CAST(id AS DOUBLE), CAST(bits % 3 AS DOUBLE)) AS alias_powered
+FROM ${case_db}.numeric_text_inputs
+ORDER BY id;

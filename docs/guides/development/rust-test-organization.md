@@ -188,8 +188,8 @@ nextest 的资源组、超时和 Miri 不在清单内：它们都能按测试名
 
 全局 allocator 作用于整个测试二进制，一个二进制只能有一个。白盒测试声明的 allocator 对这个 crate 的全部 lib 单元测试生效，
 所以它必须转发给 `System`，只在当前测试经线程局部开关启用时计数或注入失败，其余测试不受影响。
-`novarocks/scalar/functions/src/source_custody_resources_tests.rs` 与 `novarocks/rpc/codec/src/scalar_result.rs` 的测试模块
-是这种写法（它们的文件布局属于旧布局）。需要 allocator 的白盒测试复用 crate 里已有的那一个，没有时按这种写法在测试树里新建。
+`novarocks/scalar/functions/src/source_custody_resources_tests.rs` 的测试模块
+是这种写法（该文件属于旧布局）。需要 allocator 的白盒测试复用 crate 里已有的那一个，没有时按这种写法在测试树里新建。
 自定义 harness 只能作用于整个 target：需要它的性质改写成公开契约测试，进 harness 相同的独立 target。
 
 **反例。** “这些测试会互相干扰全局状态，所以各自一个 binary。”仓库的规范执行器 nextest 每个测试一个进程，
@@ -303,7 +303,7 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 必须由 `module_path!()` 去掉 crate 段后拼出，不能写死；入口测试在开头输出一行标记，父测试先确认标记出现，再判断
 子进程的结果。这样测试移动到别的模块后不会静默空跑。入口测试只在父测试为子进程设置的环境变量存在时才执行，
 否则直接返回，作为普通测试运行时不做任何事；标记是同一文件里输出方与检查方共用的常量。生产代码输出、由测试消费的日志标记
-仍按 AGENTS.md 在 `novarocks/failpoint/src/observation_marker.rs` 登记。`novarocks/control-runtime/tests/it/actor_failure_policy.rs`
+仍按 AGENTS.md 在 `novarocks/observation/markers/src/lib.rs` 登记。`novarocks/control-runtime/tests/it/actor_failure_policy.rs`
 是这种写法。
 
 ### testkit 的“两份类型”规则

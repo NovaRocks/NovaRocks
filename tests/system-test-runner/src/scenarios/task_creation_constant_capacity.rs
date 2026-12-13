@@ -27,7 +27,7 @@ use novarocks_cluster_harness::{
     LaunchProfile, QueryLifecycleFailureSite, QueryLifecycleStatementObservation, TestClusterOwner,
     test_sessions::ClusterTestSessionPlan,
 };
-use novarocks_failpoint::observation_marker::ObservationAction;
+use novarocks_observation_markers::ObservationAction;
 use novarocks_proto::novarocks::ApplyTaskOperationsRequest;
 use novarocks_test_trino_client::{StatementFailure, StatementResult, TrinoValue};
 use prost::Message;

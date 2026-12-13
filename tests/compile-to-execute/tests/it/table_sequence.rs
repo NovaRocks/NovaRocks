@@ -143,7 +143,6 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: id,
         output: fragment.nodes()[&root].output.clone(),
         fields: Box::from([ResultField {
@@ -191,11 +190,12 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
     let package =
         validate_fragment_providers(package(bounds, limit), &providers, &Control).unwrap();
     let mut functions = ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut()).unwrap();
+    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
+        .unwrap();
     let functions = Arc::new(functions.seal().unwrap());
     let program = compile_fragment(
         package,
-        &novarocks_sql_testkit::installed_builtin_owner_catalogue(),
+        &novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
         compile_options(),
         &Control,
     )

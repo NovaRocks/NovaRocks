@@ -18,14 +18,16 @@
 //! SQL-authored decimal casts and their exact evaluator results.
 use arrow::array::{Array, ArrayRef, Decimal128Array, Float32Array};
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression_types::ExprKind;
-use novarocks_functions::{
-    KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
-    Selection, testkit::shared_installed_builtin_owner_catalogue,
-};
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::ScalarInvocationActivation;
+use novarocks_functions::ScalarInvocationScope;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_sql_testkit::sql_source;
 use novarocks_test_compile_to_execute::programs::{

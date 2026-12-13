@@ -16,7 +16,6 @@ fn observe_reader(sql: String) -> Spec {
     Spec::observed(sql, &[READER])
 }
 
-use super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE;
 use super::mv_uea7::{install_role_local_catalogs, require_preconfigured_catalog};
 use super::static_catalog_placement::StaticRestCatalogs;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
@@ -24,7 +23,6 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, bail, ensure};
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::{
     IsolatedIcebergRestEndpoints, IsolatedIcebergRestFixture, LocalWarehouseRestFixture,
     LoopbackS3RestStorage,
@@ -52,13 +50,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const CONNECTOR_READER_OPEN: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_OPEN;
+const CONNECTOR_READER_OPEN: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_OPEN;
 /// The task protocol's abort marker, emitted where the abort actually
 /// applied. It replaces `NOVAROCKS_QUERY_LIFECYCLE_ABORT`, which only the
 /// retired chain emits and which a production query no longer reaches.
 const PARTICIPATION_ABORT_APPLIED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ABORT_APPLIED;
+    novarocks_observation_markers::PARTICIPATION_ABORT_APPLIED;
 const VENDED_BEARER_ENV: &str = "NOVAROCKS_VENDED_REST_BEARER";
 const VENDED_COORDINATOR_BEARER: &str = "novarocks-vending-coordinator";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
@@ -77,36 +74,34 @@ const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
 /// point at which a cold install is observably in flight: the install runs
 /// inside the establish that carries the catalog bindings, not in a background
 /// pass with its own Loading/Ready progression.
-const CATALOG_INSTALL_STARTED: &str =
-    novarocks_failpoint::observation_marker::CATALOG_INSTALL_STARTED;
+const CATALOG_INSTALL_STARTED: &str = novarocks_observation_markers::CATALOG_INSTALL_STARTED;
 /// One selected Backend's cold install was failed by the runner's trigger.
-const CATALOG_INSTALL_FAILED: &str =
-    novarocks_failpoint::observation_marker::CATALOG_INSTALL_FAILED;
+const CATALOG_INSTALL_FAILED: &str = novarocks_observation_markers::CATALOG_INSTALL_FAILED;
 /// A provider bind produced one catalog runtime. Protocol-neutral and live:
 /// it is emitted by the catalog manager's factory set, which both the retired
 /// chain and the task protocol drive, and it is the fact "this catalog is
 /// usable here" actually consists of.
 const CATALOG_RUNTIME_MATERIALIZED: &str =
-    novarocks_failpoint::observation_marker::CATALOG_RUNTIME_MATERIALIZED;
+    novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED;
 /// One task was admitted on a Backend. The successor of
 /// `NOVAROCKS_CATALOG_STAGE_ADMITTED` for ordering claims: a task is the
 /// smallest thing a Backend admits, and it cannot exist before the establish
 /// that installed its context's catalogs returned.
-const TASK_CREATE_APPLIED: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+const TASK_CREATE_APPLIED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 /// One Backend renewed a query context's task lease.
 ///
 /// Emitted on a timer by a Backend that still holds the context, which makes it
 /// the evidence that an attempt is alive when the data path is deliberately
 /// slow.
 const PARTICIPATION_LEASE_RENEWED: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWED;
+    novarocks_observation_markers::PARTICIPATION_LEASE_RENEWED;
 /// The task protocol's establish acknowledgement drop, and the marker its
 /// claim prints. It replaces the retired `InitAck` drop: `EstablishParticipation`
 /// is where a query's catalog bindings cross the boundary, so it is the
 /// operation whose lost answer could make one Backend install twice.
 const ESTABLISH_PARTICIPATION_ACK_DROP: &str = "establish-participation-ack-drop";
 const ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER: &str =
-    novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+    novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
 /// The one Backend the injected catalog-install failure and the dropped
 /// establish acknowledgement are armed on.
 ///
@@ -114,15 +109,11 @@ const ESTABLISH_PARTICIPATION_ACK_DROPPED_MARKER: &str =
 /// process its evidence must come from, and nothing here assumes how many
 /// Backends a plan reaches.
 const CATALOG_FAILURE_BACKEND: usize = 1;
-const TYPED_SPLIT_ACCEPTED: &str =
-    novarocks_failpoint::observation_marker::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
-const TYPED_SPLIT_NO_MORE: &str = novarocks_failpoint::observation_marker::TASK_SPLIT_NO_MORE;
-const TYPED_PAGE_SOURCE_OPEN: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_OPEN;
-const TYPED_PAGE_SOURCE_CLOSE: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_PAGE_SOURCE_CLOSE;
-const CONNECTOR_READER_CLOSE: &str =
-    novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE;
+const TYPED_SPLIT_ACCEPTED: &str = novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED;
+const TYPED_SPLIT_NO_MORE: &str = novarocks_observation_markers::TASK_SPLIT_NO_MORE;
+const TYPED_PAGE_SOURCE_OPEN: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_OPEN;
+const TYPED_PAGE_SOURCE_CLOSE: &str = novarocks_observation_markers::CONNECTOR_PAGE_SOURCE_CLOSE;
+const CONNECTOR_READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
 // Keep sufficient filesystem capacity for repeated typed Parquet reads.
 const READER_CACHE_PROPERTIES: &[(&str, &str)] = &[
     ("novarocks.runtime.cache.page-cache-enable", "true"),
@@ -314,9 +305,8 @@ impl Scenario for MultiSplitDop {
                             .filter_map(|rest| rest.split_whitespace().next())
                             .collect::<Vec<_>>();
                         log.lines().any(|line| {
-                            line.contains(
-                                novarocks_failpoint::observation_marker::TASK_PREPARED_DOP,
-                            ) && line.contains(&actual_dop_marker)
+                            line.contains(novarocks_observation_markers::TASK_PREPARED_DOP)
+                                && line.contains(&actual_dop_marker)
                                 && scan_instances
                                     .iter()
                                     .any(|instance| line.contains(&format!("task_key={instance} ")))
@@ -336,7 +326,9 @@ impl Scenario for MultiSplitDop {
                                         || line.contains(TYPED_SPLIT_NO_MORE)
                                         || line.contains(TYPED_PAGE_SOURCE_OPEN)
                                         || line.contains(TYPED_PAGE_SOURCE_CLOSE)
-                                        || line.contains(novarocks_failpoint::observation_marker::TASK_PREPARED_DOP)
+                                        || line.contains(
+                                            novarocks_observation_markers::TASK_PREPARED_DOP,
+                                        )
                                 })
                                 .map(str::to_owned)
                                 .collect()
@@ -1502,8 +1494,7 @@ impl Scenario for VendedRestReadWritePem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -1523,16 +1514,16 @@ impl Scenario for VendedRestReadWritePem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST and MinIO fixture for vended credentials")?;
         // Bootstrap the namespace and target table with the fixture's private
         // catalog authority before the vended proxy exists. NovaRocks must
@@ -1740,8 +1731,7 @@ impl Scenario for VendedRestWriteOutcomePem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
     }
@@ -1758,16 +1748,16 @@ impl Scenario for VendedRestWriteOutcomePem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST fixture for vended write outcome")?;
         rest.provision_empty_table("vended_write_outcome_db", "vended_write_outcome_data")
             .context("provision isolated vended write-outcome table")?;
@@ -2046,8 +2036,7 @@ impl Scenario for VendedRestPostPublishAnswerPem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
     }
@@ -2064,16 +2053,16 @@ impl Scenario for VendedRestPostPublishAnswerPem {
         connector_reader_environment()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST fixture for a post-publish answer")?;
         rest.provision_empty_table(POST_PUBLISH_DATABASE, POST_PUBLISH_TABLE)
             .context("provision isolated post-publish answer table")?;
@@ -2379,8 +2368,7 @@ impl Scenario for VendedRestRefreshPem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2400,18 +2388,17 @@ impl Scenario for VendedRestRefreshPem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest =
-            IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
-                .context("start isolated REST and MinIO fixture for vended credential refresh")?;
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
+            .context("start isolated REST and MinIO fixture for vended credential refresh")?;
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_data")
             .context("provision isolated vended refresh source table")?;
         rest.provision_empty_table("vended_refresh_db", "vended_refresh_target")
@@ -2870,8 +2857,7 @@ impl Scenario for VendedCredentialFaultPem {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PROVIDER_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2897,18 +2883,18 @@ impl Scenario for VendedCredentialFaultPem {
         CrossProcessChildEnvironment::default()
     }
 
-    fn check_static_run_inputs(&self, _: usize, budget: &RunBudget) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         const DATABASE: &str = "cad2_vended_db";
         const TABLE: &str = "cad2_vended_data";
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST and MinIO fixture for credential fault")?;
         rest.provision_empty_table(DATABASE, TABLE)
             .context("provision isolated credential fault table")?;
@@ -3508,14 +3494,14 @@ impl Scenario for CatalogFeRestartCache {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let catalog = self.rest_catalogs.catalog(
             scenario_root,
-            budget,
+            deadline,
             Self::CATALOG,
             "catalog-fe-restart-warehouse",
         )?;
@@ -3749,12 +3735,12 @@ impl Scenario for StaticCredentialGeneration {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, root, budget, false)
+        static_credential_launch_config(&self.fixtures, root, deadline, false)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -3831,12 +3817,12 @@ impl Scenario for AccessDomainCacheIsolation {
         CrossProcessChildEnvironment::default()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        static_credential_launch_config(&self.fixtures, root, budget, true)
+        static_credential_launch_config(&self.fixtures, root, deadline, true)
     }
 
     fn teardown(&self) -> Result<()> {
@@ -3900,7 +3886,7 @@ fn shutdown_static_credentials(fixtures: &Mutex<Option<StaticCredentialFixtures>
 fn static_credential_launch_config(
     fixtures: &Mutex<Option<StaticCredentialFixtures>>,
     root: &Path,
-    budget: &RunBudget,
+    deadline: std::time::Instant,
     colliding: bool,
 ) -> Result<ScenarioLaunchConfig> {
     let mut fixtures = fixtures
@@ -3936,7 +3922,7 @@ fn static_credential_launch_config(
         LocalWarehouseRestFixture::start_loopback_s3(
             root,
             "static-blue",
-            budget,
+            deadline,
             LoopbackS3RestStorage {
                 warehouse_uri: blue_definition.1,
                 endpoint: blue.endpoint(),
@@ -3947,7 +3933,7 @@ fn static_credential_launch_config(
         LocalWarehouseRestFixture::start_loopback_s3(
             root,
             "static-green",
-            budget,
+            deadline,
             LoopbackS3RestStorage {
                 warehouse_uri: green_definition.1,
                 endpoint: green.endpoint(),
@@ -4412,16 +4398,16 @@ impl Scenario for StaticPageIndexDefaults {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 
         let mut catalog =
             self.rest_catalogs
-                .catalog(root, budget, PAGE_INDEX_CATALOG, "warehouse")?;
+                .catalog(root, deadline, PAGE_INDEX_CATALOG, "warehouse")?;
         catalog.properties.insert(
             "parquet.use-column-index".into(),
             format!("${{ENV:{PAGE_INDEX_ENV}}}"),
@@ -5261,7 +5247,7 @@ pub(super) fn create_warehouse(
     context: &ScenarioContext,
     name: &str,
 ) -> Result<LocalWarehouseRestFixture> {
-    LocalWarehouseRestFixture::start(context.scenario_root(), name, context.fixture_budget())
+    LocalWarehouseRestFixture::start(context.scenario_root(), name, context.deadline())
 }
 
 fn create_catalog_table_and_data(
@@ -6315,7 +6301,7 @@ fn reader_counts(log: &str) -> (usize, usize) {
 fn catalog_materialization_counts(logs: &[String]) -> Vec<usize> {
     logs.iter()
         .map(|log| {
-            log.matches(novarocks_failpoint::observation_marker::CATALOG_RUNTIME_MATERIALIZED)
+            log.matches(novarocks_observation_markers::CATALOG_RUNTIME_MATERIALIZED)
                 .count()
         })
         .collect()
@@ -6546,10 +6532,7 @@ mod tests {
 
     #[test]
     fn a_first_stdout_catalog_marker_remains_complete_and_in_stream_order() {
-        let ready = &*format!(
-            "{} role=worker\n",
-            novarocks_failpoint::observation_marker::READY
-        );
+        let ready = &*format!("{} role=worker\n", novarocks_observation_markers::READY);
         let started = format!("{CATALOG_INSTALL_STARTED} execution_id=1:2:1 catalog_count=1\n");
         let runtime = format!("{CATALOG_RUNTIME_MATERIALIZED} catalog=fixture\n");
         let created = format!("{TASK_CREATE_APPLIED} execution_id=1:2:1\n");

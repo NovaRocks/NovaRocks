@@ -272,7 +272,7 @@ fn uninhabited_key_profile_preserves_complete_map_value_and_independent_probe() 
     for value in values {
         for sorted in [false, true] {
             let map = uninhabited_map(&value, sorted);
-            assert!(super::super::map_lookup_core::has_uninhabited_map_key(&map));
+            assert!(crate::signature::has_uninhabited_map_key(&map));
             for probe in &probes {
                 let arguments = [argument(map.clone()), argument(probe.clone())];
                 let selected = owner
@@ -383,9 +383,7 @@ fn uninhabited_key_profile_cannot_validate_forged_probe_value_or_inhabited_key()
         ),
         true,
     );
-    assert!(!super::super::map_lookup_core::has_uninhabited_map_key(
-        &inhabited
-    ));
+    assert!(!crate::signature::has_uninhabited_map_key(&inhabited));
     let invalid = [argument(inhabited.clone()), arguments[1].clone()];
     assert!(
         owner
@@ -449,9 +447,11 @@ fn uninhabited_map_key_carrier_constraint_refuses_nullable_key_and_entries() {
             )),
             false,
         );
-        assert!(!super::super::map_lookup_core::has_uninhabited_map_key_carrier(&carrier));
+        assert!(!crate::signature::has_uninhabited_map_key_carrier(&carrier));
     }
-    assert!(!super::super::map_lookup_core::has_uninhabited_map_key_carrier(&DataType::Null));
+    assert!(!crate::signature::has_uninhabited_map_key_carrier(
+        &DataType::Null
+    ));
 }
 
 #[test]

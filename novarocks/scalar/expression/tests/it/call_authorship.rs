@@ -55,7 +55,7 @@ fn utf8() -> FunctionValueType {
 
 #[test]
 fn upper_call_is_eager_and_carries_no_source_fact() {
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
@@ -119,7 +119,7 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
 
 #[test]
 fn missing_overflow_policy_is_an_invariant() {
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
     let mut draft = BoundExprSetBuilder::new(UnitLimits {
@@ -192,7 +192,8 @@ impl AuthorFixture {
                 expression_semantic_depth: 64,
             }),
             constants: ConstantPools::empty(),
-            functions: novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            functions:
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             authors: BTreeMap::new(),
             decimal: BTreeMap::new(),
         }
@@ -659,7 +660,8 @@ fn ordered_regexp_authorship_guards_each_argument_after_its_predecessor() {
         ArgumentControl, FunctionIntrinsicRowError, GuardKind, RegionGuard,
     };
 
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

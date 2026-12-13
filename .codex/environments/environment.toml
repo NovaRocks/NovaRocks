@@ -21,9 +21,11 @@ name = "NovaRocks"
 
 [setup]
 script = """
-docker/iceberg-rest/up.sh --prepare-only
-. docker/iceberg-rest/runtime/current/env.sh
+fixture=docker/iceberg-rest
+docker/fixture-inputs/provision.sh --consumer iceberg-rest --compose-env "$fixture/runtime/local/compose.env"
+python3 "$fixture/generate-config.py"
+. "$fixture/runtime/local/env.sh"
 """
 
 [cleanup]
-script = "docker/iceberg-rest/down.sh --runtime-only"
+script = "rm -rf -- docker/iceberg-rest/runtime/local"

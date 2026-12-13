@@ -72,7 +72,6 @@ fn complete(
         })
         .collect();
     input.result = Some(ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output,
         fields,
@@ -1128,7 +1127,6 @@ mod scan_split {
         })
         .unwrap();
         plan.set_result_port(ResultPort {
-            scalar_schema: None,
             fragment: CONSUMER,
             output: OutputPort {
                 node: FINAL,

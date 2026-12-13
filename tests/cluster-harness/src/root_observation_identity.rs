@@ -23,15 +23,14 @@ use std::time::Instant;
 
 pub(crate) const SCAN_BYTES: u64 = 2 * 1024 * 1024;
 const STEM: &[u8] =
-    novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
+    novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
 #[cfg(test)]
 const BASE: &[u8] = &const {
-    let marker =
-        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
+    let marker = novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
     let suffix = b" ";
-    let mut bytes = [0;
-        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.len()
-            + b" ".len()];
+    let mut bytes = [0; novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
+        .len()
+        + b" ".len()];
     let mut index = 0;
     while index < marker.len() {
         bytes[index] = marker[index];
@@ -45,12 +44,11 @@ const BASE: &[u8] = &const {
     bytes
 };
 const PREFIX: &[u8] = &const {
-    let marker =
-        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
+    let marker = novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
     let suffix = b" coordinator_process_id=";
-    let mut bytes = [0;
-        novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.len()
-            + b" coordinator_process_id=".len()];
+    let mut bytes = [0; novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
+        .len()
+        + b" coordinator_process_id=".len()];
     let mut index = 0;
     while index < marker.len() {
         bytes[index] = marker[index];
@@ -199,12 +197,11 @@ mod tests {
     use std::time::Duration;
     const LINE: &[u8] = &const {
         let marker =
-            novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
-                .as_bytes();
+            novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.as_bytes();
         let suffix = b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n";
-        let mut bytes = [0;
-            novarocks_failpoint::observation_marker::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR.len()
-                + b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
+        let mut bytes = [0; novarocks_observation_markers::MEM_1_M07_ROOT_OBSERVATION_COORDINATOR
+            .len()
+            + b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
         let mut index = 0;
         while index < marker.len() {
             bytes[index] = marker[index];
@@ -302,12 +299,12 @@ mod tests {
     #[test]
     fn neutral_source_does_not_accept_an_exact_gate_marker() {
         let old = &const {
-            let marker = novarocks_failpoint::observation_marker::MEM_1_M07_EXACT_MYSQL_COORDINATOR
-                .as_bytes();
+            let marker =
+                novarocks_observation_markers::MEM_1_M07_EXACT_MYSQL_COORDINATOR.as_bytes();
             let suffix = b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n";
-            let mut bytes = [0;
-                novarocks_failpoint::observation_marker::MEM_1_M07_EXACT_MYSQL_COORDINATOR.len()
-                    + b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
+            let mut bytes = [0; novarocks_observation_markers::MEM_1_M07_EXACT_MYSQL_COORDINATOR
+                .len()
+                + b" coordinator_process_id=01890f6e-7a00-7123-8123-456789abcdef\n".len()];
             let mut index = 0;
             while index < marker.len() {
                 bytes[index] = marker[index];

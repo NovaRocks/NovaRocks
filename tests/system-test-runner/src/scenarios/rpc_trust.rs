@@ -515,8 +515,7 @@ impl Scenario for VendedCredentialTransportParity {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithScopedSharedStorage)
-            .with_environment(&[super::declarations::SHARED_MINIO_PUBLICATION_OVERRIDE])
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
             .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
@@ -533,20 +532,16 @@ impl Scenario for VendedCredentialTransportParity {
         true
     }
 
-    fn check_static_run_inputs(
-        &self,
-        _: usize,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
-    ) -> Result<()> {
-        IsolatedIcebergRestFixture::check_shared_minio_inputs(budget)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        IsolatedIcebergRestFixture::check_private_inputs()
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         scenario_root: &std::path::Path,
-        budget: &novarocks_cluster_harness::fixture_run::RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let mut rest = IsolatedIcebergRestFixture::start_with_shared_minio(scenario_root, budget)
+        let mut rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
             .context("start isolated REST fixture for vended transport parity")?;
         rest.provision_empty_table("vended_parity_db", "vended_parity_data")
             .context("provision isolated vended transport parity source table")?;

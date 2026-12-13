@@ -131,7 +131,7 @@ fn call(arena: &mut ScalarArena, name: &str, args: Vec<ScalarId>) -> ScalarId {
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let binding = crate::functions::builtin_engine_function_catalog()
+    let binding = novarocks_builtin_functions::builtin_engine_function_catalog()
         .resolve_bound_trusted(
             name,
             FunctionKind::Scalar,

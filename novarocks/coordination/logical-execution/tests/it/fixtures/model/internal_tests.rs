@@ -16,15 +16,18 @@
 // under the License.
 
 use super::{
-    AcceptedScalar, InternalPort, ScalarPayload, audit_consumer_effects, scalar_start,
-    world_success_seal,
+    AcceptedVerification, InternalPort, VerificationPayload, audit_consumer_effects,
+    verification_start, world_success_seal,
 };
 use crate::support::*;
 use novarocks_coordination_types::{AttemptRootFailure, AttemptRootProjection, QueryFailureReason};
 use novarocks_logical_execution::failure::query_failure;
 
-pub(super) fn scalar_world(seed: u64, payload: ScalarPayload) -> (Fixture, InternalPort) {
-    let mut f = Fixture::with_start(scalar_start());
+pub(super) fn verification_world(
+    seed: u64,
+    payload: VerificationPayload,
+) -> (Fixture, InternalPort) {
+    let mut f = Fixture::with_start(verification_start());
     f.budget = 3;
     f.begin();
     let status = TaskStatus::try_new(
@@ -45,8 +48,8 @@ pub(super) fn scalar_world(seed: u64, payload: ScalarPayload) -> (Fixture, Inter
     let port = InternalPort::attach(&mut f, seed, payload);
     (f, port)
 }
-pub(super) fn accepted_scalar(seed: u64) -> (Fixture, InternalPort, AcceptedScalar) {
-    let (mut f, mut port) = scalar_world(seed, ScalarPayload::new(37));
+pub(super) fn accepted_verification(seed: u64) -> (Fixture, InternalPort, AcceptedVerification) {
+    let (mut f, mut port) = verification_world(seed, VerificationPayload::new());
     assert!(port.decode_complete_domain(&mut f));
     port.propose(&mut f);
     assert!(f.core.facts().ready_cut().is_none());
@@ -59,10 +62,19 @@ pub(super) fn accepted_scalar(seed: u64) -> (Fixture, InternalPort, AcceptedScal
     (f, port, original)
 }
 #[test]
-fn seeded_scalar_codec_proof_waits_original_end_finished_and_seal_before_ready() {
+fn seeded_verification_codec_proof_waits_original_end_finished_and_seal_before_ready() {
     for seed in 0..8 {
-        let (mut f, mut port, accepted) = accepted_scalar(seed);
-        assert_eq!(accepted.value(), 37);
+        let (mut f, mut port, accepted) = accepted_verification(seed);
+        let counts = accepted.value();
+        assert_eq!(
+            (
+                counts.requested(),
+                counts.matched(),
+                counts.insufficient_keys(),
+                counts.fingerprint()
+            ),
+            (37, 35, 2, 0x1234)
+        );
         assert_eq!(accepted.cut().end, end(1, 1));
         assert_eq!(
             f.core.facts().conclusion(),
@@ -100,11 +112,11 @@ fn seeded_scalar_codec_proof_waits_original_end_finished_and_seal_before_ready()
     }
 }
 #[test]
-fn seeded_scalar_domain_rejects_incomplete_original_codec_record_without_ready() {
+fn seeded_verification_domain_rejects_incomplete_original_codec_record_without_ready() {
     for seed in 10..14 {
-        let mut original = ScalarPayload::new(37);
+        let mut original = VerificationPayload::new();
         original.corrupt();
-        let (mut f, mut port) = scalar_world(seed, original);
+        let (mut f, mut port) = verification_world(seed, original);
         assert!(!port.decode_complete_domain(&mut f));
         assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
         assert!(f.core.facts().ready_cut().is_none());
@@ -115,7 +127,7 @@ fn seeded_scalar_domain_rejects_incomplete_original_codec_record_without_ready()
 #[test]
 fn seeded_ready_proposal_keeps_original_plan_receipt_and_end_correlation() {
     for variant in 0..3 {
-        let (mut f, mut port) = scalar_world(20 + variant, ScalarPayload::new(37));
+        let (mut f, mut port) = verification_world(20 + variant, VerificationPayload::new());
         assert!(port.decode_complete_domain(&mut f));
         let (receipt, original_end) = port.original_end();
         let proposal = match variant {
@@ -147,7 +159,7 @@ fn seeded_ready_proposal_keeps_original_plan_receipt_and_end_correlation() {
 #[test]
 fn seeded_source_drop_waits_supervised_verdict_including_success_without_ready() {
     for seed in 30..33 {
-        let (mut f, mut port) = scalar_world(seed, ScalarPayload::new(37));
+        let (mut f, mut port) = verification_world(seed, VerificationPayload::new());
         assert!(port.decode_complete_domain(&mut f));
         port.propose(&mut f);
         port.close_source(&mut f);

@@ -80,7 +80,7 @@ impl ScalarCallHost for RecordingHost {
 }
 
 fn fixture(name: &str, values: Vec<ArrayRef>) -> (Arc<CompiledExprSet>, RootOrdinal, RecordBatch) {
-    let functions = novarocks_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let policy = constant_policy();
     let types: Vec<_> = values
         .iter()

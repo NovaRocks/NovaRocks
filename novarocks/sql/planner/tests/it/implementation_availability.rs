@@ -326,9 +326,9 @@ mod fold_frontiers {
 
     #[test]
     fn retired_trc_6d_names_are_unknown_to_sql_analysis() {
-        use novarocks_functions::{
-            FunctionKind, FunctionVisibility, builtin::catalogue::builtin_engine_function_catalog,
-        };
+        use novarocks_builtin_functions::builtin_engine_function_catalog;
+        use novarocks_functions::FunctionKind;
+        use novarocks_functions::FunctionVisibility;
 
         let catalog = builtin_engine_function_catalog();
         let probe = Arc::new(FoldProbe::default());

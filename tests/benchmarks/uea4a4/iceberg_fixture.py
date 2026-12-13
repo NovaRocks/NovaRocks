@@ -62,10 +62,6 @@ def definition_sha256(files_per_table: int) -> str:
 
 def scope_for(run_id: str, env_id: str, definition: str) -> str:
     support.validate_run_id(run_id)
-    context = os.environ.get("NOVA_FIXTURE_RUN_CONTEXT")
-    if context and context != "null":
-        identity = support.ScratchIdentity.from_dict(json.loads(context)["identity"])
-        return identity.scope_root.removeprefix("s3://").split("/", 1)[1] + "/uea4a4"
     env = support.slug(env_id, 64)
     run = support.slug(run_id, 48)
     suffix = support.sha256_bytes(
@@ -78,12 +74,12 @@ def scope_for(run_id: str, env_id: str, definition: str) -> str:
 
 
 def validate_location(uri: str) -> str:
-    base = "s3://novarocks/" if uri.startswith("s3://novarocks/") else "s3://warehouse/"
+    base = "s3://warehouse/"
     suffix = "/table"
     if not uri.startswith(base) or not uri.endswith(suffix):
         raise support.FixtureError("Iceberg location is outside the task-private warehouse")
     prefix = uri[len(base):-len(suffix)]
-    if not (SCOPE_RE.fullmatch(prefix) or re.fullmatch(r"[A-Za-z0-9_.-]+/scratch/nr_scratch_[0-9]{13}_[0-9a-f]{32}/uea4a4", prefix)):
+    if not SCOPE_RE.fullmatch(prefix):
         raise support.FixtureError("Iceberg location has an invalid task-private prefix")
     if any(part in ("", ".", "..") for part in prefix.split("/")):
         raise support.FixtureError("Iceberg location has an unsafe path segment")
@@ -91,9 +87,6 @@ def validate_location(uri: str) -> str:
 
 
 def database_for(prefix: str) -> str:
-    for part in prefix.split("/"):
-        if support.resource_run(part):
-            return support.resource_run(part) + "_a4"
     return f"uea4a4_{prefix.rsplit('-', 1)[-1]}"
 
 
@@ -127,12 +120,15 @@ def render_sql(database: str, location: str, files_per_table: int) -> str:
 
 
 def install_runtime_images(runtime: Any) -> dict[str, Any]:
-    """Use the images already bound to this actual fixture's publication."""
-    publication = support.read_json(runtime.env_file.with_name("manifest.json"))
-    record = publication["runtime"]["machine"] if publication.get("shared_docker", "catalog" not in publication["runtime"]) else publication["runtime"]["catalog"]
-    images = record["images"]
-    os.environ["MINIO_MC_IMAGE"] = images["mc"]["image_id"]
-    return {"spark_image_id": images["spark"]["image_id"], "mc_alias": images["mc"]["image_id"]}
+    """Observe the running Spark image and the selected MinIO client image."""
+    compose = ["docker", "compose", "--env-file", str(runtime.compose_env),
+               "-p", runtime.compose_project, "-f", str(runtime.compose_file)]
+    spark = support.run_command([*compose, "ps", "-q", "spark"]).stdout.strip()
+    spark_id = support.run_command(["docker", "inspect", "--format", "{{.Image}}", spark]).stdout.strip()
+    config = json.loads(support.run_command([*compose, "config", "--format", "json"]).stdout)
+    mc = config["services"]["mc"]["image"]
+    mc_id = support.run_command(["docker", "image", "inspect", "--format", "{{.Id}}", mc]).stdout.strip()
+    return {"spark_image_id": spark_id, "mc_alias": mc_id}
 
 
 def inventory(runtime: Any, location: str, *, allow_empty: bool = False) -> list[dict[str, Any]]:
@@ -226,12 +222,6 @@ def parse_oracle(output: str, files_per_table: int) -> dict[str, int]:
 
 def remove_prefix(runtime: Any, location: str) -> None:
     prefix = validate_location(location)
-    if getattr(runtime, "run_budget", None) is not None:
-        # Nested producers cannot remove the outer run's catalog entries to
-        # establish its catalog-wide barrier. The original owner or TTL does it.
-        print(json.dumps({"complete":False,"objects_reclaimed":False,
-                          "cleanup_owner":"original-run-or-ttl","location":location}), file=sys.stderr)
-        return
     support.compose_mc(
         runtime,
         """
@@ -292,8 +282,7 @@ def prepare(args: argparse.Namespace) -> int:
         print(output_dir / "manifest.json")
         return 0
     prefix = scope_for(args.run_id, runtime.env_id, definition)
-    bucket = "novarocks" if "/scratch/nr_scratch_" in prefix else "warehouse"
-    location = f"s3://{bucket}/{prefix}/table"
+    location = f"s3://warehouse/{prefix}/table"
     database = database_for(prefix)
     rest_uri = support.require_value(values, "NOVAROCKS_ICEBERG_REST_URI")
     rest_warehouse = support.require_value(values, "NOVAROCKS_ICEBERG_REST_WAREHOUSE")
@@ -301,8 +290,6 @@ def prepare(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps({"table_location": location, "sql_sha256": support.sha256_bytes(sql.encode()), "ready_published": False}, sort_keys=True))
         return 0
-    if runtime.run_budget is not None:
-        support.governed_run.startup_sweep(env_file, budget=runtime.run_budget)
     output_dir.mkdir(parents=True, exist_ok=True)
     with (output_dir / ".fixture.lock").open("a+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
@@ -339,9 +326,6 @@ def prepare(args: argparse.Namespace) -> int:
             "schema_version": 1,
             "fixture_kind": KIND,
             "run_id": args.run_id,
-            "run_context": json.loads(os.environ["NOVA_FIXTURE_RUN_CONTEXT"]) if os.environ.get("NOVA_FIXTURE_RUN_CONTEXT") not in (None, "null") else None,
-            "run_storage": json.loads(os.environ["NOVA_FIXTURE_RUN_STORAGE"]) if os.environ.get("NOVA_FIXTURE_RUN_STORAGE") not in (None, "null") else None,
-            "owns_fixture_run": bool(getattr(runtime, "owns_fixture_run", False)),
             "definition_sha256": definition,
             "warehouse_uri": rest_warehouse,
             "table_location": location,
@@ -382,11 +366,6 @@ def verify(args: argparse.Namespace) -> int:
 def cleanup(args: argparse.Namespace) -> int:
     output_dir = Path(args.output_dir).expanduser().resolve()
     env_file = Path(args.env_file).expanduser().resolve()
-    if support.governed_run.restore_context(output_dir / "manifest.json"):
-        os.environ["NOVA_FIXTURE_CLEANUP_MODE"] = "true"
-    elif (env_file.with_name("manifest.json").is_file()
-          and support.read_json(env_file.with_name("manifest.json")).get("runtime", {}).get("machine")):
-        raise support.FixtureError("shared producer cleanup needs its persisted original run context")
     runtime = support.load_runtime(env_file)
     install_runtime_images(runtime)
     with (output_dir / ".fixture.lock").open("a+") as lock:
@@ -402,25 +381,17 @@ def cleanup(args: argparse.Namespace) -> int:
         sql_path = output_dir / "cleanup.sql"
         support.atomic_write(sql_path, sql.encode())
         spark_build(runtime, env_file, sql_path)
-        cleanup_report = None
-        if runtime.run_budget is not None and manifest.get("owns_fixture_run") is True:
-            cleanup_report = support.governed_run.cleanup_run(env_file, budget=runtime.run_budget)
-            support.write_json(output_dir / "cleanup-report.json", cleanup_report)
-            if cleanup_report.get("complete") is not True:
-                raise support.FixtureError("original run catalog barrier or object cleanup failed")
-        else:
-            remove_prefix(runtime, location)
+        remove_prefix(runtime, location)
         (output_dir / "READY").unlink()
         support.write_json(output_dir / "CLEANED", {"run_id": args.run_id, "table_location": location,
-            "objects_reclaimed": runtime.run_budget is None or bool(cleanup_report and cleanup_report.get("complete")),
-            "cleanup_owner": "original-run" if cleanup_report else ("original-run-or-ttl" if runtime.run_budget else "private-producer")})
+            "objects_reclaimed": True, "cleanup_owner": "private-producer"})
     return 0
 
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
-    default_env = REPO / "docker" / "iceberg-rest" / "runtime" / "current" / "env.sh"
+    default_env = REPO / "docker" / "iceberg-rest" / "runtime" / "local" / "env.sh"
     default_store = Path(os.environ.get("NOVA_FIXTURE_STORE", Path.home() / ".cache" / "novarocks" / "fixture-inputs"))
     for name, handler in (("prepare", prepare), ("verify", verify), ("cleanup", cleanup)):
         command = commands.add_parser(name)

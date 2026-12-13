@@ -48,7 +48,7 @@ pub(super) fn compile_sql_package_roundtrip(
         }
     }
     let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
-    let functions = novarocks_sql_testkit::installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     source_packages_with_declared_read_fields(source, fields)
         .into_iter()
         .map(|(id, package)| {

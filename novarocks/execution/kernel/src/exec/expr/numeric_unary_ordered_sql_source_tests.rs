@@ -17,4 +17,3 @@
 // Transitional re-export for the remaining Execution tests.
 // Catalogue inputs live in SQL testkit; ordered SQL assertions live in compile-to-execute.
 // Remove this bridge after the remaining consumers migrate.
-pub(super) use novarocks_sql_testkit::installed_builtin_owner_catalogue;

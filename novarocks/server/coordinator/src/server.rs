@@ -1198,7 +1198,7 @@ fn emit_coordinator_trino_ready(
     );
     println!(
         "{} role=coordinator trino_port={} pid={} http_port={} node_id={} environment={} process_id={}",
-        novarocks_failpoint::observation_marker::READY,
+        novarocks_observation_markers::READY,
         bind_addr.port(),
         std::process::id(),
         management.primary_endpoint.port(),
@@ -1653,7 +1653,7 @@ mod tests {
 
     fn builtin_function_catalog() -> Arc<novarocks_functions::EngineFunctionCatalog> {
         Arc::new(
-            novarocks_sql::compiler::build_builtin_engine_function_catalog()
+            novarocks_builtin_functions::build_builtin_engine_function_catalog()
                 .expect("builtin function catalog"),
         )
     }
@@ -2799,8 +2799,8 @@ mod tests {
     mod real_statement_entry_tests {
         use super::*;
         use anyhow::{Result, anyhow, ensure};
-        use novarocks_failpoint::liveness::{PreparedRoleSession, RunnerSession};
-        use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
+        use novarocks_dev_controls::liveness::{PreparedRoleSession, RunnerSession};
+        use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
         use novarocks_query::session::QuerySession;
         use novarocks_query::session_control::GovernedStatementFinishOutcome;
         use novarocks_query::session_error::QueryServiceError;

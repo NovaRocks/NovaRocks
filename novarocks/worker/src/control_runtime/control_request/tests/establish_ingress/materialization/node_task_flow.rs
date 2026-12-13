@@ -116,7 +116,7 @@ impl PureCompileControl for CompileControl {
     }
 }
 fn function_metadata() -> novarocks_functions::FunctionDefinition {
-    novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
+    novarocks_builtin_functions::build_builtin_engine_function_catalog()
         .unwrap()
         .definition("rand", novarocks_functions::FunctionKind::Scalar)
         .unwrap()
@@ -141,7 +141,6 @@ fn compiled_count_root() -> Arc<LocalProgram> {
         .unwrap();
     let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &CompileControl).unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&fragment.root()].output.clone(),
         fields: Box::default(),

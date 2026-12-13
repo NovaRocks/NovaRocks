@@ -35,7 +35,7 @@ fn test_execution_function_set()
 -> Arc<novarocks_execution::runtime::function_set::SealedExecutionFunctionSet> {
     let mut builder =
         novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut())
+    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
         .expect("builtin function metadata");
     Arc::new(builder.seal().expect("builtin execution function set"))
 }

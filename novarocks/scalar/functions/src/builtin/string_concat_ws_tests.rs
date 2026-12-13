@@ -332,9 +332,9 @@ fn string_concat_ws_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_s
         }
         // The obsolete repeated-only declaration admitted zero/one inputs.
         // The actual minimum-two declaration has a distinct overload identity.
-        let old_signature = super::super::signature::Signature::variadic(
-            vec![super::super::signature::TypeSpec::Utf8],
-            super::super::signature::TypeSpec::Utf8,
+        let old_signature = crate::signature::Signature::variadic(
+            vec![crate::signature::TypeSpec::Utf8],
+            crate::signature::TypeSpec::Utf8,
         )
         .canonical();
         let (old_declaration, _) = super::super::catalogue::scalar_definition_parts(

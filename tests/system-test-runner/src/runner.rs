@@ -6,26 +6,26 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioContextParams, Scenario
 use crate::scenario_settlement::ScenarioSettlement;
 use crate::scenarios;
 use anyhow::{Context, Result, bail};
-use novarocks_cluster_harness::fixture_run::{FixtureBudgetExpired, RunBudget};
 use novarocks_cluster_harness::reference_inputs::{self, ReferenceInput, ResolvedReference};
 use novarocks_cluster_harness::{CrossProcessCluster, CrossProcessClusterOptions, LaunchProfile};
 use novarocks_test_functional_catalog::{InputKind, Member, Selection, catalog};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::time::Instant;
 
 pub fn run(cli: Cli, build: crate::build_information::BuildInformation) -> Result<()> {
     run_dispatch(cli, build)
 }
 
 fn run_dispatch(cli: Cli, build: crate::build_information::BuildInformation) -> Result<()> {
-    run_dispatch_with_reference_resolver(cli, build, reference_inputs::resolve_until)
+    run_dispatch_with_reference_resolver(cli, build, reference_inputs::resolve)
 }
 
 fn run_dispatch_with_reference_resolver(
     cli: Cli,
     build: crate::build_information::BuildInformation,
-    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>, &RunBudget) -> Result<ResolvedReference>,
+    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
 ) -> Result<()> {
     run_with_registry(cli, build, &scenarios::all(), resolver)
 }
@@ -34,7 +34,7 @@ fn run_with_registry(
     cli: Cli,
     build: crate::build_information::BuildInformation,
     scenarios: &[Box<dyn Scenario>],
-    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>, &RunBudget) -> Result<ResolvedReference>,
+    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
 ) -> Result<()> {
     validate_features(scenarios)?;
     if cli.list || cli.list_default {
@@ -95,17 +95,14 @@ fn run_with_registry(
     }
 
     let artifact_root = config.artifact_root.clone();
-    let budget = config.fixture_budget.clone();
     let mut invocation = SystemInvocation::begin(
         &artifact_root,
-        cli.fixture_budget_secs,
-        &budget,
         batches
             .iter()
             .map(|batch| (batch.profile, batch.scenarios.clone())),
     )?;
     if !needed.is_empty() {
-        config.reference = match resolver(&repository, &needed, &budget) {
+        config.reference = match resolver(&repository, &needed) {
             Ok(reference) => reference,
             Err(error) => return fail_invocation(&mut invocation, "reference-resolution", error),
         };
@@ -114,16 +111,6 @@ fn run_with_registry(
     for batch in batches {
         config.launch_profile = batch.profile;
         for scenario in batch.scenarios {
-            if let Err(error) = budget.check_work() {
-                return fail_invocation(
-                    &mut invocation,
-                    "work-budget",
-                    error.context(format!(
-                        "System invocation work budget exhausted before {}",
-                        scenario.name()
-                    )),
-                );
-            }
             if let Err(error) = run_one(scenario, &config, Some((&mut invocation, index))) {
                 return fail_invocation(&mut invocation, "scenario", error);
             }
@@ -195,9 +182,7 @@ fn validate_run_inputs(
                 .with_context(|| format!("validate runner inputs for {}", scenario.name()))?;
             declaration
                 .check_fixed_inputs(config.cluster_size)
-                .and_then(|()| {
-                    scenario.check_static_run_inputs(config.cluster_size, &config.fixture_budget)
-                })
+                .and_then(|()| scenario.check_static_run_inputs(config.cluster_size))
                 .with_context(|| format!("check static run inputs for {}", scenario.name()))?;
             let needed = declaration
                 .reference_inputs
@@ -445,16 +430,32 @@ fn run_one_inner(
     reference: ResolvedReference,
 ) -> Result<()> {
     let bounded_binding = false;
-    let preparation_budget = (|| -> Result<_> {
-        config.fixture_budget.check_work()?;
-        std::time::Instant::now()
-            .checked_add(config.timeout)
-            .context("system original scenario deadline overflow")
-    })();
-    let member_deadline = match preparation_budget {
-        Ok(deadline) => deadline,
+    let Some(scenario_deadline) = Instant::now().checked_add(config.timeout) else {
+        return finish_prelaunch_scenario(
+            bounded_binding,
+            Some(anyhow::anyhow!(
+                "system original scenario deadline overflow"
+            )),
+            Ok(()),
+            settlement.teardown(scenario),
+        );
+    };
+    if let Some((invocation, index)) = &mut *dispatch
+        && let Err(error) =
+            invocation.member_deadline(*index, scenario_deadline, "scenario-timeout")
+    {
+        return finish_prelaunch_scenario(
+            bounded_binding,
+            Some(error),
+            Ok(()),
+            settlement.teardown(scenario),
+        );
+    }
+    scenario.configure_launch_profile(config.launch_profile);
+    let launch_config = match scenario.launch_config_until(&scenario_root, scenario_deadline) {
+        Ok(config) => config,
         Err(error) => {
-            if error.is::<FixtureBudgetExpired>()
+            if Instant::now() >= scenario_deadline
                 && let Some((invocation, index)) = &mut *dispatch
             {
                 invocation.member_deadline_reached(*index);
@@ -467,48 +468,6 @@ fn run_one_inner(
             );
         }
     };
-    let side_deadline = config.fixture_budget.work_deadline();
-    let scenario_deadline = side_deadline.min(member_deadline);
-    if let Some((invocation, index)) = &mut *dispatch
-        && let Err(error) = invocation.member_deadline(
-            *index,
-            scenario_deadline,
-            if side_deadline <= member_deadline {
-                "work-budget"
-            } else {
-                "scenario-timeout"
-            },
-        )
-    {
-        return finish_prelaunch_scenario(
-            bounded_binding,
-            Some(error),
-            Ok(()),
-            settlement.teardown(scenario),
-        );
-    }
-    let scenario_budget = config
-        .fixture_budget
-        .clone()
-        .with_work_deadline_limit(scenario_deadline);
-    scenario.configure_launch_profile(config.launch_profile);
-    let launch_config =
-        match scenario.launch_config_with_fixture_run(&scenario_root, &scenario_budget) {
-            Ok(config) => config,
-            Err(error) => {
-                if error.is::<FixtureBudgetExpired>()
-                    && let Some((invocation, index)) = &mut *dispatch
-                {
-                    invocation.member_deadline_reached(*index);
-                }
-                return finish_prelaunch_scenario(
-                    bounded_binding,
-                    Some(error),
-                    Ok(()),
-                    settlement.teardown(scenario),
-                );
-            }
-        };
     settlement.launch_config_succeeded();
     if let Some((invocation, index)) = dispatch
         && let Err(error) = invocation.member_resources(*index)
@@ -622,25 +581,28 @@ fn run_one_inner(
             );
             Ok(())
         };
-    let handle = CrossProcessCluster::launch_with_fixture_budget(
+    let handle = CrossProcessCluster::launch_with_scenario_deadline(
         cluster_options,
         test_sessions,
         launch_config.fault_proxies,
         launch_config.rpc_root_reply_fault,
         Some(&prepared_check),
         None,
-        scenario_budget.clone().with_work_deadline_limit(
-            launch_config
-                .startup_deadline
-                .map_or(original_deadline, |deadline| {
-                    deadline.min(original_deadline)
-                }),
-        ),
+        launch_config
+            .startup_deadline
+            .map_or(original_deadline, |deadline| {
+                deadline.min(original_deadline)
+            }),
     )
     .with_context(|| format!("launch system scenario {}", scenario.name()));
     let handle = match handle {
         Ok(handle) => handle,
         Err(error) => {
+            if Instant::now() >= original_deadline
+                && let Some((invocation, index)) = &mut *dispatch
+            {
+                invocation.member_deadline_reached(*index);
+            }
             settlement.cluster_launch_failed(&error);
             if bounded_original {
                 return finish_observed_scenario(
@@ -665,7 +627,6 @@ fn run_one_inner(
         scenario_root,
         timeout: config.timeout,
         original_deadline,
-        fixture_budget: scenario_budget.with_work_deadline_limit(original_deadline),
         binary: config.binary.clone(),
         role_template_dir: config.role_template_dir.clone(),
         role_template_sha256: config.role_template_sha256.clone(),
@@ -674,14 +635,11 @@ fn run_one_inner(
         build: config.build,
     });
     context.action("cluster launched and topology barrier passed");
-    let result = scenario.run(&mut context).and_then(|()| {
-        if std::time::Instant::now() >= original_deadline {
-            return Err(FixtureBudgetExpired.into());
-        }
-        Ok(())
-    });
+    let result = scenario
+        .run(&mut context)
+        .and_then(|()| crate::scenario::check_scenario_deadline(original_deadline));
     if let Err(error) = &result {
-        if error.is::<FixtureBudgetExpired>()
+        if Instant::now() >= original_deadline
             && let Some((invocation, index)) = &mut *dispatch
         {
             invocation.member_deadline_reached(*index);
@@ -1196,7 +1154,7 @@ mod tests {
             let result = run_dispatch_with_reference_resolver(
                 cli,
                 crate::build_information::BuildInformation::fixture(),
-                |_, _, _| panic!("preflight must not run reference resolution"),
+                |_, _| panic!("preflight must not run reference resolution"),
             );
             if valid {
                 result.unwrap();
@@ -1372,9 +1330,7 @@ mod tests {
                     cli,
                     crate::build_information::BuildInformation::fixture(),
                     &registry,
-                    |_, _, _| {
-                        panic!("every selected profile must pass before reference resolution")
-                    },
+                    |_, _| panic!("every selected profile must pass before reference resolution"),
                 )
                 .unwrap_err();
                 let error = format!("{error:#}");
@@ -1429,7 +1385,7 @@ mod tests {
                 dispatch_cli(root.path(), &args),
                 crate::build_information::BuildInformation::fixture(),
                 &registry,
-                |_, needed, _| {
+                |_, needed| {
                     calls += 1;
                     assert_eq!(*needed, BTreeSet::from([TrinoImage, TrinoJdbcDriver]));
                     bail!("original reference resolution failed")
@@ -1470,7 +1426,7 @@ mod tests {
             run_dispatch_with_reference_resolver(
                 cli,
                 crate::build_information::BuildInformation::fixture(),
-                |_, _, _| panic!("listing must not resolve reference inputs"),
+                |_, _| panic!("listing must not resolve reference inputs"),
             )
             .unwrap();
         }
@@ -1482,14 +1438,14 @@ mod tests {
         run_dispatch_with_reference_resolver(
             cli,
             crate::build_information::BuildInformation::fixture(),
-            |_, _, _| panic!("paused feature selection must not resolve reference inputs"),
+            |_, _| panic!("paused feature selection must not resolve reference inputs"),
         )
         .unwrap();
         let cli = Cli::parse(["--feature", "unknown-feature"].map(str::to_owned)).unwrap();
         let error = run_dispatch_with_reference_resolver(
             cli,
             crate::build_information::BuildInformation::fixture(),
-            |_, _, _| panic!("unknown feature must not resolve reference inputs"),
+            |_, _| panic!("unknown feature must not resolve reference inputs"),
         )
         .unwrap_err();
         assert!(error.to_string().contains("unknown requested feature"));
@@ -1542,28 +1498,6 @@ impl std::error::Error for PrelaunchScenarioFailure {
             .map(|error| error.as_ref())
     }
 }
-pub(crate) fn fixture_admission_rejected(error: &anyhow::Error) -> bool {
-    if let Some(failure) = error.downcast_ref::<PrelaunchScenarioFailure>() {
-        return failure.settlement.is_none()
-            && failure.fixture.is_none()
-            && failure
-                .primary
-                .as_ref()
-                .is_some_and(fixture_admission_rejected);
-    }
-    if let Some(failure) = error.downcast_ref::<ObservedScenarioFailure>() {
-        return failure.cluster.is_none()
-            && failure.fixture.is_none()
-            && failure
-                .primary
-                .as_ref()
-                .is_some_and(fixture_admission_rejected);
-    }
-    error
-        .chain()
-        .any(|source| source.is::<novarocks_cluster_harness::fixture_run::FixtureBudgetRejected>())
-}
-
 fn finish_prelaunch_scenario(
     bounded: bool,
     primary: Option<anyhow::Error>,
@@ -1788,10 +1722,6 @@ mod neutral_root_prelaunch_tests {
             artifact_root: root.into(),
             cluster_size: 3,
             timeout: Duration::from_secs(20),
-            fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
-                3600,
-            )
-            .unwrap(),
             launch_profile: LaunchProfile::FaultScenario,
         }
     }
@@ -1805,49 +1735,15 @@ mod neutral_root_prelaunch_tests {
         assert!(Arc::ptr_eq(&source.0, expected));
     }
     #[test]
-    fn exhausted_original_budget_refuses_before_launch_config_side_effect() {
-        use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
+    fn zero_scenario_timeout_refuses_before_launch_config_side_effect() {
         let root = tempfile::tempdir().unwrap();
         let fixture = Fixture::new(Mode::Neutral);
         let mut config = configuration(root.path());
-        let created = 1_792_540_800_000;
-        let identity = ScratchIdentity::create_at(
-            "s3://novarocks/tests",
-            created,
-            "0123456789abcdef0123456789abcdef",
-        )
-        .unwrap();
-        // A valid admitted run with an already elapsed monotonic work clock.
-        config.fixture_budget = RunBudget::admit_at(
-            FixturePolicy::default(),
-            identity,
-            301,
-            None,
-            created,
-            Instant::now() - Duration::from_secs(2),
-        )
-        .unwrap();
+        config.timeout = Duration::ZERO;
         let error = run_one(&fixture, &config, None).unwrap_err();
-        assert!(error.is::<novarocks_cluster_harness::fixture_run::FixtureBudgetExpired>());
+        assert!(format!("{error:#}").contains("system scenario deadline expired"));
         assert!(fixture.clock.lock().unwrap().is_none());
         assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
-        assert!(!fixture_admission_rejected(&error));
-    }
-
-    #[test]
-    fn admission_is_blocked_only_when_cleanup_also_succeeds() {
-        let rejection =
-            || novarocks_cluster_harness::fixture_run::rejected(anyhow::anyhow!("invalid input"));
-        assert!(fixture_admission_rejected(&rejection()));
-        let clean = finish_observed_scenario(Some(rejection()), Ok(()), Ok(())).unwrap_err();
-        assert!(fixture_admission_rejected(&clean));
-        let cleanup_failure = finish_observed_scenario(
-            Some(rejection()),
-            Ok(()),
-            Err(anyhow::anyhow!("cleanup failed")),
-        )
-        .unwrap_err();
-        assert!(!fixture_admission_rejected(&cleanup_failure));
     }
 
     #[test]
@@ -1988,10 +1884,6 @@ mod settlement_integration_tests {
             artifact_root: root.to_owned(),
             cluster_size: 3,
             timeout: Duration::from_millis(100),
-            fixture_budget: novarocks_cluster_harness::fixture_run::RunBudget::from_environment(
-                3600,
-            )
-            .unwrap(),
             launch_profile: novarocks_cluster_harness::LaunchProfile::FaultScenario,
         }
     }

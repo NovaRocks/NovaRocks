@@ -244,15 +244,8 @@ def spark_dml(sql, log):
         ["bash", "-c", 'set -e; source "$1"; env -0', "spark-fixture", env_file]
     )
     env = dict(os.fsdecode(item).split("=", 1) for item in original.split(b"\0") if item)
-    helper = [sys.executable, str(WORKSPACE / "docker/iceberg-rest/fixture_run.py")]
-    fixture_args = ["--env-file", env_file]
-    for variable, operation in (("NOVA_FIXTURE_RUN_CONTEXT", "context"),
-                                ("NOVA_FIXTURE_RUN_STORAGE", "storage")):
-        env[variable] = subprocess.check_output(
-            [*helper, operation, *fixture_args], env=env, text=True
-        ).strip()
     compose = [
-        *helper, "compose", *fixture_args, "--",
+        "docker", "compose",
         "--env-file", env["NOVA_ENV_COMPOSE_ENV"],
         "-p", env["NOVA_ENV_COMPOSE_PROJECT"],
         "-f", env["NOVA_ENV_COMPOSE_FILE"],
@@ -261,12 +254,6 @@ def spark_dml(sql, log):
     # Use the original pinned REST catalog configuration without starting the
     # Spark SQL CLI's Hive metastore. The DML remains Spark SQL.
     defaults = Path(env["NOVAROCKS_SPARK_DEFAULTS"]).read_text()
-    if env["NOVA_FIXTURE_RUN_CONTEXT"] != "null":
-        identity = json.loads(env["NOVA_FIXTURE_RUN_CONTEXT"])["identity"]
-        storage = json.dumps(json.loads(env["NOVA_FIXTURE_RUN_STORAGE"]), separators=(",", ":"))
-        defaults += (f"\nspark.novarocks.fixture.scopeRoot {identity['scope_root']}"
-                     f"\nspark.novarocks.fixture.runId {identity['run_id']}"
-                     f"\nspark.novarocks.fixture.storage {storage}\n")
     for extra in filter(None, env.get("NOVAROCKS_SPARK_EXTRA_DEFAULTS", "").split(":")):
         defaults += "\n" + Path(extra).read_text()
 
@@ -279,11 +266,12 @@ finally:
     spark.stop()
 """
     with log.open("x") as saved:
-        subprocess.run([*helper, "sweep-start", *fixture_args], env=env, check=True,
-                       stdout=saved, stderr=subprocess.STDOUT)
         folder = subprocess.check_output(
-            [*helper, "temp-dir", *fixture_args], env=env, text=True
+            [*compose, "mktemp", "-d", "/tmp/novarocks-spark-companion.XXXXXXXX"],
+            env=env, text=True,
         ).strip()
+        if not re.fullmatch(r"/tmp/novarocks-spark-companion\.[A-Za-z0-9]+", folder):
+            raise RuntimeError("Spark did not return its created companion directory")
         try:
             # Send the credential-bearing defaults through the owned stdin.
             # The same observed Docker exec runs spark-submit after staging.
@@ -307,7 +295,7 @@ os.execv(submit, [submit, "--properties-file", str(folder / "spark-defaults.conf
                 stdout=saved, stderr=subprocess.STDOUT,
             )
         finally:
-            subprocess.run([*helper, "cleanup-dir", *fixture_args, "--path", folder],
+            subprocess.run([*compose, "rm", "-rf", "--", folder],
                            env=env, check=True, stdout=saved, stderr=subprocess.STDOUT)
 
 
@@ -333,19 +321,12 @@ def truncate_companion(case, table, action, uri, location):
 
 def metadata_delete_scope(run, table):
     check_table_name(table)
-    # The SQL runner rewrites the table namespace and the case's evidence
-    # name separately. Validate both against its inherited ownership.
-    sys.path.insert(0, str(WORKSPACE / "docker/iceberg-rest"))
-    try:
-        from scratch import RUN_STORAGE_ENV, RunStorageScope
-    finally:
-        sys.path.pop(0)
-    scope = RunStorageScope.from_dict(json.loads(os.environ[RUN_STORAGE_ENV]))
-    context = json.loads(os.environ["NOVA_FIXTURE_RUN_CONTEXT"])
-    if context["identity"] != scope.identity.as_dict():
-        raise ValueError("The original fixture run and its storage binding disagree")
+    # The original runner names the table and companion evidence independently.
+    run_id = os.environ["NOVA_SQL_RUN_ID"]
     namespace, name = table.split(".")
-    if name != "rows_under_test" or not scope.owns_namespace(namespace) or not scope.owns_namespace(run):
+    prefix = run_id + "_"
+    if (not re.fullmatch(r"nr_sql_[0-9a-f]{32}", run_id) or name != "rows_under_test"
+            or not namespace.startswith(prefix) or not run.startswith(prefix)):
         raise ValueError("RWM-18 requires the original case-owned namespace and table")
 
 

@@ -8,21 +8,13 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
-import sys
+import re
 
 from pyiceberg.catalog.rest import RestCatalog
 from pyiceberg.schema import Schema
 from pyiceberg.types import IntegerType, LongType, NestedField, StringType
 
 from fixture import BUILD_FILE, MANIFEST_FILE, PROBE_FILE, sha256, verify, write_json
-
-REPO = Path(__file__).resolve().parents[5]
-sys.path.insert(0, str(REPO / "docker/iceberg-rest"))
-import fixture_run
-from scratch import namespace_run
-
-RUN = None
 
 DEFAULT_NAMESPACE = "uea4a2_rf_late_20260923"
 TABLES = {
@@ -93,8 +85,6 @@ def publish(directory: Path, receipt_path: Path, namespace: str) -> None:
     verify(directory)
     if receipt_path.exists():
         raise ValueError(f"refusing to replace publication receipt: {receipt_path}")
-    if RUN:
-        fixture_run.startup_sweep(Path(os.environ["NOVA_ENV_REST_ENV_FILE"]), budget=RUN)
     catalog = catalog_from_environment()
     if catalog.namespace_exists(namespace):
         for table_name in TABLES:
@@ -104,10 +94,7 @@ def publish(directory: Path, receipt_path: Path, namespace: str) -> None:
         catalog.create_namespace(namespace, properties={})
     records = []
     for table_name, (filename, schema) in TABLES.items():
-        location = RUN.identity.scope_root + "/rest/" + namespace + "/" + table_name if RUN else None
-        table = catalog.create_table((namespace, table_name), schema=schema, location=location, properties={"format-version": "2"})
-        if RUN and table.location() != location:
-            raise ValueError("actual RF table location differs from the original scratch run")
+        table = catalog.create_table((namespace, table_name), schema=schema, properties={"format-version": "2"})
         local_file = directory / filename
         object_uri = table.location().rstrip("/") + "/data/" + filename
         with local_file.open("rb") as source, table.io.new_output(object_uri).create(overwrite=False) as destination:
@@ -119,8 +106,6 @@ def publish(directory: Path, receipt_path: Path, namespace: str) -> None:
         {
             "schema_version": 1,
             "namespace": namespace,
-            "run_context": RUN.as_dict() if RUN else None,
-            "run_storage": json.loads(os.environ["NOVA_FIXTURE_RUN_STORAGE"]) if RUN else None,
             "local_manifest_sha256": sha256(directory / MANIFEST_FILE),
             "rest_uri": os.environ["NOVAROCKS_ICEBERG_REST_URI"],
             "warehouse": os.environ["NOVAROCKS_ICEBERG_REST_WAREHOUSE"],
@@ -150,24 +135,11 @@ def verify_published(directory: Path, receipt_path: Path) -> None:
     print(f"verified published Iceberg RF fixture {namespace}")
 
 
-def admit_run(seconds: int = 3600):
-    global RUN
-    _, _, RUN = fixture_run.admit(Path(os.environ["NOVA_ENV_REST_ENV_FILE"]), seconds)
-    if RUN:
-        os.environ["NOVA_FIXTURE_RUN_CONTEXT"] = json.dumps(RUN.as_dict(), sort_keys=True)
-        def expired(number, frame):
-            raise TimeoutError("original fixture work deadline expired")
-        signal.signal(signal.SIGALRM, expired)
-        signal.setitimer(signal.ITIMER_REAL, max(0.001, RUN.remaining_seconds(work=True)))
-    return RUN
-
-
 def writer_namespace(namespace: str | None) -> str:
-    if RUN:
-        namespace = namespace or RUN.identity.resource_name("rf")
-        if namespace_run(namespace) != RUN.identity.run_id:
-            raise ValueError("shared writer namespace must belong to the original scratch run")
-    return namespace or DEFAULT_NAMESPACE
+    resolved = namespace or DEFAULT_NAMESPACE
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", resolved):
+        raise ValueError("RF fixture namespace must be a SQL identifier")
+    return resolved
 
 
 def main() -> None:
@@ -176,14 +148,9 @@ def main() -> None:
     parser.add_argument("--directory", type=Path, default=Path(__file__).parent)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--namespace")
-    parser.add_argument("--fixture-budget-secs", type=int, default=3600)
     arguments = parser.parse_args()
-    admit_run(arguments.fixture_budget_secs)
     if arguments.mode == "publish":
-        arguments.namespace = writer_namespace(arguments.namespace)
-    arguments.namespace = arguments.namespace or DEFAULT_NAMESPACE
-    if arguments.mode == "publish":
-        publish(arguments.directory, arguments.receipt, arguments.namespace)
+        publish(arguments.directory, arguments.receipt, writer_namespace(arguments.namespace))
     else:
         verify_published(arguments.directory, arguments.receipt)
 

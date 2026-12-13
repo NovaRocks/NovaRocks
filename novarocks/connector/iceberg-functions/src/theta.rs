@@ -208,13 +208,11 @@ impl IcebergThetaAggregateFamily {
         let [argument_type] = argument_types else {
             return Err(FunctionResolutionError::NoMatchingSignature {
                 candidates: self.overloads.len(),
-                binding_enforced: true,
             });
         };
         let kind = CanonicalKind::from_data_type(argument_type).map_err(|_| {
             FunctionResolutionError::NoMatchingSignature {
                 candidates: self.overloads.len(),
-                binding_enforced: true,
             }
         })?;
         Ok((argument_type, kind))
@@ -308,7 +306,6 @@ impl TypedAggregateFamily for IcebergThetaAggregateFamily {
         let [argument] = arguments else {
             return Err(FunctionResolutionError::NoMatchingSignature {
                 candidates: self.overloads.len(),
-                binding_enforced: true,
             });
         };
         // Borrow the original one-channel carrier without copying any Arrow
@@ -359,7 +356,6 @@ impl TypedAggregateFamily for IcebergThetaAggregateFamily {
         let [argument] = arguments else {
             return Err(FunctionResolutionError::NoMatchingSignature {
                 candidates: self.overloads.len(),
-                binding_enforced: true,
             });
         };
         argument

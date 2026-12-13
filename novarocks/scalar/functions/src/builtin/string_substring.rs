@@ -19,7 +19,8 @@
 //! Layout checks cover requested representability, not formal host memory grants.
 
 use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::{SelectedStrings, fixed_char_padding, fixed_char_width};
+use super::string_measure::SelectedStrings;
+use crate::character_value::{fixed_char_padding, fixed_char_width};
 use crate::selected_copy::ByteViewOutputCharge;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,

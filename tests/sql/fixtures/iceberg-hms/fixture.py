@@ -18,25 +18,25 @@
 
 """Spark-owned HMS data and complete, paginated refusal evidence.
 
-Requires an already provisioned REST/HMS publication. No provisioning or
-downloads occur here. Only this invocation's unique namespace is cleaned up.
+Uses already running shared Spark, MinIO, and HMS services.
+An explicit invocation owns its primary namespace and its _new sibling.
 """
 
 import argparse
 import datetime
 import hashlib
 import hmac
+import io
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
-import signal
 import sys
-import time
+import tarfile
+import tempfile
 import urllib.parse
 import urllib.request
-import uuid
 import xml.etree.ElementTree as ET
 
 
@@ -135,65 +135,52 @@ spark.stop()
 '''
 
 
-def run_spark(workspace, action, namespace, *, new_namespace=None, settlement_receipt=None, input_publications=None):
-    if new_namespace is None:
-        new_namespace = namespace + '_new'
-    required = ['NOVA_ENV_COMPOSE_ENV', 'NOVA_ENV_COMPOSE_PROJECT',
-                'NOVA_ENV_COMPOSE_FILE', 'NOVAROCKS_SPARK_DEFAULTS',
-                'NOVAROCKS_SPARK_HMS_DEFAULTS', 'NOVAROCKS_ICEBERG_HMS_WAREHOUSE']
-    for key in required:
-        if not os.environ.get(key):
-            raise RuntimeError('source the exact REST and HMS publications: missing ' + key)
-    compose = ['python3', str(workspace / 'docker/iceberg-rest/fixture_run.py'),
-               'compose', '--env-file', os.environ['NOVA_ENV_REST_ENV_FILE'], '--',
-               '--env-file', os.environ['NOVA_ENV_COMPOSE_ENV'],
-               '-p', os.environ['NOVA_ENV_COMPOSE_PROJECT'],
-               '-f', os.environ['NOVA_ENV_COMPOSE_FILE'], 'exec', '-T', 'spark']
-    helper = [sys.executable, str(workspace / 'docker/iceberg-rest/fixture_run.py')]
-    folder = subprocess.check_output([*helper, 'temp-dir', '--env-file', os.environ['NOVA_ENV_REST_ENV_FILE']], text=True).strip()
-    parts = []
-    for key in ['NOVAROCKS_SPARK_DEFAULTS', 'NOVAROCKS_SPARK_HMS_DEFAULTS']:
-        path = Path(os.environ[key])
-        raw = path.read_bytes()
-        if input_publications is not None and input_publications[key] != {
-                'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest()}:
-            raise RuntimeError('Spark defaults differ from the registered original input: ' + key)
-        parts.append(raw.decode().replace('\r\n', '\n').replace('\r', '\n'))
-    defaults = '\n'.join(parts)
-    defaults += "\nspark.sql.catalog.hms_catalog.warehouse " + os.environ['NOVAROCKS_ICEBERG_HMS_WAREHOUSE'] + "\n"
-    subprocess.run(compose + ['/bin/mkdir', '-p', folder], check=True)
-    try:
-        for name, content in [('fixture.py', SPARK_PROGRAM), ('spark-defaults.conf', defaults)]:
-            subprocess.run(compose + ['/bin/bash', '-c', 'cat > ' + folder + '/' + name],
-                           input=content, text=True, check=True)
-        observed_compose = compose
-        if settlement_receipt is not None:
-            split = compose.index('--')
-            observed_compose = compose[:split] + ['--settlement-receipt', str(settlement_receipt)] + compose[split:]
-        output = subprocess.run(observed_compose + ['/opt/spark/bin/spark-submit',
-                                 '--properties-file', folder + '/spark-defaults.conf',
-                                 folder + '/fixture.py', action, namespace, new_namespace,
-                                 os.environ['NOVAROCKS_ICEBERG_HMS_WAREHOUSE']],
-                                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        if output.returncode:
-            raise RuntimeError('Spark fixture failed:\n' + output.stdout + output.stderr)
-        facts = [line.removeprefix('IRU7_FACTS=') for line in output.stdout.splitlines()
-                 if line.startswith('IRU7_FACTS=')]
-        if len(facts) != 1:
-            raise RuntimeError('Spark did not publish exactly one facts record')
-        return json.loads(facts[0])
-    finally:
-        alarm = signal.setitimer(signal.ITIMER_REAL, 0)
-        cleanup_started = time.monotonic()
-        try:
-            subprocess.run([*helper, 'cleanup-dir', '--env-file', os.environ['NOVA_ENV_REST_ENV_FILE'], '--path', folder], check=True)
-        finally:
-            if alarm[0]:
-                signal.setitimer(signal.ITIMER_REAL, max(0.001, alarm[0] - (time.monotonic() - cleanup_started)), alarm[1])
+def required(key):
+    value = os.environ.get(key)
+    if not value:
+        raise RuntimeError('source the rendered shared and HMS env files: missing ' + key)
+    return value
+
+
+def run_spark(action, namespace, new_namespace):
+    defaults = '\n'.join(Path(required(key)).read_text()
+                         for key in ['NOVAROCKS_SPARK_DEFAULTS', 'NOVAROCKS_SPARK_HMS_DEFAULTS'])
+    compose = ['docker', 'compose', '--env-file', required('NOVA_ENV_COMPOSE_ENV'),
+               '-p', required('NOVA_ENV_COMPOSE_PROJECT'),
+               '-f', required('NOVA_ENV_COMPOSE_FILE'), 'exec', '-T', 'spark']
+    payload = io.BytesIO()
+    with tarfile.open(fileobj=payload, mode='w') as archive:
+        for name, contents in [('fixture.py', SPARK_PROGRAM), ('spark-defaults.conf', defaults)]:
+            data = contents.encode()
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            entry.mode = 0o600
+            archive.addfile(entry, io.BytesIO(data))
+    script = '''
+set -eu
+folder="$(mktemp -d)"
+trap 'rm -rf -- "$folder"' EXIT
+tar -xf - -C "$folder"
+/opt/spark/bin/spark-submit --properties-file "$folder/spark-defaults.conf" "$folder/fixture.py" "$@"
+'''
+    output = subprocess.run(
+        [*compose, '/bin/bash', '-c', script, 'hms-fixture', action, namespace,
+         new_namespace, required('NOVAROCKS_ICEBERG_HMS_WAREHOUSE')],
+        input=payload.getvalue(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    stdout = output.stdout.decode(errors='replace')
+    if output.returncode:
+        sys.stderr.write(stdout + output.stderr.decode(errors='replace'))
+        raise SystemExit(output.returncode if output.returncode >= 0 else 128 - output.returncode)
+    facts = [line.removeprefix('IRU7_FACTS=') for line in stdout.splitlines()
+             if line.startswith('IRU7_FACTS=')]
+    if len(facts) != 1:
+        raise RuntimeError('Spark did not return exactly one HMS facts record:\n' + stdout)
+    return json.loads(facts[0])
 
 
 def s3_request(bucket, parameters, method="GET", key=""):
-    """Sign a path-style ListObjectsV2 request using the saved publication."""
+    """Sign a path-style S3 request using the selected MinIO credentials."""
     endpoint = os.environ['AWS_S3_ENDPOINT'].rstrip('/')
     now = datetime.datetime.now(datetime.timezone.utc)
     stamp, day = now.strftime('%Y%m%dT%H%M%SZ'), now.strftime('%Y%m%d')
@@ -227,9 +214,7 @@ def s3_request(bucket, parameters, method="GET", key=""):
         return ET.fromstring(body) if body else None
 
 
-def inventory(namespace, *, new_namespace=None):
-    if new_namespace is None:
-        new_namespace = namespace + '_new'
+def inventory(namespace, *, new_namespace):
     warehouse = urllib.parse.urlsplit(os.environ['NOVAROCKS_ICEBERG_HMS_WAREHOUSE'])
     if warehouse.scheme != 's3' or not warehouse.netloc:
         raise RuntimeError('HMS fixture must use the generated s3 warehouse')
@@ -240,12 +225,6 @@ def inventory(namespace, *, new_namespace=None):
     prefixes += [base + '/' + name + suffix for name in [namespace, new_namespace]
                  for suffix in ['/', '.db/']]
     prefixes = [(warehouse.netloc, prefix) for prefix in prefixes]
-    original = os.environ.get('NOVA_FIXTURE_HMS_ORIGINAL_WAREHOUSE')
-    if original:
-        original = urllib.parse.urlsplit(original)
-        original_base = original.path.strip('/')
-        prefixes += [(original.netloc, original_base + '/' + name + suffix)
-                     for name in [namespace, new_namespace] for suffix in ['/', '.db/']]
     objects = {}
     pages = 0
     xml_ns = {'s': 'http://s3.amazonaws.com/doc/2006-03-01/'}
@@ -277,70 +256,24 @@ def inventory(namespace, *, new_namespace=None):
     return objects, pages
 
 
-def canonical_sha(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False,
-                                     separators=(',', ':')).encode()).hexdigest()
+def publish_prepared(receipt, value):
+    with tempfile.TemporaryDirectory(prefix=".hms-", dir=receipt.parent) as temporary:
+        staged = Path(temporary) / "prepared.json"
+        staged.write_text(json.dumps(value, indent=2, sort_keys=True) + '\n')
+        os.link(staged, receipt)
 
 
-def immutable_json(path, value):
-    with path.open('x', encoding='utf-8') as target:
-        os.chmod(path, 0o600)
-        json.dump(value, target, sort_keys=True, ensure_ascii=False)
-        target.write('\n')
-
-
-def hms_intent(workspace, evidence, namespace, new_namespace, *, cleanup=False):
-    intent = json.loads((evidence / 'input.intent.json').read_text())
-    if (intent['schema'] != 'hms-case-input-intent-v1'
-            or intent['namespace'] != namespace or intent['new_namespace'] != new_namespace
-            or intent['context'] != json.loads(os.environ['NOVA_FIXTURE_RUN_CONTEXT'])
-            or intent['storage_sha256'] != canonical_sha(json.loads(os.environ['NOVA_FIXTURE_RUN_STORAGE']))):
-        raise RuntimeError('HMS input differs from its original owner')
-    if intent['publications'] != publications():
-        raise RuntimeError('HMS publications differ from the registered original input')
-    for name, item in intent['sources'].items():
-        if cleanup and name not in ['tests/sql/fixtures/iceberg-hms/fixture.py', 'docker/iceberg-rest/fixture_run.py']:
-            continue
-        if hashlib.sha256((workspace / name).read_bytes()).hexdigest() != item:
-            raise RuntimeError('HMS input source changed: ' + name)
-    return intent
-
-
-def publications():
-    paths = {name: Path(os.environ[name]) for name in
-             ['NOVA_ENV_REST_ENV_FILE', 'NOVAROCKS_SPARK_DEFAULTS', 'NOVAROCKS_SPARK_HMS_DEFAULTS']}
-    paths['REST_MANIFEST'] = paths['NOVA_ENV_REST_ENV_FILE'].with_name('manifest.json')
-    return {name: {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
-            for name, path in paths.items()}
-
-
-def verified_settlement(path, context):
-    fact = json.loads(path.read_text())
-    if (fact['schema'] != 'fixture-compose-settlement-v1' or fact['context'] != context
-            or fact['child_waited'] is not True or type(fact['returncode']) is not int or fact['returncode'] != 0
-            or type(fact['cli_returncode']) is not int or fact['cli_returncode'] != 0
-            or fact['cleanup_failed'] is not False
-            or fact['temporary_owner_removed'] is not True or fact['never_started'] is True):
-        raise RuntimeError('HMS input has no successful original remote exit')
-    return fact
-
-
-def verify_prepared(workspace, evidence, namespace, new_namespace, receipt):
-    if receipt.resolve() != (evidence / 'input.ready.json').resolve():
-        raise RuntimeError('HMS input receipt path differs from its original namespace')
-    intent = hms_intent(workspace, evidence, namespace, new_namespace)
+def verify_prepared(receipt, namespace, new_namespace):
     ready = json.loads(receipt.read_text())
-    if ready['intent_sha256'] != hashlib.sha256((evidence / 'input.intent.json').read_bytes()).hexdigest():
-        raise RuntimeError('HMS input intent hash changed')
-    verified_settlement(evidence / 'prepare.remote.json', intent['context'])
-    if ready['remote_sha256'] != hashlib.sha256((evidence / 'prepare.remote.json').read_bytes()).hexdigest():
-        raise RuntimeError('HMS original remote exit receipt changed')
-    if ready['publications'] != intent['publications'] or ready['publications'] != publications():
-        raise RuntimeError('HMS input publication changed')
+    if (ready['schema'] != 'hms-case-input-prepared-v2'
+            or ready['namespace'] != namespace or ready['new_namespace'] != new_namespace
+            or ready['hms_uri'] != required('NOVAROCKS_ICEBERG_HMS_URI')
+            or ready['warehouse'] != required('NOVAROCKS_ICEBERG_HMS_WAREHOUSE')
+            or ready['facts']['prepared'] != namespace):
+        raise RuntimeError('HMS input differs from the selected namespace pair or service')
     snapshot = ready['facts']['first_append']['snapshot_id']
-    if type(snapshot) is not int or not 0 < snapshot <= 2**63 - 1:
-        raise RuntimeError('HMS snapshot is not an exact positive Int64')
-    return ready
+    if type(snapshot) is not int or not 0 < snapshot <= (1 << 63) - 1:
+        raise RuntimeError('HMS snapshot is not a positive Int64')
 
 
 def main():
@@ -349,116 +282,61 @@ def main():
     parser.add_argument('namespace')
     parser.add_argument('--new-namespace')
     parser.add_argument('--receipt', type=Path)
-    parser.add_argument('--fixture-budget-secs', type=int, default=3600)
-    arguments = parser.parse_args()
-    os.environ["NOVA_FIXTURE_BUDGET_SECS"] = str(arguments.fixture_budget_secs)
-    if not re.fullmatch(r'(?:iru7_[a-z0-9_]+|nr_scratch_[0-9]{13}_[0-9a-f]{32}(?:_[a-z0-9_]+)?)', arguments.namespace):
-        parser.error('namespace must be an invocation-owned iru7_ identifier')
-    workspace = Path(os.environ.get('NOVAROCKS_WORKSPACE_ROOT', Path(__file__).resolve().parents[4]))
-    evidence = workspace / 'tests/sql/.runtime/hms-evidence' / arguments.namespace
-    if arguments.action == 'verify-prepared':
-        if arguments.new_namespace is None or arguments.receipt is None:
-            parser.error('verify-prepared requires the original namespace pair and receipt')
-        verify_prepared(workspace, evidence, arguments.namespace, arguments.new_namespace, arguments.receipt)
+    args = parser.parse_args()
+    namespace = args.namespace
+    sibling = args.new_namespace or namespace + '_new'
+    if (not re.fullmatch(r'iru7_[a-z0-9_]+', namespace)
+            or sibling != namespace + '_new' or len(sibling) > 63):
+        parser.error('select a unique iru7_ namespace and its _new sibling')
+    if args.action in ('prepare', 'verify-prepared') and args.receipt is None:
+        parser.error(args.action + ' requires --receipt')
+    if args.action == 'verify-prepared':
+        verify_prepared(args.receipt, namespace, sibling)
         print('HMS_PREPARE_OK')
         return
-    sys.path.insert(0, str(workspace / 'docker/iceberg-rest'))
-    import fixture_run
-    from scratch import resource_run
-    env_file = Path(os.environ['NOVA_ENV_REST_ENV_FILE'])
-    if arguments.action == "cleanup" and os.environ.get("NOVA_FIXTURE_RUN_CONTEXT") not in (None, "null"):
-        os.environ["NOVA_FIXTURE_CLEANUP_MODE"] = "true"
-    _, _, budget = fixture_run.admit(env_file)
-    new_namespace = arguments.new_namespace
-    if budget:
-        if (new_namespace is None or new_namespace == arguments.namespace
-                or any(resource_run(name) != budget.identity.run_id
-                       for name in [arguments.namespace, new_namespace])):
-            parser.error('shared HMS namespaces must be distinct resources of the original scratch run')
-        os.environ['NOVA_FIXTURE_RUN_CONTEXT'] = json.dumps(budget.as_dict(), sort_keys=True)
-        def expired(number, frame):
-            raise RuntimeError('original shared fixture deadline expired')
-        signal.signal(signal.SIGALRM, expired)
-        signal.setitimer(signal.ITIMER_REAL, max(0.001, budget.remaining_seconds(work=arguments.action != 'cleanup')))
-        os.environ['NOVA_FIXTURE_HMS_ORIGINAL_WAREHOUSE'] = os.environ['NOVAROCKS_ICEBERG_HMS_WAREHOUSE']
-        os.environ['NOVAROCKS_ICEBERG_HMS_WAREHOUSE'] = budget.identity.scope_root + '/hms'
-    elif new_namespace is None:
-        new_namespace = arguments.namespace + '_new'
-    else:
-        private_run = resource_run(arguments.namespace)
-        legacy_pair = (re.fullmatch(r'iru7_[a-z0-9_]+', arguments.namespace)
-                       and re.fullmatch(r'iru7_[a-z0-9_]+', new_namespace))
-        canonical_pair = (private_run is not None and resource_run(new_namespace) == private_run)
-        if new_namespace == arguments.namespace or not (legacy_pair or canonical_pair):
-            parser.error('private HMS namespaces must be distinct iru7_ identifiers or resources of one complete run')
-    if arguments.action == 'prepare' and budget:
-        fixture_run.startup_sweep(env_file, budget=budget)
-    evidence = workspace / 'tests/sql/.runtime/hms-evidence' / arguments.namespace
+    if args.action == 'prepare':
+        if args.receipt.exists():
+            parser.error('HMS preparation will not replace an existing receipt')
+        hms_uri = required('NOVAROCKS_ICEBERG_HMS_URI')
+        warehouse = required('NOVAROCKS_ICEBERG_HMS_WAREHOUSE')
+        facts = run_spark('prepare', namespace, sibling)
+        ready = {'schema': 'hms-case-input-prepared-v2', 'namespace': namespace,
+                 'new_namespace': sibling, 'hms_uri': hms_uri, 'warehouse': warehouse,
+                 'facts': facts}
+        publish_prepared(args.receipt, ready)
+        print('HMS_PREPARE_OK')
+        return
+    if args.action == 'cleanup':
+        run_spark('cleanup', namespace, sibling)
+        # Spark PURGE owns catalog teardown. Remove remaining objects only
+        # from the explicit namespace pair, including directory markers.
+        objects, _ = inventory(namespace, new_namespace=sibling)
+        for uri in objects:
+            location = urllib.parse.urlsplit(uri)
+            s3_request(location.netloc, {}, method='DELETE', key=location.path.lstrip('/'))
+        remaining, _ = inventory(namespace, new_namespace=sibling)
+        if remaining:
+            raise RuntimeError('HMS fixture objects remain after cleanup')
+        print('HMS_CLEANUP_OK')
+        return
+    workspace = Path(os.environ.get('NOVAROCKS_WORKSPACE_ROOT', Path(__file__).resolve().parents[4]))
+    evidence = workspace / 'tests/sql/.runtime/hms-evidence' / namespace
     evidence.mkdir(parents=True, exist_ok=True)
-    if arguments.action in ['before', 'after']:
-        catalog = run_spark(workspace, 'snapshot', arguments.namespace, new_namespace=new_namespace)
-        objects, pages = inventory(arguments.namespace, new_namespace=new_namespace)
-        snapshot = {'namespace_family': [arguments.namespace, new_namespace],
-                    'catalog': catalog, 'objects': objects}
-        (evidence / (arguments.action + '.json')).write_text(json.dumps(snapshot, indent=2, sort_keys=True) + '\n')
-        if arguments.action == 'after':
-            before = json.loads((evidence / 'before.json').read_text())
-            if before != snapshot:
-                raise RuntimeError('HMS catalog or object inventory changed; inspect ' + str(evidence))
-            print('INVENTORY_UNCHANGED objects=' + str(len(objects)) + ' pages=' + str(pages))
-        else:
-            if catalog['namespaces'] != [arguments.namespace]:
-                raise RuntimeError('before snapshot must contain the primary namespace and exclude its sibling')
-            if len(catalog['metadata_location']) != 3 or len(objects) <= 2 or pages <= 5:
-                raise RuntimeError('before snapshot lacks the complete, paginated three-table fixture')
-            print('INVENTORY_CAPTURED objects=' + str(len(objects)) + ' pages=' + str(pages))
+    catalog = run_spark('snapshot', namespace, sibling)
+    objects, pages = inventory(namespace, new_namespace=sibling)
+    snapshot = {'namespace_family': [namespace, sibling], 'catalog': catalog, 'objects': objects}
+    (evidence / (args.action + '.json')).write_text(json.dumps(snapshot, indent=2, sort_keys=True) + '\n')
+    if args.action == 'after':
+        before = json.loads((evidence / 'before.json').read_text())
+        if before != snapshot:
+            raise RuntimeError('HMS catalog or object inventory changed; inspect ' + str(evidence))
+        print('INVENTORY_UNCHANGED objects=' + str(len(objects)) + ' pages=' + str(pages))
     else:
-        owned = (evidence / 'input.intent.json').exists()
-        if arguments.action == 'prepare' and budget is not None and not owned:
-            raise RuntimeError('HMS preparation requires its registered case input owner')
-        intent = hms_intent(workspace, evidence, arguments.namespace, new_namespace, cleanup=arguments.action == 'cleanup') if owned else None
-        remote = evidence / (arguments.action + '.remote.json') if owned else None
-        if arguments.action == 'cleanup' and owned:
-            if (evidence / 'input.cleanup.json').exists():
-                raise RuntimeError('HMS cleanup was already observed; no repeat dispatch')
-            immutable_json(evidence / 'input.cleanup-attempt.json',
-                           {'schema': 'hms-cleanup-attempt-v1', 'intent_sha256': hashlib.sha256((evidence / 'input.intent.json').read_bytes()).hexdigest()})
-        if owned:
-            facts = run_spark(workspace, arguments.action, arguments.namespace,
-                              new_namespace=new_namespace, settlement_receipt=remote,
-                              input_publications=intent['publications'])
-        else:
-            # Private publications retain their original explicit fixture owner.
-            # They cannot produce a registered case-input Ready receipt.
-            facts = run_spark(workspace, arguments.action, arguments.namespace,
-                              new_namespace=new_namespace)
-        if arguments.action == 'prepare' and owned:
-            if publications() != intent['publications']:
-                raise RuntimeError('HMS publications changed during preparation')
-            verified_settlement(remote, intent['context'])
-            immutable_json(evidence / 'input.ready.json',
-                           {'schema': 'hms-case-input-ready-v1', 'facts': facts, 'publications': intent['publications'],
-                            'intent_sha256': hashlib.sha256((evidence / 'input.intent.json').read_bytes()).hexdigest(),
-                            'remote_sha256': hashlib.sha256(remote.read_bytes()).hexdigest()})
-        if arguments.action == 'cleanup':
-            # Spark PURGE owns catalog teardown. Remove only remaining objects
-            # in the exact random namespace prefixes, including directory markers.
-            objects, _ = inventory(arguments.namespace, new_namespace=new_namespace)
-            for uri in objects:
-                object_location = urllib.parse.urlsplit(uri)
-                s3_request(object_location.netloc, {}, method='DELETE', key=object_location.path.lstrip('/'))
-            remaining, _ = inventory(arguments.namespace, new_namespace=new_namespace)
-            if remaining:
-                raise RuntimeError('private HMS fixture objects remain after cleanup')
-        if arguments.action == 'cleanup' and owned:
-            verified_settlement(remote, intent['context'])
-            immutable_json(evidence / 'input.cleanup.json',
-                           {'schema': 'hms-case-input-cleanup-v1', 'namespace': arguments.namespace,
-                            'new_namespace': new_namespace,
-                            'intent_sha256': hashlib.sha256((evidence / 'input.intent.json').read_bytes()).hexdigest(),
-                            'remote_sha256': hashlib.sha256(remote.read_bytes()).hexdigest(),
-                            'remaining_objects': remaining})
-        print('HMS_' + arguments.action.upper() + '_OK')
+        if catalog['namespaces'] != [namespace]:
+            raise RuntimeError('before snapshot must contain the primary namespace and exclude its sibling')
+        if len(catalog['metadata_location']) != 3 or len(objects) <= 2 or pages <= 5:
+            raise RuntimeError('before snapshot lacks the complete, paginated three-table fixture')
+        print('INVENTORY_CAPTURED objects=' + str(len(objects)) + ' pages=' + str(pages))
 
 
 if __name__ == '__main__':

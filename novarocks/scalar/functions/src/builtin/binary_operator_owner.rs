@@ -25,12 +25,12 @@ use novarocks_scalar_types::{
     ValueLogicalType, arithmetic_result_value_shape_with_op, assignment_common_value_type,
 };
 
-use super::binding_control;
 use super::catalogue::request_types_with_constants;
 use super::operator_arithmetic::{ArithmeticSignature, arithmetic_types};
 use super::operator_kernel::{
     BinaryOperatorKernel, composite_comparison_recipe, preserves_integer_array_operands,
 };
+use crate::binding_control;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
     CallEffectInput, FunctionArgument, FunctionArgumentType, FunctionBindingDeclaration,

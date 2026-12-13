@@ -16,7 +16,7 @@
 // under the License.
 
 //! Finite evidence observations selected by existing exact request identities.
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     scope::{ActionClaim, GrantHandle, ProcessBinding},
     target_binding::{
         StatementExecutionBinding, StatementInputNomination, StatementWorkNomination,
@@ -395,7 +395,7 @@ impl IcebergObservationSlot {
             *state = Some(Vec::new());
         }
     }
-    pub fn cancellation(&self) -> Option<novarocks_failpoint::scope::ControlCancellation> {
+    pub fn cancellation(&self) -> Option<novarocks_dev_controls::scope::ControlCancellation> {
         self.0
             .lock()
             .ok()?
@@ -597,7 +597,7 @@ mod tests {
 #[cfg(all(test, unix))]
 mod exact_statement_tests {
     use super::*;
-    use novarocks_failpoint::{
+    use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RunnerSession},
         session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
     };
@@ -862,7 +862,7 @@ mod exact_statement_tests {
 #[cfg(all(test, unix))]
 mod mixed_launch_tests {
     use super::*;
-    use novarocks_failpoint::{
+    use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RunnerSession},
         session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
     };

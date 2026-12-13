@@ -227,7 +227,7 @@ mod tests {
             trino_helm_directories: None,
             trino_image: Some(TrinoImageRef {
                 alias: "declared-alias".into(),
-                image_id: "exact-image".into(),
+                image_id: Some("exact-image".into()),
                 version: "declared-version".into(),
             }),
             trino_jdbc_driver: Some(ArtifactRef {

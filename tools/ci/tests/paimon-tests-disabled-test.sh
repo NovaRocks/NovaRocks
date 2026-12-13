@@ -46,11 +46,13 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
 (
   CI_RUN_DIR="$test_root/runtime"
   mkdir -p "$CI_RUN_DIR"
-  verify_fixture_inputs() { return 0; }
-  function docker/iceberg-rest/up.sh { return 0; }
-  load_fixture_publication() { return 0; }
+  REPO_ROOT="$test_root/worktree"
+  mkdir -p "$REPO_ROOT/docker/fixture-inputs" "$REPO_ROOT/docker/iceberg-rest/runtime/local"
+  printf '#!/bin/bash\nexit 0\n' >"$REPO_ROOT/docker/fixture-inputs/provision.sh"
+  chmod +x "$REPO_ROOT/docker/fixture-inputs/provision.sh"
+  touch "$REPO_ROOT/docker/iceberg-rest/runtime/local/env.sh"
+  docker() { return 0; }
   require_runtime_var() { return 0; }
-  record_fixture_runtime() { return 0; }
   python3() { return 0; }
   function docker/paimon-read/prepare.sh {
     touch "$test_root/paimon-called"
@@ -66,7 +68,6 @@ grep -F 'SQL suite paimon is disabled' "$test_root/selection.log" >/dev/null
   NOVA_ENV_TRINO_PORT=1
   NOVAROCKS_ICEBERG_REST_URI=retained-rest
   NOVAROCKS_ICEBERG_REST_MV_URI=retained-mv
-  NOVA_ENV_MANIFEST=retained-manifest
   prepare_runtime
   test "$NOVAROCKS_SQL_TEST_CONFIG" = retained-sql
   test "$CI_TRINO_PORT" = 1

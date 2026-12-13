@@ -715,6 +715,40 @@
         }
       }
     },
+    "rest-mv-publication": {
+      "bases": {},
+      "derived_bases": {
+        "REST_IMAGE": "rest-mv",
+        "BUILDER_IMAGE": "iceberg-spark"
+      },
+      "dockerfile": "tests/fixtures/iceberg-rest-publication/Dockerfile",
+      "definition_files": [
+        "tests/fixtures/iceberg-rest-publication/Dockerfile",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/FaultControlServer.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/HookedJdbcCatalog.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/HookedTableOperations.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/TraceEvent.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/TracingFileIO.java"
+      ],
+      "copy_inputs": {
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/FaultControlServer.java": "src/main/java/org/apache/iceberg/rest/fixture/FaultControlServer.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/HookedJdbcCatalog.java": "src/main/java/org/apache/iceberg/rest/fixture/HookedJdbcCatalog.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/HookedTableOperations.java": "src/main/java/org/apache/iceberg/rest/fixture/HookedTableOperations.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/TraceEvent.java": "src/main/java/org/apache/iceberg/rest/fixture/TraceEvent.java",
+        "tests/fixtures/iceberg-rest-publication/src/main/java/org/apache/iceberg/rest/fixture/TracingFileIO.java": "src/main/java/org/apache/iceberg/rest/fixture/TracingFileIO.java"
+      },
+      "artifacts": [],
+      "variants": {
+        "linux/amd64": {
+          "platform": "linux/amd64",
+          "alias": "novarocks/fixture-rest-mv-publication:amd64"
+        },
+        "linux/arm64": {
+          "platform": "linux/arm64",
+          "alias": "novarocks/fixture-rest-mv-publication:arm64"
+        }
+      }
+    },
     "iceberg-rest-oss": {
       "bases": {
         "BUILDER": "gradle-builder",

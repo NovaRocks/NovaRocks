@@ -19,14 +19,15 @@ under the License.
 
 # Fixture 推荐版本与缺失输入构建
 
-`versions.json` 是软件推荐版本、平台变体、构建配方和下载输入的唯一声明来源。已有 fixture 直接使用保存配置；普通开发、测试和 CI 不运行环境 digest、BOM、版本、健康或能力预检。推荐清单不要求已有机器升级，也不证明机器当前的软件版本。
+`versions.json` 是软件推荐版本、平台变体、构建配方和下载输入的唯一声明来源。运行者消费显式配置。版本清单描述供给者准备的输入，服务当前版本来自实际运行。
 
 ## 创建缺失输入
 
-普通 fixture 创建入口复用本目录的 `prepare_inputs` builder。只有确实缺失的目标才按推荐构建；已有目标镜像直接复用，不检查整条构建依赖链。显式提前准备也可调用：
+本目录的 `provision.sh` 创建显式选中的缺失目标，已有镜像直接复用。
 
 ```bash
-docker/fixture-inputs/provision.sh --consumer iceberg-rest --platform linux/amd64
+docker/fixture-inputs/provision.sh --consumer iceberg-rest --platform linux/amd64 \
+  --compose-env docker/iceberg-rest/runtime/local/compose.env
 # Only the OSS closure; no MinIO/mc inputs.
 docker/fixture-inputs/provision.sh --consumer iceberg-rest-oss --platform linux/amd64
 # Only object storage or HMS inputs.
@@ -36,14 +37,29 @@ docker/fixture-inputs/provision.sh --consumer derived:hive-metastore --platform 
 
 省略 platform 时按本机平台选择 recipe，不额外核对全机 daemon/platform 环境。Iceberg recipe 声明 `linux/amd64` 和 `linux/arm64`；Paimon writer 和 HMS 只声明 amd64，不自动仿真。Paimon 产品读取仍暂停，迁移工具接口不恢复测试能力。默认 consumer 不保证适合所有平台，应明确选择所需闭包。
 
-`--store` 指定构建缓存位置；本任务的临时脚本、构建日志和实验数据放在自己的 worktree，例如 `logs/experiments/<task>/`。机器长期持久控制状态与临时材料分开。
+`--store` 指定构建缓存位置；本任务的临时脚本、构建日志和实验数据放在自己的 worktree，例如 `logs/experiments/<task>/`。
 
 镜像使用推荐的可读版本 tag，不做环境 digest 锁定。实际创建输出记录所选目标的 image ID 和配置，供原 owner 操作准确目标；这些事实不是后续消费者的 BOM 准入证明。已有但损坏、不可访问、部分创建或状态不明的输入保留并报错，交人工维护，不自动修复或换版本。
 
 Trino 参照声明在 `images.trino`，同时声明 amd64 与 arm64；`jdbc_artifact` 指向独立下载的 JDBC 驱动。版本只在该条目及其驱动 artifact 中声明，不在消费者中重复固定。需要参照时可手工准备：
 
 ```bash
-docker/fixture-inputs/provision.sh --consumer image:trino --result /absolute/path/reference.json
+docker/fixture-inputs/provision.sh --consumer image:trino
+docker/fixture-inputs/provision.sh --consumer artifact:trino-jdbc-484.jar --result /absolute/path/trino-jdbc.json
+docker/fixture-inputs/provision.sh --consumer directory:trino-helm-directories --result /absolute/path/trino-helm.json
+docker/fixture-inputs/provision.sh --consumer python:trino-client --platform linux/amd64 --result /absolute/path/trino-python.json
+```
+
+SQL runner 按 `[reference_inputs]` 读取选中的结果文件。TOML 路径可相对配置文件。
+System 可选择环境变量 `NOVA_REFERENCE_TRINO_JDBC_RESULT`、
+`NOVA_REFERENCE_TRINO_HELM_RESULT`、`NOVA_REFERENCE_TRINO_PYTHON_RESULT`。
+参照镜像按声明别名运行并使用 `--pull never`。
+
+```toml
+[reference_inputs]
+trino_jdbc_driver = "/absolute/path/trino-jdbc.json"
+trino_helm_directories = "/absolute/path/trino-helm.json"
+trino_python_client = "/absolute/path/trino-python.json"
 ```
 
 `creation_check` 当前只接受 `trino-cli-version`。仅在缺失本地别名、准备创建别名时，builder 对准确 image ID 运行 `trino --version`，与声明的版本比较；已有别名直接复用，不做版本核对。核对通过后才打别名，结果记录 `alias`、`image_id`、`platform` 与 `version`。
@@ -75,17 +91,12 @@ docker/fixture-inputs/provision.sh --consumer iceberg-rest-oss --platform linux/
 
 供给不申请 Bucket、不绑定 ECS 角色或安装长期密钥。新机使用已有 RAM 角色和 [Linux 准备入口](../../tools/dev/README.md)；对象存储配置和原 activation 路径遵守 [机器维护说明](../iceberg-rest/README.md)。OSS 不替代 MinIO IAM/STS、vended、Paimon 或 Hadoop 条件提交能力。
 
-MinIO 与 mc 从清单所列的官方发布源码构建，保留原源码、许可证、Go 模块及 checksum 约束。Go 工具链归档按声明下载并校验，`GOTOOLCHAIN=local` 禁止构建期间自动换编译器。版本、源码和工具链的修改须由维护者审查并实际验证；已有机器仍只通过显式 upgrade 切换，不自动认领或删除旧数据卷。
+MinIO 与 mc 从清单所列的官方发布源码构建，保留原源码、许可证、Go 模块及 checksum 约束。Go 工具链归档按声明下载并校验，`GOTOOLCHAIN=local` 禁止构建期间自动换编译器。版本、源码和工具链的修改须由维护者审查并实际验证；共享服务按文档在维护窗口更新。
 
 ## 手动诊断与测试
 
-环境诊断只有显式入口，普通 CI 不调用：
-
-```bash
-docker/iceberg-rest/fixture-runtime.sh check
-```
-
-它报告推荐值、保存的实际事实、健康观察和错误；未知版本保持未知，不生成可运行资格，也不下载、构建或修复。固定全量 CI 机器可另行显式调用并留存报告。实际创建或消费失败时保留原错误，agent 交人工维护。
+运行项目的实际状态可由操作者用相同 Compose 参数执行 `ps` 查看。
+见 [共享和独占项目](../iceberg-rest/README.md)。供给与现场运行的实际失败直接保留。
 
 输入工具测试使用原入口：
 

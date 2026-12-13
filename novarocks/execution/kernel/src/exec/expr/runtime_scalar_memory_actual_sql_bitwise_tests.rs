@@ -19,7 +19,6 @@
 //! acceptance separately exercise the original v2 codec/interpreter.
 use super::filter_conjunction_actual_sql_compiler_tests::{compiler_results, source_packages};
 use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use crate::exec::operators::compiled_expression::{RuntimeKernelControl, evaluate_all};
 use crate::runtime::{
     query_memory::QueryMemoryBinding, runtime_state::RuntimeState,
@@ -30,6 +29,7 @@ use arrow::{
     datatypes::DataType,
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::EvaluationInput;
 use novarocks_expression::{CompiledExpressionInstance, CompiledFilterConjunctionInstance};
 use novarocks_expression_types::ExprKind;
@@ -122,7 +122,7 @@ fn actual(name: &str, ty: DataType, filter: bool, guarded: bool) {
             ("f", DataType::Boolean),
         ],
     );
-    let metadata = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
     let id = metadata
         .definition(name, FunctionKind::Scalar)
         .unwrap()

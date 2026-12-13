@@ -2137,7 +2137,7 @@ mod tests {
             crate::optimizer::scalar::function_argument(&arena, ids[0], control).unwrap(),
             crate::optimizer::scalar::function_argument(&arena, ids[0], control).unwrap(),
         ];
-        let selected = crate::functions::builtin_engine_function_catalog()
+        let selected = novarocks_builtin_functions::builtin_engine_function_catalog()
             .resolve_aggregate_binding("array_agg", 1, &arguments, control)
             .unwrap();
         let ordered = ScalarAggregateSpec {

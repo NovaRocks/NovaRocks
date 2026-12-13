@@ -1974,7 +1974,7 @@ mod tests {
         }));
         let mut functions =
             novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-        novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut())
+        novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
             .unwrap();
         let runtime = Arc::new(
             ExecutionRuntime::new_worker(

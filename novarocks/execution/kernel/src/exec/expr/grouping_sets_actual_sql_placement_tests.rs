@@ -18,8 +18,8 @@
 //! Original grouping-set SQL placement source and permanent full-fragment lowering.
 use super::filter_conjunction_actual_sql_compiler_tests::{compiler_results, source_packages};
 use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
 
 const ORIGINAL_INPUT: &str = "SELECT GROUPING(a) AS g, a, count(*) AS rows_seen,\n       count(a) AS nonnull_a, count(DISTINCT a) AS distinct_a,\n       sum(a) AS sum_a, sum(b) AS sum_b,\n       array_agg(a ORDER BY b) AS ordered_a\nFROM fixture.t_grouping_input\nGROUP BY ROLLUP(a)\nORDER BY g, a NULLS FIRST;";

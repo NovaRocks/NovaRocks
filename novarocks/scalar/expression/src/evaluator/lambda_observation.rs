@@ -101,7 +101,8 @@ fn program(text: &str, columns: &[(&str, ArrayRef, bool)]) -> (Arc<CompiledExprS
             .collect(),
     )
     .unwrap();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::default();
     let typed = type_expression_text(
         text,

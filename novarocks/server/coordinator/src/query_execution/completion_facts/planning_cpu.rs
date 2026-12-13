@@ -107,7 +107,7 @@ pub(crate) struct ReadEncodingInput {
     pub(crate) rewrite: Option<Arc<ReadRewriteInput>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) statement_observation:
-        Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
+        Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
 }
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ReadRewriteInput {
@@ -1801,7 +1801,6 @@ mod client_render_error_tests {
                 ty,
             }]
             .into(),
-            scalar_schema: None,
         }
     }
 
@@ -1927,7 +1926,7 @@ mod map64_planning_worker_tests {
             },
             SqlPlanningEnvironment::Distributed,
             builtin_sql_function_catalog().snapshot(),
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

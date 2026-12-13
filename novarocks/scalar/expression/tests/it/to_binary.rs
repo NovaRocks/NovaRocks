@@ -79,7 +79,8 @@ fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
         ],
     )
     .unwrap();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,

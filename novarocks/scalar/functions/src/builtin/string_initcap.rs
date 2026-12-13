@@ -20,7 +20,7 @@
 //! Layout checks prove representation only, not a formal host memory grant.
 
 use super::string_measure::SelectedStrings;
-use super::string_measure::fixed_char_width;
+use crate::character_value::fixed_char_width;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,

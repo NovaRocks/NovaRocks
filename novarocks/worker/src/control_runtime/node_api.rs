@@ -138,6 +138,7 @@ impl fmt::Debug for WorkerRequestRefusal {
 pub enum WorkerRequestError {
     StartupIncomplete,
     HandoffRefused(WorkerRequestRefusal),
+    ForeignProcess(novarocks_cluster_types::WorkerProcessId),
     /// The actual request owner failed before admission or its same original
     /// reply observer failed. Existing commitments and physical exits remain
     /// independently owned facts.
@@ -147,6 +148,12 @@ impl fmt::Display for WorkerRequestError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StartupIncomplete => f.write_str("the Worker has not completed startup"),
+            Self::ForeignProcess(actual) => {
+                write!(
+                    f,
+                    "the request targets a different Worker process (local: {actual})"
+                )
+            }
             Self::HandoffRefused(refusal) => write!(
                 f,
                 "original Worker handoff was refused at {}",
@@ -926,6 +933,9 @@ impl WorkerTaskControl {
         generation: u64,
         resume_revision: u64,
     ) -> Result<WorkerObservationStream, WorkerRequestError> {
+        if participation.worker_process_id() != self.backend {
+            return Err(WorkerRequestError::ForeignProcess(self.backend));
+        }
         let original = self.node.begin_status_subscription(
             participation,
             self.node.next_source(),

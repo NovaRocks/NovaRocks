@@ -75,8 +75,7 @@ fn policy() -> ConstantPolicy {
     }
 }
 fn catalogue() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = Vec::new();
     for name in ["if", "coalesce"] {
@@ -634,7 +633,8 @@ pub fn project_input_slot_for_use(
 
 #[test]
 fn approx_distinct_final_local_compiler_refuses_a_nonconstant_frozen_accuracy() {
-    use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source};
+    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
+    use novarocks_sql_testkit::sql_source;
     use std::error::Error;
 
     let source = sql_source(

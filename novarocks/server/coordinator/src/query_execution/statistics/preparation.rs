@@ -374,11 +374,10 @@ impl StatisticsPlanCpuInput {
             access: Some(access),
             program: Some(program),
             functions: Arc::new(
-                novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                    .unwrap(),
+                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
             ),
             sealed_functions:
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             constant_policy: crate::application::test_constant_policy(),
             static_plan_carrier: CompiledPackageCarrier::for_test(
                 novarocks_physical_plan::FragmentPackageAdmission {

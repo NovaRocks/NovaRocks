@@ -17,11 +17,12 @@
 
 use super::super::unit_source::UnitDefinitions;
 use super::*;
-use crate::{compiler::SqlFunctionCatalog, functions::build_builtin_engine_function_catalog};
+use crate::compiler::SqlFunctionCatalog;
 use arrow::{
     array::{Array, StringArray},
     datatypes::{DataType, Field},
 };
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{
     CallEffectInput, ConstantPool, EngineFunctionCatalog, FunctionArgumentType,
     FunctionSpecializationFailure, KernelFailure, PureCallPreparation, PureCallSpecialization,

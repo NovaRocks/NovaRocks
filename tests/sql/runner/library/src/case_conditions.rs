@@ -583,7 +583,7 @@ mod tests {
         );
         assert!(!scoped.exclusive);
         assert_eq!(scoped.conditions.runner_cross_process, Some(true));
-        let marker = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+        let marker = novarocks_observation_markers::TASK_CREATE_APPLIED;
         let global = derive(
             &format!("-- query 1\n-- @be_log_not_contains={marker}\nSELECT 1;"),
             None,
@@ -647,7 +647,7 @@ mod tests {
 
     #[test]
     fn statement_stats_retains_original_sources_and_log_exclusion() {
-        let marker = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+        let marker = novarocks_observation_markers::TASK_CREATE_APPLIED;
         let requirements = derive(
             &format!(
                 "-- @statement_stats=nodes>=2\n\n-- query 1\n\

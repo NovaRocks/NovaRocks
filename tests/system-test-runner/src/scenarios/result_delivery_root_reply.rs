@@ -35,6 +35,7 @@ use novarocks_cluster_harness::{
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::identity::TaskIdentity;
+use novarocks_observation_markers::ObservationAction;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::budget::TransportBudget;
 use novarocks_rpc_codec::identity::decode_task_identity;
@@ -53,9 +54,9 @@ const CAPTURE: Duration = Duration::from_secs(5);
 const CLIENT: Duration = Duration::from_secs(20);
 const LOG_CAP: usize = 2 * 1024 * 1024;
 const METRIC_CAP: usize = 1024 * 1024;
-const CREATE: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
-const ESTABLISH: &str = novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_APPLIED;
-const PREPARED_ROOT: &str = novarocks_failpoint::observation_marker::TASK_PREPARED_CLIENT_ROOT;
+const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
+const ESTABLISH: &str = novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+const PREPARED_ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 // Observation storage bound only; this does not change TaskGraph or admission caps.
 const MARKERS_PER_BACKEND: usize = 8;
 const SQL: &str = "SELECT rpad('', 64, 'x') AS payload";
@@ -354,7 +355,7 @@ impl Scenario for RootReplyRefusal {
                 sql: SQL.into(),
                 faults: Vec::new(),
                 observations: (0..cluster_size)
-                    .map(|index| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(1)))
+                    .map(|index| (index, ObservationAction::TaskProtocol.as_str(), Some(1)))
                     .collect(),
             }],
             cluster_size,

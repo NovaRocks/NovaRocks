@@ -17,9 +17,9 @@
 
 //! Development-only observation of the actual role and management work.
 
-use novarocks_failpoint::scope::SessionScope;
+use novarocks_dev_controls::scope::SessionScope;
 
-pub use novarocks_failpoint::{
+pub use novarocks_dev_controls::{
     ROLE_AFTER_WORKER_DRAIN as AFTER_WORKER_DRAIN, ROLE_BEFORE_READY as BEFORE_READY,
     ROLE_LIFECYCLE_DOMAIN as DOMAIN, ROLE_METRICS_GATHER as METRICS_GATHER,
     ROLE_METRICS_GATHER_HEADER as METRICS_GATHER_HEADER,
@@ -60,7 +60,7 @@ async fn hold_matching(
     {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let path = novarocks_failpoint::role_lifecycle_hold_socket_path(token)?;
+        let path = novarocks_dev_controls::role_lifecycle_hold_socket_path(token)?;
         let mut claim = grant
             .claim_once(scope.process())
             .map_err(|error| error.to_string())?;
@@ -72,7 +72,7 @@ async fn hold_matching(
             claim.record_hit()?;
             println!(
                 "{} point={point} pid={}",
-                novarocks_failpoint::observation_marker::ROLE_LIFECYCLE_HELD,
+                novarocks_observation_markers::ROLE_LIFECYCLE_HELD,
                 std::process::id(),
             );
             let mut byte = [0];

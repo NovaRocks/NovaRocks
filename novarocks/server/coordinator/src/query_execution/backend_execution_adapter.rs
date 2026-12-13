@@ -1006,7 +1006,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
     #[cfg(novarocks_dev_controls)]
     fn resolve_statement_observation(
         &self,
-        nomination: &novarocks_failpoint::target_binding::StatementWorkNomination,
+        nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
         let owner = self
             .runtime
@@ -2945,7 +2945,7 @@ trait RetainedAttemptInputs: std::fmt::Debug + Send + 'static {
     fn publish_fault_task_selection(
         manifest: &Self::Manifest,
         controls: &novarocks_native_adapter::test_controls::RpcTestControls,
-        nomination: &novarocks_failpoint::target_binding::StatementWorkNomination,
+        nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Result<(), AttemptActivationFailure>;
 
     fn bind_manifest(
@@ -2961,7 +2961,7 @@ impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
     fn publish_fault_task_selection(
         inputs: &Self::Manifest,
         controls: &novarocks_native_adapter::test_controls::RpcTestControls,
-        nomination: &novarocks_failpoint::target_binding::StatementWorkNomination,
+        nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
     ) -> Result<(), AttemptActivationFailure> {
         let publish = || -> Result<(), String> {
             if controls.needs_mark_join_selection(nomination)? {
@@ -3032,7 +3032,7 @@ where
     #[cfg(novarocks_dev_controls)]
     test_placement: Option<(
         Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
-        novarocks_failpoint::target_binding::StatementWorkNomination,
+        novarocks_dev_controls::target_binding::StatementWorkNomination,
     )>,
     dormant_inputs: Option<I>,
     manifest_inputs: Option<I::Manifest>,
@@ -4017,7 +4017,7 @@ mod tests {
         fn publish_fault_task_selection(
             _: &Self::Manifest,
             _: &novarocks_native_adapter::test_controls::RpcTestControls,
-            _: &novarocks_failpoint::target_binding::StatementWorkNomination,
+            _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
         ) -> Result<(), AttemptActivationFailure> {
             panic!("eligibility-only fixture cannot publish writer Task selection")
         }
@@ -4226,7 +4226,7 @@ mod tests {
         let profile = ClientRowProfile::try_new(P::SEGMENT_BYTES, P::ROW_PAYLOAD_BYTES).unwrap();
         for kind in [
             K::ClientRows,
-            K::InternalFacts(InternalResultDomain::ScalarValueV1),
+            K::InternalFacts(InternalResultDomain::DeleteVerificationV1),
             K::CountOnly,
         ] {
             let carrier = C::relayed(kind, (kind == K::ClientRows).then_some(profile)).unwrap();

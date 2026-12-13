@@ -17,9 +17,10 @@
 
 //! Real SQL and LocalCompiler shape required by the expression CASE observations.
 use arrow::datatypes::{DataType, Field};
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_local_program::ProgramNodeKind;
-use novarocks_sql_testkit::{installed_builtin_owner_catalogue, sql_source_with_declared_fields};
+use novarocks_sql_testkit::sql_source_with_declared_fields;
 use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
 use std::sync::Arc;
 

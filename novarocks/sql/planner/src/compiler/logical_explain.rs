@@ -299,7 +299,7 @@ mod tests {
             .finish(
                 &[],
                 functions,
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 SqlPlanningEnvironment::Distributed,
                 ExplainLevel::Normal,
@@ -314,7 +314,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &snapshot,
             functions,
-            novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
             None,
             crate::constant::test_constant_policy(),
             control.clone(),
@@ -347,7 +347,7 @@ mod tests {
             .finish(
                 &[],
                 crate::functions::builtin_sql_function_catalog(),
-                novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
                 crate::constant::test_constant_policy(),
                 SqlPlanningEnvironment::Distributed,
                 ExplainLevel::Normal,
@@ -371,7 +371,8 @@ mod tests {
                 .finish(
                     &[],
                     functions,
-                    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
+                    ),
                     crate::constant::test_constant_policy(),
                     SqlPlanningEnvironment::Distributed,
                     ExplainLevel::Normal

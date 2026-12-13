@@ -17,8 +17,8 @@
 //! Permanent original SQL dependency witness for probe-key runtime filters.
 use super::filter_conjunction_actual_sql_compiler_tests::compiler_results;
 use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_physical_plan::RuntimeFilterConsumerTarget;
 
 fn sources() -> Vec<novarocks_sql::compiler::SqlAuthoredPhysicalPlan> {

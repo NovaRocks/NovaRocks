@@ -190,15 +190,6 @@ fn finish(
             })
             .collect();
         ResultPort {
-            scalar_schema: match fragment.sink() {
-                FragmentSink::RootResult(contract) => match contract.output() {
-                    novarocks_result_types::FrozenRootOutput::ScalarValue(schema) => {
-                        Some(schema.clone())
-                    }
-                    _ => None,
-                },
-                _ => None,
-            },
             fragment: fragment.id(),
             output: fragment.nodes()[&root].output.clone(),
             fields,
@@ -436,47 +427,18 @@ impl Body {
         builder
             .add_values(root, cells.into_boxed_slice(), Box::from([value]))
             .unwrap();
-        let invalid_scalar = matches!(
-            output,
-            novarocks_result_types::FrozenRootOutput::InternalFacts(
-                novarocks_result_types::InternalResultDomain::ScalarValueV1
-            )
-        );
-        let valid_output = if invalid_scalar {
-            novarocks_result_types::FrozenRootOutput::CountOnly
-        } else {
-            output
-        };
         let contract = novarocks_result_types::RootOutputContract::new(
             novarocks_result_types::RootProfileId::V1,
-            valid_output,
+            output,
         );
-        let mut body = finish(
+        finish(
             builder,
             root,
             FragmentSink::RootResult(Box::new(contract)),
             1,
             constants,
             FragmentCuts::default(),
-        );
-        if invalid_scalar {
-            body.mutate_package(|package| {
-                let sink = package.fragment.as_mut().unwrap().sink.as_mut().unwrap();
-                let wire::fragment_sink::Kind::RootResult(contract) = sink.kind.as_mut().unwrap()
-                else {
-                    unreachable!()
-                };
-                contract.output_kind = Some(novarocks_proto::result::RootOutputKind {
-                    kind: Some(
-                        novarocks_proto::result::root_output_kind::Kind::InternalFacts(
-                            novarocks_proto::result::InternalResultDomain::ScalarValueV1
-                                as i32,
-                        ),
-                    ),
-                });
-            });
-        }
-        body
+        )
     }
     pub(crate) fn bounded_statistics() -> Self {
         Self::bounded_statistics_with_field_id(7)

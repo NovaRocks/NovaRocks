@@ -127,10 +127,8 @@ impl Fixture {
             panic!("one actual CREATE CATALOG");
         };
         let frozen = novarocks_query::sql::session::SessionSqlState::default();
-        let functions: Arc<dyn SqlFunctionCatalog> = Arc::new(
-            novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog()
-                .unwrap(),
-        );
+        let functions: Arc<dyn SqlFunctionCatalog> =
+            Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
         CatalogPropertyCpuInput {
             source: Arc::from(source),
             statement,

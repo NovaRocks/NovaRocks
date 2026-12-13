@@ -283,7 +283,7 @@ pub(in crate::planner::distributed::build) fn lower_read_with_original_emission_
         dop_domain,
         reads,
         functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy,
         control,
     )?;
@@ -316,7 +316,7 @@ pub(in crate::planner::distributed::build) fn lower_write_with_original_emission
         dop_domain,
         reads,
         functions,
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         constant_policy,
         control,
     )?;

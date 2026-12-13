@@ -209,23 +209,16 @@ management reads with an `X-Trino-User` header.
 
 ## Local Iceberg REST + MinIO + Spark Environment
 
-`docker/iceberg-rest/` 为开发与 CI 提供版本化 fixture。相同输入复用一个对象存储/catalog 实例，输入变化允许新旧版本并存；对象存储可供多个 catalog 使用。owner 预留实际服务端口，不使用固定 host 端口或固定共享 Compose 项目。
-
-先启动/附着，再一次性解析 publication 并读取生成配置：
+从仓库根目录按 [测试环境文档](docker/iceberg-rest/README.md) 显式准备共享 MinIO、
+REST 和 Spark。日常启动使用 `--no-recreate` 保留长驻服务。工作树读取自己的配置。
+独占 SQL 与 System 私有场景使用各自的服务范围。
 
 ```bash
-docker/iceberg-rest/up.sh
-fixture_publication="$(python3 -c 'from pathlib import Path; print(Path("docker/iceberg-rest/runtime/current/published").resolve(strict=True))')"
-source "$fixture_publication/env.sh"
+source docker/iceberg-rest/runtime/local/env.sh
 ```
 
-`runtime/current` 只是定位器，入口中的 `published` 是绑定与全部配置的唯一原子提交点。`NOVA_ENV_REST_ENV_FILE`、FE/BE 配置、runner 配置及 Spark defaults 都指向这次 publication；`NOVA_ENV_RUNTIME_DIR` 是 SQLite 等稳定运行数据目录。消费者不能据此拼接 `env.sh`，也不能混用两次 publication 的变量。
-
-Codex setup 的 `up.sh --prepare-only` 不调用 Docker；有保存的 ready 记录时恢复该入口，否则发布没有端点/镜像的 unbound。该 ready 状态不是健康证明，运行前仍需正常 up。输入须由 `docker/fixture-inputs/provision.sh` 显式供给；verify/测试不下载、pull 或构建。BOM 缺失/无效返回 75，CI 报 BLOCKED；owner 端口与身份失败报 VERIFY FAILED。
-
-启动前可用 `--print-config --format json` 检查角色目录和必改项。完整流程见[部署指南](docs/guides/deployment/README.md)及[配置支持矩阵](docs/guides/deployment/config-support.md)。
-
-常用输出是 `NOVA_ENV_OBJECT_STORE_RUNTIME`、`NOVA_ENV_CATALOG_RUNTIME`、`NOVA_ENV_COMPOSE_PROJECT`、`AWS_S3_ENDPOINT`、`NOVAROCKS_ICEBERG_REST_URI`、`NOVAROCKS_COORDINATOR_ETC_DIR`、`NOVAROCKS_WORKER_ETC_DIR`、`NOVAROCKS_SQL_TEST_CONFIG` 和 `NOVAROCKS_SPARK_DEFAULTS`。Spark 容器使用生成的网络端点，NovaRocks 使用生成的 host 端点。
+Codex setup 供给镜像并生成本机输入。共享项目的启动使用文档中的 Compose 命令。
+Spark 使用配置所选的容器网络，NovaRocks 角色使用生成的宿主端点。
 
 ```bash
 NO_PROXY=127.0.0.1,localhost \
@@ -259,7 +252,7 @@ cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
 When using the generated local environment:
 
 ```bash
-source docker/iceberg-rest/runtime/current/env.sh
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
   --config "$NOVAROCKS_SQL_TEST_CONFIG" \
   --suite iceberg \

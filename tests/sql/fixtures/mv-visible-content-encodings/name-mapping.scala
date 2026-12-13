@@ -98,7 +98,6 @@ object HiddenEqualityKeyFixture {
     activeSpark.sql(s"CREATE TABLE ${qualified(Source)} (id BIGINT NOT NULL, region STRING) USING iceberg " +
       "TBLPROPERTIES ('format-version'='3','write.row-lineage'='true')")
     val table = source()
-    require(ownedLocation(table.location()), "Source location is outside the fixture")
     table.updateProperties().set(Mapping, mapping(table, "zone")).commit()
     val data = idlessData(table)
     table.newAppend().appendFile(data).commit()

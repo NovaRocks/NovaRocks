@@ -18,15 +18,15 @@
 //! Shared declarations consumed by scenario owners in the same domain. This
 //! module declares no scenarios; discovery continues to use `scenarios::all`.
 
+use crate::scenario::ScenarioEnv;
 use crate::scenario::ScenarioHeavyReason;
-use crate::scenario::{ScenarioEnv, ScenarioEnvRequirement};
 
 pub(super) const PAIMON_SUSPENDED: &str =
     "Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14";
 
 pub(super) const PRIVATE_REST: ScenarioHeavyReason = ScenarioHeavyReason {
     reason: "fixture",
-    detail: "Starts a private Docker Iceberg REST warehouse with the original invocation budget.",
+    detail: "Starts a private Docker Iceberg REST warehouse within the scenario clock.",
 };
 
 pub(super) const PRIVATE_REST_SPARK: ScenarioHeavyReason = ScenarioHeavyReason {
@@ -66,10 +66,3 @@ pub(super) const DOCKER_ENVIRONMENT: &[ScenarioEnv] = &[
     ScenarioEnv::optional_value("XDG_CACHE_HOME", "fixture cache directory override"),
     ScenarioEnv::optional_value("XDG_STATE_HOME", "fixture state directory override"),
 ];
-
-pub(super) const SHARED_MINIO_PUBLICATION_OVERRIDE: ScenarioEnv = ScenarioEnv::new(
-    "NOVA_ENV_REST_ENV_FILE",
-    "file-content",
-    ScenarioEnvRequirement::Optional,
-    "override the attached machine MinIO publication",
-);

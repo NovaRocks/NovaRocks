@@ -18,9 +18,7 @@
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
 use novarocks_execution_types::{TaskIdentity, result_support::ResultSupportGeometry};
-use novarocks_failpoint::observation_marker::{
-    QUERY_MEMORY_RELEASED, ROOT_ASYNC_MEMORY_COMPLETED, lookup,
-};
+use novarocks_observation_markers::{QUERY_MEMORY_RELEASED, ROOT_ASYNC_MEMORY_COMPLETED, lookup};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,

@@ -76,9 +76,9 @@ impl JsonWork for FrameControl {
 
 #[test]
 fn c16_p1_json_object_real_sql_package_local_compiler_and_frame_keep_selected_row_errors() {
+    use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
     use novarocks_expression::CompiledExpressionInstance;
     use novarocks_expression_types::ExprKind;
-    use novarocks_functions::testkit::installed_builtin_owner_catalogue;
     use novarocks_local_program::ProgramNodeKind;
     use novarocks_test_compile_to_execute::compiler_results::compiler_results;
 

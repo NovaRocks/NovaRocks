@@ -212,7 +212,7 @@ impl SupervisedSplitSource {
                 )
             })?;
             tracing::info!(
-                marker = novarocks_failpoint::observation_marker::MV_CONTENT_TARGET_ENUMERATION_CLOSED,
+                marker = novarocks_observation_markers::MV_CONTENT_TARGET_ENUMERATION_CLOSED,
                 execution_id = ?early_close.execution,
                 scan = %early_close.scan,
                 token = %token,

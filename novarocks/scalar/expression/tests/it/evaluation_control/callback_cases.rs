@@ -19,6 +19,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema, SchemaRef},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, CompiledFilterConjunctionInstance,
@@ -32,11 +33,13 @@ use novarocks_expression::{
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
-use novarocks_functions::{
-    AggregateStateAllocator, FunctionArgument, KernelEvaluationControl, KernelFailure,
-    ScalarInvocationActivation, ScalarInvocationScope, Selection,
-    testkit::installed_builtin_owner_catalogue,
-};
+use novarocks_functions::AggregateStateAllocator;
+use novarocks_functions::FunctionArgument;
+use novarocks_functions::KernelEvaluationControl;
+use novarocks_functions::KernelFailure;
+use novarocks_functions::ScalarInvocationActivation;
+use novarocks_functions::ScalarInvocationScope;
+use novarocks_functions::Selection;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, FunctionVolatility, SemanticParameters,

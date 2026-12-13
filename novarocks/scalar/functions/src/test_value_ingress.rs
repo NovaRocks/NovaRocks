@@ -89,11 +89,9 @@ mod tests {
             Some(NullBuffer::from(vec![true, false, true])),
         ));
         let source = source.slice(1, 2);
-        let target = crate::builtin::signature::declared_list(
-            &FunctionValueType::new(DataType::Int64, true),
-            true,
-        )
-        .unwrap();
+        let target =
+            crate::signature::declared_list(&FunctionValueType::new(DataType::Int64, true), true)
+                .unwrap();
         let result = array_for_binding(&source, &target).unwrap();
         let source = source.as_any().downcast_ref::<ListArray>().unwrap();
         let result = result.as_any().downcast_ref::<ListArray>().unwrap();

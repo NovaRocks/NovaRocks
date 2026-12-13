@@ -139,6 +139,11 @@ test "$raw_before" = "$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl
 cat >"$test_root/sql-runner" <<'RUNNER'
 #!/usr/bin/env bash
 set -e
+if [[ " $* " = *" --list-declarations "* ]]; then
+  printf '%s\n' "$@" >"$DECLARATION_ARGV"
+  printf '%s\n' "$MOCK_SQL_DECLARATIONS"
+  exit
+fi
 if [ -n "${DISCOVERY_ARGV:-}" ]; then
   printf '%s\n' "$@" >"$DISCOVERY_ARGV"
 fi
@@ -222,8 +227,7 @@ cleanup_root="$test_root/cleanup-runtime"
 mkdir -p "$cleanup_root/docker/iceberg-rest"
 cat >"$cleanup_root/docker/iceberg-rest/down.sh" <<'RUNTIME'
 #!/usr/bin/env bash
-[ "$*" = '--runtime-only --purge' ] || exit 91
-exit "${FAKE_RUNTIME_EXIT:-0}"
+exit 91
 RUNTIME
 chmod +x "$cleanup_root/docker/iceberg-rest/down.sh"
 ci_stop_all_in_one_server() { return "${FAKE_STOP_EXIT:-0}"; }
@@ -238,14 +242,13 @@ python3() {
   command python3 "$@"
 }
 for mode in default collect-all; do
-  for failure in success stop external-stop runtime source incomplete early-failure; do
+  for failure in success stop external-stop source incomplete early-failure; do
     CI_RUN_DIR="$test_root/cleanup-$mode-$failure"; mkdir -p "$CI_RUN_DIR"
     CI_SUMMARY="$CI_RUN_DIR/summary.md"
     printf '%s\n' '{"schema":2,"source":{"commit":"fixture","dirty":false,"porcelain":""}}' >"$CI_RUN_DIR/source-start.json"
     ci_init_summary_state
     CI_COLLECT_ALL=false; [ "$mode" != collect-all ] || CI_COLLECT_ALL=true
     CI_COLLECTION_REACHED_END=true; CI_RUN_REACHED_END=true; CI_COLLECTION_RESULT=0
-    CI_RUNTIME_PREPARED=true; KEEP_RUNTIME=false
     ci_record_stage "all original stages" "PASS" "0" ""
     ci_render_summary "PASS"
     export FAKE_STOP_EXIT=0 FAKE_RUNTIME_EXIT=0 FAKE_SOURCE_EXIT=0 FAKE_COLLECTION_WRITE_FAILURE=false
@@ -258,7 +261,6 @@ for mode in default collect-all; do
         CI_EXTERNAL_PREPARED="$CI_RUN_DIR/external/prepared.json"
         mkdir -p "${CI_EXTERNAL_PREPARED%/*}"
         ;;
-      runtime) FAKE_RUNTIME_EXIT=9; expected=1 ;;
       source) FAKE_SOURCE_EXIT=11; expected=1 ;;
       incomplete) CI_RUN_REACHED_END=false; expected=1 ;;
       early-failure) CI_RUN_REACHED_END=false; entry=23; expected=23 ;;
@@ -281,9 +283,9 @@ assert value['collection_complete']==(code==0)
 assert value['exit_handler_status']==code
 assert value['run_reached_end']==(failure not in ('incomplete','early-failure'))
 assert value['cleanup']['server_stop_exit']==(7 if failure in ('stop','external-stop') else 0)
-assert value['cleanup']['runtime_cleanup_exit']==(None if failure=='external-stop' else (9 if failure=='runtime' else 0))
+assert value['cleanup']['runtime_cleanup_exit'] is None
 assert value['cleanup']['source_end_exit']==(11 if failure=='source' else 0)
-assert value['cleanup']['runtime_cleanup_attempted']==(failure!='external-stop')
+assert value['cleanup']['runtime_cleanup_attempted'] is False
 assert value['summary_write_exit']==0
 assert value['invocation_exit']=='caller-must-observe'
 CLEANUP
@@ -364,43 +366,48 @@ done
 unset -f python3
 unset FAKE_SOURCE_EXIT FAKE_STOP_EXIT FAKE_RUNTIME_EXIT FAKE_COLLECTION_WRITE_FAILURE
 
-# Runtime preparation delegates directly to the fixture owner. Missing Java,
-# Docker or unavailable services surface from their actual commands, including
-# exit 75, rather than becoming an input-BOM prerequisite result.
-prepare_root="$test_root/prepare-owner"; mkdir -p "$prepare_root/docker/iceberg-rest"
-cat >"$prepare_root/docker/iceberg-rest/up.sh" <<'UP'
+# Runtime preparation delegates to provisioning and ordinary Compose commands.
+prepare_root="$test_root/prepare-owner"
+mkdir -p "$prepare_root/docker/fixture-inputs" "$prepare_root/docker/iceberg-rest/runtime/local"
+cat >"$prepare_root/docker/fixture-inputs/provision.sh" <<'PROVISION'
 #!/usr/bin/env bash
-printf 'up\n' >>"$PREPARE_CALLS"
-exit "$PREPARE_EXIT"
-UP
-chmod +x "$prepare_root/docker/iceberg-rest/up.sh"
+printf 'provision %s\n' "$2" >>"$PREPARE_CALLS"
+exit 0
+PROVISION
+chmod +x "$prepare_root/docker/fixture-inputs/provision.sh"
+cat >"$prepare_root/docker/iceberg-rest/runtime/local/env.sh" <<'ENVIRONMENT'
+NOVAROCKS_COORDINATOR_ETC_DIR=fe
+NOVAROCKS_WORKER_ETC_DIR=be
+NOVAROCKS_SQL_TEST_CONFIG=sql
+NOVA_ENV_TRINO_PORT=8080
+NOVAROCKS_ICEBERG_REST_URI=rest
+NOVAROCKS_ICEBERG_REST_MV_URI=mv
+NOVA_ENV_REST_ENV_FILE=env
+AWS_S3_ENDPOINT=s3
+ENVIRONMENT
 for expected in 0 75 23; do
   code=0
   (
     CI_RUN_DIR="$test_root/prepare-$expected"; mkdir -p "$CI_RUN_DIR"
     CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
     export PREPARE_CALLS="$CI_RUN_DIR/calls" PREPARE_EXIT="$expected"
-    verify_fixture_inputs() { echo 'unexpected verifier' >>"$PREPARE_CALLS"; return 92; }
-    python3() { echo 'unexpected probe' >>"$PREPARE_CALLS"; return 93; }
-    load_fixture_publication() {
-      NOVAROCKS_COORDINATOR_ETC_DIR=fe; NOVAROCKS_WORKER_ETC_DIR=be; NOVAROCKS_SQL_TEST_CONFIG=sql
-      NOVA_ENV_RUNTIME_DIR=runtime; NOVA_ENV_TRINO_PORT=8080
-      NOVAROCKS_ICEBERG_REST_URI=rest; NOVAROCKS_ICEBERG_REST_MV_URI=mv
-      NOVA_ENV_REST_ENV_FILE=env; NOVA_ENV_MANIFEST=manifest
-      NOVA_ENV_OBJECT_STORE_RUNTIME=store; NOVA_ENV_CATALOG_RUNTIME=catalog; AWS_S3_ENDPOINT=s3
+    REPO_ROOT="$prepare_root"
+    python3() { printf 'config\n' >>"$PREPARE_CALLS"; }
+    docker() {
+      [ "${*: -4}" = 'up -d --wait --no-recreate' ] || return 91
+      printf 'up\n' >>"$PREPARE_CALLS"
+      return "$PREPARE_EXIT"
     }
-    record_fixture_runtime() { echo 'publication' >>"$PREPARE_CALLS"; }
     cd "$prepare_root"
     prepare_runtime
-    [ "$CI_RUNTIME_PREPARED" = true ]
   ) >"$test_root/prepare-$expected.log" 2>&1 || code=$?
   [ "$code" = "$expected" ]
   calls="$(cat "$test_root/prepare-$expected/calls")"
   if [ "$expected" = 0 ]; then
-    [ "$calls" = $'up\npublication' ]
+    [ "$calls" = $'provision iceberg-rest\nprovision iceberg-rest-exclusive\nup\nconfig' ]
     grep -F '| prepare runtime | PASS |' "$test_root/prepare-$expected/summary.md" >/dev/null
   else
-    [ "$calls" = up ]
+    [ "$calls" = $'provision iceberg-rest\nprovision iceberg-rest-exclusive\nup' ]
     grep -F '| prepare runtime | FAIL |' "$test_root/prepare-$expected/summary.md" >/dev/null
     ! grep -F 'BLOCKED' "$test_root/prepare-$expected/summary.md" >/dev/null
   fi
@@ -422,7 +429,7 @@ done
 # Capture both SQL lanes through the actual shell entry points.
 (
   CI_RUN_DIR="$test_root/sql-commands"
-  mkdir -p "$CI_RUN_DIR"
+  mkdir -p "$CI_RUN_DIR/sql"
   CI_COLLECT_ALL=false
   NOVAROCKS_SQL_TEST_CONFIG=fixture.toml
   NOVA_ENV_REST_ENV_FILE=fixture.env
@@ -515,9 +522,38 @@ done
   if grep -Eq '^--(selection-group|include-explicit)$' "$DISCOVERY_ARGV" "$CI_RUN_DIR/native.argv"; then exit 1; fi
   mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/cross-process-full.argv"
 
+  export DECLARATION_ARGV="$CI_RUN_DIR/declaration.argv" MOCK_SQL_DECLARATIONS
+  docker() { printf '%s\n' "$*" >> "$CI_RUN_DIR/compose.argv"; }
+  rm -f "$CI_RUN_DIR/native.argv"
+  REQUESTED_SUITES=(optimizer)
+  RUN_MODE=explicit
+  RESET_EXCLUSIVE_FIXTURE=false
+  MOCK_SQL_DECLARATIONS='{"schema":1,"suites":[{"cases":[{"conditions":{"rest_isolation":"mv"}}]}]}'
+  run_sql_suites
+  [ ! -e "$DECLARATION_ARGV" ]
+  [ ! -e "$CI_RUN_DIR/compose.argv" ]
+
+  RESET_EXCLUSIVE_FIXTURE=true
+  MOCK_SQL_DECLARATIONS='{"schema":1,"suites":[{"cases":[{"conditions":{}}]}]}'
+  run_sql_suites
+  run_cross_process_sql_suites
+  [ ! -e "$CI_RUN_DIR/compose.argv" ]
+
+  MOCK_SQL_DECLARATIONS='{"schema":1,"suites":[{"cases":[{"conditions":{"rest_isolation":"mv"}},{"conditions":{"rest_isolation":"mv"}}]}]}'
+  run_sql_suites
+  [ "$(wc -l < "$CI_RUN_DIR/compose.argv")" -eq 2 ]
+  grep -Fqx -- --include-explicit "$DECLARATION_ARGV"
+  [ "$(arg_value "$DECLARATION_ARGV" --suite)" = optimizer ]
+  NOVA_CI_NATIVE_CROSS_PROCESS_FULL=0
+  run_cross_process_sql_suites
+  [ "$(wc -l < "$CI_RUN_DIR/compose.argv")" -eq 4 ]
+  [ "$(arg_value "$DECLARATION_ARGV" --selection-group)" = cross-process-core ]
+  [ "$(grep -c -- ' -p nr-fixture-exclusive .* down -v$' "$CI_RUN_DIR/compose.argv")" -eq 2 ]
+  [ "$(grep -c -- ' -p nr-fixture-exclusive .* up -d --wait$' "$CI_RUN_DIR/compose.argv")" -eq 2 ]
+  RESET_EXCLUSIVE_FIXTURE=false
+
   ci_start_external_sql_fixture() {
     printf '%s\n' "$@" > "$CI_RUN_DIR/external-check.argv"
-    CI_EXTERNAL_RUN_CONTEXT=context
     CI_EXTERNAL_PROOF=proof
     return "$external_status"
   }
@@ -526,6 +562,7 @@ done
     printf '%s\n' "$@" > "$CI_RUN_DIR/native.argv"
     CI_EXTERNAL_STOP_FAILED=0
   }
+  RUN_MODE=stable
   CI_TIER=smoke
   SQL_CLUSTER_MODE=all-in-one
   SQL_CLUSTER_SIZE=1

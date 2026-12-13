@@ -67,7 +67,7 @@ fn compiled_in_source(sql: &str, scratch_len: usize) -> CompiledInSource {
     let mut exact = |layout| actual.request_layout(layout);
     let mut opaque = |bytes| actual.request_opaque_upper_bound(bytes);
     let mut creation = ValueSchemaCreation::new(actual.storage_lifetime(), &mut exact, &mut opaque);
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let compiled = interpreter_with_functions(Arc::clone(&functions))
         .compile(
             &bytes,

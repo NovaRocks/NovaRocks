@@ -1368,7 +1368,7 @@ impl novarocks_execution::runtime::exchange::TestEventObserver for RealUnitDecod
         true
     }
     fn observe(&self, event: &str) {
-        use novarocks_failpoint::observation_marker::{
+        use novarocks_observation_markers::{
             EXCHANGE_CUSTODY_COMMITTED, EXCHANGE_DECODE_BEGIN, EXCHANGE_DECODE_EXITED,
         };
         let named = |kind: &str| {
@@ -1458,7 +1458,8 @@ fn real_unit_receiver_fixture(
     .unwrap();
     let mut functions =
         novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(functions.catalog_builder_mut()).unwrap();
+    novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
+        .unwrap();
     let execution = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {

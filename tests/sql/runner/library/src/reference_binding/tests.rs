@@ -25,7 +25,7 @@ fn reference() -> ResolvedReference {
         trino_helm_directories: None,
         trino_image: Some(TrinoImageRef {
             alias: "reference-alias".into(),
-            image_id: "image-id".into(),
+            image_id: Some("image-id".into()),
             version: "declared-version".into(),
         }),
         trino_jdbc_driver: Some(ArtifactRef {
@@ -41,7 +41,7 @@ fn reference() -> ResolvedReference {
         }),
         mysql_client_image: Some(MysqlClientImageRef {
             alias: "pinned-alias".into(),
-            image_id: "exact-image".into(),
+            image_id: Some("exact-image".into()),
         }),
     }
 }

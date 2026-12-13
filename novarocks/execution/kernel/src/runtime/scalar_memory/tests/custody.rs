@@ -57,7 +57,7 @@ enum Shape {
     Filter,
 }
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_functions::builtin::catalogue::builtin_engine_function_catalog();
+    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut installed = vec![];
     for name in [
@@ -349,7 +349,6 @@ fn fixture_family(
         result_value
     };
     let result_port = ResultPort {
-        scalar_schema: None,
         fragment: builder.id(),
         output: builder.construction_node(output).unwrap().output.clone(),
         fields: if matches!(shape, Shape::Filter) {

@@ -26,6 +26,7 @@ publish = false
 workspace = true
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-transport-io.workspace = true
@@ -44,7 +45,8 @@ novarocks-functions.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-scalar-types.workspace = true
-novarocks-failpoint.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-expression-types.workspace = true
@@ -81,8 +83,8 @@ runtime-inputs = [
     "tests/sql/fixtures/iceberg-variant/**",
     "tests/datasketches-tck/interop/trino/rest-catalog/**",
     "tests/datasketches-tck/interop/trino/verify_rest_catalog.sh",
-    "docker/iceberg-rest/templates/*.yml",
-    "docker/iceberg-rest/shared.env",
+    "docker/iceberg-rest/compose*.yml",
+    "docker/iceberg-rest/templates/*.sql",
     "docker/iceberg-rest/spark/Dockerfile",
     "docker/fixture-inputs/*.sh",
     "docker/fixture-inputs/*.py",

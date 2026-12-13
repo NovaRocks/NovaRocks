@@ -18,8 +18,8 @@
 //! Actual retained statistics SQL source and permanent package compilation expectations.
 use super::filter_conjunction_actual_sql_compiler_tests::compiler_results;
 use super::ndv_filter_actual_sql_source_tests::sql_source_with_columns;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression_types::ExprKind;
 use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;

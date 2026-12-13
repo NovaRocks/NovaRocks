@@ -100,7 +100,7 @@ pub fn decode_binding(bytes: &[u8]) -> Result<BindingDocument, PersistenceCodecE
     Ok(value)
 }
 
-// Design: ADR-0322 (docs/adr/ADR-0322-mv-source-counts-follow-the-record-format.md)
+// Design: ADR-0326 (docs/adr/ADR-0326-mv-source-counts-follow-the-record-format.md)
 fn validate_binding(value: &BindingDocument) -> Result<(), PersistenceCodecError> {
     if let Some(state) = &value.aggregate_state {
         aggregate_state::validate_binding(state)?;

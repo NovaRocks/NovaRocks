@@ -579,6 +579,33 @@ pub fn host_rejection_status(rejection: HostRejection) -> tonic::Status {
     }
 }
 
+/// Trailers-only refusal of a status subscription addressed to another Worker.
+/// The details are the existing WorkerProcessId protobuf for the actual responder.
+pub fn status_subscription_foreign_process(
+    actual: novarocks_cluster_types::WorkerProcessId,
+) -> tonic::Status {
+    let actual = novarocks_rpc_codec::membership::WorkerProcessId::from_domain(actual);
+    tonic::Status::with_details(
+        tonic::Code::FailedPrecondition,
+        "status subscription targets another Worker process",
+        actual.as_proto().encode_to_vec().into(),
+    )
+}
+
+/// Read the authenticated responder carried by this method's opening refusal.
+pub fn status_subscription_refusing_process(
+    status: &tonic::Status,
+) -> Option<novarocks_cluster_types::WorkerProcessId> {
+    if status.code() != tonic::Code::FailedPrecondition {
+        return None;
+    }
+    let raw = proto::WorkerProcessId::decode(status.details()).ok()?;
+    novarocks_rpc_codec::membership::WorkerProcessId::parse(raw)
+        .ok()?
+        .domain()
+        .ok()
+}
+
 /// Projects one task's dynamic-filter advertisement onto its RPC read
 /// response without treating an unprojectable payload as an empty version.
 pub fn encode_dynamic_filter_read(

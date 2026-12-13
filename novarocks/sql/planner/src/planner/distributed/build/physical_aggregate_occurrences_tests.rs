@@ -25,12 +25,12 @@ use super::super::{
     physical_relational_effects::PhysicalRelationalEffectsError,
 };
 use super::*;
-use crate::functions::build_builtin_engine_function_catalog;
 use crate::test_constants::{self as checked, Fragment, FragmentBuilder};
 use arrow::{
     array::{Array, Int64Array},
     datatypes::{DataType, Field},
 };
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{
     AggregateKernelPhase, ConstantPool, ConstantValidation, EngineFunctionCatalog,
     FunctionArgument, FunctionResultType, PreparedPureKernel, PureCallPreparation,
@@ -479,7 +479,8 @@ fn seal_fixture_units(
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
     let parameters = SemanticParameters::default();
-    let functions = novarocks_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
     let mut effects = BTreeMap::new();
     for node in nodes {
         if builder.construction_unit(node).is_none() {

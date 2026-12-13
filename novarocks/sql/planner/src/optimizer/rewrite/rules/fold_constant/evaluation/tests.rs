@@ -39,7 +39,7 @@ fn context() -> RewriteContext<'static> {
     let mut ctx = RewriteContext::for_query(Vec::<String>::new());
     ctx.set_function_catalog(crate::functions::builtin_sql_function_catalog().snapshot());
     ctx.set_sealed_functions(
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
     );
     ctx
 }

@@ -24,7 +24,7 @@
 //! structural binder uses the existing bounded FVT validation, not a resource
 //! admission or cooperative compilation receipt.
 
-use super::binding_control;
+use crate::binding_control;
 mod typed;
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 use std::sync::Arc;
@@ -360,6 +360,13 @@ pub fn resolve_array_common_coercion_binding(
 
 /// The original declaration's family decision, before any selection backing.
 /// Authorization borrows this decision; real publication uses selection above.
+pub(crate) fn allows_assignment_coercion(
+    source: &FunctionValueType,
+    target: &FunctionValueType,
+) -> bool {
+    recipe_family(source, target).is_ok()
+}
+
 pub(super) fn recipe_family(
     source: &FunctionValueType,
     target: &FunctionValueType,
@@ -399,17 +406,17 @@ fn selection(
 /// Same-domain carrier coercion remains with the existing type owner. A
 /// decided logical-domain change must be admitted by the exact conversion
 /// owner; untyped NULL does not establish a domain and follows the variable.
-pub(super) fn assignment_domains_authorized_with_construction<E>(
+pub(crate) fn assignment_domains_authorized_with_construction<E>(
     source: &FunctionValueType,
     target: &FunctionValueType,
-    creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<bool, super::scalar_construction::Failure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<bool, crate::scalar_construction::Failure<E>> {
     match conversion_intermediate_type_with_construction(source, target, creation) {
         Ok(_) => Ok(true),
-        Err(super::scalar_construction::OwnerFailure::Binding(_)) => Ok(false),
-        Err(super::scalar_construction::OwnerFailure::Construction(error)) => match error {
-            super::scalar_construction::Failure::ValueType(_)
-            | super::scalar_construction::Failure::Rule(_) => Ok(false),
+        Err(crate::scalar_construction::OwnerFailure::Binding(_)) => Ok(false),
+        Err(crate::scalar_construction::OwnerFailure::Construction(error)) => match error {
+            crate::scalar_construction::Failure::ValueType(_)
+            | crate::scalar_construction::Failure::Rule(_) => Ok(false),
             error => Err(error),
         },
     }
@@ -428,18 +435,18 @@ pub fn conversion_intermediate_type(
     conversion_intermediate_type_with_construction(
         source,
         target,
-        &mut super::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
+        &mut crate::scalar_construction::ScalarConstruction::<std::convert::Infallible>::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
         ),
     )
-    .map_err(super::scalar_construction::OwnerFailure::into_pure)
+    .map_err(crate::scalar_construction::OwnerFailure::into_pure)
 }
 pub(super) fn conversion_intermediate_type_with_construction<E>(
     source: &FunctionValueType,
     target: &FunctionValueType,
-    creation: &mut super::scalar_construction::ScalarConstruction<'_, E>,
-) -> Result<Option<FunctionValueType>, super::scalar_construction::OwnerFailure<E>> {
+    creation: &mut crate::scalar_construction::ScalarConstruction<'_, E>,
+) -> Result<Option<FunctionValueType>, crate::scalar_construction::OwnerFailure<E>> {
     source
         .validate()
         .map_err(|_| invalid("invalid assignment source type"))?;

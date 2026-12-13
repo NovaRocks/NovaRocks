@@ -23,12 +23,12 @@ use super::super::{
     },
 };
 use super::*;
-use crate::functions::build_builtin_engine_function_catalog;
 use crate::test_constants as checked;
 use arrow::{
     array::{Array, DictionaryArray, Int8Array, Int64Array, StringArray},
     datatypes::{DataType, Field, Int8Type},
 };
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::ScopedExpressionEffects;
 use novarocks_functions::{
     AggregateKernelPhase, ConstantPool, ConstantValidation, EngineFunctionCatalog,
@@ -1513,7 +1513,7 @@ fn window_occurrences_wide_complete_source_types_sample_actual_comparison_quantu
 
 fn analyze_window_admission_sql(sql: &str) -> Result<(), crate::analyze_error::AnalyzeError> {
     let functions = crate::functions::builtin_sql_function_catalog().snapshot_with_execution(
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
     );
     let tables = crate::catalog::memory::PlannerMemoryCatalog::default();
     let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();

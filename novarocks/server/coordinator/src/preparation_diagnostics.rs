@@ -20,8 +20,10 @@
 //! One explicit role-session grant owns bounded observation state.
 //! Observation never controls product execution.
 
-use novarocks_failpoint::scope::{ActionClaim, ControlCancellation, GrantHandle, ProcessBinding};
-use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWorkNomination};
+use novarocks_dev_controls::scope::{
+    ActionClaim, ControlCancellation, GrantHandle, ProcessBinding,
+};
+use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -598,7 +600,7 @@ impl StatementObservationOwner {
         let ProcessBinding::Coordinator(process) = self.cancellation.process() else {
             return Err("statement nomination requires the actual coordinator process".into());
         };
-        let nomination = novarocks_failpoint::target_binding::StatementWorkNomination {
+        let nomination = novarocks_dev_controls::target_binding::StatementWorkNomination {
             target_session_id: self.cancellation.session_id().to_owned(),
             statement_run_token: handle.run_token.clone(),
             coordinator_process_id: process.to_string(),
@@ -704,7 +706,7 @@ impl StatementObservationOwner {
 impl StatementObservationHandle {
     pub(crate) fn nomination(
         &self,
-    ) -> Option<novarocks_failpoint::target_binding::StatementWorkNomination> {
+    ) -> Option<novarocks_dev_controls::target_binding::StatementWorkNomination> {
         self.nomination_for_observed_execution(None)
     }
 
@@ -713,14 +715,14 @@ impl StatementObservationHandle {
     pub(crate) fn nomination_for_exact_execution(
         &self,
         execution: QueryExecutionId,
-    ) -> Option<novarocks_failpoint::target_binding::StatementWorkNomination> {
+    ) -> Option<novarocks_dev_controls::target_binding::StatementWorkNomination> {
         self.nomination_for_observed_execution(Some(execution))
     }
 
     fn nomination_for_observed_execution(
         &self,
         execution: Option<QueryExecutionId>,
-    ) -> Option<novarocks_failpoint::target_binding::StatementWorkNomination> {
+    ) -> Option<novarocks_dev_controls::target_binding::StatementWorkNomination> {
         let owner = self.owner.as_ref()?.upgrade()?;
         let mut state = owner.state.lock().ok()?;
         if !owner.active(&mut state) {
@@ -735,7 +737,7 @@ impl StatementObservationHandle {
             return None;
         };
         Some(
-            novarocks_failpoint::target_binding::StatementWorkNomination {
+            novarocks_dev_controls::target_binding::StatementWorkNomination {
                 target_session_id: owner.cancellation.session_id().to_owned(),
                 statement_run_token: self.run_token.clone(),
                 coordinator_process_id: process.to_string(),
@@ -786,7 +788,7 @@ impl StatementObservationHandle {
         };
         eprintln!(
             "{} client_query_id={} session_key={} statement_generation={} execution_id={}:{}:{} stage={} task={} backend={} status_version={} external_effect={external_effect}",
-            novarocks_failpoint::observation_marker::MV_ACTION_ACTUAL_EXIT,
+            novarocks_observation_markers::MV_ACTION_ACTUAL_EXIT,
             query,
             statement.session().key().get(),
             statement.generation(),
@@ -837,7 +839,7 @@ impl StatementObservationHandle {
         if root.query_execution_id() == execution {
             eprintln!(
                 "{} client_query_id={query} execution_id={}:{}:{} backend={} sequence={sequence} bytes={bytes}",
-                novarocks_failpoint::observation_marker::COORDINATOR_WRITE_ROOT_SEGMENT,
+                novarocks_observation_markers::COORDINATOR_WRITE_ROOT_SEGMENT,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -862,7 +864,7 @@ impl StatementObservationHandle {
             let digest = hex::encode(Sha256::digest(body));
             eprintln!(
                 "{} client_query_id={query} execution_id={}:{}:{} backend={} start={start} record_bytes={record_bytes} fragment_bytes={} digest={digest}",
-                novarocks_failpoint::observation_marker::COORDINATOR_WRITE_FRAGMENT_ARRIVED,
+                novarocks_observation_markers::COORDINATOR_WRITE_FRAGMENT_ARRIVED,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -909,7 +911,7 @@ impl StatementObservationHandle {
             .map_or_else(|| "none".to_owned(), |v| v.get().to_string());
         eprintln!(
             "{} execution_id={}:{}:{} stage={} task={} backend={} wanted={} consumed={} installed_status_version={}",
-            novarocks_failpoint::observation_marker::COORDINATOR_ROOT_FIRST_READ,
+            novarocks_observation_markers::COORDINATOR_ROOT_FIRST_READ,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -1448,8 +1450,8 @@ mod statement_observation_tests {
 #[cfg(all(test, unix))]
 mod session_owner_tests {
     use super::*;
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RunnerSession};
-    use novarocks_failpoint::session::{
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RunnerSession};
+    use novarocks_dev_controls::session::{
         DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole,
     };
     use std::os::unix::fs::DirBuilderExt;
@@ -1561,7 +1563,7 @@ mod session_owner_tests {
         root: std::path::PathBuf,
         owner: Arc<StatementObservationOwner>,
         service: novarocks_query::session_control::QueryControlService,
-        role: novarocks_failpoint::liveness::RoleSessionOwner,
+        role: novarocks_dev_controls::liveness::RoleSessionOwner,
         runner: RunnerSession,
     }
     impl ObserverFixture {

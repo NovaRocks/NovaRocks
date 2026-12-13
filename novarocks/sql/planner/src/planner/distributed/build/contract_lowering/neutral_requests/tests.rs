@@ -620,7 +620,7 @@ fn finish(source: &PhysicalPlanNode, control: &Control) -> Result<(), ContractLo
         version(),
         dop(),
         crate::functions::builtin_sql_function_catalog().snapshot(),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         scalar::policy(),
         control,
     )?
@@ -695,7 +695,7 @@ fn without_actual_canonical_source_at(
         dop(),
         None,
         Arc::clone(functions),
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
         scalar::policy(),
         control,
     )?;
@@ -715,7 +715,6 @@ fn without_actual_canonical_source_at(
         control,
     )?;
     let result_port = ResultPort {
-        scalar_schema: None,
         fragment: root.fragment,
         output: OutputPort {
             node: root.node,

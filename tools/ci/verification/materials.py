@@ -185,16 +185,16 @@ def sql_cleanup(records):
     selection = any(value.get("kind") == "selection" for value in records)
     if not fixtures:
         return "unknown"
-    fixture = fixtures[-1]
-    resources = resource_cleanup(fixture.get("resources"))
-    if (resources == "violation" or fixture.get("shutdown", {}).get("status") == "failed"
-            or any(value.get("cleanup", {}).get("status") == "failed" for value in servers)):
+    resources = [resource_cleanup(fixture.get("resources")) for fixture in fixtures]
+    shutdown = [fixture.get("shutdown", {}).get("status") for fixture in fixtures]
+    server_cleanup = [value.get("cleanup", {}).get("status") for value in servers]
+    if "violation" in resources or "failed" in shutdown or "failed" in server_cleanup:
         return "violation"
-    if resources == "unknown" or (selection and not servers):
+    if "unknown" in resources or (selection and not servers):
         return "unknown"
-    if fixture.get("shutdown", {}).get("status") not in {"ok", "not_called"}:
+    if any(status not in {"ok", "not_called"} for status in shutdown):
         return "unknown"
-    if servers and servers[-1].get("cleanup", {}).get("status") not in {"ok", "external", "not_launched"}:
+    if any(status not in {"ok", "external", "not_launched"} for status in server_cleanup):
         return "unknown"
     return "ok"
 
@@ -323,7 +323,7 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
             errors.append("invalid SQL record {}:{}: {}".format(path, number, error))
             break
     run = records[0] if records and records[0].get("kind") == "run" else {}
-    schema_ok = run.get("schema") == 2
+    schema_ok = run.get("schema") in {2, 3}
     if invocation is not None and run:
         expected = {key: invocation.get(key) for key in ("run_id", "attempt_id", "invocation_id")}
         if run.get("verification_run") != expected:
@@ -342,12 +342,19 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                 errors.append("unresolved SQL selection {}: {}".format(field, selection[field]))
     observations = []
     run_end = records[-1] if records and records[-1].get("kind") == "end" else {}
-    scratch_cleanup = run_end.get("scratch_cleanup", {}).get("status")
+    historical_cleanup = (
+        run_end.get("scratch_cleanup", {}).get("status")
+        if run.get("schema") == 2 else None
+    )
+    namespace_diagnostics = [record for record in records if record.get("kind") == "namespace_cleanup"]
     functional_side = invocation is not None and invocation.get("kind") == "functional-sql"
     if functional_side:
         code = invocation.get("exit", {}).get("code")
         exited = type(code) is int and "ended_at" in invocation
-        scratch_settled = exited and scratch_cleanup in {"ok", "not_needed"}
+        lifecycle_settled = exited and (
+            historical_cleanup in {"ok", "not_needed"} if run.get("schema") == 2
+            else sql_cleanup(records) == "ok"
+        )
     for selection, suite in ((selection, suite) for selection in selections
                              for suite in selection.get("suites", [])):
         if (not isinstance(suite, dict) or not isinstance(suite.get("suite"), str)
@@ -358,8 +365,8 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
             continue
         name = suite["suite"]
         batch_records = [value for value in records if value.get("batch") == selection.get("batch")]
-        cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(batch_records)
-        if functional_side and not scratch_settled and cleanup != "violation":
+        cleanup = "violation" if historical_cleanup == "failed" else sql_cleanup(batch_records)
+        if functional_side and not lifecycle_settled and cleanup != "violation":
             cleanup = "unknown"
         if invocation is not None and invocation.get("materials", {}).get("external_fixture"):
             external = invocation.get("cleanup", {}).get("summary", "unknown")
@@ -404,8 +411,8 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                     {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value,
                      "inputs_observed": stable, "native_lifecycle": lifecycle}))
     if not selections and invocation is not None:
-        cleanup = "violation" if scratch_cleanup == "failed" else sql_cleanup(records)
-        if functional_side and not scratch_settled and cleanup != "violation":
+        cleanup = "violation" if historical_cleanup == "failed" else sql_cleanup(records)
+        if functional_side and not lifecycle_settled and cleanup != "violation":
             cleanup = "unknown"
         for native in invocation.get("units", []):
             unit = UnitKey.parse(native)
@@ -433,10 +440,13 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
             if obs.scope == "functional:sql":
                 obs.lifecycle = invocation["invocation_id"]
             obs.detail.update(invocation=invocation, side_terminal=complete,
-                              side_passed=complete and code == 0 and scratch_settled and not errors,
-                              invocation_exited=exited, scratch_cleanup=scratch_cleanup,
-                              budget={"request": run.get("fixture_budget_request"),
-                                      "effective": run.get("fixture_run")})
+                              side_passed=complete and code == 0 and lifecycle_settled and not errors,
+                              invocation_exited=exited, lifecycle_settled=lifecycle_settled,
+                              namespace_cleanup=namespace_diagnostics)
+            if run.get("schema") == 2:
+                obs.detail.update(scratch_cleanup=historical_cleanup,
+                                  budget={"request": run.get("fixture_budget_request"),
+                                          "effective": run.get("fixture_run")})
         seen = {obs.unit for obs in observations}
         for unit in sorted(expected - seen):
             observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,

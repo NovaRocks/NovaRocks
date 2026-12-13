@@ -397,7 +397,7 @@ impl SplitEnumerationReceipts {
         );
         for (basis, files) in receipt.pruning().entries() {
             tracing::info!(
-                marker = novarocks_failpoint::observation_marker::MV_SCAN_PRUNING_COVERAGE,
+                marker = novarocks_observation_markers::MV_SCAN_PRUNING_COVERAGE,
                 execution_id = ?receipt.execution,
                 scan = %receipt.scan(),
                 basis = ?basis,
@@ -1016,7 +1016,7 @@ impl SplitAssignmentDriver {
                         let query = self.execution_id.query_id();
                         let attempt = self.execution_id.attempt_id();
                         tracing::info!(
-                            marker = novarocks_failpoint::observation_marker::MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED,
+                            marker = novarocks_observation_markers::MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED,
                             execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), attempt.get()),
                             fragment_id = delivery.scan.fragment_id,
                             plan_node_id = delivery.scan.plan_node_id,

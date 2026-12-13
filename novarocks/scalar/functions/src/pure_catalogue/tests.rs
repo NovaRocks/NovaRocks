@@ -805,57 +805,6 @@ fn actual_builtin_numeric_unary_installs_trino_cpu_profiles() {
 }
 
 #[test]
-fn actual_builtin_numeric_binary_installs_double_cpu_profiles() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    let mut installed_count = 0;
-    for name in ["atan2", "pow", "power"] {
-        let definition = builder.definition(name, FunctionKind::Scalar).unwrap();
-        let binding = definition.binding.as_ref().unwrap();
-        let attachment = binding
-            .pure
-            .as_ref()
-            .expect("actual binary numeric CPU owner");
-        assert_eq!(
-            binding.declaration.function_id().as_str(),
-            format!("builtin.scalar/{name}/v1")
-        );
-        assert_eq!(binding.declaration.overloads().len(), 1);
-        assert_eq!(attachment.implementations.len(), 1);
-        for (overload, installed) in binding
-            .declaration
-            .overloads()
-            .iter()
-            .zip(attachment.implementations.iter())
-        {
-            assert_eq!(installed.overload, overload.identity);
-            assert_eq!(
-                installed.implementation.as_str(),
-                format!("builtin.scalar/{name}/selected-v1")
-            );
-            assert_eq!(installed.abi, PureKernelAbi::ScalarV1);
-            let effects = overload.effects.as_ref().unwrap();
-            assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
-            assert_eq!(effects.own_row_error, FunctionIntrinsicRowError::NoRowError);
-            assert_eq!(effects.failure_behavior, FunctionFailureBehavior::Propagate);
-            assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
-            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
-            assert_eq!(effects.instance_state, FunctionInstanceState::None);
-            assert_eq!(effects.observable_effects, ObservableEffects::NONE);
-            assert!(effects.environment_dependencies.is_empty());
-        }
-        installed_count += attachment.implementations.len();
-    }
-    assert_eq!(installed_count, 3);
-    // Installing a complete module must not authorize a partial whole seal.
-    assert!(matches!(
-        builder.seal_pure(std::iter::empty()),
-        Err(PureCatalogError::MissingOwner(_)
-            | PureCatalogError::Binding(FunctionBindingError::MissingEffectDeclaration(_)))
-    ));
-}
-
-#[test]
 fn actual_builtin_mod_installs_trino_numeric_cpu_records() {
     let mut builder = EngineFunctionCatalogBuilder::new();
     crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();

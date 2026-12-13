@@ -14,7 +14,8 @@
 // limitations under the License.
 
 use super::*;
-use crate::compiler::{SqlCompileControl, build_builtin_engine_function_catalog};
+use crate::compiler::SqlCompileControl;
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{ConstantValidation, ConstantValue};
 use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 use std::sync::Arc;

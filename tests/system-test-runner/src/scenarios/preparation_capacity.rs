@@ -795,7 +795,7 @@ struct PreparationRendezvous {
 impl PreparationRendezvous {
     fn bind(token: &str) -> Result<Self> {
         let path =
-            novarocks_failpoint::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
+            novarocks_dev_controls::registry_hold_socket_path(token).map_err(anyhow::Error::msg)?;
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {

@@ -40,12 +40,12 @@
     "iceberg_tag": "apache-iceberg-1.10.1",
     "iceberg_build_version": "1.11.0-SNAPSHOT"
   },
-  "producer_sha256": "55ce53a661c3c1fdbe03cd029497aeb69024c372a9968d83992a6f6ff12d7e62",
+  "producer_sha256": "42e2cb1c4b75691ba3afff5c1ac58ad2ea4c080c086a5f330e9a0789f42d49ff",
   "binding": {
     "compose_project": null,
     "fixture_id": null,
-    "owner_manifest_path": null,
-    "owner_manifest_sha256": null,
+    "owner_receipt_path": null,
+    "owner_receipt_sha256": null,
     "owner_mode": "task-private",
     "rest_image_id": null,
     "rest_uri": null,

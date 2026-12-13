@@ -466,7 +466,7 @@ fn selected_json_structure_body_in(
 
 #[test]
 fn json_structure_array_cast_preserves_neighbor_rows_and_wraps_the_conversion_error() {
-    use crate::{DataFailureReason, builtin::signature::declared_list};
+    use crate::{DataFailureReason, signature::declared_list};
     use arrow_array::{Array, Int32Array, ListArray};
     use novarocks_scalar_types::TrinoCastMode;
 
@@ -508,7 +508,7 @@ fn json_structure_array_cast_preserves_neighbor_rows_and_wraps_the_conversion_er
 
 #[test]
 fn json_structure_row_cast_preserves_members_and_distinguishes_json_null() {
-    use crate::builtin::signature::declared_struct;
+    use crate::signature::declared_struct;
     use arrow_array::{Array, Int32Array, LargeBinaryArray, StructArray};
     use novarocks_scalar_types::TrinoCastMode;
 
@@ -583,7 +583,7 @@ fn json_structure_row_cast_preserves_members_and_distinguishes_json_null() {
 fn json_structure_check_map_keys_after_conversion_and_reject_unsupported_leaf_types() {
     use crate::{
         CastPrepareError, PreparedCastRecipe,
-        builtin::signature::{declared_list, declared_map},
+        signature::{declared_list, declared_map},
     };
     use arrow_array::{Array, Int32Array, MapArray, StringArray};
     use novarocks_scalar_types::TrinoCastMode;
@@ -635,8 +635,7 @@ fn json_structure_check_map_keys_after_conversion_and_reject_unsupported_leaf_ty
 #[test]
 fn json_structure_map_cast_builds_view_keys_with_original_nominal_values_and_duplicates() {
     use crate::{
-        AggregateStateAllocator, builtin::signature::declared_map,
-        source_custody_direct_tests::Host,
+        AggregateStateAllocator, signature::declared_map, source_custody_direct_tests::Host,
     };
     use arrow_array::{Array, LargeBinaryArray, MapArray, StringViewArray};
     use novarocks_scalar_types::TrinoCastMode;
@@ -713,8 +712,7 @@ fn json_structure_map_cast_builds_view_keys_with_original_nominal_values_and_dup
 #[test]
 fn json_structure_row_cast_builds_view_fields_and_retires_failed_row_output() {
     use crate::{
-        AggregateStateAllocator, builtin::signature::declared_struct,
-        source_custody_direct_tests::Host,
+        AggregateStateAllocator, signature::declared_struct, source_custody_direct_tests::Host,
     };
     use arrow_array::{Array, Int32Array, StringViewArray, StructArray};
     use novarocks_scalar_types::TrinoCastMode;

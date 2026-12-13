@@ -479,9 +479,8 @@ impl RootSegmentDelivery {
     pub const fn sequence(&self) -> ResultPacketSequence {
         self.sequence
     }
-    /// Rows this item completes. Client rows follow validated payload boundaries;
-    /// ScalarValueV1 uses its sealed End count, checked by the typed consumer
-    /// before the receipt completes. Other internal domains carry zero here.
+    /// Completed client rows follow validated payload boundaries.
+    /// Internal domains validate their own counts and report zero here.
     pub const fn rows(&self) -> u64 {
         self.rows
     }

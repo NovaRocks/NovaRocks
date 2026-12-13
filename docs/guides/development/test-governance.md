@@ -101,7 +101,7 @@ tools/ci/dev-verify.sh resume --root "$evidence"
 tools/ci/dev-verify.sh compose --root "$evidence"
 ```
 
-`$evidence` 指向任务证据根，`$decl` 指向本次声明文件。`plan` 用原生 runner 列举成员与前提，无需启动或配置现场 fixture。两个入口均可用 `--prepared` 采用当前工作树最近一次匹配的成功准备。`run` 冻结选择、声明和参数。在任一集群或 fixture 启动前，先完成两侧所选成员的原生只读配置预检。有活动成员的一侧执行一次原生调用，调用内按相容的 profile 与 fixture 分批。每侧 `--fixture-budget-secs` 默认 3600 秒，有父预算时继承其原截止和清理预留。
+`$evidence` 指向任务证据根，`$decl` 指向本次声明文件。`plan` 用原生 runner 列举成员与前提，无需启动或配置现场 fixture。两个入口均可用 `--prepared` 采用当前工作树最近一次匹配的成功准备。`run` 冻结选择、声明和参数。在任一集群或 fixture 启动前，先完成两侧所选成员的原生只读配置预检。有活动成员的一侧执行一次原生调用，调用内按相容的 profile 与 fixture 分批。原生 SQL 操作与 System 场景各持其原期限。开发验证消费已经准备的端点与显式输入，保存真实退出和清理。
 
 `resume` 使用同一运行的冻结选择。已完成侧保持原调用结果，未完成侧须在旧进程和资源收束后整侧重跑。开发层保留逐项 Rust、workspace doctest 和独立模式义务，原生 Workspace 聚合延后给准入。只剩 doctest 时沿用一次重复 nextest 的例外。 [CI README](../../../tools/ci/README.md#development-selection-and-evidence-composition)
 

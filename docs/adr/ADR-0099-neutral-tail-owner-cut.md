@@ -11,7 +11,7 @@ provenance:
   - "discussion: 2026-08-18 neutral owner boundaries"
 code-anchors:
   - "Cargo.toml (workspace members)"
-  - "novarocks/failpoint/src/lib.rs (owner-neutral failpoint vocabulary)"
+  - "novarocks/observation/dev-controls/src/lib.rs (owner-neutral failpoint vocabulary)"
 ---
 
 ## 问题

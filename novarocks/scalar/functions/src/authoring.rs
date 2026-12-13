@@ -1,0 +1,127 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Declaration and implementation slots for builtin scalar authors.
+
+use std::sync::Arc;
+
+use crate::{
+    FunctionBindingError, FunctionSemantics, FunctionValueType, FunctionVisibility, KernelFailure,
+    PreparedScalarKernel, PureImplementationId, ScalarCallContract,
+};
+
+pub use crate::signature::{CharacterWidth, Signature, TypeSpec};
+pub use novarocks_scalar_types::{
+    ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, FunctionEffectDeclaration,
+    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
+    TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
+};
+
+pub(crate) mod registration;
+pub mod row;
+
+/// Facts that belong to the scalar name and are shared by all its authors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScalarFunctionFacts {
+    pub name: &'static str,
+    pub visibility: FunctionVisibility,
+    pub description: &'static str,
+    pub semantics: FunctionSemantics,
+}
+
+/// A contributor's ordered overloads for a scalar name.
+pub struct ScalarPartialDefinition {
+    pub facts: ScalarFunctionFacts,
+    pub overloads: Vec<ScalarOverload>,
+}
+
+/// Derive the result from the current applicable candidate's exact bindings.
+pub type ResultTypeHook = fn(
+    arguments: &[FunctionValueType],
+    declared_result: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<ScalarResultType, FunctionBindingError>;
+
+/// Result facts to materialize in the binding's type creation scope.
+pub enum ScalarResultType {
+    Declared {
+        nullable: bool,
+    },
+    Argument {
+        index: usize,
+        nullable: bool,
+    },
+    Temporal {
+        ty: TemporalType,
+        nullable: bool,
+    },
+    Decimal128 {
+        precision: u8,
+        scale: i8,
+        nullable: bool,
+    },
+}
+
+/// Refine the original use effects under the exact selected call.
+pub type RefineEffectsHook = fn(
+    input: crate::CallEffectInput<'_>,
+    base: CallEffects,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<CallEffects, FunctionBindingError>;
+
+/// A statically declared signature and the implementation that executes it.
+pub struct ScalarOverload {
+    pub signature: Signature,
+    pub effects: FunctionEffectDeclaration,
+    pub implementation_id: PureImplementationId,
+    pub support_version: &'static str,
+    pub result_type: Option<ResultTypeHook>,
+    pub refine_effects: Option<RefineEffectsHook>,
+    pub implementation: ScalarImplementation,
+}
+
+pub enum ScalarImplementation {
+    Row(row::RowKernelFactory),
+    Batch(Box<dyn BatchScalarFactory>),
+}
+
+pub trait BatchScalarFactory: Send + Sync + 'static {
+    fn prepare(
+        &self,
+        contract: Arc<ScalarCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>;
+}
+
+impl<F> BatchScalarFactory for F
+where
+    F: Fn(
+            Arc<ScalarCallContract>,
+            &dyn PureCompileControl,
+        ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>
+        + Send
+        + Sync
+        + 'static,
+{
+    fn prepare(
+        &self,
+        contract: Arc<ScalarCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+        self(contract, control)
+    }
+}

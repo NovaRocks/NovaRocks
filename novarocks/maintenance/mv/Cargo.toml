@@ -10,6 +10,7 @@ workspace = true
 [features]
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-functions.workspace = true

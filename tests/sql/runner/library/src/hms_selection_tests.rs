@@ -16,7 +16,6 @@
 // under the License.
 
 use clap::Parser;
-use novarocks_cluster_harness::fixture_run::{FixturePolicy, RunBudget, ScratchIdentity};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -79,7 +78,7 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
         let path = bin.join(command);
         fs::write(
             &path,
-            "#!/bin/sh\nprintf '%s\\n' \"$0\" >>\"$TRC2_D21_SENTINEL_MARKER\"\nexit 97\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$0\" >>\"$NOVA_HMS_TEST_SENTINEL_MARKER\"\nexit 97\n",
         )
         .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
@@ -89,7 +88,7 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
         .env(CHILD, NAME)
         .env(ROOT, root)
         .env("PATH", &bin)
-        .env("TRC2_D21_SENTINEL_MARKER", root.join("command-called"))
+        .env("NOVA_HMS_TEST_SENTINEL_MARKER", root.join("command-called"))
         .env("NOVAROCKS_BIN", bin.join("novarocks"))
         .env(
             "NOVAROCKS_COORDINATOR_ETC_DIR",
@@ -99,9 +98,6 @@ fn resource_free_hms_cli_never_invokes_executable_sentinels() {
             "NOVAROCKS_WORKER_ETC_DIR",
             root.join("must-not-read-be.toml"),
         )
-        .env_remove("NOVA_FIXTURE_RUN_CONTEXT")
-        .env_remove("NOVA_FIXTURE_RUN_STORAGE")
-        .env_remove("NOVA_FIXTURE_CLEANUP_MODE")
         .output()
         .unwrap();
     assert!(
@@ -151,29 +147,19 @@ fn mixed_static_load_failure_and_hms_definition_keep_frozen_ordinals() {
         ),
     )
     .unwrap();
-    let budget = RunBudget::admit(
-        FixturePolicy {
-            scratch_ttl_seconds: 120,
-            max_run_seconds: 30,
-            cleanup_grace_seconds: 2,
-        },
-        ScratchIdentity::create("s3://novarocks/frozen-selection-test").unwrap(),
-        20,
-        None,
-    )
-    .unwrap();
+    let run_id = crate::fixture_context::TEST_RUN_ID;
     let inputs = BTreeSet::from([("iceberg-hms".into(), crate::hms_case_input::CASE.into())]);
     let sources = BTreeMap::from([
         ("a-static".into(), vec![valid.clone(), invalid.clone()]),
         ("iceberg-hms".into(), vec![hms_path.clone()]),
     ]);
     let names =
-        crate::fixture_context::RunNames::prepare_with_case_inputs(&budget, &sources, &inputs)
+        crate::fixture_context::RunNames::prepare_with_case_inputs(run_id, &sources, &inputs)
             .unwrap();
     let mut reverse = sources.clone();
     reverse.get_mut("a-static").unwrap().reverse();
     let reversed =
-        crate::fixture_context::RunNames::prepare_with_case_inputs(&budget, &reverse, &inputs)
+        crate::fixture_context::RunNames::prepare_with_case_inputs(run_id, &reverse, &inputs)
             .unwrap();
     assert_eq!(names.suites["a-static"].ordinal, 0);
     assert_eq!(names.suites["iceberg-hms"].ordinal, 1);
@@ -230,11 +216,11 @@ fn mixed_static_load_failure_and_hms_definition_keep_frozen_ordinals() {
     let hms_vars = case_variables(&names, "iceberg-hms", crate::hms_case_input::CASE);
     assert_eq!(
         hms_vars["case_db"],
-        crate::fixture_context::resource(&budget.identity().run_id, 'd', 2, 0).unwrap()
+        crate::fixture_context::resource(run_id, 'd', 2, 0).unwrap()
     );
     assert_eq!(
         hms_vars["uuid0"],
-        crate::fixture_context::resource(&budget.identity().run_id, 'u', 2, 0).unwrap()
+        crate::fixture_context::resource(run_id, 'u', 2, 0).unwrap()
     );
     assert!(!root.join("tests/sql/.runtime/hms-evidence").exists());
 }

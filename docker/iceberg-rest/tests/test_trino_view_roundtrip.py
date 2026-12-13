@@ -174,10 +174,10 @@ class ViewCleanupTests(unittest.TestCase):
 
 class RestCleanupReplyTests(unittest.TestCase):
     def test_drop_requires_empty_success_from_both_supported_rest_versions(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(views, "_DeadlineConnection") as connection:
+        with tempfile.TemporaryDirectory() as root, patch.object(views.http.client, "HTTPConnection") as connection:
             rest = views.Rest.__new__(views.Rest)
-            rest.port, rest.directory, rest.sequence = 8181, Path(root), 0
-            rest.monotonic, rest.deadline = time.monotonic, time.monotonic() + 60
+            rest.host, rest.port, rest.directory, rest.sequence = "127.0.0.1", 8181, Path(root), 0
+            rest.deadline = time.monotonic() + 60
             for status in (204, 200):
                 connection.return_value.getresponse.return_value = Mock(status=status, **{"read.return_value": b""})
                 self.assertEqual(rest.request("DELETE", "namespaces/saved/views/nova_authored"), {})

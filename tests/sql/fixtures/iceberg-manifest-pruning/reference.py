@@ -29,8 +29,8 @@ import time
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[3]
 sys.path.insert(0, str(REPO / "docker/iceberg-rest"))
-import fixture_run
 import trino_run
+import trino_fixture as runtime
 from trino_client_protocol_probe import Probe, ProbeFailure, write_json
 
 
@@ -52,13 +52,13 @@ class Deadline:
 
 class Reference(Probe):
     # Probe owns the Trino HTTP page collection. This private fixture has its
-    # own container registration and the System invocation's original deadline.
+    # own container registration and the original System scenario clock.
     def __init__(self, args):
         self.args = args
         self.root = args.output
         self.repository = REPO
         self.env_file = args.env_file
-        self.values, self.manifest, _ = fixture_run.admit(self.env_file)
+        self.values = runtime.env_values(self.env_file)
         self.budget = Deadline(args.work_deadline_ms, args.complete_deadline_ms)
         self.image = args.image
         self.oracle = None
@@ -70,17 +70,17 @@ class Reference(Probe):
         directory.mkdir(exist_ok=False)
         command = [str(v) for v in argv]
         write_json(directory / "command.json", {"argv": command})
-        environment = trino_run.runtime.controlled_environment()
+        environment = runtime.controlled_environment()
         # The host Java author's dependency resolution uses the caller's
         # existing Maven/JDK. Secrets remain in the environment of that author.
         if extra_env:
             environment.update(extra_env)
-        result = fixture_run.communicate(
+        result = runtime.communicate(
             command, timeout=self.timeout(cleanup), data=data, capture=True,
             environment=environment,
         )
-        trino_run.runtime.atomic_bytes(directory / "stdout", result.stdout or b"")
-        trino_run.runtime.atomic_bytes(directory / "stderr", result.stderr or b"")
+        runtime.atomic_bytes(directory / "stdout", result.stdout or b"")
+        runtime.atomic_bytes(directory / "stderr", result.stderr or b"")
         write_json(directory / "exit.json", {"returncode": result.returncode})
         if check and result.returncode:
             raise ProbeFailure(f"{label} exited {result.returncode}; see {directory}")
@@ -104,7 +104,7 @@ class Reference(Probe):
         write_json(self.root / "writer-classpath.json", artifacts)
         keys = {
             "FIXTURE_ICEBERG_REST_URI": "NOVAROCKS_ICEBERG_REST_URI",
-            "FIXTURE_ICEBERG_WAREHOUSE": "NOVA_ENV_REST_WAREHOUSE_URI",
+            "FIXTURE_ICEBERG_WAREHOUSE": "NOVAROCKS_ICEBERG_REST_WAREHOUSE",
             "FIXTURE_S3_ENDPOINT": "AWS_S3_ENDPOINT",
             "FIXTURE_S3_ACCESS": "AWS_S3_ACCESS_KEY_ID",
             "FIXTURE_S3_SECRET": "AWS_S3_SECRET_ACCESS_KEY",
@@ -119,12 +119,16 @@ class Reference(Probe):
         return document["fixtures"]
 
     def start_reference(self):
-        write_json(self.root / "container-intent.json", {"name": self.args.name, "image": self.image})
-        backend = trino_run.runtime.Docker(timeout=min(90, self.timeout()))
-        self.oracle = trino_run.start(self.env_file, self.image, self.args.name,
+        backend = runtime.Docker(timeout=min(90, self.timeout()))
+        source = backend.inspect("image", self.image)
+        image_id = source["Id"]
+        write_json(self.root / "container-intent.json", {
+            "name": self.args.name, "alias": self.image, "image_id": image_id,
+        })
+        self.oracle = trino_run.start(self.env_file, image_id, self.args.name,
                                       REPO / "tests/datasketches-tck/interop/trino/rest-catalog",
                                       backend=backend)
-        write_json(self.root / "container-id.json", {"id": self.oracle})
+        write_json(self.root / "container-id.json", {"id": self.oracle, "image_id": image_id})
         while True:
             status = self.command(["docker", "exec", self.oracle, "curl", "-fsS",
                                    "http://localhost:8080/v1/info"], "ready", check=False)
@@ -138,10 +142,11 @@ class Reference(Probe):
         if not intent_path.exists():
             return
         intent = json.loads(intent_path.read_text())
-        if intent != {"name": self.args.name, "image": self.image}:
+        if (intent.get("name") != self.args.name or intent.get("alias") != self.image
+                or not re.fullmatch("sha256:[0-9a-f]{64}", intent.get("image_id", ""))):
             raise ProbeFailure("Trino cleanup found a different container intent")
         id_path = self.root / "container-id.json"
-        backend = trino_run.runtime.Docker(timeout=min(90, self.timeout(cleanup=True)))
+        backend = runtime.Docker(timeout=min(90, self.timeout(cleanup=True)))
         if id_path.exists():
             actual_id = json.loads(id_path.read_text())["id"]
             info = backend.inspect("container", actual_id, absent_ok=True)
@@ -152,7 +157,7 @@ class Reference(Probe):
             actual_id = info["Id"] if info else None
         if info:
             if (info.get("Id") != actual_id or info.get("Name") != "/" + self.args.name
-                    or info.get("Image") != self.image
+                    or info.get("Image") != intent["image_id"]
                     or (info.get("Config", {}).get("Labels") or {}).get("org.novarocks.test") != "trino-fixture"):
                 raise ProbeFailure("Refusing cleanup of a different Trino instance")
             backend.command(["container", "rm", "--force", actual_id])

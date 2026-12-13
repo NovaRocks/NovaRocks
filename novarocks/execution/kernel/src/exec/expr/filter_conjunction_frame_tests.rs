@@ -20,7 +20,7 @@ use super::filter_conjunction_actual_sql_compiler_tests::{
     compile_options, source_packages, validate_package,
 };
 use super::ndv_filter_actual_sql_source_tests::ndv_sql_source;
-use super::numeric_unary_ordered_sql_source_tests::installed_builtin_owner_catalogue;
+use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_local_compiler::{FragmentCompileError, compile_fragment};
 use novarocks_physical_plan::NodeKind;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};

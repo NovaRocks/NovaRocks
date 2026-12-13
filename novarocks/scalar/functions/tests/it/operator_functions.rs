@@ -15,11 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel, OperatorFunctionCatalogError,
-    PureCatalogError, builtin::catalogue::builtin_engine_function_catalog, testkit,
-    validate_installed_operator_functions,
-};
+use crate::legacy_catalogue::builtin_engine_function_catalog;
+use novarocks_functions::EngineFunctionCatalogBuilder;
+use novarocks_functions::FunctionKind;
+use novarocks_functions::InstalledPureKernel;
+use novarocks_functions::OperatorFunctionCatalogError;
+use novarocks_functions::PureCatalogError;
+use novarocks_functions::testkit;
+use novarocks_functions::validate_installed_operator_functions;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, OperatorFunction, PureCompileControl,
 };
@@ -33,7 +36,7 @@ impl PureCompileControl for Control {
 
 #[test]
 fn full_catalogue_validation_accepts_actual_builtin_owners() {
-    let catalog = testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = super::legacy_catalogue::shared_installed_builtin_owner_catalogue();
     validate_installed_operator_functions(&catalog, &Control).unwrap();
 }
 

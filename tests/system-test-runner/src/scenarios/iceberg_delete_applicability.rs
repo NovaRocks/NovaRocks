@@ -30,7 +30,6 @@ use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation}
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::CrossProcessConfigOverlay;
 use novarocks_cluster_harness::delayed_s3::{DelayedS3Config, DelayedS3Proxy};
-use novarocks_cluster_harness::fixture_run::{RUN_CONTEXT_ENV, RUN_STORAGE_ENV, RunBudget};
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
@@ -87,11 +86,11 @@ pub(super) fn delete_producer_inputs() -> [OwnedInput; 4] {
 pub(super) fn produce_delete_receipt(
     rest: &IsolatedIcebergRestFixture,
     root: &Path,
-    budget: &RunBudget,
+    deadline: std::time::Instant,
     mode: &str,
 ) -> Result<GeneratedDeleteReceipt> {
     use novarocks_test_support::{ManagedCommand, capture_command_until};
-    budget.check_work()?;
+    crate::scenario::check_scenario_deadline(deadline)?;
     let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
@@ -106,11 +105,8 @@ pub(super) fn produce_delete_receipt(
         .arg(&output)
         .env("NOVA_ENV_REST_ENV_FILE", &env_file)
         .env("NOVAROCKS_WORKSPACE_ROOT", rest.workspace_root())
-        .env_remove(RUN_CONTEXT_ENV)
-        .env_remove(RUN_STORAGE_ENV)
-        .env_remove("NOVA_FIXTURE_CLEANUP_MODE")
         .env_remove("NOVAROCKS_SPARK_EXTRA_DEFAULTS")
-        .terminate_at(budget.work_deadline(), budget.deadline());
+        .terminate_at(deadline, deadline + std::time::Duration::from_secs(20));
     fs::write(
         root.join(format!("delete-{mode}-producer-command.json")),
         serde_json::to_vec_pretty(&json!({
@@ -123,7 +119,7 @@ pub(super) fn produce_delete_receipt(
         command,
         fs::File::create(root.join(format!("delete-{mode}-producer.stdout")))?,
         fs::File::create(root.join(format!("delete-{mode}-producer.stderr")))?,
-        budget.work_deadline(),
+        deadline,
     )?;
     fs::write(
         root.join(format!("delete-{mode}-producer-exit.json")),
@@ -334,25 +330,25 @@ impl Scenario for IcebergDeleteApplicability {
         true
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow::anyhow!("delete fixture lock poisoned"))?;
         ensure!(slot.is_none(), "delete fixture launched more than once");
-        let (rest, _) = IsolatedIcebergRestFixture::start_private_with_budget(root, budget, false)?;
+        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
         let fixture = slot.insert(Fixture { rest, input: None });
         let rest = &fixture.rest;
         fs::write(
             root.join("delete-fixture-runtime.json"),
             serde_json::to_vec_pretty(&rest.runtime_identity()?)?,
         )?;
-        let corpus = produce_delete_receipt(rest, root, budget, "corpus")?;
-        let anomaly = produce_delete_receipt(rest, root, budget, "anomalies")?;
+        let corpus = produce_delete_receipt(rest, root, deadline, "corpus")?;
+        let anomaly = produce_delete_receipt(rest, root, deadline, "anomalies")?;
         let cases = corpus.value["cases"]
             .as_array()
             .context("missing corpus cases")?;

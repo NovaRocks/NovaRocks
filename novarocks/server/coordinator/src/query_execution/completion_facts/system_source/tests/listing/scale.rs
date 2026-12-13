@@ -57,7 +57,7 @@ fn registry(entries: usize, padding: &str) -> Arc<SystemTableRegistry> {
 }
 fn functions() -> novarocks_functions::PureEngineFunctionCatalog {
     use novarocks_functions::*;
-    let actual = builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     builder
         .register(
@@ -168,7 +168,8 @@ fn receive_and_run(
         .unwrap();
     binding.check_publication().unwrap();
     let mut builder = ExecutionFunctionSetBuilder::new();
-    novarocks_sql::compiler::contribute_builtin_functions(builder.catalog_builder_mut()).unwrap();
+    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
+        .unwrap();
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {

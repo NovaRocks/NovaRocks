@@ -51,8 +51,7 @@ impl PureCompileControl for Control {
 }
 // Actual owners and independently authored records only; this is not the Server seal.
 fn functions() -> PureEngineFunctionCatalog {
-    let actual =
-        novarocks_functions::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
     let mut builder = EngineFunctionCatalogBuilder::new();
     let mut manifest = vec![];
     for (name, overloads, abi) in [
@@ -867,7 +866,6 @@ fn package(_functions: &PureEngineFunctionCatalog, fixture: Fixture) -> Arc<Frag
     let parameters = SemanticParameters::try_new([]).unwrap();
     let root = &fixture.fragment.nodes()[&fixture.fragment.root()];
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fixture.fragment.id(),
         output: root.output.clone(),
         fields: root

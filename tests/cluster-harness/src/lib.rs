@@ -29,7 +29,6 @@ mod root_observation_identity;
 
 pub use effective_launch_config::EffectiveLaunchConfigEvidence;
 pub mod delayed_s3;
-pub mod fixture_run;
 pub mod isolated_iceberg_rest;
 pub mod listing_rest;
 pub mod loopback_s3;
@@ -49,7 +48,7 @@ pub mod vended_rest_catalog;
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
     mv_known_committed_before_projector_cas_marker_path,
     mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
@@ -1464,12 +1463,12 @@ pub struct StatementObservationOnly {
 impl StatementObservationOnly {
     pub fn reserve(
         plan: &ClusterTestSessionPlan,
-    ) -> Result<(Self, novarocks_failpoint::session::DomainGrant)> {
+    ) -> Result<(Self, novarocks_dev_controls::session::DomainGrant)> {
         let owner = Self {
             run_token: plan.fresh_domain_secret()?,
             deadline: plan.deadline(),
         };
-        let grant = novarocks_failpoint::session::DomainGrant {
+        let grant = novarocks_dev_controls::session::DomainGrant {
             domain: "statement-observation".into(),
             grant_id: "finite-statement-observer".into(),
             parameters: serde_json::json!({
@@ -3177,7 +3176,7 @@ pub trait TestClusterOwner: Send {
         _index: usize,
         _kind: &'static str,
         _run_token: &str,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         bail!("selected Task observation is unsupported by this server mode")
     }
     fn selected_execution_observation_binding(
@@ -3186,7 +3185,7 @@ pub trait TestClusterOwner: Send {
         _action: &str,
         _run_token: &str,
         _attempt: Option<u64>,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
         bail!("selected Binding observation is unsupported by this server mode")
     }
     fn await_query_lifecycle_statement_observation(
@@ -3645,7 +3644,7 @@ pub struct CrossProcessCluster {
     role_build_information: RoleBuildInformationEvidence,
     role_sessions_joined: bool,
     unconfirmed_role_launch: bool,
-    fixture_budget: Option<fixture_run::RunBudget>,
+    scenario_deadline: Option<Instant>,
 }
 
 /// Final role build captures outlive successful runtime cleanup. This is a
@@ -3891,15 +3890,15 @@ impl CrossProcessCluster {
         )
     }
 
-    /// Same role owners and capabilities, bounded by a fixture's original clock.
-    pub fn launch_with_fixture_budget(
+    /// Launch the original role owners within the scenario's own deadline.
+    pub fn launch_with_scenario_deadline(
         options: CrossProcessClusterOptions,
         test_sessions: Option<ClusterTestSessionPlan>,
         proxy_config: CrossProcessRpcFaultProxyConfig,
         root_reply_fault: Option<CrossProcessRootReplyFaultConfig>,
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
-        budget: fixture_run::RunBudget,
+        deadline: Instant,
     ) -> Result<Self> {
         Self::launch_with_rpc_fault_options(
             options,
@@ -3908,7 +3907,7 @@ impl CrossProcessCluster {
             prelaunch_check,
             log_owner_check,
             test_sessions,
-            Some(budget),
+            Some(deadline),
         )
     }
 
@@ -3919,14 +3918,8 @@ impl CrossProcessCluster {
         prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
         log_owner_check: Option<ProcessLogOwnerCheck<'_>>,
         mut test_sessions: Option<ClusterTestSessionPlan>,
-        fixture_budget: Option<fixture_run::RunBudget>,
+        scenario_deadline: Option<Instant>,
     ) -> Result<Self> {
-        if let Some(budget) = &fixture_budget {
-            budget.check_work()?;
-        }
-        let fixture_deadline = fixture_budget
-            .as_ref()
-            .map(fixture_run::RunBudget::work_deadline);
         let CrossProcessClusterOptions {
             binary,
             role_template_dir,
@@ -4088,7 +4081,7 @@ impl CrossProcessCluster {
             ClusterTestSessionPlan::deadline,
         );
         let initial_deadline =
-            fixture_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
+            scenario_deadline.map_or(initial_deadline, |end| end.min(initial_deadline));
         let (fe_config_path, be_config_paths, sql_user, fe_server_info_log) = if let Some(roles) =
             published
         {
@@ -4201,17 +4194,13 @@ impl CrossProcessCluster {
                 working_directory: role_working_directory.as_deref(),
                 marker: &format!(
                     "{} role=coordinator trino_port=",
-                    novarocks_failpoint::observation_marker::READY
+                    novarocks_observation_markers::READY
                 ),
                 startup_timeout: capped_role_startup_timeout(
                     startup_timeout,
                     test_sessions.as_ref(),
-                    fixture_deadline,
+                    scenario_deadline,
                 )?,
-                payload_lifetime: role_payload_lifetime(
-                    fixture_budget.as_ref(),
-                    test_sessions.as_ref(),
-                ),
                 log_path: runtime_dir.path().join("fe.log"),
                 test_session: fe_declaration.as_deref(),
                 child_environment: &fe_environment,
@@ -4262,19 +4251,12 @@ impl CrossProcessCluster {
                     identity_role: &identity_role,
                     config_path: be_config_path,
                     working_directory: role_working_directory.as_deref(),
-                    marker: &format!(
-                        "{} role=worker",
-                        novarocks_failpoint::observation_marker::READY
-                    ),
+                    marker: &format!("{} role=worker", novarocks_observation_markers::READY),
                     startup_timeout: capped_role_startup_timeout(
                         startup_timeout,
                         test_sessions.as_ref(),
-                        fixture_deadline,
+                        scenario_deadline,
                     )?,
-                    payload_lifetime: role_payload_lifetime(
-                        fixture_budget.as_ref(),
-                        test_sessions.as_ref(),
-                    ),
                     log_path: runtime_dir.path().join(format!("be_{i}.log")),
                     test_session: be_declarations[i].as_deref(),
                     child_environment: &be_environments[i],
@@ -4320,7 +4302,7 @@ impl CrossProcessCluster {
                 be_processes,
             )
             .context("cross-process backend topology barrier")?;
-            assert_role_scoped_metrics(&runtime, fixture_deadline)
+            assert_role_scoped_metrics(&runtime, scenario_deadline)
                 .context("cross-process role-scoped metrics barrier")?;
 
             Ok((fe_launch_identity, be_launch_identities))
@@ -4401,7 +4383,7 @@ impl CrossProcessCluster {
             role_build_information: RoleBuildInformationEvidence::default(),
             role_sessions_joined: false,
             unconfirmed_role_launch: false,
-            fixture_budget,
+            scenario_deadline,
         })
     }
 
@@ -4460,7 +4442,7 @@ impl CrossProcessCluster {
     pub fn authenticated_role_process(
         &self,
         role: RoleSlot,
-    ) -> Result<novarocks_failpoint::target_binding::RoleProcessReceipt> {
+    ) -> Result<novarocks_dev_controls::target_binding::RoleProcessReceipt> {
         self.test_sessions
             .as_ref()
             .context("authenticated process receipt has no role session")?
@@ -5282,9 +5264,10 @@ impl CrossProcessCluster {
             .as_ref()
             .map_or(deadline, |plan| deadline.min(plan.deadline()));
         let deadline = self
-            .fixture_budget
-            .as_ref()
-            .map_or(deadline, |budget| deadline.min(budget.work_deadline()));
+            .scenario_deadline
+            .map_or(deadline, |scenario_deadline| {
+                deadline.min(scenario_deadline)
+            });
         let controller_cleanup = self
             .test_sessions
             .as_mut()
@@ -5309,7 +5292,7 @@ impl CrossProcessCluster {
         }
         let marker = &format!(
             "{} role=coordinator trino_port=",
-            novarocks_failpoint::observation_marker::READY
+            novarocks_observation_markers::READY
         );
         let mut command = build_novarocks_command_with_profile(
             &self.binary,
@@ -5337,11 +5320,6 @@ impl CrossProcessCluster {
         }
         apply_child_environment(&mut command, &self.fe_environment);
         apply_launch_profile(&mut command, self.launch_profile);
-        if let Some((work, complete)) =
-            role_payload_lifetime(self.fixture_budget.as_ref(), self.test_sessions.as_ref())
-        {
-            command.terminate_at(work, complete);
-        }
         self.fe_process
             .restart(
                 command,
@@ -5616,7 +5594,7 @@ impl TestClusterOwner for CrossProcessCluster {
         index: usize,
         kind: &'static str,
         run_token: &str,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementTaskBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
@@ -5629,7 +5607,7 @@ impl TestClusterOwner for CrossProcessCluster {
         action: &str,
         run_token: &str,
         attempt: Option<u64>,
-    ) -> Result<Option<novarocks_failpoint::target_binding::StatementExecutionBinding>> {
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementExecutionBinding>> {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
@@ -6177,9 +6155,10 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .map_or(deadline, |plan| deadline.min(plan.deadline()));
         let deadline = self
-            .fixture_budget
-            .as_ref()
-            .map_or(deadline, |budget| deadline.min(budget.work_deadline()));
+            .scenario_deadline
+            .map_or(deadline, |scenario_deadline| {
+                deadline.min(scenario_deadline)
+            });
         let old_process_id = self.worker_process_id(index);
         let prior_log = self.be_processes[index]
             .log_contents()
@@ -6215,10 +6194,7 @@ impl TestClusterOwner for CrossProcessCluster {
                 anyhow::anyhow!("missing config path for cross-process BE[{index}] during restart")
             })?
             .clone();
-        let marker = &*format!(
-            "{} role=worker",
-            novarocks_failpoint::observation_marker::READY
-        );
+        let marker = &*format!("{} role=worker", novarocks_observation_markers::READY);
         let mut command =
             build_novarocks_command_with_profile(&self.binary, &config_path, self.launch_profile);
         if let Some(directory) = &self.role_working_directory {
@@ -6242,11 +6218,6 @@ impl TestClusterOwner for CrossProcessCluster {
         }
         apply_child_environment(&mut command, &self.be_environments[index]);
         apply_launch_profile(&mut command, self.launch_profile);
-        if let Some((work, complete)) =
-            role_payload_lifetime(self.fixture_budget.as_ref(), self.test_sessions.as_ref())
-        {
-            command.terminate_at(work, complete);
-        }
         let log_path = self.runtime_dir.join(format!("be_{index}.log"));
         let be_process = self
             .be_processes
@@ -6555,8 +6526,8 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
     for name in TEST_ENVIRONMENT {
         command.env_remove(name);
     }
-    command.env_remove(novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV);
-    command.env_remove(novarocks_failpoint::CLEANUP_FAULT_DIR_ENV);
+    command.env_remove(novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV);
+    command.env_remove(novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV);
 }
 
 struct ProcessLaunch<'a> {
@@ -6567,7 +6538,6 @@ struct ProcessLaunch<'a> {
     working_directory: Option<&'a Path>,
     marker: &'a str,
     startup_timeout: Duration,
-    payload_lifetime: Option<(Instant, Instant)>,
     log_path: PathBuf,
     test_session: Option<&'a Path>,
     child_environment: &'a BTreeMap<String, String>,
@@ -6585,7 +6555,6 @@ fn spawn_novarocks_process(
         working_directory,
         marker,
         startup_timeout,
-        payload_lifetime,
         log_path,
         test_session,
         child_environment,
@@ -6600,9 +6569,6 @@ fn spawn_novarocks_process(
     }
     apply_child_environment(&mut command, child_environment);
     apply_launch_profile(&mut command, launch_profile);
-    if let Some((work, complete)) = payload_lifetime {
-        command.terminate_at(work, complete);
-    }
     let result = ManagedProcess::spawn(
         "novarocks".to_string(),
         command,
@@ -6675,7 +6641,7 @@ fn read_role_ready(
                 for line in BufReader::new(source).lines() {
                     let line = line?;
                     let Some(fields) = line
-                        .strip_prefix(novarocks_failpoint::observation_marker::READY)
+                        .strip_prefix(novarocks_observation_markers::READY)
                         .and_then(|value| value.strip_prefix(' '))
                     else {
                         continue;
@@ -6787,58 +6753,13 @@ fn verify_worker_ready_identity(
     Ok(())
 }
 
-fn role_payload_lifetime(
-    budget: Option<&fixture_run::RunBudget>,
-    plan: Option<&ClusterTestSessionPlan>,
-) -> Option<(Instant, Instant)> {
-    budget.map(|budget| {
-        let work = plan.map_or(budget.work_deadline(), |plan| {
-            budget.work_deadline().min(plan.deadline())
-        });
-        (work, budget.deadline())
-    })
-}
-
-#[cfg(test)]
-#[test]
-fn role_lifetime_keeps_original_complete_clock_and_only_narrows_work() {
-    assert_eq!(role_payload_lifetime(None, None), None);
-    let now = Instant::now();
-    let epoch = 1_800_000_000_000;
-    let identity = fixture_run::ScratchIdentity::create_at(
-        "s3://novarocks/lifetime-test",
-        epoch,
-        "0123456789abcdef0123456789abcdef",
-    )
-    .unwrap();
-    let budget = fixture_run::RunBudget::admit_at(
-        fixture_run::FixturePolicy::default(),
-        identity,
-        600,
-        None,
-        epoch,
-        now,
-    )
-    .unwrap();
-    let complete = budget.deadline();
-    assert_eq!(
-        role_payload_lifetime(Some(&budget), None),
-        Some((now + Duration::from_secs(300), complete))
-    );
-    let narrowed = budget.with_work_deadline_limit(now + Duration::from_secs(20));
-    assert_eq!(
-        role_payload_lifetime(Some(&narrowed), None),
-        Some((now + Duration::from_secs(20), complete))
-    );
-}
-
 fn capped_role_startup_timeout(
     configured: Duration,
     plan: Option<&ClusterTestSessionPlan>,
-    fixture_deadline: Option<Instant>,
+    scenario_deadline: Option<Instant>,
 ) -> Result<Duration> {
-    let configured = match fixture_deadline {
-        Some(deadline) => configured.min(remaining_until(deadline, "fixture role startup")?),
+    let configured = match scenario_deadline {
+        Some(deadline) => configured.min(remaining_until(deadline, "scenario role startup")?),
         None => configured,
     };
     match plan {
@@ -7486,8 +7407,8 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
             "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_failpoint::CLEANUP_FAULT_DIR_ENV,
+            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
+            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             command.env(name, "must-be-removed");
         }
@@ -7499,8 +7420,8 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
             "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_failpoint::CLEANUP_FAULT_DIR_ENV,
+            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
+            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             let is_set = command
                 .get_envs()

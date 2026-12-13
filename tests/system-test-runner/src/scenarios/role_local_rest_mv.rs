@@ -17,7 +17,6 @@ use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use anyhow::{Context, Result, anyhow, ensure};
 use novarocks_cluster_harness::RoleTarget;
 use novarocks_cluster_harness::RpcTrustFixture;
-use novarocks_cluster_harness::fixture_run::RunBudget;
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::preconfigured_catalog::PreparedRoleCatalogDirectory;
 use serde_json::json;
@@ -66,19 +65,17 @@ impl Scenario for RoleLocalRestMv {
             ))
     }
 
-    fn launch_config_with_fixture_run(
+    fn launch_config_until(
         &self,
         root: &Path,
-        budget: &RunBudget,
+        deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let mut slot = self
             .fixture
             .lock()
             .map_err(|_| anyhow!("role-local MV fixture lock poisoned"))?;
         ensure!(slot.is_none(), "role-local MV fixture launched twice");
-        let rest = slot.insert(IsolatedIcebergRestFixture::start_private_mv_with_budget(
-            root, budget,
-        )?);
+        let rest = slot.insert(IsolatedIcebergRestFixture::start_until(root, deadline)?);
         let endpoints = rest.endpoints();
         let mut definition = role_local_rest_catalog(
             CATALOG,

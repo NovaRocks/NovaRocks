@@ -73,7 +73,7 @@ const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 // Each sender scans two files, so its successor can wait for receive credit.
 const PARTITIONING_BUFFER_BYTES: u64 = 8192;
 const REPLAY_DISPATCH_HOLD: &str =
-    novarocks_failpoint::QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold.as_str();
+    novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold.as_str();
 const HOLD: Duration = Duration::from_millis(2500);
 const POLL: Duration = Duration::from_millis(20);
 
@@ -985,15 +985,27 @@ impl Scenario for ExchangeFlow {
             .map(|sql| StatementSpec {
                 sql,
                 faults: if matches!(self.case, Case::Replay) {
-                    (0..cluster_size).map(|index| (index, REPLAY_DISPATCH_HOLD)).collect()
+                    (0..cluster_size)
+                        .map(|index| (index, REPLAY_DISPATCH_HOLD))
+                        .collect()
                 } else {
                     vec![]
                 },
                 observations: (0..cluster_size)
                     .flat_map(|index| {
                         [
-                            (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(1)),
-                            (index, novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str(), Some(1)),
+                            (
+                                index,
+                                novarocks_observation_markers::ObservationAction::TaskProtocol
+                                    .as_str(),
+                                Some(1),
+                            ),
+                            (
+                                index,
+                                novarocks_observation_markers::ObservationAction::ExchangeSnapshot
+                                    .as_str(),
+                                Some(1),
+                            ),
                         ]
                     })
                     .collect(),
@@ -1745,8 +1757,7 @@ fn bind_candidate(
                 }
                 let Some(binding) = context.handle().selected_execution_observation_binding(
                     index,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     &job.selected.token,
                     Some(1),
                 )?
@@ -1760,8 +1771,7 @@ fn bind_candidate(
                 );
                 let snapshot = context.handle().selected_execution_observation_binding(
                     index,
-                    novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
                     &job.selected.token,
                     Some(1),
                 )?;
@@ -1886,7 +1896,7 @@ pub(super) fn parked(
 fn driver_wakes(text: &str, identity: &str) -> Result<BTreeMap<(i32, u64), (u64, u64)>> {
     let mut wakes = BTreeMap::new();
     for line in text.lines().filter(|line| {
-        line.contains(novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT)
+        line.contains(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
             && line.contains(identity)
             && line.contains("event=driver_wake ")
     }) {
@@ -1909,8 +1919,7 @@ fn current_park(text: &str, identity: &str, source: &str) -> Result<Option<Park>
     let wakes = driver_wakes(text, identity)?;
     let mut latest = None;
     for line in text.lines().filter(|line| {
-        line.contains(novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT)
-            && line.contains(identity)
+        line.contains(novarocks_observation_markers::EXCHANGE_SNAPSHOT) && line.contains(identity)
     }) {
         if line.contains("event=driver_park ")
             && line.contains(source)
@@ -2199,9 +2208,8 @@ fn await_replay_backlog(
     job: &QueryJob,
     receiver: &ExplainedReceiver,
 ) -> Result<ReplayBacklog> {
-    let marker = novarocks_failpoint::observation_marker::EXCHANGE_GRANT_ONLY_PROBE;
-    let action =
-        novarocks_failpoint::observation_marker::ObservationAction::ExchangeSnapshot.as_str();
+    let marker = novarocks_observation_markers::EXCHANGE_GRANT_ONLY_PROBE;
+    let action = novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str();
     loop {
         context.remaining("await a sealed, held multi-Unit Exchange backlog")?;
         ensure!(
@@ -3075,11 +3083,11 @@ mod tests {
         let source = "source_name=\"EXCHANGE_SOURCE (id=6)\"";
         let park = &*format!(
             "{} event=driver_park task_key=Some((11, 22)) driver_id=9 reason=InputEmpty frozen_generation=7 current_generation=7 block_epoch=41 source_name=\"EXCHANGE_SOURCE (id=6)\"\n",
-            novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT
+            novarocks_observation_markers::EXCHANGE_SNAPSHOT
         );
         let wake = &*format!(
             "{} event=driver_wake task_key=Some((11, 22)) driver_id=9 blocked_generation=7 current_generation=8 block_epoch=41\n",
-            novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT
+            novarocks_observation_markers::EXCHANGE_SNAPSHOT
         );
         let actual = current_park(park, identity, source).unwrap().unwrap();
         assert_eq!((actual.driver, actual.epoch, actual.generation), (9, 41, 7));

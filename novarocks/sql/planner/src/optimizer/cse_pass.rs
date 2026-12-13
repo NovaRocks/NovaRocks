@@ -1571,7 +1571,7 @@ mod tests {
             value_type: arena.value_type(argument).clone(),
             constant: None,
         });
-        let selected = crate::functions::builtin_engine_function_catalog()
+        let selected = novarocks_builtin_functions::builtin_engine_function_catalog()
             .resolve_bound_user(
                 name,
                 FunctionKind::Scalar,
@@ -4030,7 +4030,7 @@ mod intrinsic_eligibility_tests {
     #[test]
     fn selected_own_error_excludes_cse_hoisting_while_caught_parse_is_eligible() {
         let mut arena = ScalarArena::new();
-        let catalog = crate::functions::builtin_engine_function_catalog();
+        let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
         for (name, input_type, expected) in [
             ("assert_true", DataType::Boolean, false),
             ("json_parse", DataType::Utf8, false),

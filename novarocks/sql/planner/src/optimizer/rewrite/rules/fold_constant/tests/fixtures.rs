@@ -52,7 +52,7 @@ pub(super) fn install_inputs(ctx: &mut RewriteContext<'_>, arena: Rc<RefCell<Sca
     ctx.set_scalar_arena(arena);
     ctx.set_function_catalog(crate::functions::builtin_sql_function_catalog().snapshot());
     ctx.set_sealed_functions(
-        novarocks_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
     );
 }
 

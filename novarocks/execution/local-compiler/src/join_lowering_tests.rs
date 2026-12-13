@@ -60,7 +60,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_functions::testkit::shared_installed_builtin_owner_catalogue()
+    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
         .as_ref()
         .clone()
 }
@@ -457,7 +457,6 @@ fn publish(
 ) -> Arc<FragmentPackage> {
     let root = &fragment.nodes()[&fragment.root()];
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: root.output.clone(),
         fields: root

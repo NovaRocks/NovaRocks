@@ -8,6 +8,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-builtin-functions.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
@@ -20,7 +21,8 @@ novarocks-paimon.workspace = true
 novarocks-iceberg-functions.workspace = true
 novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
-novarocks-failpoint.workspace = true
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-observation-markers.workspace = true
 novarocks-coordinator.workspace = true
 novarocks-catalog.workspace = true
 novarocks-functions.workspace = true
