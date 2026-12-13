@@ -48,6 +48,12 @@ pub(super) enum EdgePull {
     },
 }
 
+pub(super) enum BufferedInputAdmission<'a> {
+    Ready,
+    Wait(&'a WaitFact),
+    Busy,
+}
+
 pub(crate) struct OperatorInstance {
     pub(super) measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     ordinal: usize,
@@ -275,11 +281,25 @@ impl OperatorInstance {
     pub(crate) fn need_input(&self) -> bool {
         !self.finishing && matches!(self.next, NextStep::NeedInput)
     }
-    /// Exact readiness of the raw value already buffered on the input edge.
-    pub(crate) fn can_offer_buffered_input(&self) -> bool {
-        self.need_input()
-            && self.waiting_admission().is_none()
+    /// Sample readiness once. A notification after this decision must invalidate
+    /// the captured wait, not erase the reason the input could not be offered.
+    pub(super) fn buffered_input_admission(&self) -> BufferedInputAdmission<'_> {
+        if let Some(wait) = self.waiting_admission() {
+            BufferedInputAdmission::Wait(wait)
+        } else if self.need_input()
             && !matches!(self.admission_next, Some(AdmissionNext::ResumeExisting))
+        {
+            BufferedInputAdmission::Ready
+        } else {
+            BufferedInputAdmission::Busy
+        }
+    }
+
+    pub(super) fn can_offer_buffered_input(&self) -> bool {
+        matches!(
+            self.buffered_input_admission(),
+            BufferedInputAdmission::Ready
+        )
     }
 
     pub(crate) fn waiting_admission(&self) -> Option<&WaitFact> {

@@ -82,6 +82,45 @@ fn resume_existing_drives_the_receiver_before_retrying_the_same_input() {
 }
 
 #[test]
+fn a_notification_during_buffered_admission_preserves_the_retry() {
+    let source = Probe::new(Role::Source, Arc::new(Observable::new()));
+    let calls = source.calls.clone();
+    let event = Arc::new(Observable::new());
+    let gate = Probe::new(Role::Gate, event.clone());
+    let ready = gate.ready.clone();
+    let accepts = gate.accepts.clone();
+    let mut driver = driver(vec![Box::new(source), Box::new(gate), sink()]);
+    blocked(&mut driver, BlockedReason::OutputFull);
+    assert!(driver.edge_chunks[0].is_some());
+    assert_eq!(accepts.load(Ordering::Acquire), 0);
+
+    // Publish between the worker's admission decision and its use of the
+    // blocker. A second readiness probe here would lose the original wait.
+    driver.set_ready();
+    driver.frontier_waits.clear();
+    let admission = driver.operators[1].buffered_input_admission();
+    ready.store(true, Ordering::Release);
+    event.notify_observers();
+    let BufferedInputAdmission::Wait(wait) = admission else {
+        panic!("the deferred edge must retain its admission wait");
+    };
+    driver.frontier_waits.push(wait.clone());
+    assert!(matches!(
+        driver.freeze_step_frontier_on_worker(),
+        WorkerBlockDecision::Retry
+    ));
+    assert!(matches!(
+        driver.step_frontier_on_worker().1,
+        WorkerBlockDecision::Runnable
+    ));
+
+    blocked(&mut driver, BlockedReason::InputEmpty);
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+    assert_eq!(accepts.load(Ordering::Acquire), 1);
+    assert!(driver.edge_chunks[0].is_none());
+}
+
+#[test]
 fn an_unfinished_driver_without_a_work_or_wait_obligation_fails() {
     let mut source = Probe::new(Role::Source, Arc::new(Observable::new()));
     source.next = NextStep::NeedInput;
