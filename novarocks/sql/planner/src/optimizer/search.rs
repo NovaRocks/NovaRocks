@@ -787,6 +787,7 @@ mod tests {
 
     fn eq_cond(memo: &mut Memo, left: TypedExpr, right: TypedExpr) -> PhysicalHashJoinEqCondition {
         PhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             left: intern_typed(
                 &mut memo.scalars,
                 &left,
@@ -1916,6 +1917,7 @@ mod cascaded_derivation_tests {
 
     fn eq_cond(memo: &mut Memo, left: TypedExpr, right: TypedExpr) -> PhysicalHashJoinEqCondition {
         PhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             left: intern_typed(
                 &mut memo.scalars,
                 &left,

@@ -42,6 +42,14 @@ pub(crate) mod semi_anti_condition;
 
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 
+/// Safe terms can pass a retained guard. A fallible term needs every
+/// preceding guard at its new location, even if the last term moved.
+fn can_move_filter(effects: crate::analysis::scalar_effects::ScalarEffects, blocked: bool) -> bool {
+    effects.is_deterministic()
+        && !effects.has_internal_assertion
+        && (!blocked || !effects.may_fail())
+}
+
 /// Every predicate-pushdown rule in canonical application order.
 pub(crate) fn predicate_pushdown_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     vec![

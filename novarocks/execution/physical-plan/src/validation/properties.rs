@@ -1861,12 +1861,8 @@ fn derive_node_output_properties_from(
                     Distribution::Unconstrained
                 }
             };
-            if keys.iter().any(|key| {
-                key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
-            }) {
-                output_distribution =
-                    crate::retain_join_distribution_keys(output_distribution, &node.output.columns);
-            }
+            output_distribution =
+                crate::retain_join_distribution_keys(output_distribution, &node.output.columns);
             if output_distribution == Distribution::Broadcast
                 && (inputs
                     .iter()

@@ -84,5 +84,45 @@ FROM ${case_db}.t_v3_merge_mor;
 
 -- query 8
 -- @skip_result_check=true
+DELETE FROM ${case_db}.t_v3_merge_mor WHERE id = 3;
+
+-- query 9
+-- @skip_result_check=true
+UPDATE ${case_db}.t_v3_merge_mor SET v = 'b' WHERE id = 2;
+
+-- query 10
+-- @skip_result_check=true
+-- @expect_update_count=2
+MERGE INTO ${case_db}.t_v3_merge_mor AS t
+USING ${case_db}.s_v3_merge_mor AS s
+ON t.id = s.id AND t.id BETWEEN 2 AND 2
+WHEN MATCHED THEN UPDATE SET v = s.v
+WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v);
+
+-- query 11
+SELECT id, v FROM ${case_db}.t_v3_merge_mor ORDER BY id;
+
+-- query 12
+-- @skip_result_check=true
+DELETE FROM ${case_db}.t_v3_merge_mor WHERE id = 3;
+
+-- query 13
+-- @skip_result_check=true
+UPDATE ${case_db}.t_v3_merge_mor SET v = 'b' WHERE id = 2;
+
+-- query 14
+-- @skip_result_check=true
+-- @expect_update_count=2
+MERGE INTO ${case_db}.t_v3_merge_mor AS t
+USING ${case_db}.s_v3_merge_mor AS s
+ON t.id = s.id AND t.id >= 2 AND t.id <= 2
+WHEN MATCHED THEN UPDATE SET v = s.v
+WHEN NOT MATCHED THEN INSERT (id, v) VALUES (s.id, s.v);
+
+-- query 15
+SELECT id, v FROM ${case_db}.t_v3_merge_mor ORDER BY id;
+
+-- query 16
+-- @skip_result_check=true
 DROP TABLE ${case_db}.t_v3_merge_mor ;
 DROP TABLE ${case_db}.s_v3_merge_mor ;

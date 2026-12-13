@@ -228,14 +228,7 @@ fn output_columns_for_physical_expr(
                 .condition
                 .keys()
                 .iter()
-                .filter(|key| {
-                    key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
-                })
-                .flat_map(|key| [key.left, key.right])
-                .filter_map(|operand| match scalars.node(operand) {
-                    ScalarNode::ColumnRef(id) => Some(*id),
-                    _ => None,
-                })
+                .flat_map(|key| key.facts.private_columns())
                 .collect::<std::collections::HashSet<_>>();
             if !private_keys.is_empty() {
                 output.retain(|column| !private_keys.contains(&column.column_id));
@@ -820,6 +813,7 @@ mod tests {
                 distribution: JoinDistribution::Unknown,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: left_key,
                         right: right_key,
                         null_safe: false,
@@ -1022,6 +1016,7 @@ mod tests {
         )
         .unwrap();
         let eq_condition = PhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             left: left_key,
             right: right_key,
             null_safe: false,
@@ -1204,6 +1199,7 @@ mod tests {
         )
         .unwrap();
         let eq_condition = PhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             left: left_key,
             right: right_key,
             null_safe: false,
@@ -1428,6 +1424,7 @@ mod tests {
                     distribution: JoinDistribution::Unknown,
                     condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                         keys: vec![PhysicalHashJoinEqCondition {
+                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                             left: left_key,
                             right: right_key,
                             null_safe: false,

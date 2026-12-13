@@ -405,3 +405,56 @@ fn explain_long_in_uses_the_existing_tree_and_contract_budgets() {
     assert!(completed.plan().fragments().values().flat_map(|fragment| fragment.nodes().values()).any(|node|
         matches!(&node.kind, NodeKind::Scan { residuals, .. } if residuals.len() == 1)));
 }
+
+#[test]
+fn between_and_expansion_offer_the_same_two_domains_with_distinct_executable_roots() {
+    let mut summaries = Vec::new();
+    for (predicate, roots) in [
+        ("k BETWEEN 1 AND 3 AND qty < 25", 2),
+        ("k >= 1 AND k <= 3 AND qty < 25", 3),
+    ] {
+        let plan = compile(
+            &format!("SELECT k, qty FROM orders WHERE {predicate}"),
+            explain(ExplainLevel::Contract),
+            |need| {
+                let columns = need.filter().summary();
+                assert_eq!(columns.columns().count(), 2);
+                summaries.push(columns.clone());
+                assert_eq!(need.predicates().len(), roots);
+                assert_eq!(need.predicates()[0].exact_eligible(), roots == 3);
+                Some(Answer::PruningOnly)
+            },
+        );
+        let text = plan.render_explain_lines().unwrap().join("\n");
+        assert!(
+            text.contains("column=qty") && text.contains("25)"),
+            "{text}"
+        );
+        assert!(plan.plan().fragments().values().flat_map(|fragment| fragment.nodes().values())
+            .any(|node| matches!(&node.kind, NodeKind::Scan { residuals, .. } if residuals.len() == roots)), "{text}");
+    }
+    assert_eq!(summaries.len(), 2);
+    assert_eq!(summaries[0], summaries[1]);
+}
+
+#[test]
+fn exact_provider_answer_cannot_eliminate_a_cross_column_or() {
+    let completed = compile(
+        "SELECT k, qty FROM orders WHERE (k = 1 AND qty = 2) OR (k = 3 AND qty = 4)",
+        explain(ExplainLevel::Contract),
+        |need| {
+            assert_eq!(need.predicates().len(), 1);
+            assert!(!need.predicates()[0].exact_eligible());
+            assert_eq!(need.filter().summary().columns().count(), 2);
+            Some(Answer::Exact)
+        },
+    );
+    let text = completed.render_explain_lines().unwrap().join("\n");
+    assert!(text.contains("disposition=exact"), "{text}");
+    assert!(
+        text.contains("exact_eligible=false sql_guarantee=pruning-only"),
+        "{text}"
+    );
+    assert!(text.contains("residual root="), "{text}");
+    assert!(!text.contains("provider-guarantee root="), "{text}");
+}

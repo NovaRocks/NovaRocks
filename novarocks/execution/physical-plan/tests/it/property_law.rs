@@ -43,6 +43,19 @@ fn value(builder: &mut FragmentBuilder, node: NodeId, ordinal: u32) -> ValueId {
         .unwrap()
 }
 
+fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
+    let ports = builder.node_ports(node).unwrap();
+    let unit = builder.take_unit_builder(node).unwrap();
+    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+    let unit = unit
+        .seal(ports, &mut work)
+        .unwrap()
+        .finish(BTreeMap::new(), &mut work)
+        .unwrap();
+    builder.install_unit(node, Arc::new(unit)).unwrap();
+    work.finish().unwrap();
+}
+
 fn ordered_input() -> (FragmentBuilder, NodeId, ValueId, ValueId) {
     let mut builder = FragmentBuilder::new(FragmentId::new(1));
     let rows = builder.reserve_node_id().unwrap();
@@ -75,16 +88,7 @@ fn ordered_input() -> (FragmentBuilder, NodeId, ValueId, ValueId) {
             SortMode::Global,
         )
         .unwrap();
-    let ports = builder.node_ports(sort).unwrap();
-    let unit = builder.take_unit_builder(sort).unwrap();
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
-    let unit = unit
-        .seal(ports, &mut work)
-        .unwrap()
-        .finish(BTreeMap::new(), &mut work)
-        .unwrap();
-    builder.install_unit(sort, Arc::new(unit)).unwrap();
-    work.finish().unwrap();
+    install_unit(&mut builder, sort);
     assert_eq!(
         builder.node_output_properties(sort).unwrap().ordering[0].value,
         key
@@ -222,4 +226,127 @@ fn unpivot_drops_ordering_of_a_passthrough_key() {
         )
         .unwrap();
     assert_output_order(builder, node, &[]);
+}
+
+fn partitioned_input(builder: &mut FragmentBuilder, edge: EdgeId) -> (NodeId, [ValueId; 2]) {
+    let node = builder.reserve_node_id().unwrap();
+    let source = [ValueId::new(1), ValueId::new(2)];
+    let columns = source.map(|source_value| {
+        builder
+            .add_value(
+                ValueType::new(DataType::Int64, false),
+                ValueOrigin::ExchangeImport { edge, source_value },
+            )
+            .unwrap()
+    });
+    builder
+        .add_exchange_source(
+            node,
+            edge,
+            Box::new([(source[0], columns[0]), (source[1], columns[1])]),
+            Box::new(columns),
+            Distribution::Hash {
+                keys: Box::new(columns),
+                scheme: HashPartitionScheme {
+                    space: PartitionSpaceId::try_new([1; 32]).unwrap(),
+                    count: PartitionCountParameter {
+                        id: PartitionCountParameterId::try_new([2; 32]).unwrap(),
+                        admissible: PartitionCountDomain {
+                            min: 1,
+                            max: 64,
+                            requires_power_of_two: true,
+                        },
+                    },
+                    definition: HashDefinition::exchange(),
+                },
+            },
+            RowMultiplicity::SingleCopy,
+        )
+        .unwrap();
+    (node, columns)
+}
+
+#[test]
+fn partitioned_join_cannot_publish_a_distribution_that_needs_a_hidden_key() {
+    for claim_hidden in [false, true] {
+        let mut builder = FragmentBuilder::new(FragmentId::new(1));
+        let (left, l) = partitioned_input(&mut builder, EdgeId::new(1));
+        let (right, r) = partitioned_input(&mut builder, EdgeId::new(2));
+        let join = builder.reserve_node_id().unwrap();
+        let unit = builder.unit(join).unwrap();
+        let mut key_root = |id, port| {
+            let expr = unit
+                .add(
+                    None,
+                    ValueType::new(DataType::Int64, false),
+                    ExprKind::input(id),
+                )
+                .unwrap();
+            unit.root(expr, EvaluationDemand::Value, RootScope::Port(port))
+                .unwrap()
+        };
+        let keys = [0, 1].map(|i| JoinKey {
+            left: key_root(l[i], 0),
+            right: key_root(r[i], 1),
+            null_safe: false,
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+        });
+        let requirements =
+            [left, right].map(|side| builder.node_output_properties(side).unwrap().clone());
+        let declared = if claim_hidden {
+            requirements[0].distribution.clone()
+        } else {
+            Distribution::Unconstrained
+        };
+        builder
+            .add_join(
+                join,
+                [left, right],
+                Box::new(requirements),
+                Box::new([l[0], r[0], r[1]]),
+                declared,
+                NodeKind::HashJoin {
+                    kind: JoinKind::Inner,
+                    condition: HashJoinCondition::Ordinary {
+                        keys: Box::new(keys),
+                        residual: None,
+                    },
+                    build_side: JoinSide::Right,
+                    distribution: JoinDistribution::Partitioned,
+                    null_extended: Box::default(),
+                },
+            )
+            .unwrap();
+        install_unit(&mut builder, join);
+        let result = builder
+            .finish_definition(
+                join,
+                FragmentSink::Result,
+                PipelineDopDomain {
+                    min: 1,
+                    max: 1,
+                    requires_power_of_two: false,
+                },
+                StagePlacementPolicy::Singleton,
+            )
+            .map_err(FragmentPropertyError::Structure)
+            .and_then(|fragment| {
+                validate_fragment_output_properties_observed(
+                    &fragment,
+                    PlanLimits::FROZEN,
+                    1 << 20,
+                    PropertyProofProjectionLimits {
+                        max_request_bytes: 1 << 20,
+                        max_coexisting_bytes: 8 << 20,
+                        max_projection_work: 1 << 20,
+                    },
+                    &Control,
+                )
+            });
+        if claim_hidden {
+            assert!(matches!(result, Err(FragmentPropertyError::Structure(_))));
+        } else {
+            result.unwrap();
+        }
+    }
 }

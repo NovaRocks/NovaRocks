@@ -36,3 +36,81 @@ GROUP BY l.k
 ORDER BY l.k;
 
 SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.mixed_l (k BIGINT, s VARCHAR, v BIGINT);
+
+-- @skip_result_check=true
+INSERT INTO ${case_db}.mixed_l VALUES ROW(1, '7', 7), ROW(2, '8', 8), ROW(3, '9', 9);
+
+-- @skip_result_check=true
+ANALYZE ${case_db}.mixed_l;
+
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.mixed_r (k BIGINT, s VARCHAR, v BIGINT);
+
+-- @skip_result_check=true
+INSERT INTO ${case_db}.mixed_r VALUES ROW(1, '7', 7), ROW(2, '9', 9), ROW(4, '9', 9);
+
+-- @skip_result_check=true
+ANALYZE ${case_db}.mixed_r;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+INNER JOIN ${case_db}.mixed_r r ON l.k = r.k AND CAST(l.s AS BIGINT) = r.v
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+INNER JOIN ${case_db}.mixed_r r ON CAST(l.s AS BIGINT) = r.v AND l.k = r.k
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+INNER JOIN ${case_db}.mixed_r r ON l.k = r.k AND l.v = CAST(r.s AS BIGINT)
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+INNER JOIN ${case_db}.mixed_r r ON l.v = CAST(r.s AS BIGINT) AND l.k = r.k
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+LEFT JOIN ${case_db}.mixed_r r ON l.k = r.k AND CAST(l.s AS BIGINT) = r.v
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+LEFT JOIN ${case_db}.mixed_r r ON CAST(l.s AS BIGINT) = r.v AND l.k = r.k
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+LEFT JOIN ${case_db}.mixed_r r ON l.k = r.k AND l.v = CAST(r.s AS BIGINT)
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+LEFT JOIN ${case_db}.mixed_r r ON l.v = CAST(r.s AS BIGINT) AND l.k = r.k
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+FULL JOIN ${case_db}.mixed_r r ON l.k = r.k AND CAST(l.s AS BIGINT) = r.v
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+FULL JOIN ${case_db}.mixed_r r ON CAST(l.s AS BIGINT) = r.v AND l.k = r.k
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+FULL JOIN ${case_db}.mixed_r r ON l.k = r.k AND l.v = CAST(r.s AS BIGINT)
+ORDER BY lk NULLS LAST, rk NULLS LAST;
+
+-- @explain_contains=HASH JOIN
+SELECT l.k AS lk, r.k AS rk FROM ${case_db}.mixed_l l
+FULL JOIN ${case_db}.mixed_r r ON l.v = CAST(r.s AS BIGINT) AND l.k = r.k
+ORDER BY lk NULLS LAST, rk NULLS LAST;

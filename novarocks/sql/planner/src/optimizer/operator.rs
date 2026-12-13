@@ -629,8 +629,38 @@ pub(crate) struct PhysicalHashJoinOp {
     pub distribution: JoinDistribution,
 }
 
+/// The original comparison authorizes derivation before any private input
+/// projections replace its operands. These facts stay in the planner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HashJoinKeyFacts {
+    pub private_left: Option<ColumnId>,
+    pub private_right: Option<ColumnId>,
+    pub runtime_filter_eligible: bool,
+}
+
+impl HashJoinKeyFacts {
+    pub(crate) fn new(runtime_filter_eligible: bool) -> Self {
+        Self {
+            private_left: None,
+            private_right: None,
+            runtime_filter_eligible,
+        }
+    }
+
+    pub(crate) fn has_private_columns(self) -> bool {
+        self.private_left.is_some() || self.private_right.is_some()
+    }
+
+    pub(crate) fn private_columns(self) -> impl Iterator<Item = ColumnId> {
+        [self.private_left, self.private_right]
+            .into_iter()
+            .flatten()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalHashJoinEqCondition {
+    pub facts: HashJoinKeyFacts,
     pub left: ScalarId,
     pub right: ScalarId,
     pub null_safe: bool,

@@ -2,9 +2,9 @@
 id: ADR-0280
 title: "Scalar effects and relational evaluation demand govern SQL rewrites"
 domain: [sql-compiler]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0325
 date: 2026-11-27
 provenance:
   - "2026-11-27 design discussion on optimizer use-site effects and relational demand"

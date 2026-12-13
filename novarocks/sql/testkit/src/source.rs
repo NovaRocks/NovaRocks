@@ -314,6 +314,11 @@ fn encoded(
 }
 
 fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
+    let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
+        PredicateGuaranteeKind::Exact
+    } else {
+        PredicateGuaranteeKind::PruningOnly
+    };
     let binding = connector_binding();
     ProviderReadStaticContract {
         sql_binding: need.binding(),
@@ -353,12 +358,7 @@ fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
         predicates: need
             .predicates()
             .iter()
-            .map(|predicate| {
-                ProviderReadPredicateFact::new(
-                    predicate.occurrence(),
-                    PredicateGuaranteeKind::Exact,
-                )
-            })
+            .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
             .collect::<Vec<_>>()
             .into_boxed_slice(),
         limit: need.limit().map_or(

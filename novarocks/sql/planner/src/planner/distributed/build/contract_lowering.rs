@@ -3722,23 +3722,24 @@ impl<'a> ContractLoweringVisitor<'a> {
             )?);
         }
         let mut guarantee_by_occurrence = BTreeMap::new();
-        let temporal_offers = contract
+        let residual_only_offers = contract
             .request
             .predicates()
             .iter()
             .filter(|predicate| {
-                predicate
-                    .constraint()
-                    .summary()
-                    .domains()
-                    .is_some_and(|domains| {
-                        domains.values().any(|domain| {
-                            matches!(
-                                domain.value_type(),
-                                novarocks_connector_types::ConnectorValueType::Temporal(_)
-                            )
+                !predicate.exact_eligible()
+                    || predicate
+                        .constraint()
+                        .summary()
+                        .domains()
+                        .is_some_and(|domains| {
+                            domains.values().any(|domain| {
+                                matches!(
+                                    domain.value_type(),
+                                    novarocks_connector_types::ConnectorValueType::Temporal(_)
+                                )
+                            })
                         })
-                    })
             })
             .map(|predicate| predicate.occurrence().get())
             .collect::<BTreeSet<_>>();
@@ -3765,11 +3766,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                 })?;
             match guarantee_by_occurrence.remove(&occurrence) {
                 Some(PredicateGuaranteeKind::PruningOnly)
-                    if temporal_offers.contains(&occurrence) =>
+                    if residual_only_offers.contains(&occurrence) =>
                 {
                     // The frozen connector scan carries the pruning constraint.
-                    // Its temporal widening can reference a selected function,
-                    // which remains in the complete executable SQL residual.
+                    // A composite root or a widening conversion cannot be
+                    // represented by an atomic physical guarantee.
                     residuals.push(expression);
                 }
                 Some(kind) => {
@@ -6406,14 +6407,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             hash_join_output_distribution(kind, build_side, left, right)
         };
-        let output_distribution = if keys
-            .iter()
-            .any(|key| key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical)
-        {
-            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output)
-        } else {
-            output_distribution
-        };
+        let output_distribution =
+            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output);
         self.fragment_mut().add_join(
             node,
             [left.node, right.node],
@@ -13393,7 +13388,8 @@ fn unstatable_runtime_filters(
                     .keys()
                     .get(intent.expr_order)
                     .filter(|condition| {
-                        identity_column_ref(&condition.left).is_some()
+                        condition.facts.runtime_filter_eligible
+                            && identity_column_ref(&condition.left).is_some()
                             && identity_column_ref(&condition.right).is_some()
                     }) {
                     let left = &condition.left.value_type;
@@ -14518,6 +14514,7 @@ pub(super) mod lowered_writer_state_tests;
 #[cfg(test)]
 mod tests {
     mod cte_multicast;
+    mod join_distribution;
     mod set_operations;
 
     use std::collections::HashMap;
@@ -15593,6 +15590,7 @@ mod tests {
                     output_columns: output_columns.clone(),
                     condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                         keys: vec![crate::planner::physical::PhysicalHashJoinEqCondition {
+                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                             left: column_ref(&left_key),
                             right: column_ref(&right_key),
                             null_safe: false,

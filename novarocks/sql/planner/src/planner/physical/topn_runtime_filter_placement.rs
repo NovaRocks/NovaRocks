@@ -1292,6 +1292,7 @@ mod tests {
                 output_columns: output_columns.clone(),
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: column(1, "key", DataType::Int64, false),
                         right: column(2, "build_key", DataType::Int64, false),
                         null_safe: false,
@@ -1555,6 +1556,7 @@ mod tests {
                 output_columns: output_columns.clone(),
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: column(1, "key", DataType::Int64, false),
                         right: column(2, "other", DataType::Int64, false),
                         null_safe: false,

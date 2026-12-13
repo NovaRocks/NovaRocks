@@ -3686,6 +3686,7 @@ mod tests {
                 distribution: JoinDistribution::Broadcast,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
                         left: left_a,
                         right: right_key,
                         null_safe: false,

@@ -56,4 +56,28 @@ FROM ${case_db}.t_v3_update_multi_file;
 
 -- query 7
 -- @skip_result_check=true
+-- @expect_update_count=2
+UPDATE ${case_db}.t_v3_update_multi_file SET v = CONCAT(SUBSTR(v, 1, 1), '_updated') WHERE id BETWEEN 1 AND 2;
+
+-- query 8
+SELECT id, v FROM ${case_db}.t_v3_update_multi_file ORDER BY id;
+
+-- query 9
+-- @skip_result_check=true
+-- @expect_update_count=2
+UPDATE ${case_db}.t_v3_update_multi_file SET v = CONCAT(SUBSTR(v, 1, 1), '_updated') WHERE id >= 1 AND id <= 2;
+
+-- query 10
+SELECT id, v FROM ${case_db}.t_v3_update_multi_file ORDER BY id;
+
+-- query 11
+-- @skip_result_check=true
+-- @expect_update_count=0
+UPDATE ${case_db}.t_v3_update_multi_file SET v = CONCAT(SUBSTR(v, 1, 1), '_updated') WHERE id BETWEEN 4 AND 5;
+
+-- query 12
+SELECT id, v FROM ${case_db}.t_v3_update_multi_file ORDER BY id;
+
+-- query 13
+-- @skip_result_check=true
 DROP TABLE ${case_db}.t_v3_update_multi_file ;

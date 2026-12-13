@@ -86,7 +86,8 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 13
 -- @skip_result_check=true
--- @result_contains=provider-guarantee root=
+-- @result_contains=provider-constraint occurrence=0
+-- @result_contains=values=[10,10]
 -- @result_contains=builtin.scalar/rand/v1
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.predicate_demand_rows WHERE dt = 10 AND rand() < 0.1;
@@ -176,7 +177,8 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- query 33
 -- @skip_result_check=true
--- @result_not_contains=provider-guarantee root=
+-- @result_contains=provider-constraint occurrence=0
+-- @result_contains=values=[10,10]
 -- @result_contains=builtin.scalar/rand/v1
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.predicate_demand_rows WHERE rand() < 0.1 AND dt = 10;
@@ -186,7 +188,6 @@ SELECT k, SUM(safe_v) AS total FROM ${case_db}.predicate_demand_groups
 GROUP BY k HAVING k = 1 AND 10 / (25 - SUM(safe_v)) = 0;
 
 -- query 35
--- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
 SELECT k, SUM(safe_v) AS total FROM ${case_db}.predicate_demand_groups
 GROUP BY k HAVING 10 / (25 - SUM(safe_v)) = 0 AND k = 1;
 
@@ -199,3 +200,54 @@ WHERE id = 1 AND 12 / d > 3 AND CAST(txt AS BIGINT) > 0 AND enabled;
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT id FROM ${case_db}.predicate_demand_rows
 WHERE id = 1 AND CAST(txt AS BIGINT) > 0 AND 12 / d > 3 AND enabled;
+
+-- query 38
+-- An unmapped guard prevents early evaluation of the CAST.
+SELECT k FROM (
+    SELECT id + 0 AS k, txt FROM ${case_db}.predicate_demand_rows
+) t WHERE k = 3 AND CAST(txt AS BIGINT) > 0;
+
+-- query 39
+SELECT k, SUM(safe_v) AS total FROM ${case_db}.predicate_demand_groups
+GROUP BY k HAVING SUM(safe_v) = 10 AND 10 / (2 - k) > 0;
+
+-- query 40
+SELECT id FROM (
+    SELECT id, txt, row_number() OVER (PARTITION BY g ORDER BY id) AS rn
+    FROM (VALUES (1, 1, '7'), (1, 2, 'bad')) v(g, id, txt)
+) w WHERE rn <= 1 AND CAST(txt AS BIGINT) > 0;
+
+-- query 41
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT id FROM (
+    SELECT id, txt, row_number() OVER (PARTITION BY g ORDER BY id) AS rn
+    FROM (VALUES (1, 1, 'bad'), (1, 2, '7')) v(g, id, txt)
+) w WHERE rn <= 1 AND CAST(txt AS BIGINT) > 0;
+
+-- query 42
+SELECT id FROM (
+    SELECT id, txt, row_number() OVER (PARTITION BY g ORDER BY id) AS rn
+    FROM (VALUES (1, 1, '7'), (1, 2, '8')) v(g, id, txt)
+) w WHERE rn <= 1 AND CAST(txt AS BIGINT) > 0;
+
+-- query 43
+WITH t(k) AS (VALUES DOUBLE '-0.0', DOUBLE '0.0')
+SELECT count(DISTINCT CAST(k AS VARCHAR)) AS representations FROM t;
+
+-- query 44
+WITH t(k) AS (VALUES DOUBLE '-0.0', DOUBLE '0.0')
+SELECT count(*) AS n FROM t GROUP BY k
+HAVING 6 / length(CAST(k AS VARCHAR)) = 1;
+
+-- query 45
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateAggregate';
+
+-- query 46
+WITH t(k) AS (VALUES DOUBLE '-0.0', DOUBLE '0.0')
+SELECT count(*) AS n FROM t GROUP BY k
+HAVING 6 / length(CAST(k AS VARCHAR)) = 1;
+
+-- query 47
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = '';

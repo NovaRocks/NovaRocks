@@ -56,11 +56,11 @@ WHERE json_format(l.j) = '1.00' AND json_format(r.j) = '1'
 ORDER BY left_id, right_id;
 
 -- query 4
--- An errorful prefix must still run although later JSON keys cannot match.
--- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+-- The direct JSON key rules out all pairs before the checked residual.
+-- @explain_contains=HASH JOIN
 WITH l(j, text) AS (VALUES (JSON '1', 'not JSON'), (JSON '1.00', '1')),
      r(j) AS (VALUES JSON '2', JSON '3')
-SELECT count(*) FROM l JOIN r
+SELECT count(*) AS cnt FROM l JOIN r
 ON json_parse(l.text) = l.j AND l.j = r.j;
 
 -- query 5

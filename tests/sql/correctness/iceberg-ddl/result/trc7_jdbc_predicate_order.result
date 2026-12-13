@@ -1,3 +1,8 @@
+-- query 1
+-- types	bigint
+retained_types
+0
+
 -- query 2
 -- types	bigint
 retained_types

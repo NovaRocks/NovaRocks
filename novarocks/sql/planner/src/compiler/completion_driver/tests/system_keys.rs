@@ -18,7 +18,6 @@
 //! Pure SQL-owner regressions for the declaration/snapshot seam. The independent
 //! oracle is the frozen declaration and exact completion protocol. No external
 //! fixture, process or cleanup is required; package tests consume this coverage.
-use super::tests::{answer_statistics, incomplete, provider_contract, request, resolved_table};
 use super::*;
 use crate::compiler::{
     CatalogRelationNeed, SqlCompilation, SqlCompileProgress, SqlCompletedPlan, SqlFactBatch,
@@ -89,7 +88,7 @@ fn answer_declarations(compilation: SqlCompilation) -> SqlCompileProgress {
     let facts = needs
         .iter()
         .map(|need| {
-            if need.target() == super::super::completion::CatalogLookupTarget::SystemTable {
+            if need.target() == crate::compiler::CatalogLookupTarget::SystemTable {
                 CatalogRelationFact::system_table(need, Ok(declaration(need))).unwrap()
             } else {
                 CatalogRelationFact::resolved(need, resolved_table(need)).unwrap()
@@ -184,7 +183,7 @@ fn declaration_then_zero_column_snapshot_preserves_rows_and_original_storage() {
     assert_eq!(needs.len(), 1);
     assert_eq!(
         needs[0].target(),
-        super::super::completion::CatalogLookupTarget::SystemTable
+        crate::compiler::CatalogLookupTarget::SystemTable
     );
     let provider = incomplete(answer_declarations(catalog));
     let SqlNeedBatch::ProviderInputs {
@@ -292,50 +291,28 @@ fn conjunctive_key_constraint_is_exact_and_engine_filter_remains() {
 }
 
 #[test]
-fn snapshot_keys_only_prune_before_later_required_filter_effects() {
-    for (sql, key_is_leading) in [
-        (
-            "SELECT payload FROM system.metadata.fixture \
+fn snapshot_keys_prune_in_both_orders_and_preserve_filter() {
+    for sql in [
+        "SELECT payload FROM system.metadata.fixture \
              WHERE CAST(payload AS BIGINT) > 0 AND schema_name = 'missing'",
-            false,
-        ),
-        (
-            "SELECT payload FROM system.metadata.fixture \
+        "SELECT payload FROM system.metadata.fixture \
              WHERE schema_name = 'missing' AND CAST(payload AS BIGINT) > 0",
-            true,
-        ),
-        (
-            "SELECT payload FROM system.metadata.fixture \
+        "SELECT payload FROM system.metadata.fixture \
              WHERE CAST(payload AS BIGINT) > 0 AND schema_name IN ('missing', 'other')",
-            false,
-        ),
-        (
-            "SELECT payload FROM system.metadata.fixture \
+        "SELECT payload FROM system.metadata.fixture \
              WHERE schema_name IN ('missing', 'other') AND CAST(payload AS BIGINT) > 0",
-            true,
-        ),
-        (
-            "SELECT payload FROM (SELECT schema_name, payload FROM system.metadata.fixture \
+        "SELECT payload FROM (SELECT schema_name, payload FROM system.metadata.fixture \
              WHERE CAST(payload AS BIGINT) > 0) t WHERE schema_name = 'missing'",
-            false,
-        ),
-        (
-            "SELECT payload FROM (SELECT schema_name, payload FROM system.metadata.fixture \
+        "SELECT payload FROM (SELECT schema_name, payload FROM system.metadata.fixture \
              WHERE schema_name = 'missing') t WHERE CAST(payload AS BIGINT) > 0",
-            true,
-        ),
     ] {
         let provider = snapshot_need(sql);
         let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
             panic!("expected a system table snapshot need for {sql}");
         };
         let constraint = system_tables[0].key_constraint();
-        assert_eq!(
-            constraint.columns().len(),
-            usize::from(key_is_leading),
-            "{sql}"
-        );
-        assert_eq!(constraint.allows(0, "Db"), !key_is_leading, "{sql}");
+        assert_eq!(constraint.columns().len(), 1, "{sql}");
+        assert!(!constraint.allows(0, "Db"), "{sql}");
         assert!(constraint.allows(0, "missing"), "{sql}");
         let completed = finish(provider);
         assert!(
@@ -351,12 +328,17 @@ fn snapshot_keys_only_prune_before_later_required_filter_effects() {
 }
 
 #[test]
-fn disjunction_and_nonkey_filters_do_not_prune_provider_rows() {
-    for predicate in [
-        "schema_name = 'a' OR schema_name = 'b'",
-        "payload = 'a'",
-        "schema_name > 'a'",
-    ] {
+fn disjunction_offers_discrete_keys_but_nonkeys_and_ranges_do_not() {
+    let provider = snapshot_need(
+        "SELECT payload FROM system.metadata.fixture WHERE schema_name = 'a' OR schema_name = 'b'",
+    );
+    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+        panic!()
+    };
+    let keys = system_tables[0].key_constraint();
+    assert!(keys.allows(0, "a") && keys.allows(0, "b"));
+    assert!(!keys.allows(0, "c"));
+    for predicate in ["payload = 'a'", "schema_name > 'a'"] {
         let provider = snapshot_need(&format!(
             "SELECT payload FROM system.metadata.fixture WHERE {predicate}"
         ));

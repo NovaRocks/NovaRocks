@@ -4548,6 +4548,11 @@ mod tests {
         need: &crate::compiler::ProviderReadNeed,
         guarantee: PredicateGuaranteeKind,
     ) -> crate::compiler::ProviderReadStaticContract {
+        let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
+            guarantee
+        } else {
+            PredicateGuaranteeKind::PruningOnly
+        };
         let binding = connector_binding();
         crate::compiler::ProviderReadStaticContract {
             sql_binding: need.binding(),

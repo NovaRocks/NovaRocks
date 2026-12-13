@@ -54,3 +54,87 @@ PLAN FRAGMENT 3
      columns: k, v
      min-max stats
      predicates: r.k IS NOT NULL
+
+-- query 18
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 19
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 20
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 21
+-- types	bigint	bigint
+lk	rk
+1	1
+
+-- query 22
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 23
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 24
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 25
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+
+-- query 26
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4
+
+-- query 27
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4
+
+-- query 28
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4
+
+-- query 29
+-- types	bigint	bigint
+lk	rk
+1	1
+2	NULL
+3	NULL
+NULL	2
+NULL	4

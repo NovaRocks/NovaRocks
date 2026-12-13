@@ -35,6 +35,7 @@ fn test_col_id(name: &str) -> ColumnId {
         "a_arr" => ColumnId::new_for_test(12),
         "b_id" => ColumnId::new_for_test(20),
         "b_arr" => ColumnId::new_for_test(21),
+        "b_value" => ColumnId::new_for_test(22),
         _ => ColumnId::new_for_test(100),
     }
 }
@@ -545,7 +546,7 @@ fn checked_divide(left: TypedExpr, right: TypedExpr) -> TypedExpr {
 }
 
 #[test]
-fn only_source_order_safe_equalities_become_hash_keys() {
+fn ordinary_equalities_become_hash_keys_in_original_order() {
     let mut memo = Memo::new();
     let left_group = mk_scan_group(&mut memo, &["a_id", "a_name"]);
     let right_group = mk_scan_group(&mut memo, &["b_id"]);
@@ -575,13 +576,9 @@ fn only_source_order_safe_equalities_become_hash_keys() {
     let control = crate::optimizer::test_optimizer_control();
     let expected = [total_residual, checked.clone(), later_key]
         .map(|part| intern_typed(&mut memo.scalars, &part, control).unwrap());
-    assert!(
-        memo.scalars
-            .effects(expected[0])
-            .can_skip_for_earlier_filter()
-    );
+    assert!(!memo.scalars.effects(expected[0]).may_fail());
     let checked_effects = memo.scalars.effects(expected[1]);
-    assert!(checked_effects.permits_filter_row_elimination);
+    assert!(checked_effects.is_deterministic());
     assert!(checked_effects.expression.may_raise_row_error);
     assert!(!checked_effects.expression.may_raise_invocation_data);
     let alt = JoinToHashJoin.apply(&join, &mut memo, control).unwrap();
@@ -592,9 +589,15 @@ fn only_source_order_safe_equalities_become_hash_keys() {
         },
     ] = alt.as_slice()
     else {
-        panic!("expected the source-order-safe hash key");
+        panic!("expected the cross-side hash keys");
     };
-    assert_eq!(hash.condition.keys().len(), 1);
+    let keys = hash.condition.keys();
+    assert_eq!(keys.len(), 3);
+    assert!(keys[0].facts.runtime_filter_eligible);
+    assert!(!keys[1].facts.runtime_filter_eligible);
+    assert!(keys[1].facts.private_left.is_some());
+    assert_eq!(keys[1].facts.private_right, None);
+    assert!(keys[2].facts.runtime_filter_eligible);
     let mut actual = Vec::new();
     scalar_expr::split_conjuncts(
         &memo.scalars,
@@ -605,7 +608,7 @@ fn only_source_order_safe_equalities_become_hash_keys() {
             .expect("ordered residual"),
         &mut actual,
     );
-    assert_eq!(actual, expected);
+    assert_eq!(actual, [expected[0]]);
     assert!(
         JoinToNestLoop
             .apply(&join, &mut memo, control)
@@ -619,13 +622,15 @@ fn only_source_order_safe_equalities_become_hash_keys() {
         bin(checked, crate::common::BooleanOp::And, first_key),
         vec![left_group, right_group],
     );
-    assert!(
-        JoinToHashJoin
-            .apply(&bad_first, &mut memo, control)
-            .unwrap()
-            .is_empty()
-    );
-    assert_original_nested_loop_condition(&bad_first, &mut memo);
+    let alternative = JoinToHashJoin
+        .apply(&bad_first, &mut memo, control)
+        .unwrap();
+    let Operator::PhysicalHashJoin(hash) = &alternative[0].op else {
+        panic!("expected hash join")
+    };
+    assert_eq!(hash.condition.keys().len(), 2);
+    assert!(!hash.condition.keys()[0].facts.runtime_filter_eligible);
+    assert!(hash.condition.residual().is_none());
 
     memo.hash_join_enabled = false;
     assert_original_nested_loop_condition(&join, &mut memo);
@@ -673,7 +678,7 @@ fn join_commutativity_preserves_required_pair_evaluation_order() {
     let checked = bin(divide, BinOp::Gt, int(3));
     let checked_id = intern_typed(&mut memo.scalars, &checked, control).unwrap();
     let checked_effects = memo.scalars.effects(checked_id);
-    assert!(checked_effects.permits_filter_row_elimination);
+    assert!(checked_effects.may_fail());
     assert!(checked_effects.expression.may_raise_row_error);
     let join = logical_join_expr(
         &mut memo,
@@ -690,7 +695,7 @@ fn join_commutativity_preserves_required_pair_evaluation_order() {
 }
 
 #[test]
-fn independently_evaluated_rand_terms_keep_the_original_join_condition() {
+fn independent_rand_occurrences_remain_in_the_pair_residual() {
     let mut memo = Memo::new();
     let left = mk_scan_group(&mut memo, &["a_id"]);
     let right = mk_scan_group(&mut memo, &["b_id"]);
@@ -720,11 +725,16 @@ fn independently_evaluated_rand_terms_keep_the_original_join_condition() {
             .rng_sampling,
         "use a genuinely installed RNG overload"
     );
-    assert!(
-        JoinToHashJoin
-            .apply(&expr, &mut memo, control)
-            .unwrap()
-            .is_empty()
+    let alternative = JoinToHashJoin.apply(&expr, &mut memo, control).unwrap();
+    let Operator::PhysicalHashJoin(hash) = &alternative[0].op else {
+        panic!("expected hash join")
+    };
+    assert_eq!(hash.condition.keys().len(), 1);
+    let mut residual = Vec::new();
+    scalar_expr::split_conjuncts(
+        &memo.scalars,
+        hash.condition.residual().unwrap(),
+        &mut residual,
     );
     assert!(
         JoinCommutativity
@@ -732,12 +742,243 @@ fn independently_evaluated_rand_terms_keep_the_original_join_condition() {
             .unwrap()
             .is_empty()
     );
-    assert_original_nested_loop_condition(&expr, &mut memo);
     let mut parts = Vec::new();
     scalar_expr::split_conjuncts(&memo.scalars, original_condition, &mut parts);
     assert_eq!(parts.len(), 3);
+    assert_eq!(residual, [parts[0], parts[2]]);
     assert_eq!(
         parts[0], parts[2],
         "interning must not elide either occurrence"
     );
+}
+
+#[test]
+fn only_ordinary_equal_lifts_a_fallible_operand_before_pairing() {
+    use crate::optimizer::derive::PropertyAlternativeKind;
+    use crate::optimizer::property::PhysicalPropertySet;
+    let control = crate::optimizer::test_optimizer_control();
+    for kind in [
+        JoinKind::Inner,
+        JoinKind::LeftOuter,
+        JoinKind::RightOuter,
+        JoinKind::FullOuter,
+    ] {
+        for checked_first in [false, true] {
+            for op in [BinOp::Eq, BinOp::EqForNull] {
+                let mut memo = Memo::new();
+                let left = mk_scan_group(&mut memo, &["a_id", "a_name"]);
+                let right = mk_scan_group(&mut memo, &["b_id", "b_value"]);
+                let direct = bin(col("a_id"), BinOp::Eq, col("b_id"));
+                let computed = checked_divide(int(12), col("a_name"));
+                let checked = bin(col("b_value"), op, computed.clone());
+                let checked_id = intern_typed(&mut memo.scalars, &checked, control).unwrap();
+                let (first, second) = if checked_first {
+                    (checked, direct)
+                } else {
+                    (direct, checked)
+                };
+                let join = logical_join_expr(
+                    &mut memo,
+                    kind,
+                    bin(first, crate::common::BooleanOp::And, second),
+                    vec![left, right],
+                );
+                assert!(
+                    JoinToNestLoop
+                        .apply(&join, &mut memo, control)
+                        .unwrap()
+                        .is_empty()
+                );
+                assert_eq!(
+                    memo.groups.len(),
+                    2,
+                    "candidate probing cannot install projects"
+                );
+                let result = JoinToHashJoin.apply(&join, &mut memo, control).unwrap();
+                let Operator::PhysicalHashJoin(hash) = &result[0].op else {
+                    panic!("expected hash join")
+                };
+                let keys = hash.condition.keys();
+                if op == BinOp::EqForNull {
+                    assert_eq!(keys.len(), 1);
+                    assert_eq!(*hash.condition.residual(), Some(checked_id));
+                    assert_eq!(result[0].children, [left, right]);
+                    continue;
+                }
+                assert_eq!(keys.len(), 2);
+                assert!(hash.condition.residual().is_none());
+                let index = usize::from(!checked_first);
+                let key = &keys[index];
+                assert!(!key.facts.runtime_filter_eligible);
+                assert!(keys[1 - index].facts.runtime_filter_eligible);
+                let private = key.facts.private_left.expect("projected left key");
+                assert_eq!(key.facts.private_right, None);
+                assert_col_id(&mat(&memo, key.left), private, "private division");
+                assert_col_id(
+                    &mat(&memo, key.right),
+                    test_col_id("b_value"),
+                    "visible right key",
+                );
+                assert_eq!(result[0].children[1], right);
+                let projected = &memo.groups[result[0].children[0]].physical_exprs[0];
+                assert_eq!(projected.children, [left]);
+                let Operator::PhysicalProject(project) = &projected.op else {
+                    panic!("expected one input projection")
+                };
+                assert_eq!(project.items.len(), 3);
+                assert_eq!(project.items[2].output_column_id, private);
+                assert_eq!(
+                    memo.scalars.value_type(project.items[2].expr),
+                    &computed.value_type
+                );
+                assert!(memo.scalars.effects(project.items[2].expr).may_fail());
+                let alternatives = hash.derive_required_alternatives(
+                    &memo.scalars,
+                    &PhysicalPropertySet::any(),
+                    2,
+                );
+                let shuffle = alternatives
+                    .iter()
+                    .find(|alt| alt.kind == PropertyAlternativeKind::ShuffleJoin)
+                    .expect("complete shuffle");
+                for (side, expected) in [(0, private), (1, test_col_id("b_value"))] {
+                    let cols = shuffle.child_props[side].distribution.hash_cols().unwrap();
+                    assert_eq!(cols.len(), 2);
+                    assert_eq!(cols[index], expected);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn subquery_float_equality_keeps_the_original_safe_operand_requirement() {
+    use crate::common::binary_operator::TestOperator;
+    let control = crate::optimizer::test_optimizer_control();
+    for checked in [false, true] {
+        let mut memo = Memo::new();
+        let left = mk_typed_scan_group(
+            &mut memo,
+            &[("a_id", DataType::Float64), ("a_name", DataType::Int32)],
+        );
+        let right = mk_typed_scan_group(&mut memo, &[("b_id", DataType::Float64)]);
+        let operand = if checked {
+            TypedExpr {
+                kind: ExprKind::Cast {
+                    expr: novarocks_sql_parser::ast::AstBox::new(checked_divide(
+                        int(12),
+                        col("a_name"),
+                    )),
+                    target: DataType::Float64,
+                    cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Explicit),
+                    decimal_overflow_policy:
+                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+                },
+                value_type: novarocks_scalar_types::FunctionValueType::new(
+                    DataType::Float64,
+                    false,
+                ),
+            }
+        } else {
+            col_typed("a_id", DataType::Float64)
+        };
+        let condition = bin(
+            operand,
+            TestOperator::Call(OperatorFunction::SubqueryFloatEqual),
+            col_typed("b_id", DataType::Float64),
+        );
+        let expr = logical_join_expr(&mut memo, JoinKind::Inner, condition, vec![left, right]);
+        let alternatives = JoinToHashJoin.apply(&expr, &mut memo, control).unwrap();
+        if checked {
+            assert!(alternatives.is_empty());
+            assert_original_nested_loop_condition(&expr, &mut memo);
+        } else {
+            let Operator::PhysicalHashJoin(hash) = &alternatives[0].op else {
+                panic!("expected safe float key")
+            };
+            assert_eq!(
+                hash.condition.keys()[0].match_relation,
+                JoinKeyMatch::Grouping
+            );
+        }
+    }
+}
+
+#[test]
+fn repeated_checked_keys_keep_distinct_private_columns_and_complete_positions() {
+    let mut memo = Memo::new();
+    let left = mk_scan_group(&mut memo, &["a_id", "a_name"]);
+    let right = mk_scan_group(&mut memo, &["b_id"]);
+    let direct = bin(col("a_id"), BinOp::Eq, col("b_id"));
+    let checked = bin(
+        checked_divide(int(12), col("a_name")),
+        BinOp::Eq,
+        col("b_id"),
+    );
+    let and = crate::common::BooleanOp::And;
+    let expr = logical_join_expr(
+        &mut memo,
+        JoinKind::FullOuter,
+        bin(direct, and, bin(checked.clone(), and, checked)),
+        vec![left, right],
+    );
+    let result = JoinToHashJoin
+        .apply(&expr, &mut memo, crate::optimizer::test_optimizer_control())
+        .unwrap();
+    let Operator::PhysicalHashJoin(hash) = &result[0].op else {
+        panic!("expected hash join")
+    };
+    let keys = hash.condition.keys();
+    assert_ne!(
+        keys[1].facts.private_left.unwrap(),
+        keys[2].facts.private_left.unwrap()
+    );
+    let alternatives = hash.derive_required_alternatives(
+        &memo.scalars,
+        &crate::optimizer::property::PhysicalPropertySet::any(),
+        2,
+    );
+    assert_eq!(
+        alternatives[0].child_props[1]
+            .distribution
+            .hash_cols()
+            .unwrap(),
+        &[test_col_id("b_id"); 3]
+    );
+}
+
+#[test]
+fn fallible_single_side_filter_stays_on_the_original_pairs() {
+    let control = crate::optimizer::test_optimizer_control();
+    for include_second_key in [false, true] {
+        let mut memo = Memo::new();
+        let left = mk_scan_group(&mut memo, &["a_id", "a_name"]);
+        let right = mk_scan_group(&mut memo, &["b_id", "b_value"]);
+        let checked = bin(checked_divide(int(12), col("a_name")), BinOp::Eq, int(1));
+        let checked_id = intern_typed(&mut memo.scalars, &checked, control).unwrap();
+        assert!(memo.scalars.effects(checked_id).may_fail());
+        let mut condition = bin(
+            bin(col("a_id"), BinOp::Eq, col("b_id")),
+            crate::common::BooleanOp::And,
+            checked,
+        );
+        if include_second_key {
+            condition = bin(
+                condition,
+                crate::common::BooleanOp::And,
+                bin(col("a_name"), BinOp::Eq, col("b_value")),
+            );
+        }
+        let join = logical_join_expr(&mut memo, JoinKind::Inner, condition, vec![left, right]);
+        let result = JoinToHashJoin.apply(&join, &mut memo, control).unwrap();
+        let Operator::PhysicalHashJoin(hash) = &result[0].op else {
+            panic!("expected hash join");
+        };
+        assert_eq!(
+            hash.condition.keys().len(),
+            1 + usize::from(include_second_key)
+        );
+        assert_eq!(*hash.condition.residual(), Some(checked_id));
+        assert_eq!(result[0].children, [left, right]);
+    }
 }

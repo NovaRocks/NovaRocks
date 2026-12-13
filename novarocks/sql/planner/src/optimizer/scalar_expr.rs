@@ -733,10 +733,10 @@ fn boolean_literal_value(
     result
 }
 
-/// A projection can carry a checked row result or an explicit internal
-/// assertion even when its column is absent from the requested output.
+/// An unused value has no evaluation demand. Internal checks still enforce
+/// the validity of other outputs even when their own result is not requested.
 pub(crate) fn must_retain_projection(arena: &ScalarArena, expr: ScalarId) -> bool {
-    is_internal_assertion(arena, expr) || arena.effects(expr).may_raise_data()
+    is_internal_assertion(arena, expr)
 }
 
 pub(crate) fn is_internal_assertion(arena: &ScalarArena, expr: ScalarId) -> bool {

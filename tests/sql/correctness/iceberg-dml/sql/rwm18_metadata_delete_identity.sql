@@ -155,7 +155,96 @@ SELECT count(*) AS snapshots FROM ${case_db}."rwm18_c9_empty$snapshots";
 SELECT id FROM ${case_db}.rwm18_c9_empty ORDER BY id;
 
 -- query 26
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.domain_parts (p INTEGER) WITH (partitioning = ARRAY['p'], format_version = 3);
+
+-- query 27
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_parts VALUES ROW(10), ROW(20), ROW(30), ROW(NULL);
+
+-- query 28
+-- @skip_result_check=true
+-- @result_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.domain_parts WHERE p BETWEEN 10 AND 20;
+
+-- query 29
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.domain_parts WHERE p BETWEEN 10 AND 20;
+
+-- query 30
+SELECT p FROM ${case_db}.domain_parts ORDER BY p NULLS LAST;
+
+-- query 31
+-- @skip_result_check=true
+DELETE FROM ${case_db}.domain_parts;
+
+-- query 32
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_parts VALUES ROW(10), ROW(20), ROW(30), ROW(NULL);
+
+-- query 33
+-- @skip_result_check=true
+-- @result_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.domain_parts WHERE p = 10 OR p = 20;
+
+-- query 34
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.domain_parts WHERE p = 10 OR p = 20;
+
+-- query 35
+SELECT p FROM ${case_db}.domain_parts ORDER BY p NULLS LAST;
+
+-- query 36
+-- @skip_result_check=true
+DELETE FROM ${case_db}.domain_parts;
+
+-- query 37
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_parts VALUES ROW(10), ROW(20), ROW(30), ROW(NULL);
+
+-- query 38
+-- @skip_result_check=true
+-- @result_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.domain_parts WHERE NOT (p < 10 OR p > 20);
+
+-- query 39
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.domain_parts WHERE NOT (p < 10 OR p > 20);
+
+-- query 40
+SELECT p FROM ${case_db}.domain_parts ORDER BY p NULLS LAST;
+
+-- query 41
+-- @skip_result_check=true
+DELETE FROM ${case_db}.domain_parts;
+
+-- query 42
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_parts VALUES ROW(10), ROW(20), ROW(30), ROW(NULL);
+
+-- query 43
+-- @skip_result_check=true
+-- @result_contains=Values (0 rows)
+EXPLAIN DELETE FROM ${case_db}.domain_parts WHERE p = 10 AND p = 20;
+
+-- query 44
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.domain_parts WHERE p = 10 AND p = 20;
+
+-- query 45
+SELECT p FROM ${case_db}.domain_parts ORDER BY p NULLS LAST;
+
+-- query 46
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_identity;
 DROP TABLE IF EXISTS ${case_db}.rwm18_c9_empty;
+DROP TABLE IF EXISTS ${case_db}.domain_parts;

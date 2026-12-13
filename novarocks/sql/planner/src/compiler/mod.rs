@@ -2840,6 +2840,7 @@ pub(crate) fn test_query(sql: &str) -> Box<novarocks_sql_parser::ast::Query> {
 
 #[cfg(test)]
 mod tests {
+    mod projection_demand;
 
     #[test]
     fn binding_failure_preserves_its_domain_source_without_text_reclassification() {
@@ -4327,9 +4328,6 @@ pub use crate::planner::distributed::build::state_source_fixture::ordinary_extre
 
 #[cfg(novarocks_dev_controls)]
 pub use crate::planner::distributed::build::state_source_fixture::ordered_array_source_for_test;
-
-#[cfg(test)]
-mod c16_p1_json_object_error_effect_tests;
 
 #[cfg(test)]
 mod range_envelope_behavior_tests;

@@ -43,3 +43,13 @@ id
 -- types	bigint
 id
 3
+
+-- query 25
+-- types	integer	integer
+d	q
+1	4
+
+-- query 28
+-- types	integer	integer
+d	q
+1	4

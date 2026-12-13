@@ -351,6 +351,7 @@ impl BridgeCtx<'_> {
                             Ok::<_, String>(
                                 keys.into_iter()
                                     .map(|cond| PhysicalHashJoinEqCondition {
+                                        facts: cond.facts,
                                         left: materialize(self.scalars, cond.left),
                                         right: materialize(self.scalars, cond.right),
                                         null_safe: cond.null_safe,

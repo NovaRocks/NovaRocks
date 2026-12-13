@@ -23,9 +23,9 @@ use super::completion_predicate::{
     translate_system,
 };
 use crate::analysis::scalar_effects::ScalarEffectQuery;
-use crate::analysis::{BinOp, ExprKind, TypedExpr};
+use crate::analysis::{ExprKind, TypedExpr};
 use crate::column_id::ColumnId;
-use crate::common::binary_operator::typed_comparison;
+
 use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode};
 use crate::planner::system_relation::PhysicalSystemTableState;
 use crate::system_table::{
@@ -173,36 +173,14 @@ fn exact_like_literal(
     }
 }
 
-fn total_literal_like(
-    expression: &TypedExpr,
-    effects: &ScalarEffectQuery<'_>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, SqlCompileError> {
-    let Some((input, pattern, escape)) = like_operands(expression) else {
-        return Ok(false);
-    };
-    let Some(ConnectorValue::Varchar(pattern)) = lower_varchar_literal(pattern)? else {
-        return Ok(false);
-    };
-    let escape = match escape.map(lower_varchar_literal).transpose()? {
-        Some(Some(ConnectorValue::Varchar(value))) => Some(value),
-        Some(_) => return Ok(false),
-        None => None,
-    };
-    // The pattern owner discharges the call's possible row error for this
-    // exact literal. Its input still has its own original demand.
-    Ok(effects.typed(input)?.can_skip_for_earlier_filter()
-        && exact_like_literal(&pattern, escape.as_deref(), work)?.is_some())
-}
-
-/// Retain only terms that may reject snapshot rows before the original Filter.
+/// Keys constrain discovery only. The original filter still runs.
 #[recursive::recursive]
-fn collect_filter_prefix(
+fn collect_filter_terms(
     expression: &TypedExpr,
     predicates: &mut Vec<Predicate>,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, SqlCompileError> {
+) -> Result<(), SqlCompileError> {
     work.step()?;
     let expression = unnest(expression);
     if let ExprKind::BooleanConnective {
@@ -212,22 +190,15 @@ fn collect_filter_prefix(
         ..
     } = &expression.kind
     {
-        return Ok(collect_filter_prefix(left, predicates, effects, work)?
-            && collect_filter_prefix(right, predicates, effects, work)?);
+        collect_filter_terms(left, predicates, effects, work)?;
+        collect_filter_terms(right, predicates, effects, work)?;
+    } else if effects.typed(expression)?.is_deterministic() {
+        predicates.push(Predicate {
+            expression: expression.clone(),
+            mapping: None,
+        });
     }
-    let fact = effects.typed(expression)?;
-    if !(fact.can_skip_for_earlier_filter()
-        || fact.permits_filter_row_elimination
-            && fact.expression.permits_same_row_kernel_replay()
-            && total_literal_like(expression, effects, work)?)
-    {
-        return Ok(false);
-    }
-    predicates.push(Predicate {
-        expression: expression.clone(),
-        mapping: None,
-    });
-    Ok(true)
+    Ok(())
 }
 
 pub(super) fn collect(
@@ -248,13 +219,7 @@ pub(super) fn collect(
         work.step()?;
         match &mut plan.kind {
             PhysicalPlanKind::Filter(filter) => {
-                let mut local = Vec::new();
-                if !collect_filter_prefix(&filter.predicate, &mut local, effects, work)? {
-                    // This child filter executes before every inherited condition.
-                    predicates.clear();
-                }
-                local.append(&mut predicates);
-                predicates = local;
+                collect_filter_terms(&filter.predicate, &mut predicates, effects, work)?;
             }
             PhysicalPlanKind::Project(project) => {
                 let mut mapping = BTreeMap::new();
@@ -358,9 +323,6 @@ pub(super) fn collect(
                         }
                         lower_varchar_literal(expression)
                     };
-                    // Snapshot keys discard rows before the original filters.
-                    // Allow exact leading atoms, then stop at the first
-                    // operation we cannot establish as safe to evaluate past.
                     if let Some((input, pattern, escape)) = like_operands(expression) {
                         let Some((ordinal, literal)) = exact_like_key(
                             input,
@@ -371,50 +333,41 @@ pub(super) fn collect(
                             work,
                         )?
                         else {
-                            break;
+                            continue;
                         };
                         constraint
                             .set_values(ordinal, SystemTableKeyValues::Values([literal].into()));
                         continue;
                     }
-                    if !matches!(typed_comparison(expression), Some((BinOp::Eq, _)))
-                        && crate::common::binary_operator::typed_in_list(expression).is_none()
-                    {
-                        break;
+                    let TranslationOutcome::Translated(extraction) =
+                        translate_system(expression, resolve_column, resolve_literal, work)?
+                    else {
+                        continue;
+                    };
+                    let Some(domains) = extraction.summary.domains() else {
+                        if let Some(&ordinal) = table.relation.declaration.key_columns.first() {
+                            constraint.set_values(ordinal, SystemTableKeyValues::None);
+                        }
+                        continue;
+                    };
+                    for (&ordinal, domain) in domains {
+                        work.step()?;
+                        if domain.null_allowed() {
+                            continue;
+                        }
+                        let Some(points) = domain.values().discrete_values() else {
+                            continue;
+                        };
+                        let mut keys = std::collections::BTreeSet::new();
+                        for point in points {
+                            work.step()?;
+                            let ConnectorValue::Varchar(value) = point else {
+                                return Err("non-varchar system table key domain".into());
+                            };
+                            keys.insert(value.to_string());
+                        }
+                        constraint.set_values(ordinal as usize, SystemTableKeyValues::Values(keys));
                     }
-                    let TranslationOutcome::Translated(extraction) = translate_system(
-                        &predicate.expression,
-                        resolve_column,
-                        resolve_literal,
-                        work,
-                    )?
-                    else {
-                        break;
-                    };
-                    let Some((&ordinal, domain)) = extraction
-                        .summary
-                        .domains()
-                        .and_then(BTreeMap::first_key_value)
-                    else {
-                        break;
-                    };
-                    if domain.null_allowed() {
-                        break;
-                    }
-                    let Some(values) = domain.values().discrete_values() else {
-                        break;
-                    };
-                    let Some(values) = values
-                        .into_iter()
-                        .map(|value| match value {
-                            ConnectorValue::Varchar(value) => Some(value.to_string()),
-                            _ => None,
-                        })
-                        .collect::<Option<std::collections::BTreeSet<_>>>()
-                    else {
-                        break;
-                    };
-                    constraint.set_values(ordinal as usize, SystemTableKeyValues::Values(values));
                 }
                 table.key_constraint = constraint;
                 if materialize {

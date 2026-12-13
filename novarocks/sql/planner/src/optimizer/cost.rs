@@ -1450,6 +1450,7 @@ mod tests {
         )
         .unwrap();
         OptimizerPhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left,
             right,
@@ -1484,6 +1485,7 @@ mod tests {
         right_id: u32,
     ) -> OptimizerPhysicalHashJoinEqCondition {
         OptimizerPhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: column_ref(arena, left_id),
             right: column_ref(arena, right_id),
@@ -1497,6 +1499,7 @@ mod tests {
         right_id: u32,
     ) -> OptimizerPhysicalHashJoinEqCondition {
         OptimizerPhysicalHashJoinEqCondition {
+            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
             match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
             left: nested_column_ref(arena, left_id),
             right: column_ref(arena, right_id),

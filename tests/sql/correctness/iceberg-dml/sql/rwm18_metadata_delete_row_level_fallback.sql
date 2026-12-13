@@ -125,7 +125,46 @@ DELETE FROM ${case_db}.rwm18_fallback_identity WHERE id IN (SELECT id FROM ${cas
 SELECT id FROM ${case_db}.rwm18_fallback_identity ORDER BY id;
 
 -- query 21
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.domain_pairs (d INTEGER, q INTEGER) WITH (partitioning = ARRAY['d', 'q'], format_version = 3);
+
+-- query 22
+-- @skip_result_check=true
+INSERT INTO ${case_db}.domain_pairs VALUES ROW(1,2), ROW(3,4), ROW(1,4);
+
+-- query 23
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+-- @result_not_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.domain_pairs WHERE (d=1 AND q=2) OR (d=3 AND q=4);
+
+-- query 24
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.domain_pairs WHERE (d=1 AND q=2) OR (d=3 AND q=4);
+
+-- query 25
+SELECT d,q FROM ${case_db}.domain_pairs ORDER BY d,q;
+
+-- query 26
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+-- @result_not_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.domain_pairs WHERE d=1 AND 10/q > 9;
+
+-- query 27
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.domain_pairs WHERE d=1 AND 10/q > 9;
+
+-- query 28
+SELECT d,q FROM ${case_db}.domain_pairs ORDER BY d,q;
+
+-- query 29
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_void;
 DROP TABLE IF EXISTS ${case_db}.rwm18_fallback_identity;
+DROP TABLE IF EXISTS ${case_db}.domain_pairs;

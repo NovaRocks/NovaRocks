@@ -317,10 +317,10 @@ fn canonical_bool_key(
     let mut terms = Vec::new();
     collect_bool_terms(arena, left, op_name, &mut terms);
     collect_bool_terms(arena, right, op_name, &mut terms);
-    if [left, right]
-        .into_iter()
-        .all(|expr| arena.effects(expr).can_skip_for_earlier_filter())
-    {
+    if [left, right].into_iter().all(|expr| {
+        let effects = arena.effects(expr);
+        effects.is_deterministic() && !effects.may_fail()
+    }) {
         terms.sort();
     }
     format!("{op_name}({})", terms.join(","))
