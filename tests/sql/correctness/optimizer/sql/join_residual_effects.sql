@@ -226,8 +226,9 @@ WITH t(x,y) AS (VALUES ('a','1'), ('b','x'), (NULL,'y')),
 SELECT t.x AS tx, t.y AS ty, u.x AS ux, u.y AS uy
 FROM t JOIN u ON t.x = u.x WHERE CAST(t.y AS int) = 1;
 
-WITH a(k,v) AS (VALUES IF(random() >= 0, ROW(1, CAST('10' AS varchar)))),
-     b(k,v) AS (VALUES IF(random() >= 0, ROW(1, CAST('foo' AS varchar)))),
+-- Keep both inputs runtime-dependent without a row-valued VALUES expression.
+WITH a(k,v) AS (SELECT 1, CAST('10' AS varchar) WHERE random() >= 0),
+     b(k,v) AS (SELECT 1, CAST('foo' AS varchar) WHERE random() >= 0),
      t AS (SELECT k, CAST(v AS BIGINT) v1, v FROM a)
 SELECT t.k AS tk, b.k AS bk FROM t JOIN b ON t.k = b.k AND t.v1 = 10 AND t.v = b.v;
 

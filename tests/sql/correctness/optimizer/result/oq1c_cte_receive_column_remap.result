@@ -59,6 +59,7 @@ PLAN FRAGMENT 2
 3:PROJECT [k, v, payload] stats={rows=3}
   4:SCAN ${case_db}.oq1c_cte_src stats={rows=3}
        TABLE: ${case_db}.oq1c_cte_src
+       provider-filter scan=pr0 disposition=not-offered
        columns: k, v, payload
        min-max stats
 PLAN FRAGMENT 3

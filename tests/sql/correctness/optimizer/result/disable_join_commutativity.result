@@ -23,6 +23,8 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, INNER, eq: [lo.lo_datekey = d.d_datekey]) bcast_verdict=feasible stats={rows=16200}
     3:SCAN ${case_db}.lineorder (alias=lo) stats={rows=18000}
          TABLE: ${case_db}.lineorder
+         provider-filter scan=pr0 disposition=pruning-only
+           provider-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: lo_orderkey, lo_datekey
          min-max stats
          predicates: lo.lo_datekey IS NOT NULL
@@ -37,6 +39,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 5:SCAN ${case_db}.date_dim (alias=d) stats={rows=2}
      TABLE: ${case_db}.date_dim
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: d_datekey, d_year
      min-max stats
      predicates: d.d_datekey IS NOT NULL
@@ -72,6 +76,8 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (d.d_datekey)
 5:SCAN ${case_db}.date_dim (alias=d) stats={rows=2}
      TABLE: ${case_db}.date_dim
+     provider-filter scan=pr0 disposition=pruning-only
+       provider-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: d_datekey, d_year
      min-max stats
      predicates: d.d_datekey IS NOT NULL
@@ -85,6 +91,8 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (lo.lo_datekey)
 6:SCAN ${case_db}.lineorder (alias=lo) stats={rows=18000}
      TABLE: ${case_db}.lineorder
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: lo_orderkey, lo_datekey
      min-max stats
      predicates: lo.lo_datekey IS NOT NULL

@@ -22,6 +22,7 @@ PLAN FRAGMENT 1
   5:PROJECT [id, score] stats={rows=3}
     6:SCAN ${case_db}.topn_compactness_project_src stats={rows=3}
          TABLE: ${case_db}.topn_compactness_project_src
+         provider-filter scan=pr0 disposition=not-offered
          columns: id, score
          min-max stats
 
@@ -49,5 +50,6 @@ PLAN FRAGMENT 1
       5:PROJECT [id, score] stats={rows=3}
         6:SCAN ${case_db}.topn_compactness_project_src stats={rows=3}
              TABLE: ${case_db}.topn_compactness_project_src
+             provider-filter scan=pr0 disposition=not-offered
              columns: id, score
              min-max stats

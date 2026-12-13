@@ -23,6 +23,7 @@ PLAN FRAGMENT 1
 6:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST] stats={rows=5}
   7:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
        TABLE: ${case_db}.topn_outer_left
+       provider-filter scan=pr0 disposition=not-offered
        columns: id, score
        min-max stats
 PLAN FRAGMENT 2
@@ -35,6 +36,7 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 8:SCAN ${case_db}.topn_outer_right (alias=r) stats={rows=1000}
      TABLE: ${case_db}.topn_outer_right
+     provider-filter scan=pr1 disposition=not-offered
      columns: id, payload
      min-max stats
 
@@ -71,6 +73,7 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (l.id)
 7:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
      TABLE: ${case_db}.topn_outer_left
+     provider-filter scan=pr0 disposition=not-offered
      columns: id, score
      min-max stats
 PLAN FRAGMENT 3
@@ -83,6 +86,7 @@ PLAN FRAGMENT 3
     PARTITION: HASH_PARTITIONED (r.id)
 8:SCAN ${case_db}.topn_outer_right (alias=r) stats={rows=1000}
      TABLE: ${case_db}.topn_outer_right
+     provider-filter scan=pr1 disposition=not-offered
      columns: id, payload
      min-max stats
 
@@ -109,6 +113,7 @@ PLAN FRAGMENT 1
     4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=100000}
       5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
            TABLE: ${case_db}.topn_outer_left
+           provider-filter scan=pr0 disposition=not-offered
            columns: id, score
            min-max stats
       6:BROADCAST EXCHANGE stats={rows=1000}
@@ -122,6 +127,7 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:SCAN ${case_db}.topn_outer_right (alias=r) stats={rows=1000}
      TABLE: ${case_db}.topn_outer_right
+     provider-filter scan=pr1 disposition=not-offered
      columns: id, payload
      min-max stats
 
@@ -148,6 +154,7 @@ PLAN FRAGMENT 1
     4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=100000}
       5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
            TABLE: ${case_db}.topn_outer_left
+           provider-filter scan=pr0 disposition=not-offered
            columns: id, score
            min-max stats
       6:BROADCAST EXCHANGE stats={rows=1000}
@@ -161,6 +168,7 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:SCAN ${case_db}.topn_outer_right (alias=r) stats={rows=1000}
      TABLE: ${case_db}.topn_outer_right
+     provider-filter scan=pr1 disposition=not-offered
      columns: id, payload
      min-max stats
 
@@ -191,6 +199,8 @@ PLAN FRAGMENT 1
     4:HASH JOIN (BROADCAST, INNER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=900}
       5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=90000}
            TABLE: ${case_db}.topn_outer_left
+           provider-filter scan=pr0 disposition=pruning-only
+             provider-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
            columns: id, score
            min-max stats
            predicates: l.id IS NOT NULL
@@ -205,6 +215,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:SCAN ${case_db}.topn_outer_right (alias=r) stats={rows=900}
      TABLE: ${case_db}.topn_outer_right
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: id, payload
      min-max stats
      predicates: r.id IS NOT NULL

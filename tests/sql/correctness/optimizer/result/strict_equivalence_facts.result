@@ -29,6 +29,9 @@ PLAN FRAGMENT 1
         5:PROJECT [a1, a2, payload] stats={rows=2025}
           6:SCAN ${case_db}.strict_eq_a stats={rows=2025}
                TABLE: ${case_db}.strict_eq_a
+               provider-filter scan=pr0 disposition=pruning-only
+                 provider-constraint occurrence=1 column=a1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+                 provider-constraint occurrence=2 column=a2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
                columns: a1, a2, payload
                min-max stats
                predicates: a1 = a2 AND a1 IS NOT NULL AND a2 IS NOT NULL
@@ -44,6 +47,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 9:SCAN ${case_db}.strict_eq_b (alias=b) stats={rows=2}
      TABLE: ${case_db}.strict_eq_b
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=b ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: b, payload
      min-max stats
      predicates: b.b IS NOT NULL
@@ -57,6 +62,8 @@ PLAN FRAGMENT 3
     PARTITION: BROADCAST
 10:SCAN ${case_db}.strict_eq_c (alias=c) stats={rows=2}
      TABLE: ${case_db}.strict_eq_c
+     provider-filter scan=pr2 disposition=pruning-only
+       provider-constraint occurrence=0 column=c ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: c, payload
      min-max stats
      predicates: c.c IS NOT NULL
@@ -92,6 +99,9 @@ PLAN FRAGMENT 1
         5:PROJECT [a1, a2, payload] stats={rows=2025}
           6:SCAN ${case_db}.strict_eq_a stats={rows=2025}
                TABLE: ${case_db}.strict_eq_a
+               provider-filter scan=pr0 disposition=pruning-only
+                 provider-constraint occurrence=1 column=a1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+                 provider-constraint occurrence=2 column=a2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
                columns: a1, a2, payload
                min-max stats
                predicates: a1 IS NOT DISTINCT FROM a2 AND a1 IS NOT NULL AND a2 IS NOT NULL
@@ -107,6 +117,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 9:SCAN ${case_db}.strict_eq_b (alias=b) stats={rows=2}
      TABLE: ${case_db}.strict_eq_b
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=b ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: b, payload
      min-max stats
      predicates: b.b IS NOT NULL
@@ -120,6 +132,8 @@ PLAN FRAGMENT 3
     PARTITION: BROADCAST
 10:SCAN ${case_db}.strict_eq_c (alias=c) stats={rows=2}
      TABLE: ${case_db}.strict_eq_c
+     provider-filter scan=pr2 disposition=pruning-only
+       provider-constraint occurrence=0 column=c ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: c, payload
      min-max stats
      predicates: c.c IS NOT NULL

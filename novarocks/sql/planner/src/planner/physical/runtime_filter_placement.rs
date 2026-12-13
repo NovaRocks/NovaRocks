@@ -296,7 +296,24 @@ fn expr_bound_child(node: &PhysicalPlanNode, expr: &TypedExpr) -> Option<usize> 
 }
 
 fn rf_key_eligible(eq: &PhysicalHashJoinEqCondition) -> bool {
-    eq.facts.runtime_filter_eligible && rf_key_types_match(eq)
+    use crate::compiler::selected_scalar_call::{comparison_target, comparison_type};
+
+    if !eq.facts.runtime_filter_eligible
+        || !rf_key_types_match(eq)
+        || direct_column_id(&eq.left).is_none()
+        || direct_column_id(&eq.right).is_none()
+    {
+        return false;
+    }
+    // RF witnesses identify input values, not the comparison conversion
+    // inserted during hash-key lowering. The same Arrow carrier can still
+    // require a different SQL declaration (e.g. bounded VARCHAR).
+    let left = &eq.left.value_type;
+    let right = &eq.right.value_type;
+    eq.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical
+        || comparison_type(left, right).is_ok_and(|common| {
+            comparison_target(&common, left) == *left && comparison_target(&common, right) == *right
+        })
 }
 
 fn rf_key_types_match(eq: &PhysicalHashJoinEqCondition) -> bool {

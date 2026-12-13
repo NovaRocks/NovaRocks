@@ -23,6 +23,7 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, LEFT SEMI, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=2000}
     3:SCAN ${case_db}.t_dnn_sl (alias=l) stats={rows=2000}
          TABLE: ${case_db}.t_dnn_sl
+         provider-filter scan=pr0 disposition=not-offered
          columns: k, v
          min-max stats
     4:BROADCAST EXCHANGE stats={rows=166}
@@ -37,6 +38,8 @@ PLAN FRAGMENT 2
 5:PROJECT [r.k] stats={rows=166}
   6:SCAN ${case_db}.t_dnn_sr (alias=r) stats={rows=166}
        TABLE: ${case_db}.t_dnn_sr
+       provider-filter scan=pr1 disposition=pruning-only
+         provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
        columns: k
        min-max stats
        predicates: r.k IS NOT NULL

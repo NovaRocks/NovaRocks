@@ -27,6 +27,8 @@ PLAN FRAGMENT 1
   4:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k]) bcast_verdict=feasible stats={rows=1}
     5:SCAN ${case_db}.t_agg_pd_neg_a (alias=a) stats={rows=2}
          TABLE: ${case_db}.t_agg_pd_neg_a
+         provider-filter scan=pr0 disposition=pruning-only
+           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k
          min-max stats
          predicates: a.k IS NOT NULL
@@ -41,6 +43,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:SCAN ${case_db}.t_agg_pd_neg_b (alias=b) stats={rows=1}
      TABLE: ${case_db}.t_agg_pd_neg_b
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

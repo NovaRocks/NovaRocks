@@ -22,6 +22,7 @@ PLAN FRAGMENT 1
     PARTITION: UNPARTITIONED
 5:SCAN ${case_db}.oq12_stats_big_a (alias=a) stats={rows=100}
      TABLE: ${case_db}.oq12_stats_big_a
+     provider-filter scan=pr0 disposition=not-offered
      columns: k
      min-max stats
 PLAN FRAGMENT 2
@@ -34,5 +35,6 @@ PLAN FRAGMENT 2
     PARTITION: UNPARTITIONED
 6:SCAN ${case_db}.oq12_stats_big_b (alias=b) stats={rows=100}
      TABLE: ${case_db}.oq12_stats_big_b
+     provider-filter scan=pr1 disposition=not-offered
      columns: k
      min-max stats

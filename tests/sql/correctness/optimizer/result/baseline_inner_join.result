@@ -23,6 +23,8 @@ PLAN FRAGMENT 1
   2:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k]) bcast_verdict=feasible stats={rows=2}
     3:SCAN ${case_db}.t_optimizer_baseline_a (alias=a) stats={rows=2}
          TABLE: ${case_db}.t_optimizer_baseline_a
+         provider-filter scan=pr0 disposition=pruning-only
+           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k, v
          min-max stats
          predicates: a.k IS NOT NULL
@@ -37,6 +39,8 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 5:SCAN ${case_db}.t_optimizer_baseline_b (alias=b) stats={rows=2}
      TABLE: ${case_db}.t_optimizer_baseline_b
+     provider-filter scan=pr1 disposition=pruning-only
+       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, w
      min-max stats
      predicates: b.k IS NOT NULL
