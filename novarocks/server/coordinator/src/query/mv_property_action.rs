@@ -26,9 +26,8 @@ use novarocks_query::{
     },
 };
 use novarocks_sql::{compiler::SqlCompileControl, planning::mv::SqlMvTarget};
-use novarocks_sql_parser::{
-    Span,
-    ast::{AstVec, ObjectName, StatementProperty, TrinoCreateMaterializedView},
+use novarocks_sql_parser::ast::{
+    AstVec, ObjectName, StatementProperty, TrinoCreateMaterializedView,
 };
 use std::{
     sync::Arc,
@@ -44,7 +43,6 @@ pub(super) enum TrinoMvProperties {
     Alter {
         name: ObjectName,
         properties: AstVec<StatementProperty>,
-        span: Span,
     },
 }
 
@@ -85,12 +83,8 @@ impl MvPropertyCpuInput {
             TrinoMvProperties::Create { statement, policy } => preparation
                 .create(*statement, policy)
                 .map(|statement| PreparedMvProperties::Create(Box::new(statement))),
-            TrinoMvProperties::Alter {
-                name,
-                properties,
-                span,
-            } => preparation
-                .alter(name, properties, span)
+            TrinoMvProperties::Alter { name, properties } => preparation
+                .alter(name, properties)
                 .map(|(target, statement)| PreparedMvProperties::Alter(target, statement)),
         }
     }

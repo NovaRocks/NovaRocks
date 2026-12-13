@@ -1109,15 +1109,11 @@ async fn state_mv(
     }
     let loaded = keyed_repository()
         .await
-        .install_keyed_projection(
-            uuid::Uuid::now_v7(),
-            fixture.build_view_backed().unwrap(),
-            None,
-        )
+        .install_keyed_projection(uuid::Uuid::now_v7(), fixture.build().unwrap(), None)
         .await
         .unwrap();
     let projection = loaded.projection.facts;
-    facts.name = projection.public_view().unwrap().identity.view.to_string();
+    facts.name = projection.public_view().identity.view.to_string();
     facts.storage_schema = Some(projection.source_revision().target.namespace.to_string());
     facts.state = Some(super::source::MaterializedViewStateFacts {
         projection,

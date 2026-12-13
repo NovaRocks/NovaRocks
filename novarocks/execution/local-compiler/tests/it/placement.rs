@@ -247,7 +247,6 @@ fn compile_consumer(
         })
         .collect::<Vec<_>>();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output,
         fields: fields.into_boxed_slice(),

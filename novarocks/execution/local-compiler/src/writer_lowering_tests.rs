@@ -538,7 +538,6 @@ fn fixture_with_types(
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FINISH_FRAGMENT,
         output: OutputPort {
             node: finish,
@@ -1779,7 +1778,6 @@ fn statistics_fixture() -> StatisticsFixture {
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: FINISH_FRAGMENT,
         output: OutputPort {
             node: finish,

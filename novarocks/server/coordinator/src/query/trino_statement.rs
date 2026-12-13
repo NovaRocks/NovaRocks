@@ -1000,18 +1000,12 @@ impl CoordinatorQuerySession {
                     .await;
             }
             Prep::SetMaterializedViewProperties {
-                name,
-                properties,
-                span,
+                name, properties, ..
             } => {
                 return self
                     .execute_observed_trino_mv_properties(
                         source,
-                        TrinoMvProperties::Alter {
-                            name,
-                            properties,
-                            span,
-                        },
+                        TrinoMvProperties::Alter { name, properties },
                         input.request,
                         input.command,
                         input.deadline,

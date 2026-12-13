@@ -632,9 +632,7 @@ pub fn encode_keyed_projection(
     projection: &crate::persistence::keyed_documents::StoredKeyedMvProjection,
 ) -> Result<Value, String> {
     let facts = &projection.facts;
-    let public_view = facts
-        .public_view()
-        .ok_or("MV Accelerator projection has no public view pointer")?;
+    let public_view = facts.public_view();
     facts
         .versions
         .decode_aggregate_layout()
@@ -830,7 +828,7 @@ pub fn decode_keyed_projection(
         return Err("Public MV Accelerator pointer and binding name different view UUIDs".into());
     }
     let facts = MvKeyedDocumentProjection {
-        public_view: Some(public_view),
+        public_view,
         source,
         metadata_version,
         definition,

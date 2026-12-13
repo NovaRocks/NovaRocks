@@ -31,6 +31,18 @@ use novarocks_connector_types::{
 };
 
 use super::*;
+use futures::FutureExt;
+
+impl ManagementEntrance {
+    fn acquire_immediately(
+        &self,
+        request: ManagementRequest,
+    ) -> Result<ManagementEntranceObligation, ManagementAdmissionError> {
+        self.acquire_async(request, std::future::pending())
+            .now_or_never()
+            .expect("admission must complete on the first poll")
+    }
+}
 
 fn owner(value: &str) -> DeploymentOwner {
     DeploymentOwner::parse(value).unwrap()
@@ -198,6 +210,31 @@ impl novarocks_connector_api::connector::ConnectorDocumentStorageObservation
         }
         Ok(conclusion)
     }
+    fn resolve_keyed_commit_async(
+        &self,
+        request: novarocks_connector_api::connector::KeyedDocumentObservationRequest,
+        evidence: novarocks_connector_api::connector::UnknownCommitEvidence,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        novarocks_connector_api::connector::CommitConclusion,
+                        novarocks_connector_types::ConnectorError,
+                    >,
+                > + Send
+                + '_,
+        >,
+    > {
+        Box::pin(async move {
+            use novarocks_connector_api::connector::UnknownCommitIdentity;
+            let UnknownCommitIdentity::SnapshotDispatch(dispatch) = &evidence.identity else {
+                panic!("original snapshot dispatch")
+            };
+            assert_eq!(dispatch.target, request.object_id);
+            assert_eq!(evidence.preselected_snapshot, 20);
+            self.resolve_keyed_commit(request, evidence)
+        })
+    }
     fn discover_documents(
         &self,
         _request: novarocks_connector_api::connector::ConnectorDocumentDiscoveryRequest,
@@ -211,8 +248,6 @@ impl novarocks_connector_api::connector::ConnectorDocumentStorageObservation
 
 fn keyed_management_view(
     target: &ManagedMvTarget,
-    marker_owner: &str,
-    marker_incarnation: &str,
     metadata: u8,
 ) -> novarocks_connector_api::connector::KeyedDocumentView {
     use crate::persistence::test_support::{KeyedProjectionFixture, observed_current_keyed};
@@ -236,25 +271,7 @@ fn keyed_management_view(
         instance_id: target.table().instance_id.clone(),
         incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
     };
-    set_legacy_management_slot(&mut view, marker_owner, marker_incarnation);
     view
-}
-
-fn set_legacy_management_slot(
-    view: &mut novarocks_connector_api::connector::KeyedDocumentView,
-    marker_owner: &str,
-    marker_incarnation: &str,
-) {
-    use crate::persistence::keyed_documents::{management_slot, management_slot_name};
-    use novarocks_connector_api::connector::ConnectorObservedSlot;
-
-    view.slots.insert(
-        management_slot_name().unwrap(),
-        ConnectorObservedSlot {
-            value: management_slot(&owner(marker_owner), &incarnation(marker_incarnation)).unwrap(),
-            writer: view.current_snapshot,
-        },
-    );
 }
 
 fn keyed_management_lease(
@@ -340,15 +357,11 @@ fn keyed_management_lease_with_caps(
 fn fresh_observation(
     request_id: [u8; 16],
     target: &ManagedMvTarget,
-    marker_owner: &str,
-    marker_incarnation: &str,
     metadata: u8,
 ) -> FreshManagementObservation {
     FreshManagementObservation::for_test(
         ManagementObservationRequestId::from_bytes(request_id),
         target.clone(),
-        owner(marker_owner),
-        incarnation(marker_incarnation),
         ConnectorCommittedVersion::try_new(Bytes::from(vec![metadata]), Some(metadata as i64 + 1))
             .unwrap(),
     )
@@ -385,22 +398,6 @@ fn isolation(target: &ManagedMvTarget, old_incarnation: &str, at: u64) -> Isolat
     .unwrap()
 }
 
-fn catalog_terminal(
-    target: &ManagedMvTarget,
-    effect_byte: u8,
-    dispatching_incarnation: &str,
-    disposition: EffectDisposition,
-) -> EffectTerminalFact {
-    EffectResponsibility::new(
-        EffectIdentity::from_bytes([effect_byte; 16]),
-        target.clone(),
-        incarnation(dispatching_incarnation),
-        EffectScope::CATALOG_COMMIT,
-        ManagementTimestamp::from_unix_millis(1_300),
-    )
-    .record_terminal(disposition)
-}
-
 fn ready_observation_state(
     target: ManagedMvTarget,
     local_owner: &str,
@@ -410,7 +407,7 @@ fn ready_observation_state(
         target.clone(),
         owner(local_owner),
         incarnation(local_incarnation),
-        ManagementContinuation::SameOwner {
+        ManagementContinuation {
             previous_incarnation: incarnation(local_incarnation),
         },
         vec![],
@@ -423,13 +420,7 @@ fn ready_observation_state(
         .unwrap();
     assert_eq!(
         state
-            .accept_current_observation(fresh_observation(
-                [1; 16],
-                &target,
-                local_owner,
-                local_incarnation,
-                1,
-            ))
+            .accept_current_observation(fresh_observation([1; 16], &target, 1,))
             .unwrap(),
         ManagementObservationPhase::Ready
     );
@@ -551,7 +542,7 @@ fn unsealed_management_observation_is_rejected_before_owner_policy() {
         target.clone(),
         owner("deployment-a"),
         incarnation("new"),
-        ManagementContinuation::SameOwner {
+        ManagementContinuation {
             previous_incarnation: incarnation("old"),
         },
         vec![],
@@ -562,7 +553,7 @@ fn unsealed_management_observation_is_rejected_before_owner_policy() {
     let pending = state
         .begin_current_observation(ManagementObservationRequestId::from_bytes([38; 16]))
         .unwrap();
-    let mut escaped = keyed_management_view(&target, "deployment-a", "old", 1);
+    let mut escaped = keyed_management_view(&target, 1);
     escaped.owner.incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
     let (lease, request, calls) = keyed_management_lease(&target, Ok(escaped));
     assert_eq!(
@@ -594,13 +585,7 @@ fn stale_and_replayed_observations_preserve_the_active_request() {
         .unwrap();
     assert_eq!(
         state
-            .accept_current_observation(fresh_observation(
-                [40; 16],
-                &target,
-                "deployment-a",
-                "inc-a",
-                2,
-            ))
+            .accept_current_observation(fresh_observation([40; 16], &target, 2,))
             .unwrap_err(),
         ManagementObservationError::StaleObservation
     );
@@ -612,13 +597,7 @@ fn stale_and_replayed_observations_preserve_the_active_request() {
         ManagementObservationError::ObservationAlreadyPending
     );
     state
-        .accept_current_observation(fresh_observation(
-            [39; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            2,
-        ))
+        .accept_current_observation(fresh_observation([39; 16], &target, 2))
         .unwrap();
     assert_eq!(
         state
@@ -640,24 +619,12 @@ fn stale_and_replayed_observations_preserve_the_active_request() {
     );
     assert_eq!(
         state
-            .accept_current_observation(fresh_observation(
-                [39; 16],
-                &target,
-                "deployment-a",
-                "inc-a",
-                2,
-            ))
+            .accept_current_observation(fresh_observation([39; 16], &target, 2,))
             .unwrap_err(),
         ManagementObservationError::ReusedObservationRequest
     );
     state
-        .accept_current_observation(fresh_observation(
-            [41; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            3,
-        ))
+        .accept_current_observation(fresh_observation([41; 16], &target, 3))
         .unwrap();
 }
 
@@ -894,7 +861,7 @@ fn clock_regression_permanently_closes_automatic_readmission_for_the_evaluator()
 }
 
 #[test]
-fn same_owner_restart_requires_effect_closure_reobservation_and_registration() {
+fn restart_requires_effect_closure_and_reobservation() {
     let target = target("mv", b"object-a");
     let effect = unknown_effect(&target, 8, "old", EffectScope::CATALOG_COMMIT, 1_000);
     let isolation = isolation(&target, "old", 1_100);
@@ -913,7 +880,7 @@ fn same_owner_restart_requires_effect_closure_reobservation_and_registration() {
         target.clone(),
         owner("deployment-a"),
         incarnation("new"),
-        ManagementContinuation::SameOwner {
+        ManagementContinuation {
             previous_incarnation: incarnation("old"),
         },
         vec![effect],
@@ -931,147 +898,9 @@ fn same_owner_restart_requires_effect_closure_reobservation_and_registration() {
         .unwrap();
     assert_eq!(
         state
-            .accept_current_observation(fresh_observation(
-                [10; 16],
-                &target,
-                "deployment-a",
-                "old",
-                2,
-            ))
-            .unwrap(),
-        ManagementObservationPhase::RegistrationRequired(RegistrationRequirement::Incarnation)
-    );
-    state
-        .record_registration_terminal(catalog_terminal(
-            &target,
-            30,
-            "new",
-            EffectDisposition::KnownCommitted,
-        ))
-        .unwrap();
-    let _pending = state
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([11; 16]))
-        .unwrap();
-    assert_eq!(
-        state
-            .accept_current_observation(fresh_observation(
-                [11; 16],
-                &target,
-                "deployment-a",
-                "new",
-                3,
-            ))
+            .accept_current_observation(fresh_observation([10; 16], &target, 2,))
             .unwrap(),
         ManagementObservationPhase::Ready
-    );
-}
-
-#[test]
-fn owner_handover_never_opens_before_owner_and_incarnation_are_reobserved() {
-    let target = target("mv", b"object-a");
-    let mut state = ManagementObservationState::try_new(
-        target.clone(),
-        owner("deployment-b"),
-        incarnation("new-b"),
-        ManagementContinuation::OwnerHandover {
-            previous_owner: owner("deployment-a"),
-            previous_incarnation: incarnation("old-a"),
-        },
-        vec![],
-        None,
-        None,
-    )
-    .unwrap();
-    let _pending = state
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([12; 16]))
-        .unwrap();
-    assert_eq!(
-        state
-            .accept_current_observation(fresh_observation(
-                [12; 16],
-                &target,
-                "deployment-a",
-                "old-a",
-                1,
-            ))
-            .unwrap(),
-        ManagementObservationPhase::RegistrationRequired(
-            RegistrationRequirement::OwnerAndIncarnation
-        )
-    );
-    state
-        .record_registration_terminal(catalog_terminal(
-            &target,
-            31,
-            "new-b",
-            EffectDisposition::KnownCommitted,
-        ))
-        .unwrap();
-    let _pending = state
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([13; 16]))
-        .unwrap();
-    assert_eq!(
-        state
-            .accept_current_observation(fresh_observation(
-                [13; 16],
-                &target,
-                "deployment-a",
-                "old-a",
-                2,
-            ))
-            .unwrap_err(),
-        ManagementObservationError::ForeignOwner
-    );
-    assert_eq!(
-        state.phase(),
-        ManagementObservationPhase::ClosedForeignOwner
-    );
-}
-
-#[test]
-fn registration_unknown_returns_to_effect_closure_without_changing_its_result() {
-    let target = target("mv", b"object-a");
-    let mut state = ManagementObservationState::try_new(
-        target.clone(),
-        owner("deployment-a"),
-        incarnation("new"),
-        ManagementContinuation::SameOwner {
-            previous_incarnation: incarnation("old"),
-        },
-        vec![],
-        None,
-        None,
-    )
-    .unwrap();
-    let _pending = state
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([32; 16]))
-        .unwrap();
-    state
-        .accept_current_observation(fresh_observation(
-            [32; 16],
-            &target,
-            "deployment-a",
-            "old",
-            1,
-        ))
-        .unwrap();
-    let terminal = catalog_terminal(&target, 33, "new", EffectDisposition::CommitUnknown);
-    state
-        .record_registration_terminal(terminal.clone())
-        .unwrap();
-    assert_eq!(
-        state.phase(),
-        ManagementObservationPhase::AwaitingEffectClosure
-    );
-    assert!(matches!(
-        terminal,
-        EffectTerminalFact::CommitUnknown(ref effect)
-            if effect.original_disposition() == EffectDisposition::CommitUnknown
-    ));
-    assert!(
-        state
-            .begin_current_observation(ManagementObservationRequestId::from_bytes([34; 16]))
-            .is_err()
     );
 }
 
@@ -1089,7 +918,7 @@ fn process_rebuild_installs_a_barrier_instead_of_defaulting_to_ready() {
     let readmission = entrance
         .begin_recovered_target(
             target.clone(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation("old"),
             },
             barrier,
@@ -1114,7 +943,7 @@ fn process_rebuild_installs_a_barrier_instead_of_defaulting_to_ready() {
     )
     .unwrap();
     assert_eq!(
-        entrance.acquire(request, || false).err().unwrap(),
+        entrance.acquire_immediately(request).err().unwrap(),
         ManagementAdmissionError::EffectUnsettled
     );
 }
@@ -1123,7 +952,7 @@ fn process_rebuild_installs_a_barrier_instead_of_defaulting_to_ready() {
 fn recovered_target_rejects_a_narrow_or_foreign_incarnation_barrier() {
     let target = target("mv", b"object-a");
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("new"));
-    let continuation = || ManagementContinuation::SameOwner {
+    let continuation = || ManagementContinuation {
         previous_incarnation: incarnation("old"),
     };
 
@@ -1148,7 +977,7 @@ fn recovered_target_rejects_a_narrow_or_foreign_incarnation_barrier() {
         entrance
             .begin_recovered_target(
                 target.clone(),
-                ManagementContinuation::SameOwner {
+                ManagementContinuation {
                     previous_incarnation: incarnation("new"),
                 },
                 unknown_effect(
@@ -1198,7 +1027,7 @@ fn recovered_target_rejects_a_narrow_or_foreign_incarnation_barrier() {
 fn abandoned_recovery_observation_can_be_reissued_without_opening_admission() {
     let target = target("mv", b"object-a");
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("new"));
-    let continuation = || ManagementContinuation::SameOwner {
+    let continuation = || ManagementContinuation {
         previous_incarnation: incarnation("old"),
     };
     let recovery = entrance
@@ -1218,7 +1047,7 @@ fn abandoned_recovery_observation_can_be_reissued_without_opening_admission() {
 
     match entrance.begin_readmission(
         target.table(),
-        ManagementContinuation::SameOwner {
+        ManagementContinuation {
             previous_incarnation: incarnation("different-old"),
         },
     ) {
@@ -1248,13 +1077,13 @@ fn abandoned_recovery_observation_can_be_reissued_without_opening_admission() {
     )
     .unwrap();
     assert_eq!(
-        entrance.acquire(request, || false).err().unwrap(),
+        entrance.acquire_immediately(request).err().unwrap(),
         ManagementAdmissionError::EffectUnsettled
     );
 }
 
 #[test]
-fn fresh_incarnation_mismatch_closes_the_installed_entrance_target() {
+fn object_replacement_closes_the_installed_entrance_target() {
     let target = target("mv", b"object-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(1));
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("new"));
@@ -1271,7 +1100,7 @@ fn fresh_incarnation_mismatch_closes_the_installed_entrance_target() {
         EffectScope::CATALOG_COMMIT,
     )
     .unwrap();
-    let mut acquired_before_mismatch = entrance.acquire(request.clone(), || false).unwrap();
+    let mut acquired_before_mismatch = entrance.acquire_immediately(request.clone()).unwrap();
     let _pending = state
         .begin_current_observation(ManagementObservationRequestId::from_bytes([14; 16]))
         .unwrap();
@@ -1279,17 +1108,15 @@ fn fresh_incarnation_mismatch_closes_the_installed_entrance_target() {
         state
             .accept_current_observation(fresh_observation(
                 [14; 16],
-                &target,
-                "deployment-a",
-                "other",
+                &self::target("mv", b"replacement"),
                 2,
             ))
             .unwrap_err(),
-        ManagementObservationError::IncarnationMismatch
+        ManagementObservationError::Ownership(ManagementOwnershipError::TargetReplaced)
     );
     assert_eq!(
         state.phase(),
-        ManagementObservationPhase::ClosedIncarnationMismatch
+        ManagementObservationPhase::ClosedObjectReplacement
     );
     assert_eq!(
         acquired_before_mismatch
@@ -1306,7 +1133,7 @@ fn fresh_incarnation_mismatch_closes_the_installed_entrance_target() {
     drop(acquired_before_mismatch);
     assert!(entrance.unsettled_effects(target.table()).is_empty());
     assert_eq!(
-        entrance.acquire(request, || false).err().unwrap(),
+        entrance.acquire_immediately(request).err().unwrap(),
         ManagementAdmissionError::ReadmissionIncomplete
     );
 }
@@ -1319,7 +1146,7 @@ fn object_replacement_closes_readmission_instead_of_becoming_a_miss() {
         original,
         owner("deployment-a"),
         incarnation("new"),
-        ManagementContinuation::SameOwner {
+        ManagementContinuation {
             previous_incarnation: incarnation("old"),
         },
         vec![],
@@ -1331,13 +1158,7 @@ fn object_replacement_closes_readmission_instead_of_becoming_a_miss() {
         .begin_current_observation(ManagementObservationRequestId::from_bytes([15; 16]))
         .unwrap();
     assert!(matches!(
-        state.accept_current_observation(fresh_observation(
-            [15; 16],
-            &replacement,
-            "deployment-a",
-            "old",
-            1,
-        )),
+        state.accept_current_observation(fresh_observation([15; 16], &replacement, 1,)),
         Err(ManagementObservationError::Ownership(
             ManagementOwnershipError::TargetReplaced
         ))
@@ -1378,7 +1199,7 @@ fn entrance_rechecks_long_computation_dependencies_and_isolates_targets() {
     )
     .unwrap();
     assert_eq!(
-        entrance.acquire(stale, || false).err().unwrap(),
+        entrance.acquire_immediately(stale).err().unwrap(),
         ManagementAdmissionError::DependencyChanged
     );
 
@@ -1399,12 +1220,12 @@ fn entrance_rechecks_long_computation_dependencies_and_isolates_targets() {
     )
     .unwrap();
     assert_eq!(
-        entrance.acquire(stale_runtime, || false).err().unwrap(),
+        entrance.acquire_immediately(stale_runtime).err().unwrap(),
         ManagementAdmissionError::DependencyChanged
     );
 
     let lease_a = entrance
-        .acquire(
+        .acquire_immediately(
             ManagementRequest::try_new(
                 target_a.catalog().clone(),
                 target_a.table().clone(),
@@ -1414,11 +1235,10 @@ fn entrance_rechecks_long_computation_dependencies_and_isolates_targets() {
                 EffectScope::CATALOG_COMMIT,
             )
             .unwrap(),
-            || false,
         )
         .unwrap();
     let lease_b = entrance
-        .acquire(
+        .acquire_immediately(
             ManagementRequest::try_new(
                 target_b.catalog().clone(),
                 target_b.table().clone(),
@@ -1428,7 +1248,6 @@ fn entrance_rechecks_long_computation_dependencies_and_isolates_targets() {
                 EffectScope::CATALOG_COMMIT,
             )
             .unwrap(),
-            || false,
         )
         .unwrap();
     drop((lease_a, lease_b));
@@ -1468,9 +1287,7 @@ async fn single_target_update_cancellation_withdraws_the_waiting_management_turn
     let cancelled = entrance.acquire_async(request.clone(), stop.view().stopped());
     tokio::pin!(cancelled);
     assert!(futures::poll!(&mut cancelled).is_pending());
-    let mut next = entrance
-        .request(request, crate::activity::MvActivityOwner::Alter)
-        .unwrap();
+    let mut next = entrance.request(request).unwrap();
     assert!(next.try_acquire().unwrap().is_none());
     stop.request_stop();
     assert_eq!(
@@ -1499,16 +1316,9 @@ async fn single_target_update_cancellation_withdraws_the_waiting_management_turn
 fn publication_refused_before_dispatch_releases_only_its_local_activity() {
     let (entrance, target, request) =
         publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
-    let mut first = entrance
-        .request(
-            request.clone(),
-            crate::activity::MvActivityOwner::ScheduledRefresh,
-        )
-        .unwrap();
+    let mut first = entrance.request(request.clone()).unwrap();
     let first = first.try_acquire().unwrap().unwrap();
-    let mut next = entrance
-        .request(request, crate::activity::MvActivityOwner::ManualRefresh)
-        .unwrap();
+    let mut next = entrance.request(request).unwrap();
     assert!(next.try_acquire().unwrap().is_none());
     assert_eq!(
         entrance.management_phase(target.table()),
@@ -1541,7 +1351,7 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
     ] {
         let (entrance, target, request) =
             publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
-        let lease = entrance.acquire(request.clone(), || false).unwrap();
+        let lease = entrance.acquire_immediately(request.clone()).unwrap();
         assert_eq!(
             lease.record_publication_terminal(disposition),
             Err(ManagementAdmissionError::EffectNotDispatched)
@@ -1554,7 +1364,7 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
         // The original general effect API remains strict even for Publication.
         assert_eq!(
             entrance
-                .acquire(request, || false)
+                .acquire_immediately(request)
                 .unwrap()
                 .record_terminal(EffectDisposition::KnownUncommitted),
             Err(ManagementAdmissionError::EffectNotDispatched)
@@ -1564,7 +1374,7 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
         publication_terminal_fixture(ConnectorDocumentManagementOperation::SingleTargetUpdate);
     assert_eq!(
         entrance
-            .acquire(request, || false)
+            .acquire_immediately(request)
             .unwrap()
             .record_publication_terminal(EffectDisposition::KnownUncommitted),
         Err(ManagementAdmissionError::InvalidEffect)
@@ -1575,8 +1385,43 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
     );
 }
 
-#[test]
-fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_barrier() {
+fn named_current(
+    target: &ManagedMvTarget,
+) -> crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments {
+    use crate::persistence::test_support::observed_current_keyed;
+    let mut fixture = crate::persistence::test_support::union_all_keyed_projection_fixture(
+        crate::product::MvTarget::from_parts(Some("iceberg"), "db", "mv"),
+        Some(10),
+        2,
+        2,
+        0,
+    );
+    fixture.object_id = target.object_id().clone();
+    let facts = fixture.build().unwrap();
+    let current = observed_current_keyed(&facts, target.catalog().clone());
+    assert_eq!(&current.management_target, target);
+    current
+}
+
+fn named_request(
+    current: &crate::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
+    operation: ConnectorDocumentManagementOperation,
+    runtime: u8,
+) -> ManagementRequest {
+    let target = &current.management_target;
+    ManagementRequest::try_new(
+        target.catalog().clone(),
+        target.table().clone(),
+        Some(target.object_id().clone()),
+        operation,
+        Some(current.management_dependencies(runtime_id(runtime))),
+        EffectScope::CATALOG_COMMIT,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_barrier() {
     use novarocks_connector_api::connector::{
         CommitConclusion, CommitProof, ConnectorProcessLocalPayload, ExternalMutationEvidence,
         KeyedDispatchRecord, KeyedSnapshotDispatch, KeyedWriteObservation, UnknownCommitEvidence,
@@ -1592,9 +1437,16 @@ fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_bar
         CommitConclusion::InvalidatedUndetermined,
         CommitConclusion::NotCommitted(CommitProof::NegativeProof),
     ] {
-        let (entrance, target, request) =
-            publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
-        let mut lease = entrance.acquire(request.clone(), || false).unwrap();
+        let target = target("mv", b"object-a");
+        let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
+        let current = named_current(&target);
+        let previous = entrance.bind_named_current(&current, runtime_id(4));
+        let request = named_request(
+            &current,
+            ConnectorDocumentManagementOperation::Publication,
+            4,
+        );
+        let mut lease = entrance.acquire_immediately(request.clone()).unwrap();
         let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let identity = EffectIdentity::from_bytes(publication_id.to_bytes());
         lease
@@ -1665,8 +1517,148 @@ fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_bar
             &observation
         ));
         assert_eq!(
-            entrance.acquire(request, || false).err().unwrap(),
+            entrance.acquire_immediately(request.clone()).err().unwrap(),
             ManagementAdmissionError::EffectUnsettled,
+        );
+
+        let (documents, read, caps) =
+            keyed_management_lease_with_caps(&target, Ok(current.view.clone()));
+        let terminal = if matches!(observation.conclusion, CommitConclusion::StillUnknown) {
+            CommitConclusion::Committed(CommitProof::Snapshot)
+        } else {
+            CommitConclusion::NotCommitted(CommitProof::NegativeProof)
+        };
+        caps.conclusions.lock().unwrap().extend([
+            CommitConclusion::StillUnknown,
+            CommitConclusion::InvalidatedUndetermined,
+            terminal,
+        ]);
+        for remaining in [1, 1, 0] {
+            entrance
+                .reconcile_named_publications(&current, &documents, read.clone())
+                .await
+                .unwrap();
+            let installed = entrance.bind_named_current(&current, runtime_id(5));
+            assert!(!previous.is_open());
+            assert!(installed.matches_keyed(&current));
+            assert_eq!(
+                entrance.observed_unsettled_effect_count(&target),
+                Some(remaining)
+            );
+            assert!(entrance.unsettled_effects(target.table()).is_empty());
+            assert_eq!(
+                entrance.acquire_immediately(request.clone()).err(),
+                Some(ManagementAdmissionError::DependencyChanged)
+            );
+            drop(
+                entrance
+                    .acquire_immediately(named_request(
+                        &current,
+                        ConnectorDocumentManagementOperation::Publication,
+                        5,
+                    ))
+                    .unwrap(),
+            );
+        }
+        assert!(caps.conclusions.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn rebinding_a_replacement_cannot_settle_the_original_objects_marker() {
+    use novarocks_connector_api::connector::{
+        ConnectorMarkerKey, ConnectorMarkerValue, ExternalMutationEvidence,
+    };
+    use novarocks_connector_types::{ConnectorDocumentFormat, ConnectorMutationOperationId};
+    let original = target("mv", b"object-a");
+    let replacement = target("mv", b"object-b");
+    let mut current = named_current(&original);
+    let mut other = named_current(&replacement);
+    let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
+    let prior = entrance.bind_named_current(&current, runtime_id(4));
+    let request = named_request(
+        &current,
+        ConnectorDocumentManagementOperation::SingleTargetUpdate,
+        4,
+    );
+    let mut turn = entrance.acquire_immediately(request.clone()).unwrap();
+    turn.mark_dispatched(EffectResponsibility::new(
+        EffectIdentity::from_bytes([35; 16]),
+        original.clone(),
+        incarnation("inc-a"),
+        EffectScope::CATALOG_COMMIT,
+        ManagementTimestamp::from_unix_millis(1000),
+    ))
+    .unwrap();
+    let evidence = ExternalMutationEvidence::try_new(
+        1,
+        ConnectorInstanceDescriptor {
+            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+            instance_id: original.table().instance_id.clone(),
+        },
+        ProviderBindingEpoch::from_bytes([7; 16]),
+        ConnectorMutationOperationId::from_bytes([35; 16]),
+        "keyed-documents",
+        Bytes::from_static(b"original"),
+    )
+    .unwrap();
+    let key = ConnectorMarkerKey {
+        owner: "novarocks.mv".into(),
+        name: "pending".into(),
+        binding: "original".into(),
+    };
+    let value = ConnectorMarkerValue {
+        format: ConnectorDocumentFormat::try_new("novarocks.mv", "pending", 1).unwrap(),
+        content: Bytes::from_static(b"expected"),
+    };
+    turn.defer_content_marker_observation(&evidence, key.clone(), value.clone())
+        .unwrap();
+    other.view.markers.insert(key.clone(), value.clone());
+    let (documents, read, _) = keyed_management_lease(&replacement, Ok(other.view.clone()));
+    entrance
+        .reconcile_named_publications(&other, &documents, read)
+        .await
+        .unwrap();
+    let installed = entrance.bind_named_current(&other, runtime_id(4));
+    assert!(!prior.is_open());
+    assert_eq!(
+        entrance.acquire_immediately(request).err(),
+        Some(ManagementAdmissionError::TargetReplaced)
+    );
+    drop(
+        entrance
+            .acquire_immediately(named_request(
+                &other,
+                ConnectorDocumentManagementOperation::Publication,
+                4,
+            ))
+            .unwrap(),
+    );
+    assert_eq!(entrance.observed_unsettled_effect_count(&original), Some(1));
+    let (documents, read, _) = keyed_management_lease(&original, Ok(current.view.clone()));
+    for (content, remaining) in [
+        (None, 1),
+        (Some(Bytes::from_static(b"changed")), 1),
+        (Some(value.content.clone()), 0),
+    ] {
+        if let Some(content) = content {
+            current.view.markers.insert(
+                key.clone(),
+                ConnectorMarkerValue {
+                    format: value.format.clone(),
+                    content,
+                },
+            );
+        }
+        entrance
+            .reconcile_named_publications(&current, &documents, read.clone())
+            .await
+            .unwrap();
+        entrance.bind_named_current(&current, runtime_id(4));
+        assert!(!installed.is_open());
+        assert_eq!(
+            entrance.observed_unsettled_effect_count(&original),
+            Some(remaining)
         );
     }
 }
@@ -1689,7 +1681,7 @@ fn dispatched_publication_preserves_the_providers_actual_terminal() {
     ] {
         let (entrance, target, request) =
             publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
-        let mut lease = entrance.acquire(request.clone(), || false).unwrap();
+        let mut lease = entrance.acquire_immediately(request.clone()).unwrap();
         let identity = EffectIdentity::from_bytes([19; 16]);
         lease
             .mark_dispatched(EffectResponsibility::new(
@@ -1711,7 +1703,7 @@ fn dispatched_publication_preserves_the_providers_actual_terminal() {
                 EffectDisposition::CommitUnknown
             );
             assert_eq!(
-                entrance.acquire(request, || false).err().unwrap(),
+                entrance.acquire_immediately(request).err().unwrap(),
                 ManagementAdmissionError::EffectUnsettled
             );
         } else {
@@ -1740,7 +1732,7 @@ fn unknown_or_dropped_after_dispatch_keeps_conflicting_management_closed() {
         )
         .unwrap()
     };
-    let mut lease = entrance.acquire(request(), || false).unwrap();
+    let mut lease = entrance.acquire_immediately(request()).unwrap();
     lease
         .mark_dispatched(EffectResponsibility::new(
             EffectIdentity::from_bytes([20; 16]),
@@ -1755,7 +1747,7 @@ fn unknown_or_dropped_after_dispatch_keeps_conflicting_management_closed() {
     let unsettled = entrance.unsettled_effects(target.table());
     assert_eq!(unsettled.len(), 1);
     assert_eq!(
-        entrance.acquire(request(), || false).err().unwrap(),
+        entrance.acquire_immediately(request()).err().unwrap(),
         ManagementAdmissionError::EffectUnsettled
     );
 
@@ -1774,7 +1766,7 @@ fn unknown_or_dropped_after_dispatch_keeps_conflicting_management_closed() {
     let mut readmission = entrance
         .begin_readmission(
             target.table(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation("inc-a"),
             },
         )
@@ -1784,18 +1776,12 @@ fn unknown_or_dropped_after_dispatch_keeps_conflicting_management_closed() {
         .begin_current_observation(ManagementObservationRequestId::from_bytes([21; 16]))
         .unwrap();
     readmission
-        .accept_current_observation(fresh_observation(
-            [21; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            5,
-        ))
+        .accept_current_observation(fresh_observation([21; 16], &target, 5))
         .unwrap();
     entrance
         .install_observed_target(&readmission, dependencies.clone())
         .unwrap();
-    assert!(entrance.acquire(request(), || false).is_ok());
+    assert!(entrance.acquire_immediately(request()).is_ok());
     assert_eq!(
         effect.original_disposition(),
         EffectDisposition::CommitUnknown
@@ -1820,7 +1806,7 @@ fn fabricated_empty_readmission_cannot_clear_an_unknown_effect() {
         EffectScope::CATALOG_COMMIT,
     )
     .unwrap();
-    let mut lease = entrance.acquire(request, || false).unwrap();
+    let mut lease = entrance.acquire_immediately(request).unwrap();
     lease
         .mark_dispatched(EffectResponsibility::new(
             EffectIdentity::from_bytes([22; 16]),
@@ -1859,7 +1845,7 @@ fn dispatched_effect_requires_exact_scope_and_the_current_incarnation() {
         EffectScope::CATALOG_AND_OBJECT_DELETION,
     )
     .unwrap();
-    let mut lease = entrance.acquire(request, || false).unwrap();
+    let mut lease = entrance.acquire_immediately(request).unwrap();
     assert_eq!(
         lease
             .mark_dispatched(EffectResponsibility::new(
@@ -1920,7 +1906,7 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
         .unwrap()
     };
     let mut lease = entrance
-        .acquire(request(old_dependencies.clone()), || false)
+        .acquire_immediately(request(old_dependencies.clone()))
         .unwrap();
     lease
         .mark_dispatched(EffectResponsibility::new(
@@ -1936,7 +1922,7 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
         .unwrap();
     assert_eq!(
         entrance
-            .acquire(request(old_dependencies.clone()), || false)
+            .acquire_immediately(request(old_dependencies.clone()))
             .err()
             .unwrap(),
         ManagementAdmissionError::ReadmissionIncomplete
@@ -1952,7 +1938,7 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
     let mut convergence = entrance
         .begin_committed_convergence(
             target.table(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation("inc-a"),
             },
         )
@@ -1961,7 +1947,7 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
         entrance
             .begin_committed_convergence(
                 target.table(),
-                ManagementContinuation::SameOwner {
+                ManagementContinuation {
                     previous_incarnation: incarnation("inc-a"),
                 },
             )
@@ -1973,13 +1959,7 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
         .begin_current_observation(ManagementObservationRequestId::from_bytes([46; 16]))
         .unwrap();
     convergence
-        .accept_current_observation(fresh_observation(
-            [46; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            2,
-        ))
+        .accept_current_observation(fresh_observation([46; 16], &target, 2))
         .unwrap();
     entrance
         .install_observed_target(&convergence, new_dependencies.clone())
@@ -1992,14 +1972,14 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
     );
     assert_eq!(
         entrance
-            .acquire(request(old_dependencies), || false)
+            .acquire_immediately(request(old_dependencies))
             .err()
             .unwrap(),
         ManagementAdmissionError::DependencyChanged
     );
     assert!(
         entrance
-            .acquire(request(new_dependencies), || false)
+            .acquire_immediately(request(new_dependencies))
             .is_ok()
     );
 }
@@ -2024,7 +2004,7 @@ fn abandoned_committed_convergence_preserves_exact_reissue_requirement() {
         )
         .unwrap()
     };
-    let mut lease = entrance.acquire(request(), || false).unwrap();
+    let mut lease = entrance.acquire_immediately(request()).unwrap();
     lease
         .mark_dispatched(EffectResponsibility::new(
             EffectIdentity::from_bytes([50; 16]),
@@ -2041,7 +2021,7 @@ fn abandoned_committed_convergence_preserves_exact_reissue_requirement() {
     let convergence = entrance
         .begin_committed_convergence(
             target.table(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation("inc-a"),
             },
         )
@@ -2049,14 +2029,14 @@ fn abandoned_committed_convergence_preserves_exact_reissue_requirement() {
     entrance.abandon_observation(convergence).unwrap();
     match entrance.begin_committed_convergence(
         target.table(),
-        ManagementContinuation::SameOwner {
+        ManagementContinuation {
             previous_incarnation: incarnation("different-incarnation"),
         },
     ) {
         Err(error) => assert_eq!(error, ManagementObservationError::InvalidRecoveryBarrier),
         Ok(_) => panic!("a different continuation must not replace committed convergence"),
     }
-    match entrance.acquire(request(), || false) {
+    match entrance.acquire_immediately(request()) {
         Err(error) => assert_eq!(error, ManagementAdmissionError::ReadmissionIncomplete),
         Ok(_) => panic!("abandoning convergence must retain the committed effect barrier"),
     }
@@ -2064,7 +2044,7 @@ fn abandoned_committed_convergence_preserves_exact_reissue_requirement() {
     let mut replacement = entrance
         .begin_committed_convergence(
             target.table(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation("inc-a"),
             },
         )
@@ -2073,18 +2053,12 @@ fn abandoned_committed_convergence_preserves_exact_reissue_requirement() {
         .begin_current_observation(ManagementObservationRequestId::from_bytes([51; 16]))
         .unwrap();
     replacement
-        .accept_current_observation(fresh_observation(
-            [51; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            3,
-        ))
+        .accept_current_observation(fresh_observation([51; 16], &target, 3))
         .unwrap();
     entrance
         .install_observed_target(&replacement, dependencies.clone())
         .unwrap();
-    assert!(entrance.acquire(request(), || false).is_ok());
+    assert!(entrance.acquire_immediately(request()).is_ok());
 }
 
 #[test]
@@ -2100,7 +2074,7 @@ fn committed_create_reserves_the_target_until_observation_converges() {
         )
     };
     let mut lease = entrance
-        .acquire(create(EffectIdentity::from_bytes([47; 16])), || false)
+        .acquire_immediately(create(EffectIdentity::from_bytes([47; 16])))
         .unwrap();
     lease
         .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(1_000))
@@ -2111,7 +2085,7 @@ fn committed_create_reserves_the_target_until_observation_converges() {
         .unwrap();
     assert_eq!(
         entrance
-            .acquire(create(EffectIdentity::from_bytes([48; 16])), || false)
+            .acquire_immediately(create(EffectIdentity::from_bytes([48; 16])))
             .err()
             .unwrap(),
         ManagementAdmissionError::TargetAlreadyExists
@@ -2120,7 +2094,7 @@ fn committed_create_reserves_the_target_until_observation_converges() {
     let mut convergence = entrance
         .begin_committed_convergence(
             target.table(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation("inc-a"),
             },
         )
@@ -2129,20 +2103,14 @@ fn committed_create_reserves_the_target_until_observation_converges() {
         .begin_current_observation(ManagementObservationRequestId::from_bytes([48; 16]))
         .unwrap();
     convergence
-        .accept_current_observation(fresh_observation(
-            [48; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            1,
-        ))
+        .accept_current_observation(fresh_observation([48; 16], &target, 1))
         .unwrap();
     entrance
         .install_observed_target(&convergence, dependencies.clone())
         .unwrap();
     assert!(
         entrance
-            .acquire(
+            .acquire_immediately(
                 ManagementRequest::try_new(
                     target.catalog().clone(),
                     target.table().clone(),
@@ -2151,8 +2119,7 @@ fn committed_create_reserves_the_target_until_observation_converges() {
                     Some(dependencies),
                     EffectScope::CATALOG_COMMIT,
                 )
-                .unwrap(),
-                || false,
+                .unwrap()
             )
             .is_ok()
     );
@@ -2174,7 +2141,7 @@ fn create_terminal_outcomes_release_the_name() {
         )
     };
     let mut first = entrance
-        .acquire(create(EffectIdentity::from_bytes([23; 16])), || false)
+        .acquire_immediately(create(EffectIdentity::from_bytes([23; 16])))
         .unwrap();
     first
         .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(1_000))
@@ -2184,7 +2151,7 @@ fn create_terminal_outcomes_release_the_name() {
         .record_terminal(EffectDisposition::KnownUncommitted)
         .unwrap();
     let mut second = entrance
-        .acquire(create(EffectIdentity::from_bytes([24; 16])), || false)
+        .acquire_immediately(create(EffectIdentity::from_bytes([24; 16])))
         .unwrap();
     second
         .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(2_000))
@@ -2197,7 +2164,7 @@ fn create_terminal_outcomes_release_the_name() {
         .unwrap();
     assert!(
         entrance
-            .acquire(create(EffectIdentity::from_bytes([25; 16])), || false)
+            .acquire_immediately(create(EffectIdentity::from_bytes([25; 16])))
             .is_ok()
     );
     assert!(entrance.unsettled_effects(exact_target.table()).is_empty());
@@ -2225,10 +2192,10 @@ fn create_intent_marks_before_stage_binds_once_and_blocks_a_lost_response() {
     };
 
     let mut lease = entrance
-        .acquire(
-            ManagementRequest::for_create_intent(lost_intent.clone(), EffectScope::CATALOG_COMMIT),
-            || false,
-        )
+        .acquire_immediately(ManagementRequest::for_create_intent(
+            lost_intent.clone(),
+            EffectScope::CATALOG_COMMIT,
+        ))
         .unwrap();
     assert_eq!(
         lease
@@ -2256,128 +2223,20 @@ fn create_intent_marks_before_stage_binds_once_and_blocks_a_lost_response() {
     // absent table or retried with another caller-generated UUID.
     assert_eq!(
         entrance
-            .acquire(request(EffectIdentity::from_bytes([72; 16])), || false)
+            .acquire_immediately(request(EffectIdentity::from_bytes([72; 16])))
             .err()
             .unwrap(),
         ManagementAdmissionError::NameIsolated
     );
 
-    let mut escaped = keyed_management_view(&exact, "deployment-a", "inc-a", 1);
-    escaped.owner.incarnation = ProviderBindingEpoch::from_bytes([9; 16]);
-    let (bad_lease, bad_request, _) = keyed_management_lease(&exact, Ok(escaped));
     assert_eq!(
-        entrance
-            .begin_unbound_create_observation(&lost_intent)
-            .unwrap()
-            .complete_keyed(&bad_lease, bad_request)
-            .err()
-            .unwrap(),
-        ManagementObservationError::UnsealedObservation
-    );
-    let (lease, request, calls) = keyed_management_lease(
-        &exact,
-        Ok(keyed_management_view(&exact, "deployment-a", "inc-a", 1)),
-    );
-    let (fresh, _) = entrance
-        .begin_unbound_create_observation(&lost_intent)
-        .unwrap()
-        .complete_keyed(&lease, request)
-        .unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert_eq!(fresh.target(), &exact);
-    assert_eq!(
-        entrance.resolve_unbound_create_as_unknown(fresh).unwrap(),
-        exact
+        entrance.management_phase(&logical),
+        MvManagementPhase::AwaitingCreateBinding
     );
     assert!(entrance.unsettled_effects(exact.table()).is_empty());
     assert_eq!(
         entrance.check_name_isolation(exact.table()),
         Err(ManagementAdmissionError::NameIsolated)
-    );
-}
-
-#[test]
-fn automatic_actions_are_single_frozen_effects_and_require_convergence() {
-    let target = target("mv", b"object-a");
-    let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
-    let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
-    let observation = ready_observation_state(target.clone(), "deployment-a", "inc-a");
-    entrance
-        .install_observed_target(&observation, dependencies.clone())
-        .unwrap();
-    let action = |identity| {
-        AutomaticMaintenanceEffect::new(
-            target.clone(),
-            dependencies.clone(),
-            identity,
-            EffectScope::CATALOG_COMMIT,
-        )
-    };
-
-    let mut first = entrance
-        .acquire_automatic_maintenance(action(EffectIdentity::from_bytes([81; 16])), || false)
-        .unwrap();
-    assert_eq!(
-        first
-            .mark_dispatched(EffectResponsibility::new(
-                EffectIdentity::from_bytes([82; 16]),
-                target.clone(),
-                incarnation("inc-a"),
-                EffectScope::CATALOG_COMMIT,
-                ManagementTimestamp::from_unix_millis(1_000),
-            ))
-            .unwrap_err(),
-        ManagementAdmissionError::InvalidEffect
-    );
-    first
-        .mark_dispatched(EffectResponsibility::new(
-            EffectIdentity::from_bytes([81; 16]),
-            target.clone(),
-            incarnation("inc-a"),
-            EffectScope::CATALOG_COMMIT,
-            ManagementTimestamp::from_unix_millis(1_000),
-        ))
-        .unwrap();
-    first
-        .record_terminal(EffectDisposition::KnownCommitted)
-        .unwrap();
-
-    // A next action needs a fresh installation; it cannot share the completed
-    // action's lease or stale management observation.
-    assert_eq!(
-        entrance
-            .acquire_automatic_maintenance(action(EffectIdentity::from_bytes([83; 16])), || false)
-            .err()
-            .unwrap(),
-        ManagementAdmissionError::ReadmissionIncomplete
-    );
-    let mut convergence = entrance
-        .begin_committed_convergence(
-            target.table(),
-            ManagementContinuation::SameOwner {
-                previous_incarnation: incarnation("inc-a"),
-            },
-        )
-        .unwrap();
-    convergence
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([84; 16]))
-        .unwrap();
-    convergence
-        .accept_current_observation(fresh_observation(
-            [84; 16],
-            &target,
-            "deployment-a",
-            "inc-a",
-            2,
-        ))
-        .unwrap();
-    entrance
-        .install_observed_target(&convergence, dependencies.clone())
-        .unwrap();
-    assert!(
-        entrance
-            .acquire_automatic_maintenance(action(EffectIdentity::from_bytes([83; 16])), || false)
-            .is_ok()
     );
 }
 
@@ -2401,16 +2260,21 @@ fn same_target_wait_honors_work_scope_cancellation() {
         )
         .unwrap()
     };
-    let first = entrance.acquire(request(), || false).unwrap();
+    let first = entrance.acquire_immediately(request()).unwrap();
     assert_eq!(
-        entrance.acquire(request(), || true).err().unwrap(),
+        entrance
+            .acquire_async(request(), std::future::ready(()))
+            .now_or_never()
+            .expect("admission must complete on the first poll")
+            .err()
+            .unwrap(),
         ManagementAdmissionError::Cancelled
     );
     drop(first);
 }
 
-#[test]
-fn management_ticket_preserves_worker_owner_and_nonblocking_fifo() {
+#[tokio::test]
+async fn management_admission_preserves_nonblocking_fifo() {
     let target = target("mv", b"object-a");
     let observation = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
@@ -2430,61 +2294,14 @@ fn management_ticket_preserves_worker_owner_and_nonblocking_fifo() {
         .unwrap()
     };
 
-    let mut scheduled = entrance
-        .request(
-            request(),
-            crate::activity::MvActivityOwner::ScheduledRefresh,
-        )
+    let first = entrance
+        .acquire_async(request(), std::future::pending())
+        .await
         .unwrap();
-    let scheduled = scheduled
-        .try_acquire()
-        .unwrap()
-        .expect("first worker ticket acquires without blocking");
-    assert!(scheduled.worker_cancellation().is_some());
-
-    let mut manual = entrance
-        .request(request(), crate::activity::MvActivityOwner::ManualRefresh)
-        .unwrap();
-    assert!(manual.try_acquire().unwrap().is_none());
-    drop(scheduled);
-
-    let manual = manual
-        .try_acquire()
-        .unwrap()
-        .expect("next ticket acquires after the worker releases the target");
-    assert!(manual.worker_cancellation().is_none());
-}
-
-#[test]
-fn stopping_cancels_worker_acquired_through_management_entrance() {
-    let target = target("mv", b"object-a");
-    let observation = ready_observation_state(target.clone(), "deployment-a", "inc-a");
-    let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
-    let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
-    entrance
-        .install_observed_target(&observation, dependencies.clone())
-        .unwrap();
-    let request = ManagementRequest::try_new(
-        target.catalog().clone(),
-        target.table().clone(),
-        Some(target.object_id().clone()),
-        ConnectorDocumentManagementOperation::SingleTargetUpdate,
-        Some(dependencies),
-        EffectScope::CATALOG_COMMIT,
-    )
-    .unwrap();
-    let mut ticket = entrance
-        .request(
-            request,
-            crate::activity::MvActivityOwner::AutomaticMaintenance,
-        )
-        .unwrap();
-    let lease = ticket.try_acquire().unwrap().expect("worker lease");
-    let cancellation = lease.worker_cancellation().expect("worker cancellation");
-
-    entrance.begin_stopping();
-
-    assert!(cancellation.is_cancelled());
+    let mut next = Box::pin(entrance.acquire_async(request(), std::future::pending()));
+    assert!(futures::poll!(&mut next).is_pending());
+    drop(first);
+    drop(next.await.unwrap());
 }
 
 fn installed_entrance(
@@ -2538,13 +2355,13 @@ fn committed_drop_retires_only_exact_target_and_allows_same_name_create() {
         .unwrap();
     assert_eq!(
         entrance
-            .acquire(drop_request(&replacement, &dependencies), || false)
+            .acquire_immediately(drop_request(&replacement, &dependencies))
             .err(),
         Some(ManagementAdmissionError::TargetReplaced)
     );
 
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     assert_eq!(
         entrance.management_phase(old.table()),
@@ -2566,10 +2383,10 @@ fn committed_drop_retires_only_exact_target_and_allows_same_name_create() {
     )
     .unwrap();
     let create = entrance
-        .acquire(
-            ManagementRequest::for_create_intent(intent, EffectScope::CATALOG_COMMIT),
-            || false,
-        )
+        .acquire_immediately(ManagementRequest::for_create_intent(
+            intent,
+            EffectScope::CATALOG_COMMIT,
+        ))
         .unwrap();
     drop(create);
 }
@@ -2580,7 +2397,7 @@ fn unknown_drop_blocks_same_name_create_and_retains_exact_effect() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     mark_drop_dispatched(&mut lease, &old);
     lease
@@ -2604,10 +2421,10 @@ fn unknown_drop_blocks_same_name_create_and_retains_exact_effect() {
     .unwrap();
     assert_eq!(
         entrance
-            .acquire(
-                ManagementRequest::for_create_intent(intent, EffectScope::CATALOG_COMMIT),
-                || false,
-            )
+            .acquire_immediately(ManagementRequest::for_create_intent(
+                intent,
+                EffectScope::CATALOG_COMMIT
+            ))
             .err(),
         Some(ManagementAdmissionError::EffectUnsettled)
     );
@@ -2619,7 +2436,7 @@ fn uncommitted_drop_preserves_manageable_target() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     mark_drop_dispatched(&mut lease, &old);
     lease
@@ -2631,7 +2448,7 @@ fn uncommitted_drop_preserves_manageable_target() {
     );
     assert!(
         entrance
-            .acquire(drop_request(&old, &dependencies), || false)
+            .acquire_immediately(drop_request(&old, &dependencies))
             .is_ok()
     );
 }
@@ -2642,7 +2459,7 @@ fn rejected_drop_dispatch_does_not_retire_or_unsettle_target() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     assert_eq!(
         lease.mark_dispatched(EffectResponsibility::new(
@@ -2668,7 +2485,7 @@ fn dispatched_drop_without_terminal_result_keeps_new_create_closed() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     mark_drop_dispatched(&mut lease, &old);
     drop(lease);
@@ -2684,7 +2501,7 @@ fn ordinary_terminal_api_cannot_retire_a_dispatched_drop() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     mark_drop_dispatched(&mut lease, &old);
     assert_eq!(
@@ -2707,7 +2524,7 @@ fn expired_drop_observation_cannot_retire_management_state() {
         .install_observed_target(&observation, dependencies.clone())
         .unwrap();
     let mut lease = entrance
-        .acquire(drop_request(&old, &dependencies), || false)
+        .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     mark_drop_dispatched(&mut lease, &old);
     observation.liveness().close();
@@ -2727,7 +2544,7 @@ fn unsettle(
     dependencies: &ManagementDependencySet,
 ) {
     let mut lease = entrance
-        .acquire(
+        .acquire_immediately(
             ManagementRequest::try_new(
                 target.catalog().clone(),
                 target.table().clone(),
@@ -2737,7 +2554,6 @@ fn unsettle(
                 EffectScope::CATALOG_COMMIT,
             )
             .unwrap(),
-            || false,
         )
         .unwrap();
     lease
@@ -2804,7 +2620,7 @@ fn a_target_with_a_write_in_flight_offers_no_handover_and_no_challenge() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], Some([3; 32]), runtime_id(4));
     let entrance = installed_entrance(&target, &dependencies);
     let _lease = entrance
-        .acquire(
+        .acquire_immediately(
             ManagementRequest::try_new(
                 target.catalog().clone(),
                 target.table().clone(),
@@ -2814,7 +2630,6 @@ fn a_target_with_a_write_in_flight_offers_no_handover_and_no_challenge() {
                 EffectScope::CATALOG_COMMIT,
             )
             .unwrap(),
-            || false,
         )
         .expect("an installed target admits one write");
     let service = ManagementContinuationService::new(entrance, RemoteEffectPolicy::default());
@@ -3144,7 +2959,7 @@ fn recovered_entrance(target: &ManagedMvTarget, previous: &str) -> ManagementEnt
     let observation = entrance
         .begin_recovered_target(
             target.clone(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: incarnation(previous),
             },
             barrier,
@@ -3337,7 +3152,7 @@ fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
             )
             .unwrap()
         };
-        let mut lease = entrance.acquire(request(), || false).unwrap();
+        let mut lease = entrance.acquire_immediately(request()).unwrap();
         lease
             .mark_dispatched(EffectResponsibility::new(
                 EffectIdentity::from_bytes([31; 16]),
@@ -3361,7 +3176,7 @@ fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
             entrance.management_phase(target.table()),
             MvManagementPhase::Manageable
         );
-        drop(entrance.acquire(request(), || false).unwrap());
+        drop(entrance.acquire_immediately(request()).unwrap());
         for foreign in [
             ManagedMvTarget::try_new(
                 catalog(2),
@@ -3436,43 +3251,6 @@ fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
 }
 
 #[test]
-fn keyed_management_wrong_kind_is_rejected_before_owner_policy() {
-    let target = target("mv", b"object-a");
-    let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
-    let pending = state
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([90; 16]))
-        .unwrap();
-    let mut view = keyed_management_view(&target, "deployment-b", "inc-b", 2);
-    let mut content = Vec::new();
-    for field in ["ordinary-table", "deployment-b", "inc-b"] {
-        content.extend_from_slice(&(field.len() as u32).to_be_bytes());
-        content.extend_from_slice(field.as_bytes());
-    }
-    view.slots
-        .get_mut(&crate::persistence::keyed_documents::management_slot_name().unwrap())
-        .unwrap()
-        .value
-        .content = Bytes::from(content);
-    let (lease, request, calls) = keyed_management_lease(&target, Ok(view));
-    assert_eq!(
-        state
-            .complete_keyed_current_observation(pending, &lease, request)
-            .unwrap_err(),
-        ManagementObservationError::InvalidProvenance
-    );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    // No valid foreign-owner observation was installed and the ticket is spent.
-    assert_eq!(state.phase(), ManagementObservationPhase::Ready);
-    assert_eq!(
-        state
-            .begin_current_observation(ManagementObservationRequestId::from_bytes([90; 16]))
-            .err()
-            .unwrap(),
-        ManagementObservationError::ReusedObservationRequest
-    );
-}
-
-#[test]
 fn typed_keyed_replacement_closes_the_state_after_consuming_the_request() {
     use novarocks_connector_types::{ConnectorError, ConnectorTableObjectBindingFailure};
     let target = target("mv", b"object-a");
@@ -3503,39 +3281,10 @@ fn typed_keyed_replacement_closes_the_state_after_consuming_the_request() {
 }
 
 #[test]
-fn keyed_create_narrowing_rejects_another_logical_target_before_provider_io() {
-    let exact = target("new_mv", b"created-object");
-    let intent = CreateIntent::try_new(
-        exact.catalog().clone(),
-        exact.table().clone(),
-        EffectIdentity::from_bytes([92; 16]),
-    )
-    .unwrap();
-    let other = target("another_mv", b"another-object");
-    let (lease, request, calls) = keyed_management_lease(
-        &other,
-        Ok(keyed_management_view(&other, "deployment-a", "inc-a", 1)),
-    );
-    assert_eq!(
-        PendingCreateIntentObservation::for_intent(intent)
-            .complete_keyed(&lease, request)
-            .err()
-            .unwrap(),
-        ManagementObservationError::EffectTargetMismatch
-    );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
-#[test]
 fn borrowed_terminal_releases_real_activity_before_the_stable_lease_is_destroyed() {
     let (entrance, target, request) =
         publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
-    let mut first = entrance
-        .request(
-            request.clone(),
-            crate::activity::MvActivityOwner::ScheduledRefresh,
-        )
-        .unwrap();
+    let mut first = entrance.request(request.clone()).unwrap();
     let mut first = first.try_acquire().unwrap().unwrap();
     first
         .mark_dispatched(EffectResponsibility::new(
@@ -3546,9 +3295,7 @@ fn borrowed_terminal_releases_real_activity_before_the_stable_lease_is_destroyed
             ManagementTimestamp::from_unix_millis(1_000),
         ))
         .unwrap();
-    let mut next = entrance
-        .request(request, crate::activity::MvActivityOwner::ManualRefresh)
-        .unwrap();
+    let mut next = entrance.request(request).unwrap();
     assert!(next.try_acquire().unwrap().is_none());
     first
         .record_terminal_in_place(EffectDisposition::KnownUncommitted)
@@ -3575,7 +3322,7 @@ async fn async_keyed_pending_observation_mints_the_same_exact_fresh_capability()
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let id = ManagementObservationRequestId::from_bytes([101; 16]);
     let pending = state.begin_current_observation(id).unwrap();
-    let view = keyed_management_view(&target, "deployment-a", "inc-a", 2);
+    let view = keyed_management_view(&target, 2);
     let expected_version = view.metadata_version.clone();
     let (lease, request, caps) = keyed_management_lease_with_caps(&target, Ok(view));
     let (release, gate) = tokio::sync::oneshot::channel();
@@ -3588,8 +3335,6 @@ async fn async_keyed_pending_observation_mints_the_same_exact_fresh_capability()
     release.send(()).unwrap();
     let (fresh, actual) = observation.await.unwrap();
     assert_eq!(fresh.target(), &target);
-    assert_eq!(fresh.owner(), &owner("deployment-a"));
-    assert_eq!(fresh.incarnation(), &incarnation("inc-a"));
     assert_eq!(fresh.metadata_version(), &expected_version);
     assert_eq!(actual.object_id, *target.object_id());
     assert_eq!(
@@ -3604,10 +3349,8 @@ async fn async_keyed_pending_observation_mints_the_same_exact_fresh_capability()
     );
     let id = ManagementObservationRequestId::from_bytes([110; 16]);
     let pending = state.begin_current_observation(id).unwrap();
-    let (lease, request, caps) = keyed_management_lease_with_caps(
-        &target,
-        Ok(keyed_management_view(&target, "deployment-a", "inc-a", 3)),
-    );
+    let (lease, request, caps) =
+        keyed_management_lease_with_caps(&target, Ok(keyed_management_view(&target, 3)));
     let (phase, view) = state
         .complete_keyed_current_observation_async(pending, &lease, request)
         .await
@@ -3630,10 +3373,8 @@ async fn async_state_consumes_the_ticket_before_foreign_pending_or_borrower_drop
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let id = ManagementObservationRequestId::from_bytes([102; 16]);
     let pending = state.begin_current_observation(id).unwrap();
-    let (lease, request, caps) = keyed_management_lease_with_caps(
-        &target,
-        Ok(keyed_management_view(&target, "deployment-a", "inc-a", 2)),
-    );
+    let (lease, request, caps) =
+        keyed_management_lease_with_caps(&target, Ok(keyed_management_view(&target, 2)));
     let (release, gate) = tokio::sync::oneshot::channel();
     *caps.async_gate.lock().unwrap() = Some(gate);
     let mut observation =
@@ -3782,7 +3523,7 @@ async fn async_keyed_request_and_provenance_refusals_cannot_install_foreign_mana
     let mut state = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let id = ManagementObservationRequestId::from_bytes([107; 16]);
     let pending = state.begin_current_observation(id).unwrap();
-    let mut foreign = keyed_management_view(&target, "deployment-b", "inc-b", 2);
+    let mut foreign = keyed_management_view(&target, 2);
     foreign.slots.clear();
     let (lease, mut request, caps) = keyed_management_lease_with_caps(&target, Ok(foreign));
     let original_request = request.clone();
@@ -3825,7 +3566,7 @@ async fn async_keyed_request_and_provenance_refusals_cannot_install_foreign_mana
         "unproven foreign marker cannot revoke the target"
     );
     assert_eq!(caps.calls.load(SeqCst), 0);
-    let mut escaped = keyed_management_view(&target, "deployment-a", "inc-a", 3);
+    let mut escaped = keyed_management_view(&target, 3);
     escaped.object_id = object(b"another-provider-object");
     *caps.reply.lock().unwrap() = Ok(escaped);
     let pending = state
@@ -3936,14 +3677,14 @@ fn name_operations_wait_for_complete_discovery_before_early_drop_observation() {
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     assert_eq!(
         entrance
-            .acquire(drop_request(&target, &dependencies), || false)
+            .acquire_immediately(drop_request(&target, &dependencies))
             .err(),
         Some(ManagementAdmissionError::StartupGrace {
             state: NameStartupGrace::Discovering
         })
     );
     assert_eq!(
-        entrance.acquire(create_name(&target, 47), || false).err(),
+        entrance.acquire_immediately(create_name(&target, 47)).err(),
         Some(ManagementAdmissionError::StartupGrace {
             state: NameStartupGrace::Discovering
         })
@@ -3956,7 +3697,11 @@ fn name_operations_wait_for_complete_discovery_before_early_drop_observation() {
     );
     assert!(ended.discovery_complete);
     assert!(entrance.take_name_startup_transition().is_none());
-    assert!(entrance.acquire(create_name(&target, 47), || false).is_ok());
+    assert!(
+        entrance
+            .acquire_immediately(create_name(&target, 47))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -4065,24 +3810,28 @@ fn a_lost_create_isolates_same_name_through_both_remote_effect_windows() {
     entrance.finish_startup_discovery(true);
     let mv = target("mv", b"object");
     let other = target("else", b"other");
-    let mut lease = entrance.acquire(create_name(&mv, 50), || false).unwrap();
+    let mut lease = entrance.acquire_immediately(create_name(&mv, 50)).unwrap();
     lease
         .mark_create_intent_dispatched(clock.now().unwrap())
         .unwrap();
     clock.set(ManagementTimestamp::from_unix_millis(2_000));
     drop(lease);
     assert_eq!(
-        entrance.acquire(create_name(&mv, 51), || false).err(),
+        entrance.acquire_immediately(create_name(&mv, 51)).err(),
         Some(ManagementAdmissionError::NameIsolated)
     );
-    assert!(entrance.acquire(create_name(&other, 52), || false).is_ok());
+    assert!(
+        entrance
+            .acquire_immediately(create_name(&other, 52))
+            .is_ok()
+    );
     clock.set(ManagementTimestamp::from_unix_millis(66_999));
     assert_eq!(
         entrance.check_name_isolation(mv.table()),
         Err(ManagementAdmissionError::NameIsolated)
     );
     clock.set(ManagementTimestamp::from_unix_millis(67_000));
-    assert!(entrance.acquire(create_name(&mv, 53), || false).is_ok());
+    assert!(entrance.acquire_immediately(create_name(&mv, 53)).is_ok());
 }
 
 #[test]
@@ -4093,7 +3842,7 @@ fn a_create_publication_receipt_releases_only_its_original_name() {
     };
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-a"));
     let mv = target("mv", b"published-object");
-    let mut lease = entrance.acquire(create_name(&mv, 50), || false).unwrap();
+    let mut lease = entrance.acquire_immediately(create_name(&mv, 50)).unwrap();
     lease
         .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(100))
         .unwrap();
@@ -4144,7 +3893,7 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
     let mut observed = entrance
         .begin_readmission(
             mv.table(),
-            ManagementContinuation::SameOwner {
+            ManagementContinuation {
                 previous_incarnation: old,
             },
         )
@@ -4158,59 +3907,10 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
         .unwrap();
     assert_eq!(
         observed
-            .accept_current_observation(fresh_observation(
-                [91; 16],
-                &mv,
-                "deployment-a",
-                "inc-old",
-                1,
-            ))
+            .accept_current_observation(fresh_observation([91; 16], &mv, 1,))
             .unwrap(),
-        ManagementObservationPhase::RegistrationRequired(RegistrationRequirement::Incarnation)
+        ManagementObservationPhase::Ready
     );
-    let responsibility = EffectResponsibility::new(
-        EffectIdentity::from_bytes([92; 16]),
-        mv.clone(),
-        incarnation("inc-a"),
-        EffectScope::CATALOG_COMMIT,
-        ManagementTimestamp::from_unix_millis(100),
-    );
-    let evidence = novarocks_connector_api::connector::UnknownCommitEvidence {
-        asserted_parent: Some(1),
-        preselected_snapshot: 2,
-        identity: novarocks_connector_api::connector::UnknownCommitIdentity::SlotWriter {
-            slot: crate::persistence::keyed_documents::management_slot_name().unwrap(),
-        },
-    };
-    entrance
-        .retain_unknown_incarnation_registration(&observed, &responsibility, evidence.clone())
-        .unwrap();
-    assert!(entrance.unsettled_effects(mv.table()).is_empty());
-    assert_eq!(entrance.pending_slot_changes(mv.table()), 1);
-    assert!(
-        entrance
-            .resolve_slot_changes(mv.catalog(), mv.table(), mv.object_id(), |actual| {
-                assert_eq!(actual, evidence);
-                Ok(
-                    novarocks_connector_api::connector::CommitConclusion::Committed(
-                        novarocks_connector_api::connector::CommitProof::SlotWriter,
-                    ),
-                )
-            })
-            .unwrap()
-            .reinstall_current_projection
-    );
-    observed
-        .record_registration_terminal(
-            responsibility.record_terminal(EffectDisposition::KnownCommitted),
-        )
-        .unwrap();
-    observed
-        .begin_current_observation(ManagementObservationRequestId::from_bytes([93; 16]))
-        .unwrap();
-    observed
-        .accept_current_observation(fresh_observation([93; 16], &mv, "deployment-a", "inc-a", 2))
-        .unwrap();
     entrance
         .install_observed_target_with_kind(&observed, dependencies.clone(), false)
         .unwrap();
@@ -4224,7 +3924,7 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
         EffectScope::CATALOG_COMMIT,
     )
     .unwrap();
-    let mut lease = entrance.acquire(request, || false).unwrap();
+    let mut lease = entrance.acquire_immediately(request).unwrap();
     lease
         .mark_dispatched(EffectResponsibility::new(
             EffectIdentity::from_bytes([94; 16]),

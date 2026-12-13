@@ -46,8 +46,8 @@ use novarocks_result_render::{
     BoundedClientRowEncoder, ClientRowEncoder, RenderTurn, RenderTurnStatus,
 };
 use novarocks_result_types::{
-    BorrowedScalarLeaf, DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain,
-    RootContractError, RootOutputKind, RootProfileV1, ScalarLeafCursor,
+    DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain, RootContractError,
+    RootOutputKind, RootProfileV1,
 };
 use novarocks_worker::root_result_channel::{
     RootMetadataReservation, RootProducerExit, RootResultChannel, RootSegmentBuilder,
@@ -61,8 +61,6 @@ use crate::root_producer_pool::{
 };
 pub use crate::root_producer_pool::{RootProducerLimits, RootProducerPool};
 
-use crate::root_scalar_container_codec::{RpcScalarContainerEncoder, is_container};
-use crate::root_scalar_leaf_codec::{RpcScalarLeafEncoder, ScalarSchemaOwner};
 use crate::root_statistics_codec::{
     StatisticsArtifactEncoder, StatisticsCodecStatus, StatisticsCodecTotals,
 };
@@ -73,13 +71,8 @@ enum RootSessionFailure {
     StatePoisoned,
     StatisticsScratch,
     WriteScratch,
-    ScalarCardinality,
     RendererScratch,
     NoInputCursor,
-    ScalarSegment,
-    ScalarBytesWithoutRow,
-    ScalarRowWithoutRecord,
-    NoRowsIncomplete,
     InputClosed,
     ForeignPermit,
     InputNotAccepting,
@@ -98,19 +91,8 @@ impl std::fmt::Display for RootSessionFailure {
                 f.write_str("statistics cursor scratch exceeds its pregrant")
             }
             Self::WriteScratch => f.write_str("write commit cursor scratch exceeds its pregrant"),
-            Self::ScalarCardinality => f.write_str("scalar root input has more than one row"),
             Self::RendererScratch => f.write_str("root renderer scratch exceeds its pregrant"),
             Self::NoInputCursor => f.write_str("root purpose has no input cursor"),
-            Self::ScalarSegment => f.write_str("scalar record exceeds one root segment"),
-            Self::ScalarBytesWithoutRow => {
-                f.write_str("scalar root has bytes without an accepted row")
-            }
-            Self::ScalarRowWithoutRecord => {
-                f.write_str("scalar root accepted a row without its record")
-            }
-            Self::NoRowsIncomplete => {
-                f.write_str("scalar NoRows record did not complete in its admitted output")
-            }
             Self::InputClosed => f.write_str("root input is closed"),
             Self::ForeignPermit => {
                 f.write_str("root input permit belongs to a different issuer or generation")
@@ -139,13 +121,8 @@ impl novarocks_execution_types::failure::FailureProjection for RootSessionFailur
             Self::StatePoisoned => (FailureClass::Unexpected, 500),
             Self::StatisticsScratch => (FailureClass::Invariant, 501),
             Self::WriteScratch => (FailureClass::Invariant, 502),
-            Self::ScalarCardinality => (FailureClass::Data, 503),
             Self::RendererScratch => (FailureClass::Invariant, 504),
             Self::NoInputCursor => (FailureClass::Invariant, 505),
-            Self::ScalarSegment => (FailureClass::Invariant, 506),
-            Self::ScalarBytesWithoutRow => (FailureClass::Invariant, 507),
-            Self::ScalarRowWithoutRecord => (FailureClass::Invariant, 508),
-            Self::NoRowsIncomplete => (FailureClass::Invariant, 509),
             Self::InputClosed => (FailureClass::Control, 512),
             Self::ForeignPermit => (FailureClass::Invariant, 513),
             Self::InputNotAccepting => (FailureClass::Invariant, 514),
@@ -189,10 +166,6 @@ enum InputEncoder {
     Statistics(Box<StatisticsArtifactEncoder>),
     WriteCommit(Box<WriteCommitEncoder>),
     DeleteVerification([u8; DeleteVerificationCounts::RECEIPT_BYTES]),
-    ScalarLeaf(Box<RpcScalarLeafEncoder>),
-    ScalarContainer(Box<RpcScalarContainerEncoder>),
-    /// A schema-validated empty container batch: no record, no row.
-    ScalarEmpty,
 }
 impl InputEncoder {
     fn step(&mut self, output: &mut [u8]) -> ExecutionResult<RenderTurn> {
@@ -214,17 +187,6 @@ impl InputEncoder {
                     status: RenderTurnStatus::InputComplete,
                 })
             }
-            Self::ScalarLeaf(encoder) => {
-                encoder.step(output).map_err(ExecutionFailure::from_domain)
-            }
-            Self::ScalarContainer(encoder) => Ok(encoder.step(output)),
-            Self::ScalarEmpty => Ok(RenderTurn {
-                emitted_bytes: 0,
-                examined_bytes: 0,
-                visited_cells: 0,
-                completed_rows: 0,
-                status: RenderTurnStatus::InputComplete,
-            }),
             Self::Statistics(encoder) => encoder
                 .step(output)
                 .map(|turn| RenderTurn {
@@ -813,10 +775,6 @@ impl RpcRootResultSession {
         readiness: std::task::Waker,
         observation: &LaneShards,
     ) -> Result<Arc<Self>, TaskIoError> {
-        let contract = &channel.spec().contract;
-        // Every closed internal domain has its producer codec; only a scalar
-        // domain identity without its typed schema has none.
-        contract.validate_purpose().map_err(io_error)?;
         // All fixed session/issuer/callback scaffolds are covered before
         // creating them. Cursor/batch-clone heaps use separate scratch credit.
         #[repr(C, align(2))]
@@ -1001,10 +959,10 @@ impl RpcRootResultSession {
         *original = Some(observer);
     }
     #[cfg(test)]
-    pub(crate) fn assert_scalar_origin_handoff_at_cleanup(
+    pub(crate) fn assert_write_commit_origin_handoff_at_cleanup(
         &self,
     ) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::FailureProjection;
+        use novarocks_execution_types::failure::{FailureClass, domain};
         let state = self
             .shared
             .state
@@ -1017,7 +975,7 @@ impl RpcRootResultSession {
         let failed = state
             .failed
             .as_ref()
-            .expect("the original scalar failure remains observable at cleanup");
+            .expect("the original write commit failure remains observable at cleanup");
         assert_eq!(failed.phase, FailureSourcePhase::Transferred);
         assert!(
             failed.live_source.is_none(),
@@ -1028,7 +986,11 @@ impl RpcRootResultSession {
             .as_ref()
             .expect("the original handoff published its neutral failure observation")
             .fact();
-        assert_eq!(fact, RootSessionFailure::ScalarCardinality.failure_fact());
+        assert_eq!(fact.class(), FailureClass::Invariant);
+        assert_eq!(
+            (fact.reason().domain(), fact.reason().code()),
+            (domain::RPC.get(), 200)
+        );
         drop(state);
         assert_eq!(
             self.producer_exit_progress(),
@@ -1038,24 +1000,29 @@ impl RpcRootResultSession {
         fact
     }
     #[cfg(test)]
-    pub(crate) fn assert_scalar_origin_stop_reentry(&self, origin: &ExecutionFailure) {
+    pub(crate) fn assert_write_commit_origin_stop_reentry(&self, origin: &ExecutionFailure) {
         use novarocks_execution_types::failure::FailureProjection;
         // Source projection and error-chain inspection also stay outside the
         // two real Root locks whose reentry the observer is verifying.
         let fact = origin.failure_fact();
         let mut source: Option<&(dyn std::error::Error + 'static)> = Some(origin);
-        let mut original_scalar = false;
+        let mut original_write = false;
         while let Some(error) = source {
-            if let Some(original) = error.downcast_ref::<RootSessionFailure>() {
-                assert!(matches!(original, RootSessionFailure::ScalarCardinality));
-                original_scalar = true;
+            if let Some(original) =
+                error.downcast_ref::<crate::root_write_commit_codec::WriteCommitCodecError>()
+            {
+                assert!(matches!(
+                    original,
+                    crate::root_write_commit_codec::WriteCommitCodecError::Schema
+                ));
+                original_write = true;
                 break;
             }
             source = error.source();
         }
         assert!(
-            original_scalar,
-            "the actual original scalar codec source reaches the Task"
+            original_write,
+            "the actual original write commit codec source reaches the Task"
         );
         // These actual callbacks must reenter both mutexes. A different
         // legitimate reader is not evidence that this callback owns a lock.
@@ -1312,17 +1279,6 @@ impl RootSessionState {
                 return Err(cause.into_execution());
             }
             let input_complete = turn.status == RenderTurnStatus::InputComplete;
-            if self.scalar() {
-                // The whole record fits one segment and stays unpublished:
-                // only the sealed normal End publishes it (or NoRows).
-                if turn.status == RenderTurnStatus::NeedsOutput {
-                    return Err(RootSessionFailure::ScalarSegment.into());
-                }
-                if input_complete {
-                    state.input.as_mut().unwrap().retiring = true;
-                }
-                return Ok(RootProducerTurn::Yielded);
-            }
             if input_complete {
                 let encoder = input.encoder.as_ref().unwrap();
                 if let Some(totals) = encoder.statistics_totals() {
@@ -1364,9 +1320,6 @@ impl RootSessionState {
             return Ok(RootProducerTurn::Yielded);
         }
         if state.sealed {
-            if self.scalar() {
-                return self.finish_scalar(state);
-            }
             self.sealed_domain_complete(state)?;
             if let Err(cause) = self
                 .channel
@@ -1428,54 +1381,6 @@ impl RootSessionState {
                 *single_record_rows = 1;
                 Ok(InputEncoder::DeleteVerification(receipt))
             }
-            FrozenRootOutput::ScalarValue(schema) => {
-                // Cumulative cardinality is decided before any cursor: a
-                // second row is refused before it can reach a segment.
-                let rows = input.chunk().len();
-                if rows > 1 || (rows == 1 && *single_record_rows != 0) {
-                    return Err(RootSessionFailure::ScalarCardinality.into());
-                }
-                let encoder = self
-                    .channel
-                    .run_precredited(|| {
-                        if is_container(schema.field()) {
-                            if rows == 0 {
-                                RpcScalarContainerEncoder::validate_empty(input.chunk(), schema)
-                                    .map(|()| InputEncoder::ScalarEmpty)
-                            } else {
-                                RpcScalarContainerEncoder::try_encode(
-                                    input.chunk(),
-                                    schema,
-                                    capacity,
-                                )
-                                .map(|encoder| InputEncoder::ScalarContainer(Box::new(encoder)))
-                            }
-                        } else {
-                            ScalarSchemaOwner::try_from_contract(Arc::clone(&self.spec().contract))
-                                .and_then(|owner| {
-                                    if rows == 0 {
-                                        RpcScalarLeafEncoder::try_validate_empty(
-                                            input.chunk(),
-                                            owner,
-                                            capacity,
-                                        )
-                                    } else {
-                                        RpcScalarLeafEncoder::try_begin(
-                                            input.chunk(),
-                                            owner,
-                                            capacity,
-                                        )
-                                    }
-                                })
-                                .map(|encoder| InputEncoder::ScalarLeaf(Box::new(encoder)))
-                        }
-                    })
-                    .map_err(ExecutionFailure::from_domain)?;
-                if rows == 1 {
-                    *single_record_rows = 1;
-                }
-                Ok(encoder)
-            }
             FrozenRootOutput::ClientRows(_) => {
                 let types: Arc<dyn novarocks_scalar_types::ClientInputTypeBindings> =
                     input.chunk().chunk_schema_ref();
@@ -1520,10 +1425,7 @@ impl RootSessionState {
                     Ok(InputEncoder::Client(Box::new(encoder)))
                 })
             }
-            // Session opening refuses an untyped scalar identity, and
-            // CountOnly counts rows without a cursor.
-            FrozenRootOutput::InternalFacts(InternalResultDomain::ScalarValueV1)
-            | FrozenRootOutput::CountOnly => Err(RootSessionFailure::NoInputCursor.into()),
+            FrozenRootOutput::CountOnly => Err(RootSessionFailure::NoInputCursor.into()),
         }
     }
     /// Domain facts a normal sealed End must already hold. A write root
@@ -1546,57 +1448,6 @@ impl RootSessionState {
             ));
         }
         Ok(())
-    }
-    fn scalar(&self) -> bool {
-        matches!(
-            self.spec().contract.output(),
-            FrozenRootOutput::ScalarValue(_)
-        )
-    }
-    /// Normal sealed End of a ScalarValueV1 root: exactly one record, the
-    /// accepted value or the unique NoRows, published together with End.
-    /// Failure and cancellation never reach here, so they publish neither.
-    fn finish_scalar(&self, state: &mut ProducerState) -> ExecutionResult<RootProducerTurn> {
-        let FrozenRootOutput::ScalarValue(schema) = self.spec().contract.output() else {
-            unreachable!("scalar finish is reached only for a scalar root");
-        };
-        if state.builder.is_none() {
-            match self.channel.try_segment() {
-                Ok(Some(builder)) => {
-                    state.builder = Some(builder);
-                    state.used = 0;
-                }
-                Ok(None) => return Ok(RootProducerTurn::Blocked),
-                Err(cause) => return Err(cause.into_execution()),
-            }
-        }
-        if state.single_record_rows == 0 {
-            if state.used != 0 {
-                return Err(RootSessionFailure::ScalarBytesWithoutRow.into());
-            }
-            let bytes = self.run_root_memory(|| {
-                let output = state.builder.as_mut().unwrap().output_at(0);
-                let written = ScalarLeafCursor::try_new(schema, BorrowedScalarLeaf::NoRows)
-                    .and_then(|cursor| cursor.copy_range(0, output))
-                    .map_err(ExecutionFailure::from_domain)?;
-                if !written.complete {
-                    return Err(RootSessionFailure::NoRowsIncomplete.into());
-                }
-                Ok(written.emitted_bytes)
-            })?;
-            state.used = bytes;
-        } else if state.used == 0 {
-            return Err(RootSessionFailure::ScalarRowWithoutRecord.into());
-        }
-        if let Err(cause) = self.channel.request_finish() {
-            return Err(cause.into_execution());
-        }
-        let builder = state.builder.take().unwrap();
-        let bytes = std::mem::take(&mut state.used);
-        if let Err(cause) = self.channel.publish_segment(builder, bytes, true) {
-            return Err(cause.into_execution());
-        }
-        Ok(RootProducerTurn::Complete)
     }
 }
 impl RootResultSession for RpcRootResultSession {
@@ -2836,7 +2687,7 @@ pub(crate) mod terminal_observation_tests {
         assert_eq!(fixture.observations(), ["aborted"]);
     }
 
-    // Runtime-origin reentry is covered by the actual adopted scalar
+    // Runtime-origin reentry is covered by the actual adopted write commit
     // codec case in execution_host::tests. A paused preparation has not yet
     // produced the real runtime/finisher cut that adjudicates that origin.
 

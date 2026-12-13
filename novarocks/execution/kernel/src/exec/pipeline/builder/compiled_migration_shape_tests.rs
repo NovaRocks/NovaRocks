@@ -261,7 +261,6 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
     ))
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment,
         output: OutputPort {
             node: root,

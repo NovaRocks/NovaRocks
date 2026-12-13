@@ -146,28 +146,29 @@ impl AggregateRefreshBaseline {
         first_publication: bool,
         current_view_version_id: i32,
         published_view_version_id: Option<i32>,
-    ) {
+    ) -> Result<(), MvDocumentError> {
+        let generation = AggregateStateGeneration::from_binding(binding)?;
         let Some(latest) = self
             .latest
             .as_ref()
-            .filter(|latest| latest.generation == AggregateStateGeneration::from_binding(binding))
+            .filter(|latest| generation == latest.generation)
         else {
             self.from = None;
             self.published = PublishedState::Replace;
-            return;
+            return Ok(());
         };
         let exact_published_state = matches!(self.published, PublishedState::Unchanged(_));
         let publication_matches = published_view_version_id == Some(current_view_version_id);
         if exact_published_state && publication_matches {
             // A successful COMMENT carry changes only the published V version.
-            return;
+            return Ok(());
         }
         if exact_published_state {
             self.published = PublishedState::Replace;
             self.from = None;
-            return;
+            return Ok(());
         }
-        if latest.view_version_id != Some(current_view_version_id)
+        if latest.view_version_id != current_view_version_id
             || ((first_publication || !publication_matches)
                 && latest.update != AggregateStateUpdate::Complete)
             || latest
@@ -179,6 +180,7 @@ impl AggregateRefreshBaseline {
         } else if !publication_matches {
             self.published = PublishedState::Replace;
         }
+        Ok(())
     }
 
     pub fn effects(
@@ -298,9 +300,14 @@ mod tests {
             digest: DocumentRevision::from_canonical_bytes(b"layout"),
         };
         let operation = ConnectorMutationOperationId::from_bytes([2; 16]);
-        let fixture = MvDocumentFixture::new();
-        let (_, storage) = keyed_view_fixture(Some(5), true);
-        let public = fixture_public_view(&storage.table, &fixture.definition);
+        let fixture = MvDocumentFixture::aggregate();
+        let (_, storage, _) = keyed_view_fixture(Some(5), true);
+        let public = fixture_public_view(
+            &storage.table,
+            &fixture.definition,
+            &fixture.binding,
+            &fixture.interpretation,
+        );
         let mut binding = fixture.binding;
         prepare_fixture_view_binding(&mut binding, &public).unwrap();
         binding.aggregate_state = Some(AggregateStateBinding {
@@ -342,8 +349,8 @@ mod tests {
         let mut baseline = AggregateRefreshBaseline {
             head: Some(6),
             latest: Some(AggregateStateRecord {
-                generation: AggregateStateGeneration::from_binding(&original),
-                view_version_id: Some(1),
+                generation: AggregateStateGeneration::from_binding(&original).unwrap(),
+                view_version_id: 1,
                 operation,
                 update: AggregateStateUpdate::Incremental,
                 binding: identity(&original),
@@ -354,11 +361,22 @@ mod tests {
             from: Some(endpoint(11)),
             published: PublishedState::Incremental(window),
         };
+        let mut missing_view = original.clone();
+        missing_view.view = None;
+        assert!(
+            baseline
+                .require_view_generation(identity(&original), &missing_view, false, 1, Some(1))
+                .is_err()
+        );
         let mut exact = baseline.clone();
-        exact.require_view_generation(identity(&original), &original, false, 1, Some(1));
+        exact
+            .require_view_generation(identity(&original), &original, false, 1, Some(1))
+            .unwrap();
         assert_eq!(exact.from, baseline.from);
 
-        baseline.require_view_generation(identity(&binding), &binding, false, 1, Some(1));
+        baseline
+            .require_view_generation(identity(&binding), &binding, false, 1, Some(1))
+            .unwrap();
         assert!(baseline.from.is_none());
         assert_eq!(baseline.head, Some(window.to));
         assert!(

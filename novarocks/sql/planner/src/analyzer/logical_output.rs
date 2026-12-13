@@ -1486,28 +1486,26 @@ mod scalar_domain_tests {
 
     #[test]
     fn m07_window_final_compiler_scalar_proof_matches_the_frozen_output() {
-        // Variant comes from the exact fixture catalog declaration. JSON
-        // and unbounded VARCHAR retain their source-free ScalarValueV1 paths.
         use novarocks_physical_plan::ResultValueDomain as D;
-        use novarocks_result_types::ScalarValueType as V;
+        use novarocks_scalar_types::{ValueKind as V, ValueLogicalType as L};
         for (sql, uses_catalog, domain, scalar) in [
             (
                 "select first_value(json_parse('{}')) over ()",
                 false,
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select lead(json_parse('{}'),1,null) over (order by 1)",
                 false,
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select lag(json_parse('{}'),1,null) over (order by 1)",
                 false,
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select lead(cast('plain' as varchar),1,'fallback') over (order by 1)",
@@ -1519,25 +1517,25 @@ mod scalar_domain_tests {
                 "select lag(cast(7 as bigint),1,2) over (order by 1)",
                 false,
                 D::Plain,
-                V::SignedInteger(64),
+                V::Scalar(arrow::datatypes::DataType::Int64),
             ),
             (
                 "select first_value(v) over () from t",
                 true,
                 D::Variant,
-                V::Variant,
+                V::Nominal(L::Variant),
             ),
             (
                 "with q as (select v from t) select lead(v,1) over (order by 1) from q",
                 true,
                 D::Variant,
-                V::Variant,
+                V::Nominal(L::Variant),
             ),
             (
                 "with q as (select v from t) select lag(v,1) over (order by 1) from q",
                 true,
                 D::Variant,
-                V::Variant,
+                V::Nominal(L::Variant),
             ),
         ] {
             let completed = compile_scalar_proof(sql, uses_catalog);
@@ -1556,16 +1554,7 @@ mod scalar_domain_tests {
                 expected_domain,
                 "complete frozen Window output: {sql}"
             );
-            let schema = completed
-                .scalar_schema()
-                .unwrap_or_else(|error| panic!("{sql}: {error}"));
-            assert_eq!(schema.field().value_type, scalar, "{sql}");
-            assert_eq!(
-                schema.field().nullable,
-                result.fields[0].ty.nullable(),
-                "{sql}"
-            );
-            assert_eq!(schema.source_slot(), None);
+            assert_eq!(*result.fields[0].ty.value_type().kind(), scalar, "{sql}");
             novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
         }
     }
@@ -2181,78 +2170,50 @@ mod scalar_domain_tests {
         // Final compiler proofs use installed suppliers of the same exact
         // domains; declaration-only functions do not imply pure CPU presence.
         use novarocks_physical_plan::ResultValueDomain as D;
-        use novarocks_result_types::{
-            NamedScalarField as N, ScalarField as F, ScalarOpaqueType as O, ScalarValueType as V,
+        use novarocks_scalar_types::{
+            ValueField, ValueKind as V, ValueLogicalType as L, ValueTypeRef,
+            ValueTypeStorageLifetime as Hold,
         };
+        let item = |kind| ValueTypeRef::try_new(kind, true, Hold::pure()).unwrap();
         for (sql, uses_catalog, domain, scalar) in [
             (
                 "select element_at([json_parse('{}')],1)",
                 false,
                 D::Json,
-                V::Json,
+                V::Nominal(L::Json),
             ),
             (
                 "select [json_parse('{}')]",
                 false,
                 D::Plain,
-                V::List(Box::new(F {
-                    nullable: true,
-                    value_type: V::Json,
-                })),
+                V::List(item(V::Nominal(L::Json))),
             ),
             (
                 "select [v] from t",
                 true,
                 D::Plain,
-                V::List(Box::new(F {
-                    nullable: true,
-                    value_type: V::Variant,
-                })),
+                V::List(item(V::Nominal(L::Variant))),
             ),
             (
                 "select element_at([v],1) from t",
                 true,
                 D::Variant,
-                V::Variant,
+                V::Nominal(L::Variant),
             ),
             (
                 "select [r] from t",
                 true,
                 D::Plain,
-                V::List(Box::new(F {
-                    nullable: true,
-                    value_type: V::Struct(vec![
-                        N {
-                            name: "json".to_owned(),
-                            field: F {
-                                nullable: true,
-                                value_type: V::Json,
-                            },
-                        },
-                        N {
-                            name: "bitmap".to_owned(),
-                            field: F {
-                                nullable: true,
-                                value_type: V::Opaque(O::Bitmap),
-                            },
-                        },
-                    ]),
-                })),
+                V::List(item(V::Struct(Box::from([
+                    ValueField::new("json", item(V::Nominal(L::Json)), Hold::pure()),
+                    ValueField::new("bitmap", item(V::Nominal(L::Bitmap)), Hold::pure()),
+                ])))),
             ),
         ] {
             let completed = compile_scalar_proof(sql, uses_catalog);
             let result = completed.plan().result_port().unwrap();
             assert_eq!(result.fields[0].domain, domain, "{sql}");
-            let schema = completed
-                .scalar_schema()
-                .unwrap_or_else(|error| panic!("{sql}: {error}"));
-            assert_eq!(schema.field().value_type, scalar, "{sql}");
-            assert_eq!(
-                schema.field().nullable,
-                result.fields[0].ty.nullable(),
-                "{sql}"
-            );
-            assert_eq!(schema.source_slot(), None);
+            assert_eq!(*result.fields[0].ty.value_type().kind(), scalar, "{sql}");
             novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
         }
     }

@@ -349,7 +349,6 @@ fn fixture_family(
         result_value
     };
     let result_port = ResultPort {
-        scalar_schema: None,
         fragment: builder.id(),
         output: builder.construction_node(output).unwrap().output.clone(),
         fields: if matches!(shape, Shape::Filter) {

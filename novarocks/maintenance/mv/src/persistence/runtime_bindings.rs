@@ -223,28 +223,57 @@ mod tests {
     use crate::persistence::test_support::KeyedProjectionFixture;
     use crate::product::MvTarget;
 
+    fn runtime_schema(
+        facts: &super::super::test_support::MvDocumentFixture,
+        schema: &MvExactTargetSchemaFacts,
+    ) -> Result<MvRuntimeBindings, String> {
+        let metadata =
+            ConnectorCommittedVersion::try_new(bytes::Bytes::from_static(b"metadata"), Some(11))
+                .unwrap();
+        reconstruct_runtime_bindings(
+            &facts.binding,
+            &facts.interpretation,
+            &facts.object_id,
+            &metadata,
+            schema,
+        )
+    }
+
     fn fixture(
         retraction: bool,
     ) -> (
-        super::super::keyed_documents::MvKeyedDocumentProjection,
+        super::super::test_support::MvDocumentFixture,
         MvExactTargetSchemaFacts,
     ) {
-        let mut fixture =
-            KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
+        let mut facts = super::super::test_support::MvDocumentFixture::branch_layout();
         if retraction {
-            fixture = fixture.with_retraction_count();
+            facts = facts.with_retraction_count();
         }
-        let facts = fixture.build().unwrap();
-        let schema = schema_for(&facts);
+        let schema = physical_schema(
+            &facts.interpretation,
+            facts.object_id.clone(),
+            ConnectorCommittedVersion::try_new(bytes::Bytes::from_static(b"metadata"), Some(11))
+                .unwrap(),
+        );
         (facts, schema)
     }
 
     fn schema_for(
         facts: &super::super::keyed_documents::MvKeyedDocumentProjection,
     ) -> MvExactTargetSchemaFacts {
+        physical_schema(
+            facts.interpretation(),
+            facts.source_revision().target_object_id.clone(),
+            facts.metadata_version().clone(),
+        )
+    }
+    fn physical_schema(
+        interpretation: &super::super::codec::InterpretationDocument,
+        object_id: ConnectorTableObjectId,
+        metadata_version: ConnectorCommittedVersion,
+    ) -> MvExactTargetSchemaFacts {
         let mut seen = BTreeSet::new();
-        let fields = facts
-            .interpretation()
+        let fields = interpretation
             .target
             .fields
             .iter()
@@ -259,13 +288,13 @@ mod tests {
             })
             .collect();
         MvExactTargetSchemaFacts {
-            object_id: facts.source_revision().target_object_id.clone(),
-            metadata_version: facts.metadata_version().clone(),
-            schema_version: facts.interpretation().target.schema_version.clone(),
-            partition_spec_version: facts.interpretation().target.partition_spec_version.clone(),
-            sort_order_version: facts.interpretation().target.sort_order_version.clone(),
+            object_id,
+            metadata_version,
+            schema_version: interpretation.target.schema_version.clone(),
+            partition_spec_version: interpretation.target.partition_spec_version.clone(),
+            sort_order_version: interpretation.target.sort_order_version.clone(),
             fields,
-            partition_fields: facts.interpretation().target.partition_fields.clone(),
+            partition_fields: interpretation.target.partition_fields.clone(),
         }
     }
 
@@ -273,7 +302,7 @@ mod tests {
     fn reverse_binding_retains_avg_algorithm_order_apply_key_and_shared_branch_field() {
         let (facts, mut schema) = fixture(false);
         schema.fields.reverse();
-        let result = reconstruct_keyed_runtime_bindings(&facts, &schema).unwrap();
+        let result = runtime_schema(&facts, &schema).unwrap();
         assert_eq!(result.outputs.len(), 1);
         assert_eq!(result.aggregates[0].states[0].role, StateRole::AvgSum);
         assert_eq!(result.aggregates[0].states[1].role, StateRole::AvgCount);
@@ -286,7 +315,7 @@ mod tests {
     #[test]
     fn reverse_binding_retains_internal_retraction_count_and_encoding() {
         let (facts, schema) = fixture(true);
-        let result = reconstruct_keyed_runtime_bindings(&facts, &schema).unwrap();
+        let result = runtime_schema(&facts, &schema).unwrap();
         assert_eq!(result.aggregates.len(), 2);
         assert!(result.aggregates.iter().any(|aggregate| {
             aggregate
@@ -305,16 +334,16 @@ mod tests {
             Some(11),
         )
         .unwrap();
-        assert!(reconstruct_keyed_runtime_bindings(&facts, &wrong).is_err());
+        assert!(runtime_schema(&facts, &wrong).is_err());
         let mut missing = schema.clone();
         missing.fields.pop();
-        assert!(reconstruct_keyed_runtime_bindings(&facts, &missing).is_err());
+        assert!(runtime_schema(&facts, &missing).is_err());
         let mut duplicate = schema.clone();
         duplicate.fields.push(duplicate.fields[0].clone());
-        assert!(reconstruct_keyed_runtime_bindings(&facts, &duplicate).is_err());
+        assert!(runtime_schema(&facts, &duplicate).is_err());
         let mut wrong_type = schema;
         wrong_type.fields[0].nullable = !wrong_type.fields[0].nullable;
-        assert!(reconstruct_keyed_runtime_bindings(&facts, &wrong_type).is_err());
+        assert!(runtime_schema(&facts, &wrong_type).is_err());
     }
 
     #[test]

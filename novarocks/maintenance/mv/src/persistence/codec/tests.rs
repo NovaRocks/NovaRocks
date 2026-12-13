@@ -45,13 +45,13 @@ fn apply_key_id(value: u8) -> ApplyKeyIdentity {
 }
 
 fn sample_interpretation(definition: &EncodedDocument) -> InterpretationDocument {
-    let mut interpretation = MvDocumentFixture::new().interpretation;
+    let mut interpretation = MvDocumentFixture::branch_layout().interpretation;
     interpretation.definition_revision = definition.revision();
     interpretation
 }
 
 fn retraction_count_interpretation(definition: &EncodedDocument) -> InterpretationDocument {
-    let mut interpretation = MvDocumentFixture::new()
+    let mut interpretation = MvDocumentFixture::branch_layout()
         .with_retraction_count()
         .interpretation;
     interpretation.definition_revision = definition.revision();
@@ -59,7 +59,7 @@ fn retraction_count_interpretation(definition: &EncodedDocument) -> Interpretati
 }
 
 fn sample_configuration() -> ConfigurationDocument {
-    MvDocumentFixture::new().configuration
+    MvDocumentFixture::branch_layout().configuration
 }
 
 #[test]
@@ -81,7 +81,7 @@ fn current_query_runtime_maps_purely_without_reprinting_sql() {
 
 #[test]
 fn neutral_runtime_facts_exhaustively_rebuild_interpretation() {
-    let interpretation = MvDocumentFixture::new().interpretation;
+    let interpretation = MvDocumentFixture::branch_layout().interpretation;
     let runtime_interpretation = RuntimeInterpretationFacts::from(&interpretation);
     let rebuilt_interpretation =
         InterpretationDocument::try_from(runtime_interpretation).expect("rebuilt interpretation");
@@ -142,7 +142,7 @@ fn definition_interpretation_configuration_round_trip_with_exact_references() {
         configuration
     );
 
-    let fixture = MvDocumentFixture::new();
+    let fixture = MvDocumentFixture::branch_layout();
     crate::persistence::validation::validate_binding_interpretation(
         &fixture.binding,
         encoded_definition.revision(),
@@ -510,7 +510,7 @@ fn strict_wire_rejects_unknown_duplicate_missing_and_unknown_enum() {
 
 #[test]
 fn stale_definition_revision_is_rejected_by_the_interpretation_graph() {
-    let fixture = MvDocumentFixture::new();
+    let fixture = MvDocumentFixture::branch_layout();
     let interpretation = fixture.interpretation;
     assert!(
         crate::persistence::validation::validate_binding_interpretation(
@@ -605,10 +605,11 @@ fn valid_binding_with_many_outputs_and_source_fields_roundtrips() {
         4_100,
         1,
     );
-    assert!(fixture.binding.outputs.len() > 4_096);
-    let bytes = keyed::encode_binding(&fixture.binding).unwrap();
+    let fixture = fixture.build().unwrap();
+    assert!(fixture.binding().outputs.len() > 4_096);
+    let bytes = keyed::encode_binding(fixture.binding()).unwrap();
     let decoded = keyed::decode_binding(bytes.as_bytes()).unwrap();
-    assert_eq!(decoded, fixture.binding);
+    assert_eq!(&decoded, fixture.binding());
     assert_eq!(
         keyed::encode_binding(&decoded).unwrap().as_bytes(),
         bytes.as_bytes()
@@ -639,7 +640,7 @@ fn keyed_aggregate_publication_checks_state_format() {
     legacy.aggregates[0].function_identity = "max".to_owned();
     let mut missing_signature = legacy.clone();
     missing_signature.aggregates[0].binding_signature = None;
-    assert!(keyed::encode_keyed_interpretation(&missing_signature).is_err());
+    assert!(keyed::encode_view_interpretation(&missing_signature).is_err());
 
     let args = [FunctionArgument::Value {
         value_type: FunctionValueType::new(DataType::Float64, true),
@@ -662,8 +663,8 @@ fn keyed_aggregate_publication_checks_state_format() {
     previous.state_format =
         novarocks_functions::AggregateStateFormatIdentity::try_new("legacy-state-v1").unwrap();
     legacy.aggregates[0].semantic_contract = Some(previous);
-    let bytes = keyed::encode_keyed_interpretation(&legacy).unwrap();
-    let decoded = keyed::decode_keyed_interpretation(bytes.as_bytes()).unwrap();
+    let bytes = keyed::encode_view_interpretation(&legacy).unwrap();
+    let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
     assert_eq!(decoded.state_slots, legacy.state_slots);
     let refusal = validate_published_aggregate_contracts(&decoded).unwrap_err();
     assert!(refusal.contains("legacy-state-v1"));
@@ -673,21 +674,21 @@ fn keyed_aggregate_publication_checks_state_format() {
         novarocks_functions::FunctionOverloadId::try_new("builtin.aggregate/max/unsupported")
             .unwrap();
     legacy.aggregates[0].semantic_contract = Some(previous_overload);
-    let bytes = keyed::encode_keyed_interpretation(&legacy).unwrap();
-    let decoded = keyed::decode_keyed_interpretation(bytes.as_bytes()).unwrap();
+    let bytes = keyed::encode_view_interpretation(&legacy).unwrap();
+    let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
     let refusal = validate_published_aggregate_contracts(&decoded).unwrap_err();
     assert!(refusal.contains("no longer admitted"));
 
     legacy.aggregates[0].semantic_contract = Some(selected);
-    let bytes = keyed::encode_keyed_interpretation(&legacy).unwrap();
-    let decoded = keyed::decode_keyed_interpretation(bytes.as_bytes()).unwrap();
+    let bytes = keyed::encode_view_interpretation(&legacy).unwrap();
+    let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
     assert_eq!(decoded, legacy);
     validate_published_aggregate_contracts(&decoded).unwrap();
 }
 
 #[test]
 fn legacy_non_aggregate_interpretation_decodes_and_differs_from_new_content_layout() {
-    use crate::persistence::keyed_documents::build_keyed_versions;
+    use crate::persistence::keyed_documents::build_view_keyed_versions;
     use crate::persistence::rebuild_classification::{
         RebuildEvidence, RefreshBindingClassification, classify_refresh_binding,
     };
@@ -700,22 +701,42 @@ fn legacy_non_aggregate_interpretation_decodes_and_differs_from_new_content_layo
         2,
         2,
         5,
-    );
-    let legacy = build_keyed_versions(
-        &fixture.definition,
-        &fixture.interpretation,
-        fixture.binding.clone(),
-        fixture.mapping.clone(),
+    )
+    .build()
+    .unwrap();
+    let current = fixture.versions();
+    let mut old = fixture.interpretation().clone();
+    let synthetic = MvDocumentFixture::branch_layout().interpretation;
+    old.apply_key = synthetic.apply_key;
+    old.apply_key.as_mut().unwrap().kind = ApplyKeyKind::BaseRowId;
+    old.branches = synthetic.branches;
+    for (branch, id) in old.branches.iter_mut().zip([1, 2]) {
+        branch.relation_occurrence_ids = vec![id];
+        branch.output_ids = old.outputs.iter().map(|o| o.output_id.clone()).collect();
+    }
+    old.target
+        .fields
+        .extend(synthetic.target.fields.into_iter().filter(|field| {
+            matches!(
+                field.logical_identity,
+                PhysicalFieldLogicalIdentity::ApplyKey(_) | PhysicalFieldLogicalIdentity::Branch(_)
+            )
+        }));
+    let legacy = build_view_keyed_versions(
+        &old,
+        fixture.binding().clone(),
+        current.mapping_document.clone(),
+        None,
     )
     .unwrap();
     let bytes = legacy.interpretation.content();
-    let mut content = keyed::decode_keyed_interpretation(bytes).unwrap();
+    let mut content = keyed::decode_view_interpretation(bytes).unwrap();
     assert_eq!(content.apply_key_kind(), Some(ApplyKeyKind::BaseRowId));
     assert!(!content.is_aggregate());
     assert!(crate::persistence::validation::validate_new_interpretation(&content).is_err());
 
     content.apply_key = None;
-    assert!(keyed::encode_keyed_interpretation(&content).is_err());
+    assert!(keyed::encode_view_interpretation(&content).is_err());
     content.branches.clear();
     content.target.fields.retain(|field| {
         !matches!(
@@ -723,14 +744,8 @@ fn legacy_non_aggregate_interpretation_decodes_and_differs_from_new_content_layo
             PhysicalFieldLogicalIdentity::ApplyKey(_) | PhysicalFieldLogicalIdentity::Branch(_)
         )
     });
-    let current = build_keyed_versions(
-        &fixture.definition,
-        &content,
-        fixture.binding,
-        fixture.mapping,
-    )
-    .unwrap();
-    let current_l = keyed::decode_keyed_interpretation(current.interpretation.content()).unwrap();
+    assert_eq!(&content, fixture.interpretation());
+    let current_l = keyed::decode_view_interpretation(current.interpretation.content()).unwrap();
     assert!(current_l.apply_key.is_none());
     assert!(current_l.branches.is_empty());
     assert!(crate::persistence::validation::validate_new_interpretation(&current_l).is_ok());
@@ -738,11 +753,43 @@ fn legacy_non_aggregate_interpretation_decodes_and_differs_from_new_content_layo
     assert!(matches!(
         classify_refresh_binding::<String>(
             RebuildEvidence::from(&legacy),
-            Ok(RebuildEvidence::from(&current)),
+            Ok(RebuildEvidence::from(current)),
             PublicationEvidence::Unpublished(&root),
             &[],
         ).unwrap(),
         RefreshBindingClassification::NeedsRebuild(Marker::NeedsRebuild { changes, .. })
             if changes.len() == 1 && changes[0].kind == BindingChangeKind::Interpretation
     ));
+}
+
+#[test]
+fn view_binding_has_no_legacy_publication_count() {
+    let facts = crate::persistence::test_support::sample_keyed_projection(
+        crate::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+        Some(17),
+    );
+    let mut b = facts.binding().clone();
+    let source = b.occurrences.first().unwrap().clone();
+    for size in [65_535, 65_536] {
+        b.occurrences = (1..=size)
+            .map(|id: u32| {
+                let mut occurrence = source.clone();
+                occurrence.occurrence_id = id;
+                occurrence.facts.occurrence = bytes::Bytes::copy_from_slice(&id.to_be_bytes());
+                occurrence
+            })
+            .collect();
+        let encoded = keyed::encode_binding(&b).unwrap();
+        assert_eq!(
+            keyed::decode_binding(encoded.as_bytes())
+                .unwrap()
+                .occurrences
+                .len(),
+            size as usize
+        );
+    }
+    b.occurrences[0].occurrence_id = 2;
+    assert!(keyed::encode_binding(&b).is_err());
+    b.occurrences.clear();
+    assert!(keyed::encode_binding(&b).is_err());
 }

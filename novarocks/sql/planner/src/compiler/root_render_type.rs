@@ -76,22 +76,24 @@ pub fn client_render_schema_from_port(
     family_schema(&result.fields, family)
 }
 
-fn root_domain_matches(field: &ResultField) -> bool {
-    // This legacy root summary can check consistency but cannot author or
-    // replace any node of the complete declaration.
-    matches!(
-        (field.domain, field.ty.logical_type()),
-        (
-            Domain::Plain,
-            V::Physical | V::LargeInt | V::Uuid | V::Number
-        ) | (Domain::Json, V::Json)
-            | (Domain::Variant, V::Variant)
-            | (Domain::Hll, V::Hll)
-            | (Domain::Bitmap, V::Bitmap)
-            | (Domain::Object, V::Object)
-            | (Domain::Percentile, V::Percentile)
-    )
+fn map_children(entries: &Field) -> Result<(&Field, &Field), String> {
+    let invalid = || "scalar logical identity or storage is unsupported or inconsistent".to_owned();
+    if entries.name() != "entries" || entries.is_nullable() {
+        return Err(invalid());
+    }
+    let D::Struct(fields) = entries.data_type() else {
+        return Err(invalid());
+    };
+    if fields.len() != 2
+        || fields[0].name() != "key"
+        || fields[1].name() != "value"
+        || fields[0].is_nullable()
+    {
+        return Err(invalid());
+    }
+    Ok((&fields[0], &fields[1]))
 }
+
 // Design: ADR-0203 (docs/adr/ADR-0203-client-result-presentation-and-trino-paged-delivery.md)
 fn family_schema(
     fields: &[ResultField],
@@ -114,7 +116,7 @@ fn family_schema(
         0,
     )?;
     for field in fields {
-        if !root_domain_matches(field) {
+        if field.domain != Domain::from_logical_type(field.ty.logical_type()) {
             return Err(invalid().into());
         }
         bounds.name(field.alias.as_deref().unwrap_or(&field.name))?;
@@ -346,7 +348,7 @@ fn preflight(
             else {
                 return Err(invalid());
             };
-            let (key_layout, value_layout) = super::root_scalar_type::map_children(entries)?;
+            let (key_layout, value_layout) = map_children(entries)?;
             bounds.add(2 * size_of::<RenderField>(), 0)?;
             preflight(key, key_layout.data_type(), false, depth + 1, bounds)?;
             preflight(value, value_layout.data_type(), false, depth + 1, bounds)?;
@@ -409,7 +411,7 @@ fn validate_trino_type(
             else {
                 return Err(invalid().into());
             };
-            let (key_layout, value_layout) = super::root_scalar_type::map_children(entries)?;
+            let (key_layout, value_layout) = map_children(entries)?;
             validate_trino_type(key, key_layout.data_type(), column)?;
             validate_trino_type(value, value_layout.data_type(), column)?;
         }
@@ -482,7 +484,7 @@ fn build(value: &ValueTypeRef, layout: &D) -> Result<RenderField, String> {
             else {
                 return Err(invalid());
             };
-            let (key_layout, value_layout) = super::root_scalar_type::map_children(entries)?;
+            let (key_layout, value_layout) = map_children(entries)?;
             N::Map {
                 key: Box::new(build(key, key_layout.data_type())?),
                 value: Box::new(build(value, value_layout.data_type())?),
@@ -850,7 +852,6 @@ mod tests {
 
     fn port(fields: Vec<ResultField>) -> novarocks_physical_plan::ResultPort {
         novarocks_physical_plan::ResultPort {
-            scalar_schema: None,
             fragment: novarocks_physical_plan::FragmentId::new(1),
             output: novarocks_physical_plan::OutputPort {
                 node: novarocks_physical_plan::NodeId::new(1),

@@ -576,9 +576,12 @@ mod tests {
     fn pin_identity_validation_retains_repeated_definition_occurrences() {
         let projection = StoredKeyedMvProjection {
             mv_id: 1,
-            facts: ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), None)
-                .build()
-                .expect("projection"),
+            facts: ProjectionFixture::repeated(
+                MvTarget::from_parts(Some("ice"), "sales", "mv"),
+                None,
+            )
+            .build()
+            .expect("projection"),
         };
         let base = make_ref("ice", "sales", "orders");
         let pin = make_pin(&[

@@ -1105,7 +1105,6 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
     })
     .unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: CONSUMER,
         output: OutputPort {
             node: RECEIVER,

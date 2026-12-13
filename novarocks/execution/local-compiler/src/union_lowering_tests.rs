@@ -507,7 +507,6 @@ fn finish_package(
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: fragment.nodes()[&root].output.clone(),
         fields: result_values

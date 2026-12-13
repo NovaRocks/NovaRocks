@@ -507,11 +507,7 @@ impl MvStorageReadCandidate {
         bindings: &QueryTableBindingStore,
         context: ConnectorRequestContext,
     ) -> Result<Option<BTreeMap<u32, MvReadSource>>, SqlCompileError> {
-        let public = self
-            .current
-            .public_view
-            .as_ref()
-            .expect("observation derives from V");
+        let public = &self.current.public_view;
         let Some(publication) = self.current.servable_publication() else {
             return Ok(None);
         };
@@ -800,11 +796,7 @@ impl MvStorageReadCandidate {
         .map_err(SqlCompileError::Compilation)?;
         let nested = MvNestedViewObservation {
             public_identity: self.view.definition.identity.clone(),
-            version: current
-                .public_view
-                .as_ref()
-                .expect("qualified S has a V")
-                .version,
+            version: current.public_view.version,
             storage_object: current.view.object_id.clone(),
             snapshot: Some(scan_snapshot),
             publication_snapshot: Some(publication_snapshot),

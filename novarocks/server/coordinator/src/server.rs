@@ -2292,7 +2292,7 @@ mod tests {
         let physical =
             MvTarget::from_parts(Some("ice"), "reporting", "__novarocks_mv_storage_witness");
         let facts = KeyedProjectionFixture::new(physical.clone(), Some(1))
-            .build_view_backed()
+            .build()
             .unwrap();
         readiness
             .seed_projection(uuid::Uuid::now_v7(), facts)

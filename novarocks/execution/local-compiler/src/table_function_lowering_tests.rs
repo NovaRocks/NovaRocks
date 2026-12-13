@@ -601,7 +601,6 @@ fn package(
         .unwrap();
     let output = fragment.nodes()[&fragment.root()].output.clone();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output

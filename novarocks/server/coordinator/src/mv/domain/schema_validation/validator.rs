@@ -341,22 +341,8 @@ mod tests {
     }
     #[test]
     fn non_aggregate_sources_require_v2_or_v3_without_row_lineage() {
-        let mut fixture =
+        let fixture =
             ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
-        fixture.interpretation.aggregates.clear();
-        fixture.interpretation.state_slots.clear();
-        fixture.interpretation.branches.clear();
-        fixture.interpretation.apply_key = None;
-        fixture.interpretation.target.fields.retain(|field| {
-            matches!(
-                field.logical_identity,
-                PhysicalFieldLogicalIdentity::Output(_)
-            )
-        });
-        fixture.mapping = novarocks_mv::persistence::test_support::fixture_mapping(
-            &fixture.binding,
-            &fixture.interpretation,
-        );
         let projection = StoredKeyedMvProjection {
             mv_id: 1,
             facts: fixture.build().unwrap(),

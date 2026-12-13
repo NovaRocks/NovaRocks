@@ -78,7 +78,6 @@ fn finish(
         PlanBuilder::new(PlanVersionId::try_new([1; 16]).unwrap()).with_constant_pools(constants);
     plan.add_fragment(fragment).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: OutputPort {
             node: root,

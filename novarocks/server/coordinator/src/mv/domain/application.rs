@@ -105,7 +105,6 @@ pub struct MvCreateStatement {
     pub select_sql: String,
     pub select_query: Query,
     pub storage: MvCreateStorage,
-    pub primary_key: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

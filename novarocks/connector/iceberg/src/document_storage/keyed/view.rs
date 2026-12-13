@@ -206,25 +206,19 @@ pub(crate) fn mv_binding_root(
             .copied()
             .ok_or_else(|| corrupt(&key, format!("missing MV {name} reference")))
     };
-    if binding.format().version() == 5 {
-        let interpretation = document(reference("interpretation")?, "interpretation")?;
-        let mapping = document(reference("mapping")?, "mapping")?;
-        let has_aggregate_layout = binding.references().contains_key("aggregate-layout");
-        if !interpretation.references().is_empty()
-            || !mapping.references().is_empty()
-            || binding.references().len() != 2 + usize::from(has_aggregate_layout)
-        {
-            return Err(corrupt(&key, "invalid view-based MV binding references").into());
-        }
-        reference_closure(&properties.versions, [binding_identity])?;
-        return Ok(Some(binding_identity));
+    if binding.format().version() != 5 {
+        return Err(corrupt(&key, "unsupported MV binding version").into());
     }
-    let definition = reference("definition")?;
-    document(definition, "definition")?;
     let interpretation = document(reference("interpretation")?, "interpretation")?;
-    if interpretation.references().get("definition") != Some(&definition) {
-        return Err(corrupt(&key, "MV interpretation binds a different definition").into());
+    let mapping = document(reference("mapping")?, "mapping")?;
+    let has_aggregate_layout = binding.references().contains_key("aggregate-layout");
+    if !interpretation.references().is_empty()
+        || !mapping.references().is_empty()
+        || binding.references().len() != 2 + usize::from(has_aggregate_layout)
+    {
+        return Err(corrupt(&key, "invalid view-based MV binding references").into());
     }
+    reference_closure(&properties.versions, [binding_identity])?;
     Ok(Some(binding_identity))
 }
 

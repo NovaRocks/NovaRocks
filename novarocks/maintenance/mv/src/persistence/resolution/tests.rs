@@ -10,7 +10,7 @@ use crate::persistence::codec::{
 };
 use crate::persistence::identity::NativeDataVersion;
 use crate::persistence::keyed_documents::{
-    keyed_recovery_publication_document_set, keyed_view_fixture, resolve_current_keyed_documents,
+    keyed_recovery_publication_document_set, keyed_view_fixture, resolve_current_view_documents,
 };
 use novarocks_connector_api::connector::{DocumentIdentity, SnapshotFileTotals};
 use novarocks_connector_types::ConnectorMutationOperationId;
@@ -89,8 +89,8 @@ fn pending(publication: PublicationIdentity, attempt: u8) -> Marker {
 
 #[test]
 fn bound_publication_uses_its_own_markers() {
-    let (catalog, mut view) = keyed_view_fixture(Some(17), true);
-    let original = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let (catalog, mut view, public) = keyed_view_fixture(Some(17), true);
+    let original = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     let publication = original
         .publication
         .as_ref()
@@ -101,7 +101,7 @@ fn bound_publication_uses_its_own_markers() {
         &mut view,
         pending(PublicationIdentity::try_new(vec![8; 16]).unwrap(), 2),
     );
-    let observed = resolve_current_keyed_documents(view, catalog).unwrap();
+    let observed = resolve_current_view_documents(view, catalog, &public).unwrap();
 
     assert_eq!(
         observed.applicable_publication(),
@@ -117,8 +117,8 @@ fn bound_publication_uses_its_own_markers() {
 
 #[test]
 fn recovery_record_requires_its_new_publication_on_the_same_snapshot() {
-    let (catalog, mut view) = keyed_view_fixture(Some(17), true);
-    let old = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let (catalog, mut view, public) = keyed_view_fixture(Some(17), true);
+    let old = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     let mut next = old.publication.unwrap();
     let recovered = next.publication_id;
     next.publication_id = PublicationIdentity::try_new(vec![9; 16]).unwrap();
@@ -132,22 +132,22 @@ fn recovery_record_requires_its_new_publication_on_the_same_snapshot() {
     view.current_records = keyed_recovery_publication_document_set(&old.versions, &next, &recovery)
         .unwrap()
         .records;
-    let rebuilt = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let rebuilt = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     assert_eq!(rebuilt.publication, Some(next));
     assert_eq!(rebuilt.recovery, Some(recovery.clone()));
 
     let mut different_operation = recovery;
     different_operation.operation = ConnectorMutationOperationId::from_bytes([8; 16]);
     view.current_records[1] = different_operation.encode().unwrap();
-    assert!(resolve_current_keyed_documents(view.clone(), catalog.clone()).is_err());
+    assert!(resolve_current_view_documents(view.clone(), catalog.clone(), &public).is_err());
     view.current_records.remove(0);
-    assert!(resolve_current_keyed_documents(view, catalog).is_err());
+    assert!(resolve_current_view_documents(view, catalog, &public).is_err());
 }
 
 #[test]
 fn retirement_is_manageable_with_the_exact_invalid_record_and_blocks_serving() {
-    let (catalog, mut view) = keyed_view_fixture(Some(17), true);
-    let original = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let (catalog, mut view, public) = keyed_view_fixture(Some(17), true);
+    let original = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     let retirement = RetirementRecord {
         retired_publication: original.publication.unwrap().publication_id,
         operation: ConnectorMutationOperationId::from_bytes([8; 16]),
@@ -157,13 +157,14 @@ fn retirement_is_manageable_with_the_exact_invalid_record_and_blocks_serving() {
         content_fingerprint: Some([7; 16]),
     };
     view.current_records = vec![retirement.encode().unwrap()];
+    view.current_refresh_state = Ok(None);
     view.current_snapshot_file_totals = SnapshotFileTotals {
         data_files: Some(0),
         delete_files: Some(0),
     };
 
     // Direct reading still checks the exact binding envelope.
-    assert!(resolve_current_keyed_documents(view.clone(), catalog.clone()).is_err());
+    assert!(resolve_current_view_documents(view.clone(), catalog.clone(), &public).is_err());
     add_marker(
         &mut view,
         Marker::Invalid {
@@ -171,7 +172,7 @@ fn retirement_is_manageable_with_the_exact_invalid_record_and_blocks_serving() {
             retirement_record_revision: retirement.revision().unwrap(),
         },
     );
-    let observed = resolve_current_keyed_documents(view, catalog).unwrap();
+    let observed = resolve_current_view_documents(view, catalog, &public).unwrap();
     assert_eq!(
         observed.applicable_publication(),
         &ApplicablePublication::RetiredPublication(retirement)
@@ -186,9 +187,9 @@ fn retirement_is_manageable_with_the_exact_invalid_record_and_blocks_serving() {
 
 #[test]
 fn unattributed_snapshot_never_serves_and_invalid_precedes_strict_recovery() {
-    let (catalog, mut view) = keyed_view_fixture(Some(17), false);
+    let (catalog, mut view, public) = keyed_view_fixture(Some(17), false);
     view.before_first_data_publication = false;
-    let observed = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let observed = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     assert_eq!(
         observed.applicable_publication(),
         &ApplicablePublication::Unattributed
@@ -198,7 +199,7 @@ fn unattributed_snapshot_never_serves_and_invalid_precedes_strict_recovery() {
     assert!(!observed.eligibility().strict_recovery_required);
     let p = PublicationIdentity::try_new(vec![8; 16]).unwrap();
     let pending_key = add_marker(&mut view, pending(p.clone(), 2));
-    let observed = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let observed = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     assert!(observed.eligibility().strict_recovery_required);
     assert!(observed.eligibility().automatic_refresh);
 
@@ -211,7 +212,7 @@ fn unattributed_snapshot_never_serves_and_invalid_precedes_strict_recovery() {
     );
     let selected = FrozenMvMarkerKeys::capture(&view);
     assert!(selected.keys().contains(&pending_key));
-    let observed = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+    let observed = resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
     assert!(!observed.eligibility().strict_recovery_required);
     assert!(selected.matches(&view));
 
@@ -224,7 +225,7 @@ fn unattributed_snapshot_never_serves_and_invalid_precedes_strict_recovery() {
             retirement_record_revision: DocumentRevision::from_canonical_bytes(b"prior retirement"),
         },
     );
-    let observed = resolve_current_keyed_documents(view, catalog).unwrap();
+    let observed = resolve_current_view_documents(view, catalog, &public).unwrap();
     assert!(observed.eligibility().explicit_rebuild_required);
     assert!(!observed.eligibility().strict_recovery_required);
     assert!(!observed.eligibility().automatic_refresh);
@@ -234,8 +235,9 @@ fn unattributed_snapshot_never_serves_and_invalid_precedes_strict_recovery() {
 #[test]
 fn only_authoritative_initial_history_can_prove_never_published() {
     for snapshot in [None, Some(17)] {
-        let (catalog, mut view) = keyed_view_fixture(snapshot, false);
-        let observed = resolve_current_keyed_documents(view.clone(), catalog.clone()).unwrap();
+        let (catalog, mut view, public) = keyed_view_fixture(snapshot, false);
+        let observed =
+            resolve_current_view_documents(view.clone(), catalog.clone(), &public).unwrap();
         assert_eq!(
             observed.applicable_publication(),
             &ApplicablePublication::NeverPublished(observed.root_binding_revision()),
@@ -245,7 +247,7 @@ fn only_authoritative_initial_history_can_prove_never_published() {
             for files in [None, Some(1)] {
                 view.current_snapshot_file_totals.data_files = files;
                 assert_eq!(
-                    resolve_current_keyed_documents(view.clone(), catalog.clone())
+                    resolve_current_view_documents(view.clone(), catalog.clone(), &public)
                         .unwrap()
                         .applicable_publication(),
                     &ApplicablePublication::Unattributed,
@@ -255,7 +257,7 @@ fn only_authoritative_initial_history_can_prove_never_published() {
         view.current_snapshot_file_totals.data_files = Some(0);
         view.before_first_data_publication = false;
         assert_eq!(
-            resolve_current_keyed_documents(view, catalog)
+            resolve_current_view_documents(view, catalog, &public)
                 .unwrap()
                 .applicable_publication(),
             &ApplicablePublication::Unattributed,

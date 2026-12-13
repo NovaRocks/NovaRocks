@@ -24,8 +24,6 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCurrentView;
 use novarocks_connector_types::ConnectorTableIdentity;
-#[cfg(test)]
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_mv::persistence::{
     documents::MvDocumentError, keyed_documents::MvKeyedObservedCurrentDocuments,
 };
@@ -34,32 +32,6 @@ use novarocks_mv::readiness::{
     MvCurrentProjectionRequest, MvKeyedReadOnlyCurrentProjectionSource, MvProjectionError,
     MvProjectionErrorKind,
 };
-
-#[cfg(test)]
-pub(crate) fn current_from_named_table(
-    planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
-    context: ConnectorRequestContext,
-) -> Result<
-    novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    MvDocumentError,
-> {
-    use novarocks_mv::persistence::keyed_documents::resolve_current_keyed_documents;
-    let Some(view) = named_document_view(planning, metadata, context)? else {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::InvalidRequest,
-            format!(
-                "{}.{}.{} is not a materialized view",
-                metadata.identity.instance_id.as_str(),
-                metadata.identity.namespace,
-                metadata.identity.table
-            ),
-        )
-        .into());
-    };
-    let catalog = planning.binding().catalog_handle()?.clone();
-    resolve_current_keyed_documents(view, catalog)
-}
 
 pub(crate) fn current_for_observed_storage(
     planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,

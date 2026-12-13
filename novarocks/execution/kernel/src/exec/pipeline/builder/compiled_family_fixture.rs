@@ -415,7 +415,6 @@ pub(crate) fn package_with_sink_and_names(
         assert_eq!(names.len(), output.columns.len());
     }
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: output.clone(),
         fields: output

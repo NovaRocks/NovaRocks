@@ -376,7 +376,6 @@ fn package(fixture: Fixture) -> Arc<FragmentPackage> {
         .get(&fixture.fragment.root())
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fixture.fragment.id(),
         output: root.output.clone(),
         fields: root

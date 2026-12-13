@@ -172,7 +172,7 @@ mod tests {
     fn projection() -> StoredKeyedMvProjection {
         StoredKeyedMvProjection {
             mv_id: 1,
-            facts: ProjectionFixture::new(
+            facts: ProjectionFixture::repeated(
                 MvTarget::from_parts(Some("ice"), "sales", "mv"),
                 Some(11),
             )
@@ -278,9 +278,9 @@ mod tests {
         let observed = target_observation(&projection, projection.facts.metadata_version().clone());
         let bindings = validate_projection_target(&projection, &observed).unwrap();
         assert_eq!(bindings.outputs.len(), 1);
-        assert_eq!(bindings.aggregates[0].states.len(), 2);
-        assert_eq!(bindings.apply_key.len(), 1);
-        assert_eq!(bindings.branches.len(), 2);
+        assert!(bindings.aggregates.is_empty());
+        assert!(bindings.apply_key.is_empty());
+        assert!(bindings.branches.is_empty());
         let changed = target_observation(
             &projection,
             ConnectorCommittedVersion::try_new(Bytes::from_static(b"later-metadata"), Some(11))

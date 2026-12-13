@@ -46,6 +46,3 @@ pub enum MvPartitionTransformContract {
     Truncate { width: u32 },
     Void,
 }
-
-pub const APPLY_KEY_SOURCE_PROPERTY: &str = "novarocks.mv.apply-key.source";
-pub const APPLY_KEY_FIELD_ID_PROPERTY: &str = "novarocks.mv.apply-key.field-id";

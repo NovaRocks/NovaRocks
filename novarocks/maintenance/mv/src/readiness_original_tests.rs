@@ -24,6 +24,17 @@ use novarocks_state_store_testkit::testing::InMemoryStateStore;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, Weak};
 
+fn paged_source(snapshot: i64) -> Source {
+    Source {
+        facts: KeyedProjectionFixture::repeated(target(), Some(snapshot))
+            .build()
+            .unwrap(),
+        entered: None,
+        release: None,
+        fail: false,
+    }
+}
+
 struct NoPhysicalPort;
 impl StateStoreExecutionPort for NoPhysicalPort {
     fn bind_original_in(
@@ -305,7 +316,7 @@ async fn readiness_original_view_keeps_same_context_through_install_candidates_i
     let view = service.in_execution(&context);
     assert_eq!(Arc::strong_count(&owner), 1);
     assert!(matches!(
-        view.observe_and_install(Uuid::now_v7(), request(1, Arc::default()), &source(1))
+        view.observe_and_install(Uuid::now_v7(), request(1, Arc::default()), &paged_source(1))
             .await
             .unwrap(),
         MvKeyedProjectionInstallOutcome::Installed(_)
@@ -337,7 +348,7 @@ async fn readiness_original_view_keeps_same_context_through_install_candidates_i
         view.observe_current_read_only_and_install(
             Uuid::now_v7(),
             request(1, Arc::default()),
-            &source(1),
+            &paged_source(1),
             "observed read only".into()
         )
         .await
@@ -532,7 +543,7 @@ async fn keyed_replace_and_delete_use_root_owned_point_reads_when_ranges_require
     let (owner, context) = execution();
     let (service, trace) = original_service(&owner, &context).await;
     let view = service.in_execution(&context);
-    view.observe_and_install(Uuid::now_v7(), request(1, Arc::default()), &source(1))
+    view.observe_and_install(Uuid::now_v7(), request(1, Arc::default()), &paged_source(1))
         .await
         .unwrap();
     let first = view.load_ready(&target()).await.unwrap().unwrap();
@@ -540,7 +551,7 @@ async fn keyed_replace_and_delete_use_root_owned_point_reads_when_ranges_require
         first.projection.facts.binding().occurrences.len() >= 2,
         "the real fixture must require continuation with its original page size one"
     );
-    view.observe_and_install(Uuid::now_v7(), request(1, Arc::default()), &source(2))
+    view.observe_and_install(Uuid::now_v7(), request(1, Arc::default()), &paged_source(2))
         .await
         .unwrap();
     let second = view.load_ready(&target()).await.unwrap().unwrap();

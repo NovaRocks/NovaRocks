@@ -504,7 +504,7 @@ fn missing_p_with_existing_output_is_not_never_published() {
 
     let mut fixture = KeyedProjectionFixture::new(target(), Some(7));
     fixture.publication = None;
-    let with_output = fixture.build_view_backed().unwrap();
+    let with_output = fixture.build().unwrap();
     assert!(!with_output.never_published());
     assert_eq!(
         with_output.data_eligibility(),
@@ -520,7 +520,7 @@ fn missing_p_with_existing_output_is_not_never_published() {
         data_files: Some(0),
         delete_files: Some(0),
     };
-    assert!(empty.build_view_backed().unwrap().never_published());
+    assert!(empty.build().unwrap().never_published());
 
     let mut unknown = KeyedProjectionFixture::new(target(), Some(7));
     unknown.publication = None;
@@ -528,7 +528,7 @@ fn missing_p_with_existing_output_is_not_never_published() {
         data_files: None,
         delete_files: Some(0),
     };
-    let without_totals = unknown.build_view_backed().unwrap();
+    let without_totals = unknown.build().unwrap();
     assert!(!without_totals.never_published());
     assert_eq!(
         without_totals.data_eligibility(),
@@ -696,9 +696,7 @@ async fn encoded_projection_over_one_mebibyte_remains_a_ready_candidate() {
         .query
         .effective_sql
         .push_str(&format!(" /*{}*/", "界".repeat(400_000)));
-    let facts = fixture
-        .build_view_backed()
-        .expect("large coherent keyed documents");
+    let facts = fixture.build().expect("large coherent keyed documents");
     let encoded = encode_keyed_projection(
         Uuid::now_v7(),
         &StoredKeyedMvProjection {

@@ -511,7 +511,6 @@ pub(crate) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
     .unwrap();
     plan.add_runtime_filter(filter).unwrap();
     plan.set_result_port(ResultPort {
-        scalar_schema: None,
         fragment: join_fragment,
         output: OutputPort {
             node: join,

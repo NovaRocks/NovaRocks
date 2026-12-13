@@ -31,7 +31,7 @@ use crate::{
     state_store::execution::StateStoreOriginalOwner,
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_mv::{activity::MvActivityOwner, ports::MvProviderFailure};
+use novarocks_mv::ports::MvProviderFailure;
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
@@ -89,14 +89,6 @@ impl MvControlRequest {
             | Self::PublicView { target, .. } => target,
             #[cfg(novarocks_dev_controls)]
             Self::DocumentExpiry { target, .. } => target,
-        }
-    }
-    pub(super) fn owner(&self) -> MvActivityOwner {
-        match self {
-            Self::Drop { .. } => MvActivityOwner::Drop,
-            Self::Alter { .. } | Self::PublicView { .. } => MvActivityOwner::Alter,
-            #[cfg(novarocks_dev_controls)]
-            Self::DocumentExpiry { .. } => MvActivityOwner::Alter,
         }
     }
 }

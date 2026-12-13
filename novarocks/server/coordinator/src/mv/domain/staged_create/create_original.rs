@@ -2260,7 +2260,6 @@ mod original_stage_tests {
                 binding,
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         plan_from_statement(context, &statement, "iceberg", "db")
     }
@@ -2519,7 +2518,6 @@ mod original_stage_tests {
                 },
                 properties: Arc::clone(&properties),
             },
-            primary_key: None,
         };
         let (plan, _) = plan_from_statement(&context, &statement, "iceberg", "db");
         let expected_outputs = plan
@@ -2615,6 +2613,33 @@ mod original_stage_tests {
         .unwrap()
     }
 
+    fn create_projection(
+        plan: &IcebergMvCreatePlan,
+        target: &ConnectorPreparedCreateDocumentTarget,
+        documents: &novarocks_mv::persistence::create_documents::MvCreateDocuments,
+        definition: &novarocks_mv::persistence::codec::DefinitionDocument,
+    ) -> novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection {
+        use novarocks_mv::product::MvTarget;
+        let mut fixture = novarocks_mv::persistence::test_support::KeyedProjectionFixture::new(
+            MvTarget::from_parts(
+                Some(&plan.target.catalog),
+                &plan.target.namespace,
+                &plan.target.table,
+            ),
+            None,
+        );
+        fixture.object_id = target.object_id().clone();
+        fixture.definition = definition.clone();
+        fixture.interpretation = documents.interpretation.clone();
+        fixture.configuration = documents.configuration.clone();
+        fixture.binding = plan.binding_document.clone();
+        fixture.mapping = novarocks_mv::persistence::test_support::fixture_mapping(
+            &fixture.binding,
+            &fixture.interpretation,
+        );
+        fixture.build().unwrap()
+    }
+
     #[test]
     fn ordinary_view_layout_preserves_create_document_links_and_bytes() {
         use crate::mv::domain::application::{MvCreateStatement, MvCreateStorage};
@@ -2644,7 +2669,6 @@ mod original_stage_tests {
                 },
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
@@ -2699,10 +2723,12 @@ mod original_stage_tests {
                 .as_bytes()
         );
         assert_eq!(
-            encode_binding(&offsets.binding_document)
+            encode_binding(create_projection(offsets, &target, &old, &old.definition).binding())
                 .unwrap()
                 .as_bytes(),
-            encode_binding(&views.binding_document).unwrap().as_bytes()
+            encode_binding(create_projection(views, &target, &new, &new.definition).binding())
+                .unwrap()
+                .as_bytes()
         );
         assert_eq!(
             novarocks_mv::persistence::storage_mapping::storage_mapping_requests(
@@ -2761,7 +2787,6 @@ mod original_stage_tests {
                 },
                 properties: Arc::from([]),
             },
-            primary_key: None,
         };
         let stop = ConnectorStopOwner::new();
         let context = ConnectorRequestContext::try_new(
@@ -2825,26 +2850,9 @@ mod original_stage_tests {
         // same stored-source author used by refresh preparation and EXPLAIN.
         // This remains a component test, not Provider publication or a
         // REFRESH execution.
-        let mut fixture = novarocks_mv::persistence::test_support::KeyedProjectionFixture::new(
-            MvTarget::from_parts(
-                Some(&plan.target.catalog),
-                &plan.target.namespace,
-                &plan.target.table,
-            ),
-            None,
-        );
-        fixture.object_id = target.object_id().clone();
-        fixture.definition = reloaded.clone();
-        fixture.interpretation = documents.interpretation.clone();
-        fixture.configuration = documents.configuration.clone();
-        fixture.binding = plan.binding_document.clone();
-        fixture.mapping = novarocks_mv::persistence::test_support::fixture_mapping(
-            &fixture.binding,
-            &fixture.interpretation,
-        );
         let projection = novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection {
             mv_id: 1,
-            facts: fixture.build().unwrap(),
+            facts: create_projection(&plan, &target, &documents, &reloaded),
         };
         assert_eq!(
             projection.facts.definition().query.effective_sql.as_bytes(),
@@ -2980,12 +2988,6 @@ mod original_stage_tests {
                 table: Arc::from("new_mv"),
             };
             let operation_id = uuid::Uuid::now_v7();
-            let intent = CreateIntent::try_new(
-                catalog.clone(),
-                table.clone(),
-                EffectIdentity::from_bytes(*operation_id.as_bytes()),
-            )
-            .unwrap();
             let (_, repository) = crate::mv::domain::test_admission::keyed_product().await;
             let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
                 novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
@@ -3095,12 +3097,12 @@ mod original_stage_tests {
             )
             .unwrap();
             let next = || {
-                entrance.acquire(
+                entrance.acquire_async(
                     ManagementRequest::for_create_intent(
                         replacement.clone(),
                         EffectScope::CATALOG_COMMIT,
                     ),
-                    || false,
+                    std::future::pending(),
                 )
             };
             if mode < 2 {
@@ -3108,13 +3110,11 @@ mod original_stage_tests {
                     entrance.management_phase(&table),
                     MvManagementPhase::AwaitingCreateBinding
                 );
-                assert!(entrance.begin_unbound_create_observation(&intent).is_ok());
             } else {
                 assert_eq!(
                     entrance.management_phase(&table),
                     MvManagementPhase::NotObserved
                 );
-                assert!(entrance.begin_unbound_create_observation(&intent).is_err());
             }
             // Actual CPU/MIO exit is observable independently of the retained
             // unbound responsibility. Unknown is not a full-close proof.
@@ -3148,7 +3148,7 @@ mod original_stage_tests {
                 );
             }
             assert!(entrance.check_name_isolation(&table).is_ok());
-            assert!(next().is_ok());
+            assert!(next().await.is_ok());
             drop(gate);
             drop(window);
             drop(capacity);

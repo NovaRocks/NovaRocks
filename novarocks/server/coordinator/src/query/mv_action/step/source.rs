@@ -927,7 +927,6 @@ impl Body {
         let cancellation = self.cancellation.clone();
         let mut waiting = Box::pin(product.acquire_foreground_async(
             crate::mv::activity::canonical_mv_target(&self.preparation_input.request.target),
-            self.input.request.owner(),
             async {
                 let _ = cancellation.cancelled().await;
             },

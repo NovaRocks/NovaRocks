@@ -54,12 +54,12 @@ impl MvReadAuthorization for Policy {
 fn published_storage_uses_each_layer_authority_from_the_original_statement() {
     let observation = |name| {
         KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", name), Some(17))
-            .build_view_backed()
+            .build()
             .unwrap()
     };
     let downstream = observation("downstream");
     let upstream = observation("upstream");
-    let upstream_view = upstream.public_view().unwrap();
+    let upstream_view = upstream.public_view();
     let upstream_publication = upstream.publication().unwrap();
     let mut policy = Policy {
         upstream: upstream_view.clone(),
@@ -89,7 +89,7 @@ fn published_storage_uses_each_layer_authority_from_the_original_statement() {
     let downstream_access = statement
         .admit_publication(
             Some(&policy),
-            downstream.public_view().unwrap(),
+            downstream.public_view(),
             downstream.publication().unwrap(),
             &context,
         )

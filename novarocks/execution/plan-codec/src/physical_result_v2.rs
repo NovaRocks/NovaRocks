@@ -312,12 +312,6 @@ fn preflight_encode(
             model.refs = model.items;
             model.request::<u32>(input.output.columns.len(), 1)?;
             model.request::<wire::ResultField>(input.fields.len(), 1)?;
-            if input.scalar_schema.is_some() {
-                model.request::<u8>(
-                    crate::physical_fragment_envelope_v2::root_projection_request_bytes()?,
-                    1,
-                )?;
-            }
             model.delegated_work = mul(
                 input.fields.len(),
                 add(values.types().source_counts().0, 8)?,
@@ -356,12 +350,6 @@ fn preflight_encode(
     if !admission.observed() {
         model.request::<u32>(input.output.columns.len(), 1)?;
         model.request::<wire::ResultField>(input.fields.len(), 1)?;
-        if input.scalar_schema.is_some() {
-            model.request::<u8>(
-                crate::physical_fragment_envelope_v2::root_projection_request_bytes()?,
-                1,
-            )?;
-        }
         let roots = values.types().source_counts().0;
         model.delegated_work = add(
             model.delegated_work,
@@ -499,12 +487,6 @@ fn preflight_decode(
             model.refs = model.items;
             model.request::<p::ValueId>(columns, 2)?;
             model.request::<p::ResultField>(input.fields.len(), 2)?;
-            if input.scalar_schema.is_some() {
-                model.request::<u8>(
-                    crate::physical_fragment_envelope_v2::root_projection_request_bytes()?,
-                    1,
-                )?;
-            }
             let lookup = crate::btree_resources_v2::lookup_work(values.types().value_types().len())
                 .map_err(invalid)?;
             model.delegated_work = mul(input.fields.len(), mul(lookup, 2)?)?;
@@ -534,12 +516,6 @@ fn preflight_decode(
     if !admission.observed() {
         model.request::<p::ValueId>(output.value_ids.len(), 2)?;
         model.request::<p::ResultField>(input.fields.len(), 2)?;
-        if input.scalar_schema.is_some() {
-            model.request::<u8>(
-                crate::physical_fragment_envelope_v2::root_projection_request_bytes()?,
-                1,
-            )?;
-        }
         let lookup = crate::btree_resources_v2::lookup_work(values.types().value_types().len())
             .map_err(invalid)?;
         model.delegated_work = mul(input.fields.len(), mul(lookup, 2)?)?;
@@ -725,15 +701,6 @@ fn emit_encode(
             value_ids: columns,
         }),
         fields,
-        scalar_schema: match &input.scalar_schema {
-            Some(schema) => {
-                w.flush()?;
-                let output = novarocks_rpc_codec::scalar_result::encode_scalar_schema(schema);
-                w.flush()?;
-                Some(output)
-            }
-            None => None,
-        },
     }))
 }
 fn emit_decode(
@@ -789,33 +756,6 @@ fn emit_decode(
                 w,
             )?),
             columns: boxed(columns, w)?,
-        },
-        scalar_schema: match &input.scalar_schema {
-            Some(schema) => {
-                w.flush()?;
-                // ResultPort carries a compiler semantic tree before
-                // slots exist. Already-bound inputs retain the RPC decoder;
-                // neither branch retries or invents a slot from a ValueId.
-                let path = novarocks_rpc_codec::FieldPath::root("result.scalar_schema");
-                let output = match schema.source_slot {
-                    Some(_) => novarocks_rpc_codec::scalar_result::decode_scalar_schema(
-                        schema,
-                        output.value_ids.len(),
-                        path,
-                    ),
-                    None => {
-                        novarocks_rpc_codec::scalar_result::decode_semantic_result_scalar_schema(
-                            schema,
-                            output.value_ids.len(),
-                            path,
-                        )
-                    }
-                }
-                .map_err(Error::Root)?;
-                w.flush()?;
-                Some(output)
-            }
-            None => None,
         },
         fields: boxed(fields, w)?,
     }))

@@ -145,7 +145,6 @@ pub(super) fn package(
 ) -> Arc<FragmentPackage> {
     let fragment_id = builder.id();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: builder.construction_node(root_node).unwrap().output.clone(),
         fields,

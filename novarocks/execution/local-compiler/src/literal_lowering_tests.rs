@@ -93,11 +93,12 @@ fn literal_package(value: ConstantValue) -> Arc<FragmentPackage> {
         .with_calls_observed(vec![], &FixtureControl)
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment.id(),
         output: fragment.nodes()[&fragment.root()].output.clone(),
         fields: Box::from([ResultField {
-            domain: novarocks_physical_plan::ResultValueDomain::Plain,
+            domain: novarocks_physical_plan::ResultValueDomain::from_logical_type(
+                ty.logical_type(),
+            ),
             name: "literal".into(),
             alias: None,
             value,

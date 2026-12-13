@@ -152,7 +152,6 @@ pub(super) fn constant_key() -> (Arc<LocalProgram>, ProgramRootRef) {
         .unwrap();
     assert_leaf_roots(&fragment);
     let result = ResultPort {
-        scalar_schema: None,
         fragment: fragment_id,
         output: fragment.nodes()[&output].output.clone(),
         fields: Box::from([ResultField {
@@ -312,7 +311,6 @@ pub(super) fn id_key(deep: &FunctionValueType) -> (Arc<LocalProgram>, ProgramRoo
         )
         .unwrap();
     let result = ResultPort {
-        scalar_schema: None,
         fragment: consumer_id,
         output: consumer.nodes()[&output].output.clone(),
         fields: fields.into_boxed_slice(),

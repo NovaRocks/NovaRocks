@@ -7,18 +7,14 @@
 
 use super::*;
 use crate::persistence::documents::MvDocumentError;
-use crate::persistence::exact_revision::{decode_fact, encode_fact_parts};
-use crate::persistence::identity::{NativeDataVersion, PublicationIdentity};
+use crate::persistence::exact_revision::decode_fact;
+use crate::persistence::identity::PublicationIdentity;
 use crate::persistence::publication_facts::MvPublicationInputs;
 use novarocks_connector_api::connector::ConnectorMvRefreshState;
 use novarocks_connector_types::{ConnectorProviderId, ConnectorSemanticFact};
 
-pub const KEYED_INTERPRETATION_FORMAT_VERSION: u32 = 3;
 pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 5;
-pub use super::binding_codec::{
-    AGGREGATE_BINDING_FORMAT_VERSION, BINDING_FORMAT_VERSION, VIEW_BINDING_FORMAT_VERSION,
-    decode_binding, encode_binding,
-};
+pub use super::binding_codec::{VIEW_BINDING_FORMAT_VERSION, decode_binding, encode_binding};
 pub use super::binding_model::BindingDocument;
 pub const MAX_DATA_VERSION_BYTES: u16 = 256;
 
@@ -125,45 +121,13 @@ fn malformed<T>(message: impl Into<String>) -> Result<T, PersistenceCodecError> 
     Err(PersistenceCodecError::MalformedWire(message.into()))
 }
 
-pub fn encode_keyed_interpretation(
-    value: &InterpretationDocument,
-) -> Result<EncodedDocument, PersistenceCodecError> {
-    let mut canonical = value.clone();
-    canonicalize_interpretation(&mut canonical);
-    validate_interpretation(&canonical)?;
-    encode_message(interpretation_to_proto(&canonical))
-}
-pub fn decode_keyed_interpretation(
-    bytes: &[u8],
-) -> Result<InterpretationDocument, PersistenceCodecError> {
-    wire::preflight(bytes, wire::Schema::InterpretationDocument)?;
-    let dto = proto::InterpretationDocument::decode(bytes)
-        .map_err(PersistenceCodecError::ProtobufDecode)?;
-    if dto.format_version != Some(KEYED_INTERPRETATION_FORMAT_VERSION) {
-        return Err(PersistenceCodecError::UnknownFormatVersion {
-            document: "interpretation",
-            version: required(dto.format_version, "interpretation.format_version")?,
-        });
-    }
-    let definition = DocumentRevision::try_from_bytes(dto.definition_revision.as_deref().ok_or(
-        PersistenceCodecError::MissingField("interpretation.definition_revision"),
-    )?)?;
-    let value = interpretation_from_proto(dto, definition)?;
-    if encode_keyed_interpretation(&value)?.as_bytes() != bytes {
-        return malformed("non-canonical keyed interpretation");
-    }
-    Ok(value)
-}
-
 pub fn encode_view_interpretation(
     value: &InterpretationDocument,
 ) -> Result<EncodedDocument, PersistenceCodecError> {
     let mut canonical = value.clone();
     canonicalize_interpretation(&mut canonical);
     validate_interpretation(&canonical)?;
-    let mut dto = interpretation_to_proto(&canonical);
-    dto.format_version = Some(VIEW_INTERPRETATION_FORMAT_VERSION);
-    encode_message(dto)
+    encode_message(interpretation_to_proto(&canonical))
 }
 
 pub fn decode_view_interpretation(
@@ -191,33 +155,17 @@ pub fn decode_view_interpretation(
 pub fn maximum_publication_payload_bytes(
     binding: &BindingDocument,
 ) -> Result<usize, PersistenceCodecError> {
-    if binding.view.is_some() {
-        return Ok(1
-            + 16
-            + 8
-            + if binding.aggregate_state.is_some() {
-                8
-            } else {
-                0
-            });
+    if binding.view.is_none() {
+        return malformed("publication requires a public view binding");
     }
-    let mut bytes = 1usize + 16 + 8 + 1 + 8 + 2;
-    if binding.aggregate_state.is_some() {
-        bytes += std::mem::size_of::<i64>();
-    }
-    if binding.occurrences.len() > u16::MAX as usize {
-        return malformed("too many publication occurrences");
-    }
-    for occurrence in &binding.occurrences {
-        let format = &occurrence.data_version;
-        format.validate()?;
-        bytes = bytes
-            .checked_add(2 + usize::from(format.max_value_bytes))
-            .ok_or_else(|| {
-                PersistenceCodecError::MalformedWire("publication size overflow".into())
-            })?;
-    }
-    Ok(bytes)
+    // Version, publication identity, optional T snapshot and row count.
+    Ok(1 + 16
+        + if binding.aggregate_state.is_some() {
+            8
+        } else {
+            0
+        }
+        + 8)
 }
 
 pub fn encode_publication_payload(
@@ -230,70 +178,40 @@ pub fn encode_publication_payload(
         return malformed("publication identity or frozen timestamp is invalid");
     }
     let mut out = Vec::with_capacity(maximum_publication_payload_bytes(binding)?);
-    if binding.view.is_some() {
-        let state = value
-            .refresh_state
-            .as_ref()
-            .ok_or(PersistenceCodecError::MissingField(
-                "publication.refresh_state",
-            ))?;
-        let rows = value
-            .logical_result_rows
-            .ok_or(PersistenceCodecError::MissingField(
-                "publication.logical_result_rows",
-            ))?;
-        let exact = MvPublicationInputs::from_refresh_state(binding, state)
-            .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))?;
-        if exact.inputs() != value.inputs
-            || state.refresh_start_timestamp_ms != value.publication_prepared_at_ms
-        {
-            return malformed("private and standard MV publication inputs disagree");
-        }
-        match (value.state_snapshot, binding.aggregate_state.is_some()) {
-            (None, false) => out.push(3),
-            (Some(snapshot), true) if snapshot > 0 => out.push(4),
-            _ => return malformed("publication state snapshot does not match its binding layout"),
-        }
-        out.extend_from_slice(value.publication_id.as_bytes());
-        if let Some(snapshot) = value.state_snapshot {
-            out.extend_from_slice(&snapshot.to_be_bytes());
-        }
-        out.extend_from_slice(&rows.to_be_bytes());
-        return Ok(out);
+    let state = value
+        .refresh_state
+        .as_ref()
+        .ok_or(PersistenceCodecError::MissingField(
+            "publication.refresh_state",
+        ))?;
+    let rows = value
+        .logical_result_rows
+        .ok_or(PersistenceCodecError::MissingField(
+            "publication.logical_result_rows",
+        ))?;
+    let exact = MvPublicationInputs::from_refresh_state(binding, state)
+        .map_err(|cause| PersistenceCodecError::MalformedWire(cause.to_string()))?;
+    if exact.inputs() != value.inputs
+        || state.refresh_start_timestamp_ms != value.publication_prepared_at_ms
+    {
+        return malformed("private and standard MV publication inputs disagree");
     }
     match (value.state_snapshot, binding.aggregate_state.is_some()) {
-        (None, false) => out.push(1),
-        (Some(snapshot), true) => {
-            out.push(2);
-            out.extend_from_slice(&snapshot.to_be_bytes());
-        }
+        (None, false) => out.push(3),
+        (Some(snapshot), true) if snapshot > 0 => out.push(4),
         _ => return malformed("publication state snapshot does not match its binding layout"),
     }
     out.extend_from_slice(value.publication_id.as_bytes());
-    out.extend_from_slice(&(value.publication_prepared_at_ms as i64).to_be_bytes());
-    out.push(u8::from(value.logical_result_rows.is_some()));
-    if let Some(rows) = value.logical_result_rows {
-        out.extend_from_slice(&rows.to_be_bytes());
+    if let Some(snapshot) = value.state_snapshot {
+        out.extend_from_slice(&snapshot.to_be_bytes());
     }
-    out.extend_from_slice(&(value.inputs.len() as u16).to_be_bytes());
-    for_each_publication_input(&value.inputs, binding, |fact| {
-        out.extend_from_slice(&(fact.len() as u16).to_be_bytes());
-        out.extend_from_slice(fact);
-    })?;
+    out.extend_from_slice(&rows.to_be_bytes());
     Ok(out)
 }
 
 pub(crate) fn validate_publication_inputs(
     inputs: &[PublicationInput],
     binding: &BindingDocument,
-) -> Result<(), PersistenceCodecError> {
-    for_each_publication_input(inputs, binding, |_| {})
-}
-
-fn for_each_publication_input(
-    inputs: &[PublicationInput],
-    binding: &BindingDocument,
-    mut consume: impl FnMut(&[u8]),
 ) -> Result<(), PersistenceCodecError> {
     if inputs.len() != binding.occurrences.len() {
         return malformed("publication occurrence count differs from its binding");
@@ -316,81 +234,8 @@ fn for_each_publication_input(
         {
             return malformed("publication input does not match its binding format");
         }
-        consume(&fact.value);
     }
     Ok(())
-}
-
-pub fn decode_publication_payload(
-    bytes: &[u8],
-    definition_revision: DocumentRevision,
-    interpretation_revision: DocumentRevision,
-    binding: &BindingDocument,
-) -> Result<KeyedPublicationDocument, PersistenceCodecError> {
-    if binding.view.is_some() {
-        return malformed("native MV publication requires its standard refresh-state");
-    }
-    if bytes.len() > maximum_publication_payload_bytes(binding)? {
-        return malformed("publication payload exceeds its declared binding size");
-    }
-    let mut cursor = Cursor { bytes, at: 0 };
-    let state_snapshot = match (cursor.take(1)?[0], binding.aggregate_state.is_some()) {
-        (1, false) => None,
-        (2, true) => Some(i64::from_be_bytes(cursor.take(8)?.try_into().unwrap())),
-        (1 | 2, _) => {
-            return malformed("publication state snapshot does not match its binding layout");
-        }
-        (version, _) => {
-            return Err(PersistenceCodecError::UnknownFormatVersion {
-                document: "publication payload",
-                version: u32::from(version),
-            });
-        }
-    };
-    let publication_id = PublicationIdentity::try_new(cursor.take(16)?.to_vec())?;
-    let frozen = i64::from_be_bytes(cursor.take(8)?.try_into().unwrap());
-    if frozen < 0 {
-        return malformed("negative publication frozen timestamp");
-    }
-    let logical_result_rows = match cursor.take(1)?[0] {
-        0 => None,
-        1 => Some(u64::from_be_bytes(cursor.take(8)?.try_into().unwrap())),
-        _ => return malformed("invalid publication row-presence byte"),
-    };
-    let count = usize::from(u16::from_be_bytes(cursor.take(2)?.try_into().unwrap()));
-    if count != binding.occurrences.len() {
-        return malformed("publication occurrence count differs from its binding");
-    }
-    let mut inputs = Vec::with_capacity(count);
-    for occurrence in &binding.occurrences {
-        let format = &occurrence.data_version;
-        format.validate()?;
-        let len = usize::from(u16::from_be_bytes(cursor.take(2)?.try_into().unwrap()));
-        if len == 0 || len > usize::from(format.max_value_bytes) || len > 256 {
-            return malformed("publication input exceeds its declared format maximum");
-        }
-        let raw = cursor.take(len)?;
-        let encoded = encode_fact_parts(&format.provider, &format.name, format.version, raw)
-            .map_err(|e| PersistenceCodecError::MalformedWire(e.to_string()))?;
-        inputs.push(PublicationInput {
-            relation_occurrence_id: occurrence.occurrence_id,
-            object_id: occurrence.object_id.clone(),
-            native_data_version: NativeDataVersion::try_new(encoded)?,
-        });
-    }
-    if cursor.at != bytes.len() {
-        return malformed("trailing publication payload bytes");
-    }
-    Ok(KeyedPublicationDocument {
-        refresh_state: None,
-        publication_prepared_at_ms: frozen as u64,
-        publication_id,
-        definition_revision,
-        interpretation_revision,
-        inputs,
-        logical_result_rows,
-        state_snapshot,
-    })
 }
 
 pub fn decode_publication_payload_with_state(
@@ -476,7 +321,7 @@ impl<'a> Cursor<'a> {
 }
 
 /// Check each protobuf document's canonical structure before DTO conversion.
-/// Compact publication structure is checked by `decode_publication_payload`,
+/// Compact publication structure is checked by `decode_publication_payload_with_state`,
 /// which also needs the decoded binding facts.
 pub fn preflight_keyed_document_set(
     d: &[u8],
@@ -500,173 +345,4 @@ pub fn preflight_keyed_document_set(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::persistence::test_support::MvDocumentFixture;
-    use novarocks_connector_types::ConnectorExactSemanticRevision;
-    fn fixture() -> (BindingDocument, KeyedPublicationDocument) {
-        let f = MvDocumentFixture::new();
-        let mut inputs = Vec::new();
-        for d in &f.binding.occurrences {
-            let data = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                &crate::persistence::exact_revision::restore_persisted_object(&d.object_id)
-                    .unwrap(),
-                Some(17),
-            )
-            .unwrap();
-            let (_, v) =
-                crate::persistence::exact_revision::persist_exact_connector_revision(&data)
-                    .unwrap();
-            inputs.push(PublicationInput {
-                relation_occurrence_id: d.occurrence_id,
-                object_id: d.object_id.clone(),
-                native_data_version: v,
-            });
-        }
-        (
-            f.binding,
-            KeyedPublicationDocument {
-                refresh_state: None,
-                publication_prepared_at_ms: 42,
-                publication_id: PublicationIdentity::try_new(vec![0x11; 16]).unwrap(),
-                definition_revision: DocumentRevision::try_from_bytes(&[1; 32]).unwrap(),
-                interpretation_revision: DocumentRevision::try_from_bytes(&[2; 32]).unwrap(),
-                inputs,
-                logical_result_rows: Some(7),
-                state_snapshot: None,
-            },
-        )
-    }
-    #[test]
-    fn binding_and_compact_publication_roundtrip_with_exact_fact_identities() {
-        let (b, p) = fixture();
-        let encoded = encode_binding(&b).unwrap();
-        assert_eq!(&encoded.as_bytes()[..2], &[8, 2]);
-        assert_eq!(decode_binding(encoded.as_bytes()).unwrap(), b);
-        let bytes = encode_publication_payload(&p, &b).unwrap();
-        assert_eq!(
-            hex::encode(&bytes),
-            "0111111111111111111111111111111111000000000000002a010000000000000007000200090100000000000000110009010000000000000011"
-        );
-        assert_eq!(&bytes[..17], &[vec![1], vec![0x11; 16]].concat());
-        assert_eq!(&bytes[17..25], &42i64.to_be_bytes());
-        assert_eq!(
-            decode_publication_payload(
-                &bytes,
-                p.definition_revision,
-                p.interpretation_revision,
-                &b
-            )
-            .unwrap(),
-            p
-        );
-    }
-
-    #[test]
-    fn historical_binding_preserves_exact_nested_iceberg_source_type() {
-        use novarocks_connector_types::{
-            IcebergSourcePrimitive as Primitive, IcebergSourceTypeNode as Node, ProviderSourceType,
-        };
-
-        // A format-v2 binding carries an independently encoded source-type v1 fact.
-        let bytes = hex::decode(concat!(
-            "08021a9303080112036963651a0264622201742a017432354e524d56464354310007696365626572670019636f6e6e65",
-            "63746f722d7461626c652d6f626a6563742d6964000100057461626c65380142240a07696365626572671215636f6e6e",
-            "6563746f722d736e617073686f742d6964180120094a354e524d56464354310007696365626572670019636f6e6e6563",
-            "746f722d7461626c652d6f626a6563742d6964000100057461626c65520570617468735a057479706573620c6465636c",
-            "61726174696f6e736ac1010a0f0a010a1001180222067265636f726412ab01000000000000001d6e6f7661726f636b73",
-            "2e696365626572672e736f757263652d7479706500000001000000000000000800000002000000030000000300000029",
-            "00000000000000047575696401000000010000000e000000030000002a00000000000000056669786564000000000400",
-            "00002b00000000010000000f0000000000000010000000030000002c0000000000000005707269636501000000010000",
-            "000600000012000000021801720a6f6363757272656e6365220f080012067265636f72641a03726f7732660a205dcd23",
-            "dce7354508eab09d07ab486330c555601f0cdd1285814485782bbe857812209356337f94ab866c177d632953722400c5",
-            "104c9682605e619d9c488bbb0ea9451a20165ee6a2e97f8afc65ae70ccea3f987e9dc33b4f5a6b9cae1a723820b9b92f",
-            "63",
-        ))
-        .unwrap();
-        let binding = decode_binding(&bytes).unwrap();
-        assert_eq!(binding.format_version(), BINDING_FORMAT_VERSION);
-        let path = &binding.occurrences[0].paths[0];
-        assert!(path.nodes[0].required);
-        let ProviderSourceType::Iceberg(source) = &path.leaf_type;
-        assert_eq!(
-            source.nodes(),
-            &[
-                Node::Struct { field_count: 3 },
-                Node::Field {
-                    id: 41,
-                    name: "uuid".into(),
-                    required: true
-                },
-                Node::Primitive(Primitive::Uuid),
-                Node::Field {
-                    id: 42,
-                    name: "fixed".into(),
-                    required: false
-                },
-                Node::List {
-                    element_id: 43,
-                    element_required: false
-                },
-                Node::Primitive(Primitive::Fixed(16)),
-                Node::Field {
-                    id: 44,
-                    name: "price".into(),
-                    required: true
-                },
-                Node::Primitive(Primitive::Decimal {
-                    precision: 18,
-                    scale: 2
-                }),
-            ],
-        );
-        assert_eq!(encode_binding(&binding).unwrap().as_bytes(), bytes);
-    }
-
-    #[test]
-    fn compact_publication_rejects_truncation_trailing_presence_and_occurrence_mismatch() {
-        let (b, p) = fixture();
-        let bytes = encode_publication_payload(&p, &b).unwrap();
-        for end in 0..bytes.len() {
-            assert!(
-                decode_publication_payload(
-                    &bytes[..end],
-                    p.definition_revision,
-                    p.interpretation_revision,
-                    &b
-                )
-                .is_err()
-            );
-        }
-        let mut bad = bytes.clone();
-        bad.push(0);
-        assert!(
-            decode_publication_payload(&bad, p.definition_revision, p.interpretation_revision, &b)
-                .is_err()
-        );
-        let mut bad = bytes.clone();
-        bad[25] = 2;
-        assert!(
-            decode_publication_payload(&bad, p.definition_revision, p.interpretation_revision, &b)
-                .is_err()
-        );
-        let mut bad = bytes;
-        bad[34..36].copy_from_slice(&0u16.to_be_bytes());
-        assert!(
-            decode_publication_payload(&bad, p.definition_revision, p.interpretation_revision, &b)
-                .is_err()
-        );
-    }
-    #[test]
-    fn binding_rejects_unknown_duplicate_and_oversized_format_fields() {
-        let (mut b, _) = fixture();
-        b.occurrences[0].data_version.max_value_bytes = 257;
-        assert!(encode_binding(&b).is_err());
-        let (b, _) = fixture();
-        let mut bytes = encode_binding(&b).unwrap().into_bytes();
-        bytes.extend_from_slice(&[8, 1]);
-        assert!(decode_binding(&bytes).is_err());
-        assert!(decode_binding(&[8, 2]).is_err());
-    }
-}
+mod tests;

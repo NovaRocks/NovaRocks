@@ -205,7 +205,6 @@ pub use window::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnit
 mod temporal_source_control_tests;
 
 pub mod result_render_type;
-pub mod result_scalar_type;
 
 pub use owned_resources::metadata_request::{CompleteMetadataRequestFacts, MetadataRequestError};
 mod value_domain_cast;

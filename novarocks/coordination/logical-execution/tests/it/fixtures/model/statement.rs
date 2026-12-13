@@ -15,14 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! External caller/publication facts after an actual LP-accepted scalar cut.
+//! External caller/publication facts after an actual LP-accepted verification cut.
 //! No variant below is a LogicalInput or a production provider/Work capability.
-//! The model's scalar metadata publication is not a FA PreparedWrite contract.
+//! The model's verification metadata publication is not a FA PreparedWrite contract.
 use super::{
     Seed,
-    internal::{AcceptedScalar, ScalarPayload},
+    internal::{AcceptedVerification, VerificationPayload},
 };
 use novarocks_coordination_types::AttemptComputationCut;
+use novarocks_result_types::DeleteVerificationCounts;
 use std::sync::Weak;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -47,7 +48,7 @@ pub(crate) enum PublicationRefusal {
 pub(crate) enum PublicationEvent {
     SafeReady {
         cut: AttemptComputationCut,
-        scalar: i64,
+        verification: DeleteVerificationCounts,
     },
     CancellationObserved,
     Authorization {
@@ -57,7 +58,7 @@ pub(crate) enum PublicationEvent {
     Refused(PublicationRefusal),
     MayDispatch {
         receipt: u64,
-        scalar: i64,
+        verification: DeleteVerificationCounts,
     },
     NeverDispatched,
     Outcome(CommitOutcome),
@@ -84,8 +85,8 @@ impl PublicationHistory {
         let mut cleanup = false;
         for event in &self.0 {
             match *event {
-                PublicationEvent::SafeReady { cut, scalar } => {
-                    assert!(ready.replace((cut, scalar)).is_none())
+                PublicationEvent::SafeReady { cut, verification } => {
+                    assert!(ready.replace((cut, verification)).is_none())
                 }
                 PublicationEvent::CancellationObserved => cancelled = true,
                 PublicationEvent::Authorization { receipt, cut } => {
@@ -100,8 +101,11 @@ impl PublicationHistory {
                     PublicationRefusal::AlreadyAuthorized => assert!(authorization.is_some()),
                     PublicationRefusal::AlreadyDispatched => assert!(may_dispatch),
                 },
-                PublicationEvent::MayDispatch { receipt, scalar } => {
-                    assert_eq!(ready.unwrap().1, scalar);
+                PublicationEvent::MayDispatch {
+                    receipt,
+                    verification,
+                } => {
+                    assert_eq!(ready.unwrap().1, verification);
                     assert!(
                         !cancelled
                             && authorization == Some(receipt)
@@ -144,7 +148,7 @@ impl PublicationHistory {
 /// Fixed caller rules only refuse new business after observed cancellation;
 /// necessary finalize of an already committed outcome remains independent.
 pub(crate) struct StatementPublicationPort {
-    original: Option<AcceptedScalar>,
+    original: Option<AcceptedVerification>,
     seed: Seed,
     tick: u64,
     cancelled: bool,
@@ -157,11 +161,11 @@ pub(crate) struct StatementPublicationPort {
     history: PublicationHistory,
 }
 impl StatementPublicationPort {
-    pub(crate) fn new(original: AcceptedScalar, seed: u64) -> Self {
+    pub(crate) fn new(original: AcceptedVerification, seed: u64) -> Self {
         let mut history = PublicationHistory::default();
         history.0.push(PublicationEvent::SafeReady {
             cut: original.cut(),
-            scalar: original.value(),
+            verification: original.value(),
         });
         Self {
             original: Some(original),
@@ -177,7 +181,7 @@ impl StatementPublicationPort {
             history,
         }
     }
-    pub(crate) fn weak_payload(&self) -> Weak<ScalarPayload> {
+    pub(crate) fn weak_payload(&self) -> Weak<VerificationPayload> {
         self.original.as_ref().unwrap().weak_payload()
     }
     pub(crate) fn cancel_new_business(&mut self) {
@@ -216,7 +220,7 @@ impl StatementPublicationPort {
         self.may_dispatch = true;
         self.history.0.push(PublicationEvent::MayDispatch {
             receipt,
-            scalar: self.original.as_ref().unwrap().value(),
+            verification: self.original.as_ref().unwrap().value(),
         });
         Ok(())
     }

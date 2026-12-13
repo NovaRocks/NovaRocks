@@ -6,10 +6,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorProviderBindingKey};
 use novarocks_failure_types::SharedFailureCause;
-use novarocks_mv::engine_properties::{
-    MvEnginePropertyError, MvEnginePropertyErrorKind, engine_property_declarations,
-    prepare_create_engine_properties,
-};
+use novarocks_mv::repository::InitialMvRefreshConfiguration;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
     sql::{
@@ -44,10 +41,7 @@ impl TrinoMvPropertyPreparation<'_> {
         policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
     ) -> Result<MvCreateStatement, QueryServiceError> {
         let (_, target, binding) = self.target(&statement.name)?;
-        let (engine, storage) =
-            self.evaluate(&statement.properties, DdlPropertyEvaluationMode::Create)?;
-        let prepared = prepare_create_engine_properties(&engine)
-            .map_err(|error| self.engine_error(error, &statement.properties, statement.span))?;
+        let storage = self.evaluate(&statement.properties, DdlPropertyEvaluationMode::Create)?;
         let properties = storage
             .into_iter()
             .map(|property| {
@@ -63,8 +57,7 @@ impl TrinoMvPropertyPreparation<'_> {
             replace: statement.replace,
             comment: statement.comment,
             policy,
-            refresh: prepared.refresh,
-            primary_key: prepared.primary_key,
+            refresh: InitialMvRefreshConfiguration::default(),
             select_sql,
             select_query: statement.query,
             storage: MvCreateStorage {
@@ -79,22 +72,10 @@ impl TrinoMvPropertyPreparation<'_> {
         &mut self,
         name: ObjectName,
         properties: novarocks_sql_parser::ast::AstVec<StatementProperty>,
-        span: novarocks_sql_parser::Span,
     ) -> Result<(novarocks_sql::planning::mv::SqlMvTarget, MvAlterStatement), QueryServiceError>
     {
         let (name_parts, target, owner) = self.target(&name)?;
-        let (engine, storage) = self.evaluate(&properties, DdlPropertyEvaluationMode::Alter)?;
-        if let Some(property) = engine.first() {
-            let property_span = properties
-                .iter()
-                .find(|node| node.name.value.eq_ignore_ascii_case(&property.name))
-                .map_or(span, |node| node.span);
-            return Err(unsupported_statement(
-                self.source,
-                property_span,
-                "Changing primary_key",
-            ));
-        }
+        let storage = self.evaluate(&properties, DdlPropertyEvaluationMode::Alter)?;
         let action = MvAlterAction::Storage {
             owner,
             properties: frozen_storage_changes(storage),
@@ -138,16 +119,12 @@ impl TrinoMvPropertyPreparation<'_> {
         &mut self,
         properties: &[StatementProperty],
         mode: DdlPropertyEvaluationMode,
-    ) -> Result<(Vec<EvaluatedDdlProperty>, Vec<EvaluatedDdlProperty>), QueryServiceError> {
+    ) -> Result<Vec<EvaluatedDdlProperty>, QueryServiceError> {
         let mutation = self
             .planning
             .derive_mutation_lease()
             .map_err(provider_error)?;
-        let engine =
-            engine_property_declarations().map_err(|error| invariant(error.to_string()))?;
-        let engine_count = engine.len();
-        let mut declarations = engine;
-        let storage = match mode {
+        let declarations = match mode {
             DdlPropertyEvaluationMode::Create => self
                 .planning
                 .derive_staged_create_lease()
@@ -155,7 +132,6 @@ impl TrinoMvPropertyPreparation<'_> {
             DdlPropertyEvaluationMode::Alter => mutation.table_property_declarations(),
         }
         .map_err(provider_error)?;
-        declarations.extend(storage);
         let assignments = properties
             .iter()
             .map(|property| DdlPropertyAssignment {
@@ -180,39 +156,7 @@ impl TrinoMvPropertyPreparation<'_> {
             self.control,
             &mut StoragePropertyPolicy(&mutation),
         )?;
-        Ok(evaluated
-            .into_properties()
-            .into_iter()
-            .partition(|property| {
-                declarations[..engine_count]
-                    .iter()
-                    .any(|declaration| declaration.name() == property.name)
-            }))
-    }
-
-    fn engine_error(
-        &self,
-        error: MvEnginePropertyError,
-        properties: &[StatementProperty],
-        statement_span: novarocks_sql_parser::Span,
-    ) -> QueryServiceError {
-        let span = properties
-            .iter()
-            .find(|property| property.name.value.eq_ignore_ascii_case(error.property()))
-            .map_or(statement_span, |property| property.span);
-        match error.kind() {
-            MvEnginePropertyErrorKind::Unsupported => {
-                unsupported_statement(self.source, span, "Changing primary_key")
-            }
-            MvEnginePropertyErrorKind::InvalidValue => QueryServiceError::from_user_error(
-                DdlPropertyScope::MaterializedView.to_user_error(
-                    self.source,
-                    span,
-                    error.to_string(),
-                ),
-            ),
-            MvEnginePropertyErrorKind::Invariant => invariant(error.to_string()),
-        }
+        Ok(evaluated.into_properties())
     }
 }
 

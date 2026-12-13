@@ -207,28 +207,25 @@ pub enum AggregateStateUpdate {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AggregateStateGeneration {
-    DefinitionDocument,
-    PublicView {
-        reset_operation_id: Option<[u8; 16]>,
-    },
+pub struct AggregateStateGeneration {
+    pub reset_operation_id: Option<[u8; 16]>,
 }
 
 impl AggregateStateGeneration {
-    pub fn from_binding(binding: &BindingDocument) -> Self {
-        match &binding.view {
-            Some(view) => Self::PublicView {
-                reset_operation_id: view.reset_operation_id,
-            },
-            None => Self::DefinitionDocument,
-        }
+    pub fn from_binding(binding: &BindingDocument) -> Result<Self, MvDocumentError> {
+        let view = binding.view.as_ref().ok_or_else(|| {
+            MvDocumentError::Contract("aggregate state requires a public view binding".into())
+        })?;
+        Ok(Self {
+            reset_operation_id: view.reset_operation_id,
+        })
     }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AggregateStateRecord {
     pub generation: AggregateStateGeneration,
-    pub view_version_id: Option<i32>,
+    pub view_version_id: i32,
     pub operation: ConnectorMutationOperationId,
     pub update: AggregateStateUpdate,
     pub binding: DocumentIdentity,
@@ -247,7 +244,7 @@ impl AggregateStateRecord {
         binding: &BindingDocument,
     ) -> Result<(), MvDocumentError> {
         if self.binding != binding_revision
-            || self.generation != AggregateStateGeneration::from_binding(binding)
+            || self.generation != AggregateStateGeneration::from_binding(binding)?
             || binding.aggregate_state.as_ref().map(|state| state.layout) != Some(self.layout)
         {
             return contract(

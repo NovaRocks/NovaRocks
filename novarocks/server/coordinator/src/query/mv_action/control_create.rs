@@ -908,7 +908,6 @@ mod tests {
                 )
                 .unwrap(),
                 base_table_refs: Vec::new(),
-                primary_key_columns: Vec::new(),
                 storage_engine: "iceberg".into(),
                 target_catalog: Some("ice".into()),
                 target_namespace: Some("db".into()),
@@ -1270,7 +1269,6 @@ mod create_contract_tests {
                     )
                     .unwrap(),
                     base_table_refs: Vec::new(),
-                    primary_key_columns: Vec::new(),
                     storage_engine: "iceberg".into(),
                     target_catalog: Some("iceberg".into()),
                     target_namespace: Some("db".into()),
@@ -1379,7 +1377,6 @@ mod create_contract_tests {
                 )
                 .unwrap(),
                 base_table_refs: Vec::new(),
-                primary_key_columns: Vec::new(),
                 storage_engine: "iceberg".into(),
                 target_catalog: Some("iceberg".into()),
                 target_namespace: Some("db".into()),
