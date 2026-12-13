@@ -122,7 +122,7 @@ pub enum ResultValueDomain {
     Percentile,
 }
 
-// Design: ADR-0324 (docs/adr/ADR-0324-select-root-formats-by-consumer.md)
+// Design: ADR-0325 (docs/adr/ADR-0325-select-root-formats-by-consumer.md)
 impl ResultValueDomain {
     pub fn matches_storage(self, data_type: &arrow_schema::DataType) -> bool {
         use arrow_schema::DataType as D;

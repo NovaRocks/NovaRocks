@@ -17,9 +17,7 @@
 
 use super::distinct_fixture::{require_parent, run_manifest_oracle, uuid};
 use super::*;
-use novarocks_failpoint::observation_marker::{
-    MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED,
-};
+use novarocks_observation_markers::{MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED};
 use serde_json::json;
 use std::collections::BTreeSet;
 

@@ -107,7 +107,7 @@ pub(crate) struct ReadEncodingInput {
     pub(crate) rewrite: Option<Arc<ReadRewriteInput>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) statement_observation:
-        Option<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
+        Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
 }
 #[cfg(novarocks_dev_controls)]
 pub(crate) struct ReadRewriteInput {

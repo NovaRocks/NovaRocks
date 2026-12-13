@@ -38,7 +38,7 @@ pub struct ManagementWork {
     scrape: Arc<Semaphore>,
     role_stop: Option<(RoleStop, Arc<dyn Fn() -> Duration + Send + Sync>)>,
     #[cfg(novarocks_dev_controls)]
-    test_scope: Option<novarocks_failpoint::scope::SessionScope>,
+    test_scope: Option<novarocks_dev_controls::scope::SessionScope>,
 }
 
 impl Default for ManagementWork {
@@ -57,7 +57,7 @@ impl ManagementWork {
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_scope(
         mut self,
-        scope: Option<novarocks_failpoint::scope::SessionScope>,
+        scope: Option<novarocks_dev_controls::scope::SessionScope>,
     ) -> Self {
         self.test_scope = scope;
         self

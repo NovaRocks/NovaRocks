@@ -8,7 +8,7 @@ use novarocks_cluster_harness::{
     TestClusterOwner,
     test_sessions::{ClusterTestSessionPlan, RoleLaunchReference, RoleSlot},
 };
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     session::DomainGrant,
     target_binding::{RoleProcessReceipt, StatementWorkNomination},
 };
@@ -512,7 +512,7 @@ fn wait_for_ready_marker(
                     && receipt.nomination.target_session_id == intent.coordinator.session_id
                     && role.session_id == intent.coordinator.session_id
                     && role.launch_id == receipt.launch_id
-                    && role.role == novarocks_failpoint::session::SessionRole::Coordinator
+                    && role.role == novarocks_dev_controls::session::SessionRole::Coordinator
                     && role.process_id == receipt.nomination.coordinator_process()?.to_string(),
                 "maintenance ready receipt differs from its exact finite statement/role target"
             );

@@ -37,7 +37,7 @@ use novarocks_cluster_harness::delayed_s3::{
 use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
 use novarocks_cluster_harness::reference_inputs::ReferenceInput;
 use novarocks_cluster_harness::{LaunchProfile, TestClusterOwner};
-use novarocks_failpoint::observation_marker::ICEBERG_MANIFEST_SPLIT_OPEN;
+use novarocks_observation_markers::ICEBERG_MANIFEST_SPLIT_OPEN;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};

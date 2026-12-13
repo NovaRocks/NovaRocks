@@ -324,7 +324,7 @@ impl RuntimeFilterFeedbackState {
             scan = %scan,
             outcome,
             "{}",
-            novarocks_failpoint::observation_marker::RF_SPLIT_INITIAL_WAIT_RESOLVED,
+            novarocks_observation_markers::RF_SPLIT_INITIAL_WAIT_RESOLVED,
         );
     }
 
@@ -432,7 +432,7 @@ impl RuntimeFilterFeedbackState {
                 channel = facts.channel_id,
                 present,
                 "{}",
-                novarocks_failpoint::observation_marker::MV_AGGREGATE_SCOPE_RESOLVED,
+                novarocks_observation_markers::MV_AGGREGATE_SCOPE_RESOLVED,
             );
             let observers = channel.required_scope_observers.clone();
             drop(state);

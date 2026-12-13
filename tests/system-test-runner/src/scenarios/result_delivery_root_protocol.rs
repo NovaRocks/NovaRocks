@@ -41,7 +41,7 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-const CREATED_MARKER: &str = novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED;
+const CREATED_MARKER: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 const REQUEST_CAP: usize = 4096;
 const RESPONSE_CAP: usize = 1048576 + 4096;
 const ROOT_PATH: &str = "/novarocks.NovaRocksGrpc/FetchRootResult";
@@ -580,7 +580,7 @@ mod tests {
     fn task_candidates_preserve_the_first_appended_stdout_marker_and_order() {
         let ready = &*format!(
             "{} role=worker grpc_port=23000\n",
-            novarocks_failpoint::observation_marker::READY
+            novarocks_observation_markers::READY
         );
         let earlier = marker().replace("-7:23:2", "-7:22:2");
         let baseline = format!("{ready}{earlier}");
@@ -598,10 +598,7 @@ mod tests {
 
     #[test]
     fn task_candidates_reject_shrunk_or_replaced_stdout_prefixes() {
-        let baseline = &*format!(
-            "{} role=worker\n",
-            novarocks_failpoint::observation_marker::READY
-        );
+        let baseline = &*format!("{} role=worker\n", novarocks_observation_markers::READY);
         let same_size_replacement = baseline.replace("READY", "OTHER");
         assert_eq!(same_size_replacement.len(), baseline.len());
         for observed in [

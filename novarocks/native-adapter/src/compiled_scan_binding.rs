@@ -499,8 +499,7 @@ pub(crate) fn bind_compiled_scan(
             .as_deref()
             .map(|controls| {
                 controls.observation_for(
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                     task.runtime.execution_id(),
                 )
             })

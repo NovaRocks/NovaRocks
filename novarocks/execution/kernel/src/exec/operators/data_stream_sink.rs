@@ -3181,7 +3181,7 @@ impl DataStreamSinkOperator {
         let destination_task_key = stream.destination_task_key();
         observer.observe(&format!(
             "{} execution_id={}:{}:{} stage={} task={} backend={} task_key={:x}:{:x} driver_id={} edge_id={} destination_task={} destination_task_key={:x}:{:x} node_id={} rows={rows}",
-            novarocks_failpoint::observation_marker::EXCHANGE_MULTICAST_DRIVER_ENQUEUED,
+            novarocks_observation_markers::EXCHANGE_MULTICAST_DRIVER_ENQUEUED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),

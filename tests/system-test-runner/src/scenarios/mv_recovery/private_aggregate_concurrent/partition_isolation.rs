@@ -399,7 +399,7 @@ fn actual_plan(before: &str, after: &str, name: &str, result: i64, state: i64) -
         .context("the peer FE log changed during refresh")?;
     let (result, state) = (format!("Some({result})"), format!("Some({state})"));
     let mut plans = delta.lines().filter(|line| {
-        line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_REFRESH_PLANNED)
+        line.contains(novarocks_observation_markers::MV_AGGREGATE_REFRESH_PLANNED)
             && strict_replay_marker_field(line, "catalog") == Some(CATALOG)
             && strict_replay_marker_field(line, "namespace") == Some("ns")
             && strict_replay_marker_field(line, "table") == Some(name)
@@ -422,7 +422,7 @@ fn actual_prefix(before: &str, after: &str, result: i64, from: i64, to: i64) -> 
         .context("the peer FE log changed during verification")?;
     let (result, from, to) = (result.to_string(), from.to_string(), to.to_string());
     let mut receipts = delta.lines().filter(|line| {
-        line.contains(novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED)
+        line.contains(novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED)
             && strict_replay_marker_field(line, "result_snapshot") == Some(result.as_str())
             && strict_replay_marker_field(line, "state_from") == Some(from.as_str())
             && strict_replay_marker_field(line, "state_to") == Some(to.as_str())

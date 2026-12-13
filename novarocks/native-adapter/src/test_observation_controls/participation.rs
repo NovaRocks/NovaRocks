@@ -19,8 +19,8 @@
 
 use super::{Action, Authorized, WorkerObservationControls};
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_failpoint::scope::ProcessBinding;
-use novarocks_failpoint::target_binding::ParticipationObservationRecord;
+use novarocks_dev_controls::scope::ProcessBinding;
+use novarocks_dev_controls::target_binding::ParticipationObservationRecord;
 use novarocks_worker::{
     ParticipationAbortOrigin, ParticipationLifecycleEvent, ParticipationLifecycleFact,
     ParticipationLifecycleObserver,

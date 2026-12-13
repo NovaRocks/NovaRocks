@@ -83,7 +83,7 @@ struct Inner {
     notified: Notify,
 }
 
-// Design: ADR-0174 (docs/adr/ADR-0174-test-capabilities-and-finite-role-authorization.md)
+// Design: ADR-0175 (docs/adr/ADR-0175-test-capabilities-and-finite-role-authorization.md)
 #[derive(Clone)]
 pub struct SessionScope {
     inner: Arc<Inner>,
@@ -99,6 +99,7 @@ impl std::fmt::Debug for SessionScope {
 }
 
 impl SessionScope {
+    #[cfg(any(test, all(unix, feature = "typed")))]
     pub(crate) fn bind(
         declaration: SessionDeclaration,
         process: ProcessBinding,
@@ -391,57 +392,4 @@ impl Drop for ActionClaim {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use crate::session::DomainGrant;
-    use std::time::Duration;
-
-    #[test]
-    fn shared_observation_backing_is_reserved_at_role_binding() {
-        let grants = (0..16)
-            .map(|index| DomainGrant {
-                domain: "writer-observation".into(),
-                grant_id: format!("statement-{index}"),
-                parameters: serde_json::json!({}),
-            })
-            .collect();
-        let process = ProcessBinding::Worker(novarocks_cluster_types::testkit::worker_process_id());
-        let scope = SessionScope::bind(
-            SessionDeclaration {
-                schema_version: 1,
-                session_id: "writer-session".into(),
-                launch_id: "writer-launch".into(),
-                role: SessionRole::Worker,
-                lifetime_millis: 5000,
-                liveness_socket: "/tmp/novarocks-observation-test.sock".into(),
-                handshake_secret: "x".repeat(32),
-                domain_grants: grants,
-            },
-            process,
-            Instant::now() + Duration::from_secs(5),
-        )
-        .unwrap();
-        let backing = scope.inner.state.lock().unwrap().observations.as_ptr();
-        for grant in scope.grants_for("writer-observation") {
-            let mut claim = grant.claim_once(process).unwrap();
-            claim.record_hit().unwrap();
-            drop(claim);
-            assert_eq!(
-                scope.inner.state.lock().unwrap().observations.as_ptr(),
-                backing
-            );
-        }
-        let observations = scope.observations();
-        assert_eq!(observations.len(), 48);
-        for (index, events) in observations.as_chunks::<3>().0.iter().enumerate() {
-            let grant_id = format!("statement-{index}");
-            assert!(events.iter().all(|event| {
-                event.domain == "writer-observation" && event.grant_id == grant_id
-            }));
-            assert_eq!(
-                [events[0].event, events[1].event, events[2].event],
-                ["claimed", "hit", "claim-released"]
-            );
-        }
-    }
-}
+mod tests;

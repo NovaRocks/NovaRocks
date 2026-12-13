@@ -11,9 +11,9 @@ provenance:
   - "discussion: 2026-10-13 controlled test capabilities, actual build evidence and MV recovery ownership"
 code-anchors:
   - "novarocks-server/library/src/build_information.rs (value)"
-  - "novarocks/failpoint/src/session.rs (SessionDeclaration)"
-  - "novarocks/failpoint/src/scope.rs (SessionScope, GrantHandle, ActionClaim)"
-  - "novarocks/failpoint/src/liveness.rs (RunnerSession)"
+  - "novarocks/observation/dev-controls/src/session.rs (SessionDeclaration)"
+  - "novarocks/observation/dev-controls/src/scope.rs (SessionScope, GrantHandle, ActionClaim)"
+  - "novarocks/observation/dev-controls/src/liveness.rs (RunnerSession)"
   - "tests/cluster-harness/src/test_sessions.rs (ClusterTestSessionPlan, check_binary)"
   - "novarocks/frontend-application/src/mv/domain/readiness.rs (wipe_accelerator_for_test)"
 ---

@@ -1,5 +1,5 @@
 ---
-id: ADR-0324
+id: ADR-0325
 title: "Select root formats by consumer and validate result domains per field"
 domain: [distributed-query-lifecycle]
 status: active

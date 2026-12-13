@@ -18,14 +18,16 @@
 //! Finite RPC fault grants owned by one actual role launch.
 
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_failpoint::scope::{ActionClaim, ControlCancellation, GrantHandle, ProcessBinding};
-use novarocks_failpoint::target_binding::{
+use novarocks_dev_controls::scope::{
+    ActionClaim, ControlCancellation, GrantHandle, ProcessBinding,
+};
+use novarocks_dev_controls::target_binding::{
     RoleProcessReceipt, StatementExecutionBinding, StatementInputNomination, StatementTaskBinding,
     StatementWorkNomination,
 };
-use novarocks_failpoint::{QueryLifecycleFaultKind, QueryLifecycleFaultScope};
+use novarocks_dev_controls::{QueryLifecycleFaultKind, QueryLifecycleFaultScope};
+use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -422,7 +424,7 @@ impl RpcTestControls {
                     .as_str()
                     .ok_or("Hold token is invalid")?
                     .to_owned();
-                novarocks_failpoint::registry_hold_socket_path(&token)?;
+                novarocks_dev_controls::registry_hold_socket_path(&token)?;
                 let backend_index = parameters["backend_index"]
                     .as_u64()
                     .and_then(|value| usize::try_from(value).ok())
@@ -624,7 +626,7 @@ impl RpcTestControls {
                 .and_then(|value| value.as_str())
                 .ok_or("Fault statement run token is missing")?
                 .to_owned();
-            novarocks_failpoint::registry_hold_socket_path(&statement_run_token)?;
+            novarocks_dev_controls::registry_hold_socket_path(&statement_run_token)?;
             if faults.iter().any(|grant: &FaultGrant| {
                 grant.kind == kind
                     && grant.backend_index == backend_index
@@ -1657,8 +1659,8 @@ pub fn fault_binding_path(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession};
-    use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession};
+    use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
     use std::time::Duration;
 
     fn statement_input(

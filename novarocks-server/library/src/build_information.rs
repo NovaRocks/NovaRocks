@@ -35,7 +35,7 @@ impl BuildInformation {
 fn owners() -> Vec<(&'static str, &'static [&'static str])> {
     vec![
         crate::compiled_test_capabilities(),
-        novarocks_failpoint::compiled_test_capabilities(),
+        novarocks_dev_controls::compiled_test_capabilities(),
         novarocks_coordinator::compiled_test_capabilities(),
         novarocks_query::compiled_test_capabilities(),
         novarocks_native_adapter::compiled_test_capabilities(),

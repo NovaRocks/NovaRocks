@@ -22,19 +22,18 @@
 use super::*;
 use anyhow::ensure;
 use novarocks_cluster_types::UniqueId;
+use novarocks_dev_controls::target_binding::StatementExecutionBinding;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{StageId, TaskId};
-use novarocks_failpoint::target_binding::StatementExecutionBinding;
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-const PREPARED: &str = novarocks_failpoint::observation_marker::TASK_PREPARED_DOP;
-const OPENED: &str = novarocks_failpoint::observation_marker::CONNECTOR_WRITER_OPENED;
-const READER_CLOSE: &str = novarocks_failpoint::observation_marker::CONNECTOR_UNIT_READER_CLOSE;
+const PREPARED: &str = novarocks_observation_markers::TASK_PREPARED_DOP;
+const OPENED: &str = novarocks_observation_markers::CONNECTOR_WRITER_OPENED;
+const READER_CLOSE: &str = novarocks_observation_markers::CONNECTOR_UNIT_READER_CLOSE;
 
-const SHARD_OPENED: &str = novarocks_failpoint::observation_marker::POSITION_SHARD_DRIVER_OPENED;
-const SHARD_FINISHED: &str =
-    novarocks_failpoint::observation_marker::POSITION_SHARD_DRIVER_FINISHED;
+const SHARD_OPENED: &str = novarocks_observation_markers::POSITION_SHARD_DRIVER_OPENED;
+const SHARD_FINISHED: &str = novarocks_observation_markers::POSITION_SHARD_DRIVER_FINISHED;
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::scenarios::distributed_writer) enum Geometry {
@@ -122,13 +121,13 @@ pub(in crate::scenarios::distributed_writer) fn mutate_observed(
             // verify this exact launch/session/process/request/attempt.
             let grpc = context.handle().selected_execution_observation_binding(
                 index,
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
                 None,
             )?;
             let writer = context.handle().selected_execution_observation_binding(
                 index,
-                novarocks_failpoint::observation_marker::ObservationAction::WriterMarker.as_str(),
+                novarocks_observation_markers::ObservationAction::WriterMarker.as_str(),
                 &selected.token,
                 None,
             )?;
@@ -144,8 +143,7 @@ pub(in crate::scenarios::distributed_writer) fn mutate_observed(
             if let Some(prefixes) = reader_before.as_ref() {
                 let reader = context.handle().selected_execution_observation_binding(
                     index,
-                    novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                     &selected.token,
                     None,
                 )?;

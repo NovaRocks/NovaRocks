@@ -29,7 +29,8 @@ doctest = false
 
 [dependencies]
 novarocks-connector-types.workspace = true
-novarocks-failpoint = { workspace = true }
+novarocks-dev-controls.workspace = true
+novarocks-observation-markers.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-scalar-types.workspace = true
@@ -63,7 +64,7 @@ novarocks-connector-api.workspace = true
 
 [dev-dependencies]
 novarocks-test-support.workspace = true
-novarocks-failpoint = { workspace = true, features = ["typed"] }
+novarocks-dev-controls = { workspace = true, features = ["typed"] }
 serde_json.workspace = true
 
 [features]

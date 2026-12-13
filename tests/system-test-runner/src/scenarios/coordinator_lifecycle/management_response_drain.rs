@@ -31,11 +31,11 @@ use novarocks_cluster_harness::{
     test_sessions::{ClusterTestSessionPlan, RoleSlot},
 };
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_failpoint::{
+use novarocks_dev_controls::{
     ROLE_AFTER_WORKER_DRAIN, ROLE_LIFECYCLE_DOMAIN, ROLE_METRICS_GATHER,
-    ROLE_METRICS_GATHER_HEADER, observation_marker::MANAGEMENT_HTTP_WRITE_EXPIRED,
-    session::DomainGrant, target_binding::RoleProcessReceipt,
+    ROLE_METRICS_GATHER_HEADER, session::DomainGrant, target_binding::RoleProcessReceipt,
 };
+use novarocks_observation_markers::MANAGEMENT_HTTP_WRITE_EXPIRED;
 use serde_json::Value;
 use serde_json::json;
 use std::fs;

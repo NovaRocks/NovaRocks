@@ -343,7 +343,7 @@ impl WorkerAnnounceSupervisor {
                     if observe_startup {
                         println!(
                             "{} pid={}",
-                            novarocks_failpoint::observation_marker::WORKER_FIRST_RUNNING_ANNOUNCE,
+                            novarocks_observation_markers::WORKER_FIRST_RUNNING_ANNOUNCE,
                             std::process::id(),
                         );
                     }

@@ -23,7 +23,7 @@ use axum::extract::Request;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use novarocks_failpoint::scope::{GrantHandle, ProcessBinding, SessionScope};
+use novarocks_dev_controls::scope::{GrantHandle, ProcessBinding, SessionScope};
 use tokio_stream::{self as stream, StreamExt};
 
 pub const MANAGEMENT_RESPONSE_DOMAIN: &str = "management-response-write";

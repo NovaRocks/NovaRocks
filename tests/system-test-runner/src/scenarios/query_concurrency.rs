@@ -172,8 +172,7 @@ impl Scenario for TerminalReleasesSlot {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     )
                 })
@@ -291,8 +290,7 @@ impl Scenario for RemoteCleanupRetires {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     )
                 })
@@ -405,8 +403,7 @@ impl Scenario for LateParticipationLeaseExpiry {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     )
                 })
@@ -1079,10 +1076,9 @@ fn await_resource_convergence(
 fn task_create_counts(context: &mut ScenarioContext) -> Result<Vec<usize>> {
     (0..context.handle().be_count())
         .map(|index| {
-            context.handle().be_log_count(
-                index,
-                novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED,
-            )
+            context
+                .handle()
+                .be_log_count(index, novarocks_observation_markers::TASK_CREATE_APPLIED)
         })
         .collect()
 }
@@ -1096,7 +1092,7 @@ fn await_fresh_task_create(
         for (index, count) in before.iter().copied().enumerate() {
             let Some(binding) = context.handle().selected_execution_observation_binding(
                 index,
-                novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
                 None,
             )?
@@ -1107,7 +1103,7 @@ fn await_fresh_task_create(
             let mut total = 0;
             let mut exact = false;
             for line in log.lines() {
-                if line.contains(novarocks_failpoint::observation_marker::TASK_CREATE_APPLIED) {
+                if line.contains(novarocks_observation_markers::TASK_CREATE_APPLIED) {
                     total += 1;
                     if total > count && created_for(line, &binding)? {
                         exact = true;

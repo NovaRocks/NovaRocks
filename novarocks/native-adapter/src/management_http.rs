@@ -71,7 +71,9 @@ impl MetricsHttpServer {
         additional_routes: Router,
         work: ManagementWork,
         #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
-        #[cfg(novarocks_dev_controls)] test_scope: Option<novarocks_failpoint::scope::SessionScope>,
+        #[cfg(novarocks_dev_controls)] test_scope: Option<
+            novarocks_dev_controls::scope::SessionScope,
+        >,
     ) -> Result<Self, String> {
         #[cfg(novarocks_dev_controls)]
         let work = work.with_test_scope(test_scope);

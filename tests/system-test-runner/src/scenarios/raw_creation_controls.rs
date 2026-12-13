@@ -22,7 +22,7 @@ use novarocks_cluster_harness::test_sessions::{
     ClusterTestSessionPlan, RoleLaunchReference, RoleSlot,
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_failpoint::{session::DomainGrant, target_binding::RoleProcessReceipt};
+use novarocks_dev_controls::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_proto::common;
 use serde_json::json;
 use std::{sync::Mutex, time::Instant};
@@ -50,7 +50,7 @@ impl RawCreationObservationOwner {
         let coordinator = plan.reserve_launch(RoleSlot::Coordinator)?;
         plan.authorize_ordinary_launch(&coordinator)?;
         let backend = plan.reserve_launch(RoleSlot::Backend(0))?;
-        let parameters = json!({"action":novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),"root":root,"backend_index":0,
+        let parameters = json!({"action":novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),"root":root,"backend_index":0,
             "target_session_id":backend.session_id,"max_events":16384,
             "query_execution":{"query_id_hi":identity.0.hi,"query_id_lo":identity.0.lo,"attempt_id":1}});
         ensure!(
@@ -144,7 +144,7 @@ mod tests {
             schema_version: 1,
             session_id: reference.session_id.clone(),
             launch_id: "raw-test-launch".into(),
-            role: novarocks_failpoint::session::SessionRole::Worker,
+            role: novarocks_dev_controls::session::SessionRole::Worker,
             process_id: process.to_string(),
         }
         .write_private(&reference.process_receipt)

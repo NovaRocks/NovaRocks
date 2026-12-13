@@ -717,11 +717,7 @@ fn multicast_observer_records_only_the_first_successful_positive_enqueue() {
     let [event] = events.as_slice() else {
         panic!("expected one multicast driver enqueue event, got {events:?}");
     };
-    assert!(
-        event.starts_with(
-            novarocks_failpoint::observation_marker::EXCHANGE_MULTICAST_DRIVER_ENQUEUED
-        )
-    );
+    assert!(event.starts_with(novarocks_observation_markers::EXCHANGE_MULTICAST_DRIVER_ENQUEUED));
     assert!(event.contains(" task_key=1:2 driver_id=0 edge_id=1 "));
     assert!(event.ends_with(" destination_task_key=9:9 node_id=1 rows=8"));
 }

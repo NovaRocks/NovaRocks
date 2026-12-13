@@ -515,16 +515,13 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
 
 /// Reject runner-owned fault-injection environment variables in release builds.
 ///
-/// The fault hooks themselves read these variables directly (see
-/// `novarocks-failpoint`) and are compiled
-/// out of release builds. Failing startup here keeps a release binary from
-/// silently ignoring an armed fault and letting a cross-process test pass
-/// vacuously.
+/// Release builds exclude role-side development controls. Rejecting these
+/// variables keeps a cross-process test from silently running without its fault.
 #[cfg(not(debug_assertions))]
 pub(crate) fn reject_fault_injection_environment() -> Result<()> {
     for name in [
-        novarocks_failpoint::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-        novarocks_failpoint::CLEANUP_FAULT_DIR_ENV,
+        novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
+        novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         "NOVAROCKS_SQL_TEST_EMIT_GRPC_FRAGMENT_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",

@@ -39,20 +39,17 @@ pub(super) fn observation_specs(cluster_size: usize) -> impl Iterator<Item = Sta
                 [
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::ReaderMarker
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::ReaderMarker.as_str(),
                         None,
                     ),
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::WriterMarker
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::WriterMarker.as_str(),
                         None,
                     ),
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     ),
                 ]

@@ -140,7 +140,7 @@ impl Spec {
             permuted: false,
         }
     }
-    fn nested(kind: JoinKind, residual: bool) -> Self {
+    pub(super) fn nested(kind: JoinKind, residual: bool) -> Self {
         Self {
             family: Family::NestLoop,
             kind,
@@ -3176,7 +3176,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
 }
 
 #[path = "compiled_phased_join_tests.rs"]
-mod phased;
+pub(super) mod phased;
 pub(crate) use phased::with_open_nested_mark_probe;
 
 #[derive(Clone, Copy)]

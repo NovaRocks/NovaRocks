@@ -358,7 +358,7 @@ impl AggregatePhase {
                             candidate_snapshot = observed.evidence.preselected_snapshot,
                             observed_main = ?observed.observed_current_snapshot,
                             conclusion = ?observed.conclusion,
-                            "{}", novarocks_failpoint::observation_marker::MV_AGGREGATE_STATE_ADJUDICATED,
+                            "{}", novarocks_observation_markers::MV_AGGREGATE_STATE_ADJUDICATED,
                         );
                     }
                     publication.select(None)?;
@@ -420,7 +420,7 @@ pub(super) fn verify_aggregate_prefix(
             matched = counts.matched(),
             insufficient_keys = counts.insufficient_keys(),
             "{}",
-            novarocks_failpoint::observation_marker::MV_AGGREGATE_PREFIX_VERIFIED,
+            novarocks_observation_markers::MV_AGGREGATE_PREFIX_VERIFIED,
         );
     }
     verify_aggregate_withdrawals("the leading state window", counts)

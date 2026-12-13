@@ -463,7 +463,7 @@ pub(super) fn observe_frozen_limits(plan: &PhysicalPlan, token: &str) {
                 .and_then(|edge| plan.edges().get(&edge));
             eprintln!(
                 "{} token={token} plan_version={plan_version:032x} fragment={} node_id={} root={} phase={phase} sequence={sequence:?} row_limit={limit:?} offset={offset} edge={:?} destination_fragment={:?} destination_node={:?} delivery={:?}",
-                novarocks_failpoint::observation_marker::COORDINATOR_FROZEN_LIMIT,
+                novarocks_observation_markers::COORDINATOR_FROZEN_LIMIT,
                 fragment.id().get(),
                 node.id.get(),
                 fragment.root() == node.id,

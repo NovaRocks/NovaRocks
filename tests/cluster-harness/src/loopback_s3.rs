@@ -301,7 +301,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<SharedState>) -> Result<(
             // authorization or storage failure without exposing credentials.
             eprintln!(
                 "{} reason={error:#}",
-                novarocks_failpoint::observation_marker::LOOPBACK_S3_REJECTED_REQUEST
+                novarocks_observation_markers::LOOPBACK_S3_REJECTED_REQUEST
             );
             write_response(stream, 400, &[], &[])?;
             return Ok(());

@@ -747,10 +747,11 @@ fn compose_worker_application_services(
                 test_update_host,
                 session
                     .scope()
-                    .grants_for(novarocks_failpoint::ROLE_LIFECYCLE_DOMAIN)
+                    .grants_for(novarocks_dev_controls::ROLE_LIFECYCLE_DOMAIN)
                     .iter()
                     .any(|grant| {
-                        grant.parameters()["point"] == novarocks_failpoint::ROLE_AFTER_WORKER_DRAIN
+                        grant.parameters()["point"]
+                            == novarocks_dev_controls::ROLE_AFTER_WORKER_DRAIN
                     })
                     .then_some(worker_process_id),
             )
@@ -1506,7 +1507,7 @@ impl WorkerApplicationHost {
             test_session,
             ready_marker: format!(
                 "{} role=worker grpc_port={grpc_port} control_grpc_port={control_grpc_port} advertise_host={} pid={} http_port={main_http_port} node_id={installation_id} environment={environment} process_id={process_id} control_endpoint={control_endpoint}",
-                novarocks_failpoint::observation_marker::READY,
+                novarocks_observation_markers::READY,
                 advertise_endpoint.host,
                 std::process::id()
             ),
@@ -2471,16 +2472,11 @@ mod tests {
             .expect("backend host starts");
 
         let mut marker = host.ready_marker().split_whitespace();
-        assert_eq!(
-            marker.next(),
-            Some(novarocks_failpoint::observation_marker::READY)
-        );
+        assert_eq!(marker.next(), Some(novarocks_observation_markers::READY));
         let fields: std::collections::BTreeMap<_, _> =
             marker.map(|part| part.split_once('=').unwrap()).collect();
-        let registered = novarocks_failpoint::observation_marker::lookup(
-            novarocks_failpoint::observation_marker::READY,
-        )
-        .unwrap();
+        let registered =
+            novarocks_observation_markers::lookup(novarocks_observation_markers::READY).unwrap();
         assert!(fields.keys().all(|key| registered.keys.contains(key)));
         assert_eq!(fields.len(), 10);
         assert_eq!(fields["role"], "worker");

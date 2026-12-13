@@ -17,7 +17,7 @@
 
 use crate::sql_error_codes::SqlErrorPhase;
 use crate::suite_manifest::SuiteManifest;
-pub use novarocks_failpoint::QueryLifecycleFaultKind;
+pub use novarocks_dev_controls::QueryLifecycleFaultKind;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;

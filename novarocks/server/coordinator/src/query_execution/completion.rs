@@ -40,7 +40,7 @@ pub struct QueryAttemptReservation {
     request_scope: ConnectorRequestScope,
     #[cfg(novarocks_dev_controls)]
     test_nomination:
-        std::sync::OnceLock<Arc<novarocks_failpoint::target_binding::StatementWorkNomination>>,
+        std::sync::OnceLock<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
 }
 
 impl QueryAttemptReservation {
@@ -130,7 +130,7 @@ impl QueryAttemptReservation {
         &self,
         context: ConnectorRequestContext,
         #[cfg(novarocks_dev_controls)] nomination: Option<
-            &Arc<novarocks_failpoint::target_binding::StatementWorkNomination>,
+            &Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>,
         >,
     ) -> Result<ConnectorRequestContext, String> {
         let context = context

@@ -16,8 +16,8 @@
 // under the License.
 
 //! Exact FE-local authorization for the existing maintenance rendezvous.
-use novarocks_failpoint::scope::{ActionClaim, GrantHandle, ProcessBinding};
-use novarocks_failpoint::target_binding::{StatementInputNomination, StatementWorkNomination};
+use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
+use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_table_maintenance::MaintenanceTarget;
 use serde::Deserialize;
@@ -532,8 +532,8 @@ fn write_fresh(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession};
-    use novarocks_failpoint::session::{
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession};
+    use novarocks_dev_controls::session::{
         DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole,
     };
     use novarocks_workload_control::{

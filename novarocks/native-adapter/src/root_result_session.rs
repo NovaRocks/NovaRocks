@@ -660,7 +660,7 @@ impl RootAsyncCompletion<'_> {
         let query = execution.query_id();
         if write!(line,
             "{} execution_id={}:{}:{} stage={} task={} backend={} query_generation={} input_sealed=true limit={} before_accounted={} after_accounted={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
-            novarocks_failpoint::observation_marker::ROOT_ASYNC_MEMORY_COMPLETED,
+            novarocks_observation_markers::ROOT_ASYNC_MEMORY_COMPLETED,
             query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
             self.task.task_id().get(), self.task.worker_process_id(), self.query.generation(),
             self.query.limit_bytes(), self.before_accounted, after_accounted, self.stream.produced_through,

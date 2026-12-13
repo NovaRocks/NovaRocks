@@ -39,7 +39,7 @@ use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use std::num::{NonZeroU32, NonZeroU64};
 
-fn input(
+pub(in super::super) fn input(
     program: &LocalProgram,
     factory: &Arc<dyn InputConstructionFactory>,
     probe: bool,
@@ -82,7 +82,7 @@ fn input(
     )
     .unwrap()
 }
-fn bind(
+pub(in super::super) fn bind(
     operator: &mut dyn Operator,
     runtime: &RuntimeState,
     tracker: &Arc<MemTracker>,
@@ -94,7 +94,7 @@ fn bind(
     operator.bind_runtime_state(runtime).unwrap();
     operator.activate(runtime).unwrap();
 }
-fn finalize(sources: &mut [Box<dyn Operator>], runtime: &RuntimeState) {
+pub(in super::super) fn finalize(sources: &mut [Box<dyn Operator>], runtime: &RuntimeState) {
     let error = runtime.error_state();
     let mut done = vec![false; sources.len()];
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -120,7 +120,7 @@ fn finalize(sources: &mut [Box<dyn Operator>], runtime: &RuntimeState) {
     }
     assert!(done.iter().all(|d| *d));
 }
-fn declaration(
+pub(in super::super) fn declaration(
     program: &Arc<LocalProgram>,
     participants: JoinParticipants,
 ) -> Arc<CompiledJoinFrame> {

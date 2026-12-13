@@ -1236,7 +1236,7 @@ mod tests {
         #[cfg(novarocks_dev_controls)]
         fn resolve_statement_observation(
             &self,
-            _: &novarocks_failpoint::target_binding::StatementWorkNomination,
+            _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
         ) -> Option<crate::preparation_diagnostics::StatementObservationHandle> {
             panic!("this fixture cannot resolve a Statement execution observation")
         }

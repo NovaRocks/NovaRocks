@@ -779,7 +779,7 @@ impl ExchangeSourceOperator {
         let rows: usize = sources.iter().map(|(_, rows)| rows).sum();
         obligation.with_observation(move || {
             if let Some((units, batch)) = batch {
-                let event = novarocks_failpoint::observation_marker::EXCHANGE_SOURCE_BATCH;
+                let event = novarocks_observation_markers::EXCHANGE_SOURCE_BATCH;
                 let execution = destination.query_execution_id();
                 exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                     format!(
@@ -798,7 +798,7 @@ impl ExchangeSourceOperator {
                     continue;
                 }
                 let execution = destination.query_execution_id();
-                let event = novarocks_failpoint::observation_marker::EXCHANGE_SOURCE_HANDOFF;
+                let event = novarocks_observation_markers::EXCHANGE_SOURCE_HANDOFF;
                 exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                     format!(
                         "event={event} execution_id={}:{}:{} edge={edge} source_fragment={source_fragment} source={} source_stage={} source_task={} destination={} destination_stage={} destination_task={} node_id={} driver_id={} task_key={} sender_ordinal={} rows={rows}",

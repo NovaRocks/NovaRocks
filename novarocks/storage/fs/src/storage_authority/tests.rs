@@ -1296,9 +1296,9 @@ fn the_validity_margin_is_a_clamped_fraction_not_a_fixed_span() {
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn session_authority_close_is_exact_once_and_observer_is_joined() {
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RunnerSession};
-    use novarocks_failpoint::scope::ProcessBinding;
-    use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RunnerSession};
+    use novarocks_dev_controls::scope::ProcessBinding;
+    use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
     let directory = tempfile::Builder::new()
         .prefix("g2-fs-")
         .tempdir_in("/tmp")
@@ -1406,8 +1406,8 @@ fn authority_control_parameters_for_test(
 #[cfg(novarocks_dev_controls)]
 fn authority_close_session_for_cleanup_test() -> (
     tempfile::TempDir,
-    novarocks_failpoint::liveness::RunnerSession,
-    novarocks_failpoint::liveness::RoleSessionOwner,
+    novarocks_dev_controls::liveness::RunnerSession,
+    novarocks_dev_controls::liveness::RoleSessionOwner,
     super::StorageAuthorityCloseControls,
 ) {
     authority_control_session_for_test(&["observe", "close"])
@@ -1418,13 +1418,13 @@ fn authority_control_session_for_test(
     actions: &[&str],
 ) -> (
     tempfile::TempDir,
-    novarocks_failpoint::liveness::RunnerSession,
-    novarocks_failpoint::liveness::RoleSessionOwner,
+    novarocks_dev_controls::liveness::RunnerSession,
+    novarocks_dev_controls::liveness::RoleSessionOwner,
     super::StorageAuthorityCloseControls,
 ) {
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RunnerSession};
-    use novarocks_failpoint::scope::ProcessBinding;
-    use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RunnerSession};
+    use novarocks_dev_controls::scope::ProcessBinding;
+    use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
     let directory = tempfile::Builder::new()
         .prefix("g2-close-errors-")
         .tempdir_in("/tmp")
@@ -1749,9 +1749,9 @@ fn authority_target_intent_pins_full_generation_before_any_action_claim() {
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn authority_controls_reject_missing_or_conflicting_predeclared_intent_before_activation() {
-    use novarocks_failpoint::liveness::{PreparedRoleSession, RunnerSession};
-    use novarocks_failpoint::scope::ProcessBinding;
-    use novarocks_failpoint::session::{DomainGrant, SessionDeclaration, SessionRole};
+    use novarocks_dev_controls::liveness::{PreparedRoleSession, RunnerSession};
+    use novarocks_dev_controls::scope::ProcessBinding;
+    use novarocks_dev_controls::session::{DomainGrant, SessionDeclaration, SessionRole};
     for case in ["missing", "capability", "endpoint", "conflict"] {
         let directory = tempfile::Builder::new()
             .prefix("g2-authority-invalid-")

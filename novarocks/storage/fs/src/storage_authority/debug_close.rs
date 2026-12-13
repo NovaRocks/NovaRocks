@@ -25,7 +25,7 @@ use novarocks_connector_api::connector::CredentialRenewalPath;
 use novarocks_connector_types::{
     ConnectorInstanceId, StaticCredentialReference, StorageCredentialScopePrefix,
 };
-use novarocks_failpoint::scope::{ControlCancellation, GrantHandle, ProcessBinding};
+use novarocks_dev_controls::scope::{ControlCancellation, GrantHandle, ProcessBinding};
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::fs;

@@ -17,7 +17,7 @@ use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_cluster_harness::{
     TestClusterOwner, preconfigured_catalog::PreparedRoleCatalogDirectory,
 };
-use novarocks_failpoint::observation_marker::{ObservationAction, TASK_PREPARED_DOP};
+use novarocks_observation_markers::{ObservationAction, TASK_PREPARED_DOP};
 use novarocks_test_trino_client::{ClientConfig, StatementDetailView, TrinoClient, TrinoError};
 use serde_json::json;
 use std::{path::Path, time::Instant};

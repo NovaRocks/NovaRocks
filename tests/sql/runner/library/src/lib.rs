@@ -6653,8 +6653,8 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
         crate::parser::parse_observation_marker(pattern).is_ok_and(|marker| {
             matches!(
                 marker.family,
-                novarocks_failpoint::observation_marker::MarkerFamily::Task
-                    | novarocks_failpoint::observation_marker::MarkerFamily::Participation
+                novarocks_observation_markers::MarkerFamily::Task
+                    | novarocks_observation_markers::MarkerFamily::Participation
             )
         })
     };

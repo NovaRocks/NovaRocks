@@ -141,7 +141,7 @@ SQL client
    只指 pipeline driver，调度单元为 DriverRunner。Lease 只用于限时、可续约的授予；
    Role 不用于义务；Handle 只用于惰性引用。两类必须消费的义务均以 Obligation 结尾，
    没有 Drop 的类型也不例外，文档须说明是否受检。测试消费的日志标记须先在
-   `novarocks/failpoint/src/observation_marker.rs` 注册，生产方与 Rust 消费方共用常量。
+   `novarocks/observation/markers/src/lib.rs` 注册，生产方与 Rust 消费方共用常量。
 
 9. **对齐业界的平衡点，不做比业界更严的设计**
    NovaRocks 目前处在追赶者位置：首选 Trino、Databend、RisingWave 等成熟系统经过生产验证的方案（本地参照见第 10 节），
@@ -327,7 +327,7 @@ SQL client
   Trino HTTP：`server.rs` 组合监听与 drain，`driver.rs` 投影原语句结果，
   `registry.rs` 保管不可变页、重放与结算，`body.rs` 保管实际响应写出，
   `error_mapping.rs` 编码 typed 错误。根结果只使用显式 TrinoJson 呈现事实；CountOnly 保留结束行数，
-  InternalFacts 保留统计、写入提交和删除核验各自的格式。物理结果端口逐列核对结果域与逻辑类型。见 ADR-0203、ADR-0217、ADR-0324。
+  InternalFacts 保留统计、写入提交和删除核验各自的格式。物理结果端口逐列核对结果域与逻辑类型。见 ADR-0203、ADR-0217、ADR-0325。
 
 ### 4.3 Compiled Package and BE Preparation
 

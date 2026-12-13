@@ -259,7 +259,7 @@ fn first_nonempty_scan_chunk_keeps_provider_byte_carriers() {
         }
 
         fn observe(&self, event: &str) {
-            use novarocks_failpoint::observation_marker::CONNECTOR_SCAN_FIRST_CHUNK;
+            use novarocks_observation_markers::CONNECTOR_SCAN_FIRST_CHUNK;
             if event.split_ascii_whitespace().next() == Some(CONNECTOR_SCAN_FIRST_CHUNK) {
                 self.0.lock().unwrap().push(event.to_owned());
             }

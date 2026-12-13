@@ -233,7 +233,7 @@ impl NovaRocksGrpc for WorkerRpcService {
                     tracing::trace!(
                         target: "novarocks::exchange_delivery",
                         "{} source_task_key={source_task_key} destination_task_key={destination_task_key} sender_ordinal={sender_ordinal} node_id={node_id} sequence={} queue_ns={} service_ns={}",
-                        novarocks_failpoint::observation_marker::EXCHANGE_DELIVERY_RPC,
+                        novarocks_observation_markers::EXCHANGE_DELIVERY_RPC,
                         response.last_sequence,
                         queue_wait.as_nanos(),
                         started.elapsed().as_nanos(),

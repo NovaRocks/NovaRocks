@@ -34,7 +34,7 @@ use novarocks_cluster_harness::{
     rpc_fault_proxy::{ProxyDirection, ProxyMode},
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_failpoint::target_binding::StatementExecutionBinding;
+use novarocks_dev_controls::target_binding::StatementExecutionBinding;
 use serde::Deserialize;
 use std::io::{Read, Write};
 use std::net::Shutdown;
@@ -81,7 +81,7 @@ impl RestartAfterEstablishRendezvous {
     const CANCEL: &'static [u8] = b"scenario-cancelled";
 
     fn bind(token: &str) -> Result<Self> {
-        let path = novarocks_failpoint::restart_after_establish_rendezvous_socket_path(token)
+        let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(token)
             .map_err(anyhow::Error::msg)?;
         if path.exists() {
             fs::remove_file(&path)
@@ -1101,7 +1101,7 @@ fn membership_statement(sql: &str) -> StatementSpec {
         faults: vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)],
         observations: vec![(
             0,
-            novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(),
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
             Some(1),
         )],
     }
@@ -1232,8 +1232,7 @@ impl Scenario for PreReadyReplan {
                 .handle()
                 .selected_execution_observation_binding(
                     target,
-                    novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                        .as_str(),
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                     &token,
                     Some(1),
                 )?

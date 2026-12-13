@@ -96,7 +96,13 @@ impl Scenario for RepresentationRecoveryPolicy {
             faults: vec![],
             observations: (0..cluster_size)
                 .flat_map(|index| {
-                    [1, 2].map(move |attempt| (index, novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol.as_str(), Some(attempt)))
+                    [1, 2].map(move |attempt| {
+                        (
+                            index,
+                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                            Some(attempt),
+                        )
+                    })
                 })
                 .collect(),
         };
@@ -107,8 +113,7 @@ impl Scenario for RepresentationRecoveryPolicy {
                 .map(|index| {
                     (
                         index,
-                        novarocks_failpoint::observation_marker::ObservationAction::TaskProtocol
-                            .as_str(),
+                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                         None,
                     )
                 })

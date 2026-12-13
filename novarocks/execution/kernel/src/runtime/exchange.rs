@@ -43,7 +43,7 @@ pub(crate) fn emit_exchange_snapshot_marker(
     if let Some(observer) = observer.filter(|observer| observer.is_active()) {
         observer.observe(&format!(
             "{} {}",
-            novarocks_failpoint::observation_marker::EXCHANGE_SNAPSHOT,
+            novarocks_observation_markers::EXCHANGE_SNAPSHOT,
             build()
         ));
     }

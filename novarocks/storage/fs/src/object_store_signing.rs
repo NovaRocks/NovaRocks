@@ -514,7 +514,7 @@ impl<T: HttpTransport> HttpTransport for ObjectStoreSigningTransport<T> {
             let response = self.inner.fetch(request).await?;
             if matches!(self.signer.protocol, ProtocolSigner::Oss { .. }) {
                 tracing::trace!(
-                    marker = novarocks_failpoint::observation_marker::NATIVE_OSS_RESPONSE,
+                    marker = novarocks_observation_markers::NATIVE_OSS_RESPONSE,
                     host = selected.actual().host_str().unwrap_or_default(),
                     method = %replay.method(),
                     signing = replay.headers().get(header::AUTHORIZATION)

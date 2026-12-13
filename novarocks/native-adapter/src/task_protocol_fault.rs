@@ -83,10 +83,10 @@ use std::{
 
 use crate::test_controls::{RpcFaultClaim, RpcTestControls};
 use novarocks_cluster_types::WorkerProcessId;
+use novarocks_dev_controls::QueryLifecycleFaultKind;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::task_execution::identity::{ParticipationRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::OperationOutcome;
-use novarocks_failpoint::QueryLifecycleFaultKind;
 use novarocks_proto::novarocks as proto;
 
 /// Selects a finite direct hold only for the exact nominated admission participation.
@@ -138,7 +138,7 @@ pub fn hold_rpc_registry_lock(
     mut claim: crate::test_controls::RpcHoldClaim,
     request_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
-    let path = novarocks_failpoint::registry_hold_socket_path(&claim.token)
+    let path = novarocks_dev_controls::registry_hold_socket_path(&claim.token)
         .map_err(tonic::Status::invalid_argument)?;
     let marker = format!(
         "NIR1 {} {} {}\n",
@@ -155,7 +155,7 @@ pub async fn hold_rpc_ingress_ordinary_request(
     request_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let path = novarocks_failpoint::rpc_ingress_hold_socket_path(&claim.token)
+    let path = novarocks_dev_controls::rpc_ingress_hold_socket_path(&claim.token)
         .map_err(tonic::Status::invalid_argument)?;
     let marker = format!(
         "NIH1 {} {} {}\n",
@@ -213,7 +213,7 @@ fn hold_socket(
     if !cancellation.is_active() || std::time::Instant::now() >= deadline {
         return Ok(());
     }
-    let mut stream = match novarocks_failpoint::liveness::connect_until(path, deadline, || {
+    let mut stream = match novarocks_dev_controls::liveness::connect_until(path, deadline, || {
         !cancellation.is_active()
     }) {
         Ok(stream) => stream,
@@ -241,7 +241,7 @@ fn hold_socket(
 }
 fn read_release(
     stream: &mut UnixStream,
-    cancellation: &novarocks_failpoint::scope::ControlCancellation,
+    cancellation: &novarocks_dev_controls::scope::ControlCancellation,
     deadline: std::time::Instant,
     allow_eof: bool,
 ) -> Result<(), String> {
@@ -249,7 +249,7 @@ fn read_release(
 }
 fn read_release_with_end(
     stream: &mut UnixStream,
-    cancellation: &novarocks_failpoint::scope::ControlCancellation,
+    cancellation: &novarocks_dev_controls::scope::ControlCancellation,
     deadline: std::time::Instant,
     allow_eof: bool,
     ended: impl Fn() -> Result<bool, String>,
@@ -302,7 +302,7 @@ pub fn establish_participation_ack_dropped(
     drop_participation_ack(
         controls,
         QueryLifecycleFaultKind::EstablishParticipationAckDrop,
-        novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_ACK_DROPPED,
+        novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED,
         "runner-owned EstablishParticipation acknowledgement dropped after the participation was installed",
         participation,
     )
@@ -420,7 +420,7 @@ pub fn record_task_execution_failure(
     let execution = identity.query_execution_id();
     eprintln!(
         "{} execution_id={}:{}:{} stage={} task={} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_EXECUTION_FAILURE_INJECTED,
+        novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -515,7 +515,7 @@ pub fn restart_after_establish_participation(
     if outcome == OperationOutcome::Accepted {
         eprintln!(
             "{} execution_id={}:{}:{} backend_index={} process_id={} token={}",
-            novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_OBSERVED,
+            novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -564,7 +564,7 @@ pub async fn restart_after_establish_participation_async(
         let execution = participation.query_execution_id();
         eprintln!(
             "{} execution_id={}:{}:{} backend_index={} process_id={} token={}",
-            novarocks_failpoint::observation_marker::PARTICIPATION_ESTABLISH_OBSERVED,
+            novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED,
             execution.query_id().high(),
             execution.query_id().low(),
             execution.attempt_id().get(),
@@ -600,7 +600,7 @@ pub async fn wait_for_restart_after_establish_participation_async(
     let deadline = original_deadline
         .min(cancellation.deadline())
         .min(std::time::Instant::now() + RESTART_WAIT);
-    let release = novarocks_failpoint::trigger_path(
+    let release = novarocks_dev_controls::trigger_path(
         scope.root(),
         scope.backend_index,
         QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
@@ -647,7 +647,7 @@ async fn notify_runner_of_restart_after_establish_async(
     original_deadline: std::time::Instant,
 ) -> Result<(), tonic::Status> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let path = novarocks_failpoint::restart_after_establish_rendezvous_socket_path(&scope.token)
+    let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&scope.token)
         .map_err(tonic::Status::failed_precondition)?;
     let cancellation = scope.cancellation();
     let deadline = original_deadline
@@ -742,7 +742,7 @@ impl novarocks_worker::TaskCreationGate for RestartAfterEstablishTaskCreationGat
 /// the rendezvous, without a replacement, can let the establish answer.
 fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
     let root = scope.root();
-    let release = novarocks_failpoint::trigger_path(
+    let release = novarocks_dev_controls::trigger_path(
         root,
         scope.backend_index,
         QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
@@ -774,10 +774,10 @@ fn wait_for_runner_owned_restart(scope: &RpcFaultClaim) {
 /// process. EOF is therefore the runner's acknowledgement, without admitting
 /// another establish while the action is still pending.
 fn notify_runner_of_restart_after_establish(scope: &RpcFaultClaim) -> Result<(), tonic::Status> {
-    let path = novarocks_failpoint::restart_after_establish_rendezvous_socket_path(&scope.token)
+    let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&scope.token)
         .map_err(|error| tonic::Status::failed_precondition(error.to_string()))?;
     let deadline = (std::time::Instant::now() + RESTART_WAIT).min(scope.cancellation().deadline());
-    let mut stream = match novarocks_failpoint::liveness::connect_until(&path, deadline, || {
+    let mut stream = match novarocks_dev_controls::liveness::connect_until(&path, deadline, || {
         !scope.cancellation().is_active()
     }) {
         Ok(stream) => stream,
@@ -829,7 +829,7 @@ pub fn lease_renewal_ack_dropped(
     drop_participation_ack(
         controls,
         QueryLifecycleFaultKind::LeaseRenewalAckDrop,
-        novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWAL_ACK_DROPPED,
+        novarocks_observation_markers::PARTICIPATION_LEASE_RENEWAL_ACK_DROPPED,
         "runner-owned lease renewal acknowledgement dropped after the lease was extended",
         participation,
     )
@@ -863,7 +863,7 @@ pub fn lease_renewal_stopped(
         .map_err(tonic::Status::failed_precondition)?;
     eprintln!(
         "{} execution_id={}:{}:{} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::PARTICIPATION_LEASE_RENEWAL_STOPPED,
+        novarocks_observation_markers::PARTICIPATION_LEASE_RENEWAL_STOPPED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -916,7 +916,7 @@ pub fn task_update_terminal_ack_dropped(
         .map_err(tonic::Status::failed_precondition)?;
     eprintln!(
         "{} execution_id={}:{}:{} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_UPDATE_TERMINAL_ACK_DROPPED,
+        novarocks_observation_markers::TASK_UPDATE_TERMINAL_ACK_DROPPED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -972,7 +972,7 @@ pub async fn create_task_before_worker_hold_async(
         identity.worker_process_id(),
         outbound_edges,
     );
-    let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(&scope.token)
+    let path = novarocks_dev_controls::create_before_worker_rendezvous_socket_path(&scope.token)
         .map_err(tonic::Status::failed_precondition)?;
     let original = async {
         let mut stream = tokio::net::UnixStream::connect(path)
@@ -998,7 +998,7 @@ pub async fn create_task_before_worker_hold_async(
         scope.record_hit()?;
         eprintln!(
             "{} {}",
-            novarocks_failpoint::observation_marker::TASK_CREATE_BEFORE_WORKER_HELD,
+            novarocks_observation_markers::TASK_CREATE_BEFORE_WORKER_HELD,
             payload.trim_end()
         );
         let mut release = [0_u8; 1];
@@ -1070,27 +1070,29 @@ pub fn create_task_before_worker_hold(
             identity.worker_process_id(),
             outbound_edges,
         );
-        let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(&scope.token)
-            .map_err(tonic::Status::failed_precondition)?;
+        let path =
+            novarocks_dev_controls::create_before_worker_rendezvous_socket_path(&scope.token)
+                .map_err(tonic::Status::failed_precondition)?;
         let deadline = (std::time::Instant::now() + std::time::Duration::from_secs(30))
             .min(scope.cancellation().deadline());
-        let mut stream = match novarocks_failpoint::liveness::connect_until(&path, deadline, || {
-            !scope.cancellation().is_active() || scope.action_ended().unwrap_or(true)
-        }) {
-            Ok(stream) => stream,
-            Err(error) => {
-                if scope
-                    .action_ended()
-                    .map_err(tonic::Status::failed_precondition)?
-                    || !scope.cancellation().is_active()
-                {
-                    return Ok(());
+        let mut stream =
+            match novarocks_dev_controls::liveness::connect_until(&path, deadline, || {
+                !scope.cancellation().is_active() || scope.action_ended().unwrap_or(true)
+            }) {
+                Ok(stream) => stream,
+                Err(error) => {
+                    if scope
+                        .action_ended()
+                        .map_err(tonic::Status::failed_precondition)?
+                        || !scope.cancellation().is_active()
+                    {
+                        return Ok(());
+                    }
+                    return Err(tonic::Status::failed_precondition(format!(
+                        "connect pre-Worker Create rendezvous: {error}"
+                    )));
                 }
-                return Err(tonic::Status::failed_precondition(format!(
-                    "connect pre-Worker Create rendezvous: {error}"
-                )));
-            }
-        };
+            };
         if scope
             .action_ended()
             .map_err(tonic::Status::failed_precondition)?
@@ -1125,7 +1127,7 @@ pub fn create_task_before_worker_hold(
             .map_err(tonic::Status::failed_precondition)?;
         eprintln!(
             "{} {}",
-            novarocks_failpoint::observation_marker::TASK_CREATE_BEFORE_WORKER_HELD,
+            novarocks_observation_markers::TASK_CREATE_BEFORE_WORKER_HELD,
             payload.trim_end()
         );
         read_release_with_end(&mut stream, &scope.cancellation(), deadline, false, || {
@@ -1158,7 +1160,7 @@ pub fn create_task_ack_dropped(
         .map_err(tonic::Status::failed_precondition)?;
     eprintln!(
         "{} execution_id={}:{}:{} stage={} task={} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_CREATE_ACK_DROPPED,
+        novarocks_observation_markers::TASK_CREATE_ACK_DROPPED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -1230,7 +1232,7 @@ pub fn create_task_rejected_after_apply(
         .map_err(tonic::Status::failed_precondition)?;
     eprintln!(
         "{} execution_id={}:{}:{} stage={} task={} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_CREATE_REJECTED_AFTER_APPLY,
+        novarocks_observation_markers::TASK_CREATE_REJECTED_AFTER_APPLY,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -1308,7 +1310,7 @@ pub fn create_task_receipt_foreign_task(
         .map_err(tonic::Status::failed_precondition)?;
     eprintln!(
         "{} execution_id={}:{}:{} stage={} task={} foreign_task={foreign_task_id} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_CREATE_RECEIPT_FOREIGN_TASK,
+        novarocks_observation_markers::TASK_CREATE_RECEIPT_FOREIGN_TASK,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -1379,7 +1381,7 @@ pub fn task_status_foreign_process(
     }
     eprintln!(
         "{} execution_id={}:{}:{} stage={} task={} backend={} foreign_backend={foreign} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_STATUS_FOREIGN_PROCESS,
+        novarocks_observation_markers::TASK_STATUS_FOREIGN_PROCESS,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -1428,7 +1430,7 @@ pub fn corrupt_feedback_contract_digest(controls: &RpcTestControls, carrier: Tas
     claim_feedback_perturbation(
         controls,
         QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
-        novarocks_failpoint::observation_marker::TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT,
+        novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_CONTRACT_DIGEST_CORRUPT,
         carrier,
     )
 }
@@ -1443,7 +1445,7 @@ pub fn force_feedback_unavailable(controls: &RpcTestControls, carrier: TaskIdent
     claim_feedback_perturbation(
         controls,
         QueryLifecycleFaultKind::RuntimeFilterFeedbackUnavailable,
-        novarocks_failpoint::observation_marker::TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE,
+        novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_UNAVAILABLE,
         carrier,
     )
 }
@@ -1470,7 +1472,7 @@ pub fn forge_feedback_foreign_attempt(controls: &RpcTestControls, carrier: TaskI
     claim_feedback_perturbation(
         controls,
         QueryLifecycleFaultKind::RuntimeFilterFeedbackForeignAttempt,
-        novarocks_failpoint::observation_marker::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT,
+        novarocks_observation_markers::TASK_RUNTIME_FILTER_FEEDBACK_FOREIGN_ATTEMPT,
         carrier,
     )
 }
@@ -1546,7 +1548,7 @@ pub fn task_status_subscription_dropped(
         .map_err(tonic::Status::failed_precondition)?;
     eprintln!(
         "{} execution_id={}:{}:{} backend_index={} token={}",
-        novarocks_failpoint::observation_marker::TASK_STATUS_SUBSCRIPTION_DROPPED,
+        novarocks_observation_markers::TASK_STATUS_SUBSCRIPTION_DROPPED,
         execution.query_id().high(),
         execution.query_id().low(),
         execution.attempt_id().get(),
@@ -1620,7 +1622,7 @@ pub fn hold_rpc_task_preparation(
     let Some(mut claim) = controls.claim_preparation_hold(identity)? else {
         return Ok(());
     };
-    let path = novarocks_failpoint::registry_hold_socket_path(&claim.token)?;
+    let path = novarocks_dev_controls::registry_hold_socket_path(&claim.token)?;
     let execution = identity.query_execution_id();
     let marker = format!(
         "NTP1 {} {} {} {} {} {} {}\n",
@@ -1675,7 +1677,7 @@ async fn hold_connector_reader_close(
     let execution = identity.query_execution_id();
     eprintln!(
         "{} backend={} execution_id={}:{}:{} plan_node={plan_node} split_sequence={split_sequence} stage={} task={} token={}",
-        novarocks_failpoint::observation_marker::CONNECTOR_READER_CLOSE_HELD,
+        novarocks_observation_markers::CONNECTOR_READER_CLOSE_HELD,
         identity.worker_process_id(),
         execution.query_id().high(),
         execution.query_id().low(),
@@ -1735,8 +1737,9 @@ mod tests {
         let fixture = controlled(kind.as_str());
         let binding = bind_fixture(&fixture, kind);
         let identity = task(&fixture, 2);
-        let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(&fixture.token)
-            .unwrap();
+        let path =
+            novarocks_dev_controls::create_before_worker_rendezvous_socket_path(&fixture.token)
+                .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let held = create_task_before_worker_hold_async(
             &fixture.controls,
@@ -1796,7 +1799,7 @@ mod tests {
             let fixture = controlled(kind.as_str());
             let binding = bind_fixture(&fixture, kind);
             let path =
-                novarocks_failpoint::create_before_worker_rendezvous_socket_path(&fixture.token)
+                novarocks_dev_controls::create_before_worker_rendezvous_socket_path(&fixture.token)
                     .unwrap();
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let held = create_task_before_worker_hold_async(
@@ -1838,8 +1841,9 @@ mod tests {
         let kind = QueryLifecycleFaultKind::CreateTaskBeforeWorkerHold;
         let fixture = controlled(kind.as_str());
         let binding = bind_fixture(&fixture, kind);
-        let path = novarocks_failpoint::create_before_worker_rendezvous_socket_path(&fixture.token)
-            .unwrap();
+        let path =
+            novarocks_dev_controls::create_before_worker_rendezvous_socket_path(&fixture.token)
+                .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut original = Box::pin(create_task_before_worker_hold_async(
@@ -1889,7 +1893,7 @@ mod tests {
             let mut fixture = controlled(kind.as_str());
             let binding = bind_fixture(&fixture, kind);
             let path =
-                novarocks_failpoint::create_before_worker_rendezvous_socket_path(&fixture.token)
+                novarocks_dev_controls::create_before_worker_rendezvous_socket_path(&fixture.token)
                     .unwrap();
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let deadline = Instant::now()
@@ -2047,7 +2051,7 @@ mod tests {
             )
             .unwrap()
             .unwrap();
-        let path = novarocks_failpoint::rpc_ingress_hold_socket_path(&claim.token).unwrap();
+        let path = novarocks_dev_controls::rpc_ingress_hold_socket_path(&claim.token).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let worker = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -2085,7 +2089,7 @@ mod tests {
     #[test]
     fn preparation_hold_unblocks_on_session_end_and_the_actual_worker_is_joined() {
         let mut fixture = controlled("preparation-hold");
-        let path = novarocks_failpoint::registry_hold_socket_path(&fixture.token).unwrap();
+        let path = novarocks_dev_controls::registry_hold_socket_path(&fixture.token).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let identity = task(&fixture, 2);
         let controls = Arc::clone(&fixture.controls);
@@ -2104,7 +2108,7 @@ mod tests {
     fn restart_after_establish_hold_is_exact_and_released_with_its_establish() {
         let fixture = controlled("restart-after-establish-participation");
         let kind = QueryLifecycleFaultKind::RestartAfterEstablishParticipation;
-        novarocks_failpoint::target_binding::StatementExecutionBinding::new(
+        novarocks_dev_controls::target_binding::StatementExecutionBinding::new(
             "rpc-tests".into(),
             fixture.token.clone(),
             0,
@@ -2156,7 +2160,7 @@ mod tests {
             .cancellation()
             .deadline();
         let path =
-            novarocks_failpoint::restart_after_establish_rendezvous_socket_path(&fixture.token)
+            novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&fixture.token)
                 .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let accepted = restart_after_establish_participation_async(
@@ -2290,7 +2294,7 @@ mod tests {
             .cancellation()
             .deadline();
         let path =
-            novarocks_failpoint::restart_after_establish_rendezvous_socket_path(&fixture.token)
+            novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&fixture.token)
                 .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let held = restart_after_establish_participation_async(
@@ -2336,7 +2340,7 @@ mod tests {
             .cancellation()
             .deadline();
         let path =
-            novarocks_failpoint::restart_after_establish_rendezvous_socket_path(&fixture.token)
+            novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(&fixture.token)
                 .unwrap();
         let listener = tokio::net::UnixListener::bind(&path).unwrap();
         let mut original = Box::pin(restart_after_establish_participation_async(
