@@ -140,15 +140,15 @@ fn frozen_reads_with_declared_fields(
                     node.id,
                     residuals
                 );
-                // The source fixture's provider negotiates exact predicate
-                // coverage. Package extraction preserves those physical facts;
-                // this identity compile port does not execute provider rows.
-                assert!(
-                    relation
-                        .predicate_guarantees()
-                        .iter()
-                        .all(|guarantee| guarantee.kind == PredicateGuaranteeKind::Exact)
-                );
+                // The fixture offers exact coverage. Composite roots can only
+                // prune, so the same occurrence must survive in the Scan.
+                for guarantee in relation.predicate_guarantees() {
+                    assert_eq!(
+                        residuals.contains(&guarantee.predicate),
+                        guarantee.kind == PredicateGuaranteeKind::PruningOnly,
+                        "the engine rechecks exactly the pruning-only guarantees"
+                    );
+                }
                 assert_eq!(relation.schema().len(), provider_outputs.len());
                 if let Some(declared) = declared_fields {
                     assert_eq!(relation.schema().len(), declared.len());

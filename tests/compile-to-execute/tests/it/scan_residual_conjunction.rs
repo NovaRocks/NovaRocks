@@ -207,7 +207,7 @@ fn scan_ordered_required_actual_indexed_roots_and_sparse_empty_slices() {
 }
 
 #[test]
-fn unsafe_decimal_join_keeps_the_closed_provider_equality_and_original_join_predicate() {
+fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
     use arrow::datatypes::{DataType, Field};
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
@@ -231,11 +231,33 @@ fn unsafe_decimal_join_keeps_the_closed_provider_equality_and_original_join_pred
     assert_eq!(packages.len(), source.plan().fragments().len());
 
     let mut joins = 0;
+    let mut divisions = 0;
     let mut exact_guarantees = 0;
     for fragment in source.plan().fragments().values() {
         for node in fragment.nodes().values() {
+            if let Some(unit) = fragment.unit(node.id) {
+                divisions += unit
+                    .definitions()
+                    .iter()
+                    .filter(|expr| {
+                        matches!(&expr.kind, ExprKind::FunctionCall { function, .. }
+                        if function.function_id == OperatorFunction::Divide.function_id())
+                    })
+                    .count();
+            }
             match &node.kind {
-                NodeKind::NestLoopJoin { .. } => joins += 1,
+                NodeKind::HashJoin {
+                    condition:
+                        novarocks_physical_plan::HashJoinCondition::Ordinary {
+                            keys,
+                            residual: None,
+                        },
+                    ..
+                } => {
+                    assert_eq!(keys.len(), 1);
+                    assert!(!keys[0].null_safe);
+                    joins += 1;
+                }
                 NodeKind::Scan { relation, .. } => {
                     for guarantee in relation.predicate_guarantees() {
                         assert_eq!(
@@ -259,6 +281,7 @@ fn unsafe_decimal_join_keeps_the_closed_provider_equality_and_original_join_pred
         }
     }
     assert_eq!(joins, 1);
+    assert_eq!(divisions, 1);
     assert_eq!(exact_guarantees, 1);
 }
 
@@ -447,7 +470,7 @@ fn scan_leading_guard_limits_division_and_waits_to_original_true_rows() {
             "AND sleep(CAST(first_delay AS BIGINT)) AND sleep(CAST(second_delay AS BIGINT))",
         ),
         true,
-        1,
+        2,
     );
     let control = RecordedWaits::default();
     let output = source
@@ -490,7 +513,7 @@ fn same_expression_late_guard_preserves_the_first_required_division_error() {
     let source = scan_and_filter(
         "SELECT id FROM fixture WHERE 12 / d > 3 AND enabled AND sleep(CAST(first_delay AS BIGINT))",
         false,
-        0,
+        2,
     );
     for (rows, expected_row) in [(&[0, 1][..], 0), (&[1][..], 1), (&[3][..], 3)] {
         let control = RecordedWaits::default();
@@ -505,28 +528,47 @@ fn same_expression_late_guard_preserves_the_first_required_division_error() {
 }
 
 #[test]
-fn same_expression_late_guard_preserves_wait_then_division_on_rejected_rows() {
+fn independent_late_guard_skips_wait_and_division_only_on_rejected_rows() {
     use novarocks_expression::ExprEvaluationFailure;
 
     let source = scan_and_filter(
         "SELECT id FROM fixture WHERE sleep(CAST(first_delay AS BIGINT)) AND 12 / d > 3 AND enabled",
         false,
-        0,
+        1,
     );
-    for (row, delay) in [(0, 10), (1, 11), (3, 13)] {
+    let control = RecordedWaits::default();
+    let output = source
+        .apply(&[0, 1], &control, &mut PassThroughCallHost)
+        .unwrap();
+    assert!(output.is_empty());
+    assert!(control.0.lock().unwrap().is_empty());
+    let output = source
+        .apply(&[2], &control, &mut PassThroughCallHost)
+        .unwrap();
+    assert_eq!(
+        output
+            .as_any()
+            .downcast_ref::<BooleanArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        vec![Some(true)]
+    );
+    assert_eq!(*control.0.lock().unwrap(), vec![Duration::from_secs(12)]);
+    {
         let control = RecordedWaits::default();
         let Err(ExprEvaluationFailure::RequiredRow(error)) =
-            source.apply(&[row], &control, &mut PassThroughCallHost)
+            source.apply(&[3], &control, &mut PassThroughCallHost)
         else {
             panic!("the original division still fails after the selected wait");
         };
-        assert_eq!(error.batch_row(), row);
-        assert_eq!(*control.0.lock().unwrap(), vec![Duration::from_secs(delay)]);
+        assert_eq!(error.batch_row(), 3);
+        assert_eq!(*control.0.lock().unwrap(), vec![Duration::from_secs(13)]);
     }
 }
 
 #[test]
-fn same_expression_observes_rand_only_when_the_source_guard_demands_it() {
+fn independent_guard_limits_rand_to_survivors_in_both_orders() {
     use novarocks_expression::{
         ScalarCallFailure, ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts,
     };
@@ -561,26 +603,20 @@ fn same_expression_observes_rand_only_when_the_source_guard_demands_it() {
         }
     }
 
-    for (predicate, expected_scan_residuals, executes_rand) in [
-        ("enabled AND rand() < 0.5", 1, false),
-        ("rand() < 0.5 AND enabled", 0, true),
-    ] {
+    for predicate in ["enabled AND rand() < 0.5", "rand() < 0.5 AND enabled"] {
         let sql = format!("SELECT id, d, first_delay FROM fixture WHERE {predicate}");
-        let source = scan_and_filter(&sql, false, expected_scan_residuals);
+        let source = scan_and_filter(&sql, false, 1);
         let mut host = CallBodies::default();
         let output = source
             .apply(&[0, 1], &RecordedWaits::default(), &mut host)
             .unwrap();
-        assert!(
-            output
-                .as_any()
-                .downcast_ref::<BooleanArray>()
-                .unwrap()
-                .iter()
-                .all(|value| value == Some(false))
-        );
-        // The comparison needs the value of the original admitted RAND call
-        // when it precedes the guard. Its sampled value cannot keep these rows.
-        assert_eq!(host.0 > 0, executes_rand, "{predicate}");
+        assert!(output.is_empty());
+        assert_eq!(host.0, 0, "{predicate}");
+        let output = source
+            .apply(&[2, 3], &RecordedWaits::default(), &mut host)
+            .unwrap();
+        assert_eq!(output.len(), 2);
+        assert_eq!(output.null_count(), 0);
+        assert!(host.0 > 0, "{predicate}");
     }
 }
