@@ -103,7 +103,7 @@ pub(super) fn prepare_equality(
             )
         });
     }
-    super::operator_kernel::comparison_recipe(OperatorFunction::Equal, [left, right], control)
+    crate::comparison::comparison_recipe(OperatorFunction::Equal, [left, right], control)
         .map(PreparedNullIfEquality::Ordinary)
 }
 

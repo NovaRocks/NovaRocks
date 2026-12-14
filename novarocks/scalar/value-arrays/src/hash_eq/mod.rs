@@ -27,9 +27,10 @@ use crate::{
 use std::{alloc::Layout, convert::Infallible};
 mod key;
 pub use key::{
-    BoundKeyArray, JsonKeyInput, JsonKeyStorage, KeyHash, KeyLookup, KeyPreparationFailure,
-    KeyRows, KeyWriter, PreparedKeyOperations, RetainedKeyChild, RetainedKeyContents,
-    RetainedKeyValue, VariantLeafComparison, VariantLeafHash, VariantLeafWriter,
+    BoundKeyArray, BoundKeyPair, JsonKeyInput, JsonKeyStorage, KeyHash, KeyLookup,
+    KeyPreparationFailure, KeyRows, KeyWriter, PreparedKeyOperations, RetainedKeyChild,
+    RetainedKeyContents, RetainedKeyValue, VariantLeafComparison, VariantLeafHash,
+    VariantLeafWriter,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

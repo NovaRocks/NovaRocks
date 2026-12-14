@@ -872,6 +872,15 @@ fn checked_row(
     expected: &FunctionValueType,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {
+    check_carrier(argument, expected, work)?;
+    checked_address(argument, ordinal, batch_row, work)
+}
+
+fn check_carrier(
+    argument: EvaluatedArgument<'_>,
+    expected: &FunctionValueType,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
     if let Some(value) = argument.constant_value() {
         let ty = value.value_type();
         if ty.logical_type() != expected.logical_type() || (ty.nullable() && !expected.nullable()) {
@@ -885,7 +894,7 @@ fn checked_row(
             "comparison argument differs from its frozen flat carrier",
         ));
     }
-    checked_address(argument, ordinal, batch_row, work)
+    Ok(())
 }
 
 fn checked_address(
@@ -930,4 +939,11 @@ mod nullsafe;
 pub use nullsafe::PreparedNullSafeComparisonRecipe;
 
 mod extrema;
-pub(crate) use extrema::ExtremaOrder;
+pub use extrema::ExtremaOrder;
+
+mod operator;
+pub use operator::PreparedOperatorComparison;
+pub(crate) use operator::{
+    BoundOperatorComparison, comparison_recipe, composite_comparison_recipe,
+    preserves_integer_array_operands,
+};

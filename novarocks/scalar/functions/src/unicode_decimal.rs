@@ -29,6 +29,14 @@ pub(crate) fn bmp_decimal_digit(
     ch: char,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<i64>, KernelFailure> {
+    bmp_decimal_digit_observed(ch, || work.step())
+}
+
+/// Read one BMP decimal digit, observing the ICU property range walk.
+pub fn bmp_decimal_digit_observed(
+    ch: char,
+    mut step: impl FnMut() -> Result<(), KernelFailure>,
+) -> Result<Option<i64>, KernelFailure> {
     if ch.is_ascii_digit() {
         return Ok(Some(i64::from(ch as u8 - b'0')));
     }
@@ -40,7 +48,7 @@ pub(crate) fn bmp_decimal_digit(
         return Ok(None);
     }
     for range in categories.iter_ranges_for_value(GeneralCategory::DecimalNumber) {
-        work.step()?;
+        step()?;
         if range.contains(&u32::from(ch)) {
             return Ok(Some(i64::from((u32::from(ch) - *range.start()) % 10)));
         }

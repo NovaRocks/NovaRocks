@@ -166,6 +166,33 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait, T: AsRef<[u8]>>(
     work: &mut EvaluationCheckpoints<'_>,
     evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
+    assemble_bytes_with_diagnostic::<O, T, _>(
+        ty,
+        selection,
+        inherited,
+        suppress_own_data,
+        allocator,
+        host,
+        work,
+        evaluate,
+    )
+}
+
+pub(crate) fn assemble_bytes_with_diagnostic<
+    'a,
+    O: OffsetSizeTrait,
+    T: AsRef<[u8]>,
+    D: std::fmt::Display,
+>(
+    ty: &DataType,
+    selection: crate::Selection<'a>,
+    inherited: &[RowDataError],
+    suppress_own_data: bool,
+    allocator: &HostAggregateAllocator,
+    host: &Arc<dyn AggregateStateAllocator>,
+    work: &mut EvaluationCheckpoints<'_>,
+    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure<D>>,
+) -> Result<SelectedValues<'a>, KernelFailure> {
     let offset_count = add(selection.len(), 1)?;
     let mut charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
     let mut journal_charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
@@ -320,14 +347,14 @@ fn validate_output_utf8(
     }
 }
 
-fn evaluate_rows<T>(
+fn evaluate_rows<T, D: std::fmt::Display>(
     selection: crate::Selection<'_>,
     inherited: &[RowDataError],
     suppress_own_data: bool,
     charge: &OpaqueRetainedCharge,
     journal_charge: &mut OpaqueRetainedCharge,
     work: &mut EvaluationCheckpoints<'_>,
-    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
+    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure<D>>,
     mut append: impl FnMut(Option<T>, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
 ) -> Result<Vec<RowDataError>, KernelFailure> {
     let mut errors = Vec::new();
@@ -352,16 +379,13 @@ fn evaluate_rows<T>(
             match evaluate(ordinal, batch_row, &mut row) {
                 Ok(value) => value,
                 Err(RowFailure::Outer(cause)) => return Err(cause),
-                Err(RowFailure::Data { .. } | RowFailure::VariantSubscript(_))
-                    if suppress_own_data =>
-                {
+                Err(RowFailure::Data { .. } | RowFailure::Dynamic { .. }) if suppress_own_data => {
                     None
                 }
-                Err(RowFailure::VariantSubscript(cause)) => {
-                    write!(&mut dynamic_message, "{cause}").map_err(|_| {
-                        internal("Variant index diagnostic exceeds its fixed extent")
-                    })?;
-                    own_error = Some((INVALID_FUNCTION_ARGUMENT, dynamic_message.as_str()));
+                Err(RowFailure::Dynamic { reason, diagnostic }) => {
+                    write!(&mut dynamic_message, "{diagnostic}")
+                        .map_err(|_| internal("Row diagnostic exceeds its fixed extent"))?;
+                    own_error = Some((reason, dynamic_message.as_str()));
                     None
                 }
                 Err(RowFailure::Data { reason, message }) => {
@@ -423,8 +447,11 @@ fn evaluate_rows<T>(
     Ok(errors)
 }
 
-pub(crate) enum RowFailure {
-    VariantSubscript(crate::variant_value::access::SubscriptError),
+pub(crate) enum RowFailure<D = std::convert::Infallible> {
+    Dynamic {
+        reason: FailureReason,
+        diagnostic: D,
+    },
     Data {
         reason: FailureReason,
         message: &'static str,
@@ -432,7 +459,7 @@ pub(crate) enum RowFailure {
     Outer(KernelFailure),
 }
 
-impl From<KernelFailure> for RowFailure {
+impl<D> From<KernelFailure> for RowFailure<D> {
     fn from(value: KernelFailure) -> Self {
         Self::Outer(value)
     }

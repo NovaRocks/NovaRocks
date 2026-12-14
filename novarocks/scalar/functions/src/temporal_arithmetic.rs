@@ -29,7 +29,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Value {
+pub enum Value {
     Date(i32),
     Temporal(TemporalValue),
     Bigint(i64),
@@ -37,7 +37,7 @@ pub(crate) enum Value {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ArithmeticError {
+pub enum ArithmeticError {
     Range,
     DateSubday(bool),
     MultiplyNaN,
@@ -86,55 +86,78 @@ pub(crate) fn evaluate(
     left: Value,
     right: Option<Value>,
 ) -> Result<Value, ArithmeticError> {
-    use OperatorFunction::*;
-    use TemporalValue::*;
-    use Value as V;
-    let result_value = match (operator, left, right) {
-        (TemporalNegation, V::Temporal(IntervalYearMonth(months)), None) => V::Temporal(
-            IntervalYearMonth(months.checked_neg().ok_or(ArithmeticError::Range)?),
-        ),
-        (TemporalNegation, V::Temporal(IntervalDayTime(delta)), None) => {
-            V::Temporal(IntervalDayTime(micros(-delta.as_picos())?))
-        }
-        (op @ (TemporalAdd | TemporalSubtract), left, Some(right)) => {
-            add_or_subtract(left, right, op == TemporalSubtract)?
-        }
-        (TemporalMultiply, V::Temporal(interval), Some(V::Bigint(factor)))
-        | (TemporalMultiply, V::Bigint(factor), Some(V::Temporal(interval))) => {
-            let value = match interval {
-                IntervalYearMonth(months) => month_value(i128::from(months) * i128::from(factor))?,
-                IntervalDayTime(delta) => IntervalDayTime(micros(
-                    delta
-                        .as_picos()
-                        .checked_mul(i128::from(factor))
-                        .ok_or(ArithmeticError::Range)?,
-                )?),
-                _ => return Err(ArithmeticError::Invariant),
-            };
-            V::Temporal(value)
-        }
-        (
-            op @ (TemporalMultiply | TemporalDivide),
-            V::Temporal(interval),
-            Some(V::Double(factor)),
-        )
-        | (op @ TemporalMultiply, V::Double(factor), Some(V::Temporal(interval))) => {
-            let Some(TemporalType::Interval(qualifier)) = result else {
-                return Err(ArithmeticError::Invariant);
-            };
-            V::Temporal(scale_double(
-                interval,
-                qualifier,
-                factor,
-                op == TemporalDivide,
-            )?)
-        }
+    let operation = match operator {
+        OperatorFunction::TemporalAdd => Operation::Add,
+        OperatorFunction::TemporalSubtract => Operation::Subtract,
+        OperatorFunction::TemporalMultiply => Operation::Multiply,
+        OperatorFunction::TemporalDivide => Operation::Divide,
+        OperatorFunction::TemporalNegation => Operation::Negation,
         _ => return Err(ArithmeticError::Invariant),
     };
-    if let (V::Temporal(value), Some(ty)) = (result_value, result) {
-        value.validate(ty).map_err(|_| ArithmeticError::Range)?;
+    operation.evaluate(result, left, right)
+}
+
+/// A typed operation selected by the temporal overload, independent of the
+/// catalog identity used to reach it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Negation,
+}
+
+impl Operation {
+    pub fn evaluate(
+        self,
+        result: Option<TemporalType>,
+        left: Value,
+        right: Option<Value>,
+    ) -> Result<Value, ArithmeticError> {
+        use Operation::*;
+        use TemporalValue::*;
+        use Value as V;
+        let result_value = match (self, left, right) {
+            (Negation, V::Temporal(IntervalYearMonth(months)), None) => V::Temporal(
+                IntervalYearMonth(months.checked_neg().ok_or(ArithmeticError::Range)?),
+            ),
+            (Negation, V::Temporal(IntervalDayTime(delta)), None) => {
+                V::Temporal(IntervalDayTime(micros(-delta.as_picos())?))
+            }
+            (op @ (Add | Subtract), left, Some(right)) => {
+                add_or_subtract(left, right, op == Subtract)?
+            }
+            (Multiply, V::Temporal(interval), Some(V::Bigint(factor)))
+            | (Multiply, V::Bigint(factor), Some(V::Temporal(interval))) => {
+                let value = match interval {
+                    IntervalYearMonth(months) => {
+                        month_value(i128::from(months) * i128::from(factor))?
+                    }
+                    IntervalDayTime(delta) => IntervalDayTime(micros(
+                        delta
+                            .as_picos()
+                            .checked_mul(i128::from(factor))
+                            .ok_or(ArithmeticError::Range)?,
+                    )?),
+                    _ => return Err(ArithmeticError::Invariant),
+                };
+                V::Temporal(value)
+            }
+            (op @ (Multiply | Divide), V::Temporal(interval), Some(V::Double(factor)))
+            | (op @ Multiply, V::Double(factor), Some(V::Temporal(interval))) => {
+                let Some(TemporalType::Interval(qualifier)) = result else {
+                    return Err(ArithmeticError::Invariant);
+                };
+                V::Temporal(scale_double(interval, qualifier, factor, op == Divide)?)
+            }
+            _ => return Err(ArithmeticError::Invariant),
+        };
+        if let (V::Temporal(value), Some(ty)) = (result_value, result) {
+            value.validate(ty).map_err(|_| ArithmeticError::Range)?;
+        }
+        Ok(result_value)
     }
-    Ok(result_value)
 }
 
 fn add_or_subtract(left: Value, right: Value, subtract: bool) -> Result<Value, ArithmeticError> {

@@ -72,6 +72,7 @@ pub struct PreparedKeyOperations {
     variant_leaves: bool,
 }
 
+#[derive(Clone)]
 pub struct BoundKeyArray<'a> {
     operations: &'a PreparedKeyOperations,
     array: &'a ArrayRef,
@@ -239,18 +240,20 @@ impl PreparedKeyOperations {
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<KeyComparison, ValueFailure<E>> {
-        self.check_pair(left, right, work)?;
-        let left = left.position(left_row)?;
-        let right = right.position(right_row)?;
-        ComparisonWork {
-            relation: self.relation,
-            growth,
-            work,
-            allocator: &Global,
-            json: None,
-            compare_variant: &mut unsupported_variant_comparison,
-        }
-        .compare(left, right)
+        self.pair_observed(left.clone(), right.clone(), work)?
+            .compare_observed(left_row, right_row, growth, work)
+    }
+
+    /// Verify the two complete key domains once for a batch. Binding the pair
+    /// never reads values, even for a key requiring JSON or Variant storage.
+    pub fn pair_observed<'a, E>(
+        &self,
+        left: BoundKeyArray<'a>,
+        right: BoundKeyArray<'a>,
+        work: &mut Work<'_, E>,
+    ) -> Result<BoundKeyPair<'a>, ValueFailure<E>> {
+        self.check_pair(&left, &right, work)?;
+        Ok(BoundKeyPair { left, right })
     }
 
     /// Compare two selected Arrow values with the caller's actual allocator.
@@ -325,16 +328,8 @@ impl PreparedKeyOperations {
         work: &mut Work<'_, E>,
         compare_variant: &mut VariantLeafComparison<'_, E>,
     ) -> Result<KeyComparison, ValueFailure<E>> {
-        self.check_pair(left, right, work)?;
-        ComparisonWork {
-            relation: self.relation,
-            growth: &mut |_| Ok(()),
-            work,
-            allocator,
-            json,
-            compare_variant,
-        }
-        .compare(left.position(rows.0)?, right.position(rows.1)?)
+        self.pair_observed(left.clone(), right.clone(), work)?
+            .compare_in_with_json_and_variant(rows, allocator, json, work, compare_variant)
     }
 
     /// Results stay in the supplied pair order, including repeated coordinates.
@@ -624,6 +619,54 @@ fn bind_failure<E>(failure: BindFailure<E>) -> ValueFailure<E> {
     match failure {
         BindFailure::Caller(error) => ValueFailure::Caller(error),
         BindFailure::Invalid => invalid(ValueViolation::Layout).into(),
+    }
+}
+
+/// One checked pair owns both original coverage restrictions. Position and
+/// reachable child checks still run separately for every demanded comparison.
+pub struct BoundKeyPair<'a> {
+    left: BoundKeyArray<'a>,
+    right: BoundKeyArray<'a>,
+}
+
+impl BoundKeyPair<'_> {
+    pub fn compare_observed<E>(
+        &self,
+        left_row: usize,
+        right_row: usize,
+        growth: &mut Growth<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        let left = self.left.position(left_row)?;
+        let right = self.right.position(right_row)?;
+        ComparisonWork {
+            relation: self.left.operations.relation,
+            growth,
+            work,
+            allocator: &Global,
+            json: None,
+            compare_variant: &mut unsupported_variant_comparison,
+        }
+        .compare(left, right)
+    }
+
+    pub fn compare_in_with_json_and_variant<A: Allocator + Clone, E>(
+        &self,
+        rows: (usize, usize),
+        allocator: &A,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        ComparisonWork {
+            relation: self.left.operations.relation,
+            growth: &mut |_| Ok(()),
+            work,
+            allocator,
+            json,
+            compare_variant,
+        }
+        .compare(self.left.position(rows.0)?, self.right.position(rows.1)?)
     }
 }
 

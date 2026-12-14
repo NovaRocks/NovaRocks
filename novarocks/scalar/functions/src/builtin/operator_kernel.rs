@@ -25,8 +25,8 @@ use arrow_array::types::{
 use arrow_array::{Array, ArrayRef, PrimitiveArray};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    ArithmeticOperator, ComparisonOperator, DecimalOverflowPolicy, OperatorFunction,
-    PureCompileControl, ValueLogicalType,
+    ArithmeticOperator, DecimalOverflowPolicy, OperatorFunction, PureCompileControl,
+    ValueLogicalType,
 };
 
 use crate::arithmetic::{
@@ -36,11 +36,10 @@ use crate::arithmetic::{
 use crate::kernel_control::{compile_failure, internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
-    AggregateStateAllocator, ComparisonAllocator, ComparisonPrepareError,
-    CompositeComparisonResult, DataFailureReason, EvaluatedArgument, FunctionBindingError,
-    FunctionValueType, KernelEvaluationControl, KernelFailure, PreparedComparisonRecipe,
-    PreparedCompositeComparisonRecipe, PreparedScalarKernel, RowDataError, ScalarCallContract,
-    ScalarCallInput, ScalarKernelInstance, SelectedValues,
+    AggregateStateAllocator, ComparisonAllocator, CompositeComparisonResult, DataFailureReason,
+    EvaluatedArgument, FunctionBindingError, FunctionValueType, KernelEvaluationControl,
+    KernelFailure, PreparedOperatorComparison, PreparedScalarKernel, RowDataError,
+    ScalarCallContract, ScalarCallInput, ScalarKernelInstance, SelectedValues,
 };
 
 #[derive(Debug)]
@@ -56,14 +55,7 @@ enum Operation {
     Double(ArithmeticOperator),
     Decimal(trino_decimal::DecimalArithmetic, [u128; 2]),
     Wide(PreparedArithmeticRecipe),
-    Compare {
-        operator: OperatorFunction,
-        recipe: PreparedComparisonRecipe,
-    },
-    CompositeCompare {
-        negated: bool,
-        recipe: PreparedCompositeComparisonRecipe,
-    },
+    Compare(PreparedOperatorComparison),
 }
 
 impl BinaryOperatorKernel {
@@ -72,10 +64,8 @@ impl BinaryOperatorKernel {
         operands: [&FunctionValueType; 2],
         control: &dyn PureCompileControl,
     ) -> Result<bool, FunctionBindingError> {
-        if let Some(recipe) = composite_comparison_recipe(operator, operands, control)? {
-            return Ok(recipe.nullable_result());
-        }
-        comparison_recipe(operator, operands, control).map(|recipe| recipe.nullable_result())
+        PreparedOperatorComparison::try_new(operator, operands, control)
+            .map(|recipe| recipe.nullable_result())
     }
 
     pub(super) fn prepare(
@@ -138,25 +128,11 @@ impl BinaryOperatorKernel {
                     Operation::Signed(op, width)
                 }
             }
-        } else if let Some(recipe) = composite_comparison_recipe(operator, [left, right], control)
-            .map_err(comparison_kernel_error)?
-        {
-            Operation::CompositeCompare {
-                negated: matches!(
-                    operator,
-                    OperatorFunction::NotEqual | OperatorFunction::Distinct
-                ),
-                recipe,
-            }
         } else {
-            let recipe =
-                comparison_recipe(operator, [left, right], control).map_err(
-                    |error| match error {
-                        FunctionBindingError::Control(error) => compile_failure(error),
-                        _ => invalid("Binary comparison has no exact implementation"),
-                    },
-                )?;
-            Operation::Compare { operator, recipe }
+            Operation::Compare(
+                PreparedOperatorComparison::try_new(operator, [left, right], control)
+                    .map_err(comparison_kernel_error)?,
+            )
         };
         Ok(Self {
             contract,
@@ -172,73 +148,7 @@ fn comparison_kernel_error(error: FunctionBindingError) -> KernelFailure {
     }
 }
 
-pub(super) fn preserves_integer_array_operands(
-    operator: OperatorFunction,
-    operands: [&FunctionValueType; 2],
-) -> bool {
-    PreparedCompositeComparisonRecipe::uses_integer_array_equality(operator, operands)
-}
-
-pub(super) fn composite_comparison_recipe(
-    operator: OperatorFunction,
-    operands: [&FunctionValueType; 2],
-    control: &dyn PureCompileControl,
-) -> Result<Option<PreparedCompositeComparisonRecipe>, FunctionBindingError> {
-    PreparedCompositeComparisonRecipe::try_new_for_operator(operator, operands, control).map_err(
-        |error: ComparisonPrepareError| match error.control_error() {
-            Some(error) => FunctionBindingError::Control(error),
-            None => FunctionBindingError::NoMatchingOverload,
-        },
-    )
-}
-
-pub(super) fn comparison_recipe(
-    operator: OperatorFunction,
-    [left, right]: [&FunctionValueType; 2],
-    control: &dyn PureCompileControl,
-) -> Result<PreparedComparisonRecipe, FunctionBindingError> {
-    let comparison = if operator == OperatorFunction::SubqueryFloatEqual {
-        if left.data_type() != right.data_type()
-            || !matches!(left.data_type(), DataType::Float32 | DataType::Float64)
-        {
-            return Err(FunctionBindingError::NoMatchingOverload);
-        }
-        ComparisonOperator::Eq
-    } else if operator.is_null_safe_comparison() {
-        use DataType::*;
-        if left.value_type().temporal().is_none()
-            && !matches!(
-                left.data_type(),
-                Null | Boolean
-                    | Int8
-                    | Int16
-                    | Int32
-                    | Int64
-                    | Float32
-                    | Float64
-                    | Utf8
-                    | Utf8View
-                    | Date32
-                    | Timestamp(_, None)
-                    | Decimal128(..)
-                    | Decimal256(..)
-            )
-        {
-            return Err(FunctionBindingError::NoMatchingOverload);
-        }
-        ComparisonOperator::Eq
-    } else {
-        operator
-            .comparison()
-            .ok_or(FunctionBindingError::NoMatchingOverload)?
-    };
-    PreparedComparisonRecipe::try_new(comparison, left, right, control).map_err(|error| {
-        error.control_error().map_or(
-            FunctionBindingError::NoMatchingOverload,
-            FunctionBindingError::Control,
-        )
-    })
-}
+pub(super) use crate::comparison::{composite_comparison_recipe, preserves_integer_array_operands};
 
 impl PreparedScalarKernel for BinaryOperatorKernel {
     fn contract(&self) -> &Arc<ScalarCallContract> {
@@ -270,7 +180,7 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
                 matches!(recipe.result_type().data_type(), DataType::Decimal256(..))
                     && recipe.decimal_overflow_policy() == DecimalOverflowPolicy::ReportError
             }
-            Operation::CompositeCompare { recipe, .. } => recipe.may_raise_row_error(),
+            Operation::Compare(recipe) => recipe.may_raise_row_error(),
             _ => false,
         };
         Some(crate::ScalarInvocationResourceProfile::primitive_builder(
@@ -289,7 +199,7 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
 
     fn instance_inline_allocation_bytes(&self) -> usize {
         match self.operation.as_ref() {
-            Operation::CompositeCompare { recipe, .. } if recipe.requires_allocator() => {
+            Operation::Compare(recipe) if recipe.requires_allocator() => {
                 std::mem::size_of::<Instance>()
             }
             _ => 0,
@@ -305,7 +215,7 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
         host: Option<Arc<dyn AggregateStateAllocator>>,
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         let allocator = match self.operation.as_ref() {
-            Operation::CompositeCompare { recipe, .. } if recipe.requires_allocator() => {
+            Operation::Compare(recipe) if recipe.requires_allocator() => {
                 Some(ComparisonAllocator::try_new(host.ok_or_else(|| {
                     invalid("Typed key comparison requires its allocation host")
                 })?)?)
@@ -396,31 +306,21 @@ impl ScalarKernelInstance for Instance {
             Operation::Wide(recipe) => {
                 wide_arithmetic(recipe, input, inputs, control, &mut work, &mut errors)
             }
-            Operation::CompositeCompare { negated, recipe } => {
+            Operation::Compare(recipe) => {
                 let selection = input.selection();
                 let observed = crate::KernelControlObservation::new(control);
-                let mut key_scope = self
-                    .1
-                    .as_ref()
-                    .map(|host| recipe.key_scope(host, &observed));
+                let mut pair: crate::BoundOperatorComparison<'_> =
+                    recipe.bind(inputs, self.1.as_ref(), &observed)?;
                 capacity(selection.len(), 1)?;
                 work.flush()?;
                 let mut output = BooleanBuilder::with_capacity(selection.len());
                 for (ordinal, row) in selection.iter().enumerate() {
                     work.step()?;
-                    let result = recipe.compare_rows(
-                        *left,
-                        ordinal,
-                        row,
-                        *right,
-                        ordinal,
-                        row,
-                        key_scope.as_mut(),
-                        &observed,
-                    )?;
+                    work.flush()?;
+                    let result = pair.compare(ordinal, row)?;
                     match result {
                         CompositeComparisonResult::Value(value) => {
-                            output.append_option(value.map(|value| value ^ *negated));
+                            output.append_option(value);
                         }
                         CompositeComparisonResult::Indeterminate => {
                             if errors.is_empty() {
@@ -439,45 +339,6 @@ impl ScalarKernelInstance for Instance {
                 }
                 work.flush()?;
                 Ok(Arc::new(output.finish()) as ArrayRef)
-            }
-            Operation::Compare { operator, recipe } => {
-                let observed = crate::KernelControlObservation::new(control);
-                match recipe.left_type().data_type() {
-                    DataType::Float32 => compare_float::<Float32Type>(
-                        input,
-                        inputs,
-                        *operator,
-                        &mut work,
-                        f32::is_nan,
-                    ),
-                    DataType::Float64 => compare_float::<Float64Type>(
-                        input,
-                        inputs,
-                        *operator,
-                        &mut work,
-                        f64::is_nan,
-                    ),
-                    _ => comparison(input, &mut work, |ordinal, row, work| {
-                        work.flush()?;
-                        let equivalent = recipe
-                            .compare_rows(*left, ordinal, row, *right, ordinal, row, &observed)?;
-                        if operator.is_null_safe_comparison() {
-                            let same = match equivalent {
-                                Some(same) => same,
-                                None => {
-                                    let is_null = |arg: EvaluatedArgument<'_>| {
-                                        arg.array().data_type() == &DataType::Null
-                                            || arg.array().is_null(arg.value_row(ordinal, row))
-                                    };
-                                    is_null(*left) && is_null(*right)
-                                }
-                            };
-                            Ok(Some(same ^ (*operator == OperatorFunction::Distinct)))
-                        } else {
-                            Ok(equivalent)
-                        }
-                    }),
-                }
             }
         }?;
         work.flush()?;
@@ -661,56 +522,4 @@ fn wide_arithmetic(
         _ => return Err(invalid("Wide arithmetic has no exact output builder")),
     };
     Ok(output)
-}
-
-fn comparison(
-    input: ScalarCallInput<'_, '_>,
-    work: &mut EvaluationCheckpoints<'_>,
-    mut evaluate: impl FnMut(
-        usize,
-        usize,
-        &mut EvaluationCheckpoints<'_>,
-    ) -> Result<Option<bool>, KernelFailure>,
-) -> Result<ArrayRef, KernelFailure> {
-    let selection = input.selection();
-    work.flush()?;
-    let mut output = BooleanBuilder::with_capacity(selection.len());
-    for (ordinal, row) in selection.iter().enumerate() {
-        work.step()?;
-        output.append_option(evaluate(ordinal, row, work)?);
-    }
-    work.flush()?;
-    Ok(Arc::new(output.finish()))
-}
-
-fn compare_float<T: ArrowPrimitiveType>(
-    input: ScalarCallInput<'_, '_>,
-    inputs: [EvaluatedArgument<'_>; 2],
-    operator: OperatorFunction,
-    work: &mut EvaluationCheckpoints<'_>,
-    is_nan: impl Fn(T::Native) -> bool,
-) -> Result<ArrayRef, KernelFailure>
-where
-    T::Native: PartialOrd,
-{
-    let [left, right] = carriers::<T>(inputs)?;
-    comparison(input, work, |ordinal, row, _| {
-        let l = inputs[0].value_row(ordinal, row);
-        let r = inputs[1].value_row(ordinal, row);
-        let (ln, rn) = (left.is_null(l), right.is_null(r));
-        let null_safe = operator.is_null_safe_comparison();
-        let distinct = operator == OperatorFunction::Distinct;
-        if ln || rn {
-            return Ok(null_safe.then_some((ln && rn) ^ distinct));
-        }
-        let (left, right) = (left.value(l), right.value(r));
-        if null_safe || operator == OperatorFunction::SubqueryFloatEqual {
-            let same = left == right || (is_nan(left) && is_nan(right));
-            return Ok(Some(same ^ distinct));
-        }
-        let operator = operator.comparison().expect("ordinary floating comparison");
-        Ok(Some(crate::comparison::ieee_float_comparison(
-            operator, left, right,
-        )))
-    })
 }

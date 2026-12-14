@@ -29,7 +29,8 @@ use novarocks_scalar_types::{
 use novarocks_value_arrays::{
     ValueFailure,
     hash_eq::{
-        BoundKeyArray, JsonKeyStorage, KeyPreparationFailure, KeyRows, PreparedKeyOperations,
+        BoundKeyArray, BoundKeyPair, JsonKeyStorage, KeyPreparationFailure, KeyRows,
+        PreparedKeyOperations,
     },
 };
 
@@ -139,7 +140,7 @@ impl PreparedCompositeComparisonRecipe {
             )
     }
 
-    pub(crate) fn uses_integer_array_equality(
+    pub fn uses_integer_array_equality(
         operator: OperatorFunction,
         operands: [&FunctionValueType; 2],
     ) -> bool {
@@ -313,64 +314,88 @@ impl PreparedCompositeComparisonRecipe {
         let result = (|| {
             let l = checked_address(left, left_ordinal, left_batch_row, &mut work)?;
             let r = checked_address(right, right_ordinal, right_batch_row, &mut work)?;
-            let left = bind(&self.left_keys, &self.left, left, l, &mut work)?;
-            let right = bind(&self.right_keys, &self.right, right, r, &mut work)?;
-            work.flush()?;
-            let mut observe = |units| observe_evaluation(&mut work, units);
-            let comparison = if let Some(scope) = scope {
-                let allocator = scope.allocator;
-                self.left_keys
-                    .compare_in_with_json_and_variant(
-                        &left,
-                        &right,
-                        (l, r),
-                        allocator,
-                        scope
-                            .json
-                            .as_mut()
-                            .map(|json| json as &mut dyn JsonKeyStorage<KernelFailure>),
-                        &mut observe,
-                        &mut |left, right, work| {
-                            crate::variant_value::relation::equal_in(left, right, allocator, work)
-                        },
-                    )
-                    .map_err(|cause| {
-                        allocator
-                            .take_recorded_failure()
-                            .unwrap_or_else(|| value_failure(cause))
-                    })?
-            } else {
-                if self.left_keys.has_json_leaves() {
-                    return Err(invalid(
-                        "JSON comparison requires its original allocation host",
-                    ));
-                }
-                self.left_keys
-                    .compare_observed(
-                        &left,
-                        l,
-                        &right,
-                        r,
-                        &mut |_| Err(invalid("composite comparison requires its allocation host")),
-                        &mut observe,
-                    )
-                    .map_err(value_failure)?
-            };
-            Ok(match (self.relation(), comparison) {
-                (_, KeyComparison::True) => CompositeComparisonResult::Value(Some(true)),
-                (_, KeyComparison::False) => CompositeComparisonResult::Value(Some(false)),
-                (KeyRelation::Equal, KeyComparison::Unknown) => {
-                    CompositeComparisonResult::Value(None)
-                }
-                (KeyRelation::Equal, KeyComparison::Indeterminate) => {
-                    CompositeComparisonResult::Indeterminate
-                }
-                (KeyRelation::Identical, _) => {
-                    return Err(internal("composite identity produced an uncertain result"));
-                }
-            })
+            let pair = self.bind_pair([left, right], &mut work)?;
+            self.compare_pair(&pair, (l, r), scope, &mut work)
         })();
         work.finish_result(result)
+    }
+
+    pub(super) fn has_json_leaves(&self) -> bool {
+        self.left_keys.has_json_leaves()
+    }
+
+    pub(super) fn bind_pair<'a>(
+        &'a self,
+        [left, right]: [EvaluatedArgument<'a>; 2],
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<BoundKeyPair<'a>, KernelFailure> {
+        let left = bind(&self.left_keys, &self.left, left, work)?;
+        let right = bind(&self.right_keys, &self.right, right, work)?;
+        self.left_keys
+            .pair_observed(left, right, &mut |units| observe_evaluation(work, units))
+            .map_err(value_failure)
+    }
+
+    pub(super) fn compare_pair(
+        &self,
+        pair: &BoundKeyPair<'_>,
+        (l, r): (usize, usize),
+        scope: Option<&mut ComparisonKeyScope<'_>>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<CompositeComparisonResult, KernelFailure> {
+        work.flush()?;
+        let mut observe = |units| observe_evaluation(work, units);
+        let comparison = if let Some(scope) = scope {
+            let allocator = scope.allocator;
+            pair.compare_in_with_json_and_variant(
+                (l, r),
+                allocator,
+                scope
+                    .json
+                    .as_mut()
+                    .map(|json| json as &mut dyn JsonKeyStorage<KernelFailure>),
+                &mut observe,
+                &mut |left, right, work| {
+                    crate::variant_value::relation::equal_in(left, right, allocator, work)
+                },
+            )
+            .map_err(|cause| {
+                allocator
+                    .take_recorded_failure()
+                    .unwrap_or_else(|| value_failure(cause))
+            })?
+        } else {
+            if self.left_keys.has_json_leaves() {
+                return Err(invalid(
+                    "JSON comparison requires its original allocation host",
+                ));
+            }
+            pair.compare_observed(
+                l,
+                r,
+                &mut |_| Err(invalid("composite comparison requires its allocation host")),
+                &mut observe,
+            )
+            .map_err(value_failure)?
+        };
+        Ok(match (self.relation(), comparison) {
+            (_, KeyComparison::True) => CompositeComparisonResult::Value(Some(true)),
+            (_, KeyComparison::False) => CompositeComparisonResult::Value(Some(false)),
+            (KeyRelation::Equal, KeyComparison::Unknown) => CompositeComparisonResult::Value(None),
+            (KeyRelation::Equal, KeyComparison::Indeterminate) => {
+                CompositeComparisonResult::Indeterminate
+            }
+            (KeyRelation::Identical, _) => {
+                return Err(internal("composite identity produced an uncertain result"));
+            }
+        })
+    }
+
+    pub(super) fn result_nullable_observed(
+        ty: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
+        Ok(comparison_facts(ty.value_type(), &mut || work.step())?.nullable)
     }
 }
 
@@ -421,7 +446,6 @@ fn bind<'a>(
     keys: &'a PreparedKeyOperations,
     expected: &FunctionValueType,
     argument: EvaluatedArgument<'a>,
-    row: usize,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<BoundKeyArray<'a>, KernelFailure> {
     if let Some(constant) = argument.constant_value() {
@@ -436,11 +460,9 @@ fn bind<'a>(
             ));
         }
     }
-    keys.bind_observed(
-        argument.array(),
-        KeyRows::Range(row..row + 1),
-        &mut |units| observe_evaluation(work, units),
-    )
+    keys.bind_observed(argument.array(), KeyRows::All, &mut |units| {
+        observe_evaluation(work, units)
+    })
     .map_err(value_failure)
 }
 

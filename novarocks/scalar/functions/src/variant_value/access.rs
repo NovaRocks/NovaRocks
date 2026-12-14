@@ -15,288 +15,100 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exact selected SQL access to nominal Variant values.
+//! Borrow one serialized Variant and preserve the dictionary in each
+//! selected child's envelope. SQL NULL handling belongs to the caller.
 
-use std::{fmt, sync::Arc};
+use std::fmt;
 
-use arrow_array::{
-    Array, Int64Array, LargeBinaryArray, LargeStringArray, StringArray, StringViewArray,
-    builder::BooleanBuilder,
-};
-use arrow_schema::DataType;
-use novarocks_scalar_types::OperatorFunction;
-use novarocks_value_arrays::variant::{
-    Primitive, ValueKind, VariantError, VariantRef, envelope_size,
-};
+use crate::KernelFailure;
+use novarocks_value_arrays::variant::{Envelope, Primitive, ValueKind, VariantError, VariantRef};
 
-use crate::{
-    AggregateStateAllocator, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
-    ScalarCallInput, ScalarKernelInstance, SelectedValues,
-    aggregate_host_allocator::HostAggregateAllocator,
-    builtin::json_sql_selected::{self, RowFailure},
-    json_value::JsonWork,
-    kernel_control::{internal, invalid},
-    kernel_input::EvaluationCheckpoints,
-};
+mod legacy;
+pub(crate) use legacy::{IS_NULL, Operation, SUBSCRIPT};
 
-pub(crate) const IS_NULL: &str = "variant_is_null";
-pub(crate) const SUBSCRIPT: &str = OperatorFunction::VariantSubscript.catalog_name();
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Operation {
-    IsNull,
-    Subscript,
+pub fn is_null(bytes: &[u8]) -> Result<bool, KernelFailure> {
+    let root = VariantRef::from_serialized(bytes).map_err(KernelFailure::from_domain)?;
+    Ok(matches!(
+        root.value().kind(),
+        ValueKind::Primitive(Primitive::Null)
+    ))
 }
 
-impl Operation {
-    pub(crate) fn result_carrier(self) -> DataType {
-        match self {
-            Self::IsNull => DataType::Boolean,
-            Self::Subscript => DataType::LargeBinary,
-        }
+/// The header, original dictionary and child payload are written in order.
+/// Reading these segments never clones a dictionary or allocates an output.
+pub struct Child<'a>(Envelope<'a>);
+
+impl Child<'_> {
+    pub fn len(&self) -> usize {
+        // Envelope construction checked the sum and its prefix representation.
+        self.segments().map(<[u8]>::len).sum()
     }
 
-    pub(crate) fn instance_retained_upper_bound(self) -> usize {
-        match self {
-            Self::IsNull => size_of::<IsNullInstance>(),
-            Self::Subscript => {
-                size_of::<SubscriptInstance>() + HostAggregateAllocator::metadata_allocation_bytes()
-            }
-        }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
-    pub(crate) fn create_instance(
-        self,
-        host: Option<Arc<dyn AggregateStateAllocator>>,
-    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        match self {
-            Self::IsNull => Ok(Box::new(IsNullInstance)),
-            Self::Subscript => {
-                let host = host
-                    .filter(|host| host.opaque_allocation_host().is_some())
-                    .ok_or_else(|| {
-                        invalid("Variant subscript requires its scalar allocation host")
-                    })?;
-                let allocator = HostAggregateAllocator::try_new(Arc::clone(&host))?;
-                Ok(Box::new(SubscriptInstance {
-                    allocator,
-                    host,
-                    failed: false,
-                }))
-            }
-        }
+    pub fn segments(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.segments().into_iter()
     }
 }
 
-struct IsNullInstance;
+#[derive(Debug)]
+pub enum AccessError {
+    Outer(KernelFailure),
+    Subscript(SubscriptError),
+}
 
-impl ScalarKernelInstance for IsNullInstance {
-    fn evaluate<'a>(
-        &mut self,
-        input: ScalarCallInput<'_, 'a>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<SelectedValues<'a>, KernelFailure> {
-        let [argument] = input.arguments() else {
-            return Err(invalid(
-                "variant_is_null requires one selected Variant argument",
-            ));
-        };
-        let array = variant_argument(*argument)?;
-        let selection = input.selection();
-        let mut work = EvaluationCheckpoints::new(control);
-        let result = (|| {
-            work.flush()?;
-            let mut values = BooleanBuilder::with_capacity(selection.len());
-            for (ordinal, batch_row) in selection.iter().enumerate() {
-                work.step()?;
-                let row = argument.value_row(ordinal, batch_row);
-                if array.is_null(row) {
-                    values.append_null();
-                } else {
-                    let variant = VariantRef::from_serialized(array.value(row))
-                        .map_err(KernelFailure::from_domain)?;
-                    values.append_value(matches!(
-                        variant.value().kind(),
-                        ValueKind::Primitive(Primitive::Null)
-                    ));
-                }
-            }
-            SelectedValues::try_new_observed(
-                selection,
-                &DataType::Boolean,
-                Arc::new(values.finish()),
-                Box::new([]),
-                || work.step(),
-            )
-        })();
-        work.finish_result(result)
-    }
-
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
+impl From<KernelFailure> for AccessError {
+    fn from(value: KernelFailure) -> Self {
+        Self::Outer(value)
     }
 }
 
-struct SubscriptInstance {
-    allocator: HostAggregateAllocator,
-    host: Arc<dyn AggregateStateAllocator>,
-    failed: bool,
+/// Missing object fields yield SQL NULL. A present Variant null retains
+/// its own envelope. Array subscripts are one-based and report row errors.
+pub fn subscript<'a>(
+    bytes: &'a [u8],
+    key: Key<'_>,
+    observe: impl FnMut(usize) -> Result<(), KernelFailure>,
+) -> Result<Option<Child<'a>>, AccessError> {
+    let root = VariantRef::from_serialized(bytes)?;
+    lookup(root, key, observe)?
+        .map(|child| child.envelope().map(Child).map_err(Into::into))
+        .transpose()
 }
 
-impl ScalarKernelInstance for SubscriptInstance {
-    fn evaluate<'a>(
-        &mut self,
-        input: ScalarCallInput<'_, 'a>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<SelectedValues<'a>, KernelFailure> {
-        if self.failed {
-            return Err(KernelFailure::InstanceFailed);
-        }
-        let result = self.evaluate_selected(input, control);
-        self.failed = result.is_err();
-        result
-    }
-
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>() + self.allocator.metadata_bytes()
-    }
-}
-
-impl SubscriptInstance {
-    fn evaluate_selected<'a>(
-        &self,
-        input: ScalarCallInput<'_, 'a>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<SelectedValues<'a>, KernelFailure> {
-        let [argument, key] = input.arguments() else {
-            return Err(invalid("Variant subscript requires two selected arguments"));
-        };
-        let array = variant_argument(*argument)?;
-        let keys = KeyArray::bind(*key)?;
-        let mut work = EvaluationCheckpoints::new(control);
-        let result = json_sql_selected::assemble_bytes::<i64, _>(
-            &DataType::LargeBinary,
-            input.selection(),
-            &[],
-            false,
-            &self.allocator,
-            &self.host,
-            &mut work,
-            |ordinal, batch_row, work| {
-                let row = argument.value_row(ordinal, batch_row);
-                let key_row = key.value_row(ordinal, batch_row);
-                if array.is_null(row) || key.array().is_null(key_row) {
-                    return Ok(None);
-                }
-                let root = VariantRef::from_serialized(array.value(row))?;
-                let child = subscript(root, keys.get(key_row), |bytes| {
-                    for _ in 0..bytes.div_ceil(1024) {
-                        work.step()?;
-                    }
-                    Ok(())
-                })?;
-                let Some(child) = child else { return Ok(None) };
-                let envelope = child.envelope()?;
-                let size = envelope_size(
-                    child.dictionary().bytes().len(),
-                    child.value().bytes().len(),
-                )?;
-                work.reserve_output(size)?;
-                let mut result = Vec::new();
-                result
-                    .try_reserve_exact(size)
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                for bytes in envelope.segments() {
-                    for chunk in bytes.chunks(1024) {
-                        work.step()?;
-                        result.extend_from_slice(chunk);
-                    }
-                }
-                Ok(Some(result))
-            },
-        );
-        work.finish_result(result)
-    }
-}
-
-fn variant_argument<'a>(
-    argument: EvaluatedArgument<'a>,
-) -> Result<&'a LargeBinaryArray, KernelFailure> {
-    argument
-        .array()
-        .as_any()
-        .downcast_ref()
-        .ok_or_else(|| internal("Variant argument does not use its checked LargeBinary carrier"))
-}
-
-enum KeyArray<'a> {
-    Bigint(&'a Int64Array),
-    Utf8(&'a StringArray),
-    Utf8View(&'a StringViewArray),
-    LargeUtf8(&'a LargeStringArray),
-}
-
-impl<'a> KeyArray<'a> {
-    fn bind(key: EvaluatedArgument<'a>) -> Result<Self, KernelFailure> {
-        let array = key.array().as_any();
-        if let Some(array) = array.downcast_ref() {
-            Ok(Self::Bigint(array))
-        } else if let Some(array) = array.downcast_ref() {
-            Ok(Self::Utf8(array))
-        } else if let Some(array) = array.downcast_ref() {
-            Ok(Self::Utf8View(array))
-        } else if let Some(array) = array.downcast_ref() {
-            Ok(Self::LargeUtf8(array))
-        } else {
-            Err(internal(
-                "Variant subscript argument is outside its checked key carrier",
-            ))
-        }
-    }
-
-    fn get(&self, row: usize) -> Key<'a> {
-        match self {
-            Self::Bigint(array) => Key::Index(array.value(row)),
-            Self::Utf8(array) => Key::Field(array.value(row)),
-            Self::Utf8View(array) => Key::Field(array.value(row)),
-            Self::LargeUtf8(array) => Key::Field(array.value(row)),
-        }
-    }
-}
-
-enum Key<'a> {
+pub enum Key<'a> {
     Index(i64),
     Field(&'a str),
 }
 
-impl From<VariantError> for RowFailure {
+impl From<VariantError> for AccessError {
     fn from(value: VariantError) -> Self {
         Self::Outer(KernelFailure::from_domain(value))
     }
 }
 
-fn subscript<'a>(
+fn lookup<'a>(
     root: VariantRef<'a>,
     key: Key<'_>,
     mut observe: impl FnMut(usize) -> Result<(), KernelFailure>,
-) -> Result<Option<VariantRef<'a>>, RowFailure> {
+) -> Result<Option<VariantRef<'a>>, AccessError> {
     match key {
         Key::Index(index) => {
             let ValueKind::Array(array) = root.value().kind() else {
-                return Err(RowFailure::VariantSubscript(SubscriptError::ExpectedArray(
+                return Err(AccessError::Subscript(SubscriptError::ExpectedArray(
                     value_name(root.value().kind()),
                 )));
             };
             if index == 0 {
-                return Err(RowFailure::VariantSubscript(SubscriptError::Zero));
+                return Err(AccessError::Subscript(SubscriptError::Zero));
             }
             if index < 0 {
-                return Err(RowFailure::VariantSubscript(SubscriptError::Negative(
-                    index,
-                )));
+                return Err(AccessError::Subscript(SubscriptError::Negative(index)));
             }
             if index as u64 > array.len() as u64 {
-                return Err(RowFailure::VariantSubscript(SubscriptError::OutOfBounds {
+                return Err(AccessError::Subscript(SubscriptError::OutOfBounds {
                     index,
                     len: array.len(),
                 }));
@@ -306,17 +118,17 @@ fn subscript<'a>(
         }
         Key::Field(key) => {
             if !matches!(root.value().kind(), ValueKind::Object(_)) {
-                return Err(RowFailure::VariantSubscript(
-                    SubscriptError::ExpectedObject(value_name(root.value().kind())),
-                ));
+                return Err(AccessError::Subscript(SubscriptError::ExpectedObject(
+                    value_name(root.value().kind()),
+                )));
             }
-            root.field_observed(key, |bytes| observe(bytes).map_err(RowFailure::Outer))
+            root.field_observed(key, |bytes| observe(bytes).map_err(AccessError::Outer))
         }
     }
 }
 
 #[derive(Debug)]
-pub(crate) enum SubscriptError {
+pub enum SubscriptError {
     ExpectedArray(&'static str),
     ExpectedObject(&'static str),
     Zero,
