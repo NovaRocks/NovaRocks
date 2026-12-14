@@ -65,7 +65,7 @@ impl Probe for Clients {
             tokio::select! {
                 biased;
                 _ = scope.cancelled() => Ok(()),
-                cancel = published(&cancellation) => cancel.map(|_| ()) ,
+                cancel = published(&cancellation) => cancel.map(|_| ()),
                 result = run(root, process, self, token, scope.deadline().into()) => result,
             }
         })
@@ -246,7 +246,6 @@ async fn run(
         )
         .context("worker outside nominated execution")?;
     let mut bodies = subscribe(client, process, &ids, 0..capacity, deadline, slots).await?;
-    publish(root, "probe-full", json!(bodies.len()))?;
     let mut counts = BTreeMap::new();
     for body in &bodies {
         let socket = body.channel.channel();

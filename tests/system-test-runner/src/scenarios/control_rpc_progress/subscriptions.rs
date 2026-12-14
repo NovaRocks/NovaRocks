@@ -238,6 +238,35 @@ fn cleanup(context: &mut ScenarioContext, sessions: &[RawBackendSession]) -> Res
     ));
     Ok(())
 }
+fn await_observation_usage(
+    context: &mut ScenarioContext,
+    worker: usize,
+    sockets: usize,
+    streams: usize,
+    deadline: Instant,
+) -> Result<()> {
+    loop {
+        let sample = context.handle().worker_metrics_text(worker)?;
+        let connected = super::super::exchange_flow::metric(
+            &sample,
+            "novarocks_rpc_lane_connections",
+            Some(("lane", "observation")),
+        )?;
+        let used = sample.lines().find_map(|line| line.strip_prefix(
+            r#"novarocks_rpc_lane_streams{dimension="used",direction="incoming",lane="observation"} "#
+        )).context("missing incoming observation stream count")?.parse::<usize>()?;
+        if connected == sockets as u64 && used == streams {
+            context.action(format!("BE[{worker}] observed {sockets} authenticated sockets and {streams} active subscription streams"));
+            return Ok(());
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "expected {sockets} sockets and {streams} streams, observed {connected} and {used}"
+        );
+        wait(context, "observation socket and stream convergence")?;
+    }
+}
+
 pub(super) fn held_reads(
     owner: &Progress,
     context: &mut ScenarioContext,
@@ -348,11 +377,11 @@ pub(super) fn held_reads(
                 .count()
         };
         ensure!(
-            matched("statistics") > 0
-                && matched("filter") > 0
-                && matched("statistics") + matched("filter") >= 2,
+            matched("statistics") > 0 && matched("filter") > 0,
             "missing short read while holding subscriptions: {reads:?}"
         );
+        // All original slots, one replacement and one independent short socket.
+        await_observation_usage(context, index, slots + 2, total, lease_end)?;
         let fences = [
             quiesce_session(&sessions[old])?.fence_revision,
             quiesce_session(&sessions[new])?.fence_revision,
@@ -360,6 +389,7 @@ pub(super) fn held_reads(
         send(root, "probe-fences", fences)?;
         let closed: usize = receive(context, root, "probe-exit")?;
         ensure!(closed == total, "fixture did not retire all bodies");
+        await_observation_usage(context, index, slots + 1, 0, lease_end)?;
         context.action(format!("observed both matched Quiesce fences {fences:?} on the old and replacement streams after the short reads"));
         Ok(())
     })();

@@ -281,7 +281,7 @@ impl Progress {
         })();
         let sibling = q2
             .finish(context)
-            .and_then(|r| Ok(sql::single_integer(&r?)?))
+            .and_then(|r| sql::single_integer(&r?))
             .and_then(|rows| {
                 ensure!(rows == 2, "concurrent query returned {rows}");
                 Ok(())
@@ -336,14 +336,14 @@ impl Progress {
             Ok(())
         });
         let held = combine(paused, combine(release, completed))?;
-        let reads = read_fe(context, markers::CONTROL_RPC_SHORT_READ, &target)?;
+        let log = context.handle().fe_log_contents()?;
         ensure!(
-            reads
-                .iter()
-                .filter(|line| field(line, "backend").ok() == Some(&held)
-                    && field(line, "method").ok() == Some("statistics"))
-                .count()
-                >= 2,
+            log.lines()
+                .skip_while(|line| !line.contains(markers::CONTROL_RPC_DIAL_HELD))
+                .any(|line| line.contains(markers::CONTROL_RPC_SHORT_READ)
+                    && field(line, "token").ok() == Some(&target.token)
+                    && field(line, "backend").ok() == Some(&held)
+                    && field(line, "method").ok() == Some("statistics")),
             "missing retained statistics from released dial"
         );
         let root = self.directory.get().context("missing test directory")?;

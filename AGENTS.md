@@ -280,7 +280,12 @@ SQL client
   `novarocks/query/statements/src/cpu/bounded_worker.rs`、
   `novarocks/server/coordinator/src/rpc/transport_capacity.rs`
   分别拥有结果数据预算、实际 worker/队列和 FE 控制账本的传输 bytes/items 布局。
-  传输按进程和准确 BackendProcessId 计量，WC 继续提供原联合准入及载荷保管。scope、完整 D 与
+  普通发送按进程和准确 BackendProcessId 计量，WC 负责联合准入及载荷保管。
+  FE 控制及观察发送免于逐次预付。按 `attempt/effect.rs::requires_control_progress` 判定操作，
+  只有非空且全为关闭目的地的 Update 才走控制。普通本地拒绝交给原查询，按参与历史中止。
+  `rpc/data_runtime.rs` 与 `rpc/transport/dispatch.rs` 按目标和代次拨号，长订阅与短读分用物理连接。
+  保留 BE 入口、Worker 预付和原期限，见 [ADR-0328](docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)。
+  scope、完整 D 与
   factory 身份不能自行授予资源；普通 Full 沿原队列可取消等待，不当作资源失败。
   出队归还队列位置，已开始工作及结果析构仍按实际退出归还原运行资源。
   Client 复用原结果窗口，Internal 计算位置与保留数据分开，不与 worker 数绑定。

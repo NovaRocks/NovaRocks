@@ -60,14 +60,15 @@ pub(crate) fn future_layout() -> std::alloc::Layout {
 /// Actual generic GatedWork allocations plus this queue's one WC wait F.
 /// Its inline values are included in the outer factory and tuple layouts.
 pub(crate) fn owned_preparation_layouts() -> [std::alloc::Layout; 5] {
+    type Prepare<P> = fn(
+        SendKey,
+        RpcAsyncActionAuthority,
+        bool,
+        Option<RpcQueuedInputQuote>,
+        Result<usize, TaskExecutionError>,
+    ) -> P;
     fn of<P, F>(
-        _: fn(
-            SendKey,
-            RpcAsyncActionAuthority,
-            bool,
-            Option<RpcQueuedInputQuote>,
-            Result<usize, TaskExecutionError>,
-        ) -> P,
+        _: Prepare<P>,
         body: fn(Option<CreationAdmission>, P::Output) -> F,
     ) -> [std::alloc::Layout; 4]
     where

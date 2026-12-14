@@ -538,6 +538,7 @@ async fn await_current_dial(
 
 /// One of `key`'s geometry-sized connections, chosen in rotation. Each
 /// connection has its own single-flight dial generation.
+// Design: ADR-0328 (docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)
 async fn channel(
     data_runtime: &CoordinatorDataRuntime,
     key: RpcChannelKey,

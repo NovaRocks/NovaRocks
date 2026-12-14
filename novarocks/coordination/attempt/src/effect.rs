@@ -381,6 +381,7 @@ impl OperationIntent {
             Self::ReleaseParticipation(r) => r.participation().worker_process_id(),
         }
     }
+    // Design: ADR-0328 (docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)
     pub fn requires_control_progress(&self) -> bool {
         match self {
             Self::AcquireParticipationAdmissionTicket(_)

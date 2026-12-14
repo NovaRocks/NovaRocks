@@ -5,6 +5,10 @@ domain: [provider-spi, distributed-query-lifecycle, memory-governance]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0328
+    scope: "Rule 6 advance reply pricing for FE control sends only. Keep ordinary reply layout checks and rule 4."
+    link: "ADR-0328-isolate-frontend-control-sends-and-observation-connections.md"
 partially-supersedes:
   - id: ADR-0158
     scope: "Background assertion that descriptor and single-operation fixed limits are intrinsic request limits; identity replay and the existing supersession by ADR-0161 remain unchanged"
