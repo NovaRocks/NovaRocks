@@ -16,55 +16,84 @@
 // under the License.
 
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError,
-    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
-    KernelFailure, PureImplementationId, ScalarCallContract,
+    DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError,
+    FunctionIntrinsicRowError, FunctionVisibility, KernelFailure, PureImplementationId,
+    ScalarCallContract,
     authoring::{
-        ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
-        ObservableEffects, PureCompileControl, ScalarFunctionFacts, ScalarImplementation,
-        ScalarOverload, ScalarPartialDefinition, ScalarResultType, Signature, TypeSpec,
-        row::{Boolean, RowFailure, RowFunction, RowKernelFactory, RowResult, RowWork, Variant},
+        FunctionNullBehavior, PureCompileControl, ScalarImplementation, ScalarOverload,
+        ScalarResultType, Signature, TypeSpec,
+        row::{
+            BigInt, Boolean, BorrowedText, RowFailure, RowFunction, RowKernelFactory, RowResult,
+            RowWork, Variant, VariantWriter, kernel_reason,
+        },
     },
-    variant_value,
+    variant_value::{self, AccessError, Key},
 };
+use novarocks_scalar_types::OperatorFunction;
 
 pub(super) fn contribute(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    builder.register_partial_scalar(
-        "value-functions",
-        ScalarPartialDefinition {
-            facts: ScalarFunctionFacts {
-                name: "variant_is_null",
-                visibility: FunctionVisibility::Public,
-                description: "",
-            },
-            overloads: vec![ScalarOverload {
-                signature: Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
-                effects: FunctionEffectDeclaration {
-                    value_stability: FunctionVolatility::Immutable,
-                    own_row_error: FunctionIntrinsicRowError::NoRowError,
-                    failure_behavior: FunctionFailureBehavior::Propagate,
-                    null_behavior: FunctionNullBehavior::Strict,
-                    argument_control: ArgumentControl::OrderedNull,
-                    instance_state: FunctionInstanceState::None,
-                    observable_effects: ObservableEffects::NONE,
-                    environment_dependencies: Box::new([]),
-                },
-                implementation_id: PureImplementationId::try_new(
-                    "builtin.scalar/variant_is_null/selected-v1",
-                )?,
-                support_version: "scalar-rows-profile-v1",
-                result_type: Some(|arguments, _, _| {
+    super::register(
+        builder,
+        "variant_is_null",
+        FunctionVisibility::Public,
+        vec![ScalarOverload {
+            signature: Signature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
+            effects: super::effects(
+                FunctionNullBehavior::Strict,
+                FunctionIntrinsicRowError::NoRowError,
+            ),
+            implementation_id: PureImplementationId::try_new(
+                "builtin.scalar/variant_is_null/selected-v1",
+            )?,
+            support_version: "scalar-rows-profile-v1",
+            result_type: Some(|arguments, _, _| {
+                Ok(ScalarResultType::Declared {
+                    nullable: arguments[0].nullable(),
+                })
+            }),
+            static_row_error: None,
+            refine_effects: None,
+            implementation: ScalarImplementation::Row(RowKernelFactory::new(IsNull)),
+        }],
+    )?;
+    let name = OperatorFunction::VariantSubscript.catalog_name();
+    let implementation =
+        PureImplementationId::try_new(format!("builtin.scalar/{name}/selected-v1"))?;
+    let subscript = |key, result_type, body| ScalarOverload {
+        signature: Signature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant),
+        effects: super::effects(
+            FunctionNullBehavior::Strict,
+            FunctionIntrinsicRowError::MayRaise,
+        ),
+        implementation_id: implementation.clone(),
+        support_version: "scalar-rows-profile-v1",
+        result_type: Some(result_type),
+        static_row_error: None,
+        refine_effects: None,
+        implementation: ScalarImplementation::Row(body),
+    };
+    super::register(
+        builder,
+        name,
+        FunctionVisibility::Hidden,
+        vec![
+            subscript(
+                TypeSpec::Utf8,
+                |_, _, _| Ok(ScalarResultType::Declared { nullable: true }),
+                RowKernelFactory::new(Field),
+            ),
+            subscript(
+                TypeSpec::Int64,
+                |arguments, _, _| {
                     Ok(ScalarResultType::Declared {
-                        nullable: arguments[0].nullable(),
+                        nullable: arguments[0].nullable() || arguments[1].nullable(),
                     })
-                }),
-                static_row_error: None,
-                refine_effects: None,
-                implementation: ScalarImplementation::Row(RowKernelFactory::new(IsNull)),
-            }],
-        },
+                },
+                RowKernelFactory::new(Index),
+            ),
+        ],
     )
 }
 
@@ -96,4 +125,83 @@ impl RowFunction for IsNull {
             None => Ok(RowResult::Null),
         }
     }
+}
+
+struct Index;
+struct Field;
+
+impl RowFunction for Index {
+    type Inputs = (Variant, BigInt);
+    type Output = Variant;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        (value, index): (Option<&'batch [u8]>, Option<i64>),
+        writer: &mut VariantWriter<'row, 'control>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        subscript(value, index.map(Key::Index), writer, work)
+    }
+}
+
+impl RowFunction for Field {
+    type Inputs = (Variant, BorrowedText);
+    type Output = Variant;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        (value, field): (Option<&'batch [u8]>, Option<&'batch str>),
+        writer: &mut VariantWriter<'row, 'control>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        subscript(value, field.map(Key::Field), writer, work)
+    }
+}
+
+fn subscript(
+    value: Option<&[u8]>,
+    key: Option<Key<'_>>,
+    writer: &mut VariantWriter<'_, '_>,
+    work: &RowWork<'_>,
+) -> Result<RowResult<()>, RowFailure> {
+    let (Some(value), Some(key)) = (value, key) else {
+        return Ok(RowResult::Null);
+    };
+    let child = variant_value::subscript(value, key, |bytes| work.charge(bytes.div_ceil(1024)))
+        .map_err(|cause| match cause {
+            AccessError::Outer(error) => RowFailure::Call(error),
+            AccessError::Subscript(error) => work.diagnostic(
+                DataFailureReason::Domain(kernel_reason::INVALID_FUNCTION_ARGUMENT),
+                format_args!("{error}"),
+            ),
+        })?;
+    let Some(child) = child else {
+        return Ok(RowResult::Null);
+    };
+    for segment in child.segments() {
+        writer.append(segment)?;
+    }
+    Ok(RowResult::Value(()))
 }

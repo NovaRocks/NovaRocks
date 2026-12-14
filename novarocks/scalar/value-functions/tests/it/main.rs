@@ -25,6 +25,7 @@ fn installed_catalogue() -> &'static PureEngineFunctionCatalog {
     static CATALOGUE: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
         let mut builder = EngineFunctionCatalogBuilder::new();
         novarocks_value_functions::contribute_values(&mut builder).unwrap();
+        novarocks_value_functions::contribute_comparisons(&mut builder).unwrap();
         builder.finish_partial_scalars().unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
@@ -36,4 +37,35 @@ fn installed_catalogue() -> &'static PureEngineFunctionCatalog {
             .unwrap()
     });
     &CATALOGUE
+}
+
+mod comparison;
+mod extrema;
+mod typeof_value;
+mod uuid;
+
+use novarocks_functions::{
+    FunctionArgument, FunctionValueType, PreparedPureKernel, PreparedScalarKernel,
+    testkit::{CallCase, CompileRecorder},
+};
+use std::sync::Arc;
+
+fn value(value_type: FunctionValueType) -> FunctionArgument {
+    FunctionArgument::Value {
+        value_type,
+        constant: None,
+    }
+}
+
+fn prepare(call: &CallCase<'_>) -> Arc<dyn PreparedScalarKernel> {
+    let control = CompileRecorder::new(None);
+    let bound = call.bind(&control).unwrap();
+    let fresh = call.prepare_fresh(&bound, &control).unwrap();
+    let frozen = call
+        .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+        .unwrap();
+    let PreparedPureKernel::Scalar(kernel) = frozen.into_prepared() else {
+        panic!("expected a scalar kernel")
+    };
+    kernel
 }
