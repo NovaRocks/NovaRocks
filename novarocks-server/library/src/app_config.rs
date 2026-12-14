@@ -750,9 +750,6 @@ pub struct CoordinatorWorkloadRuntimeConfig {
     pub internal_result_all_objects_bytes: u64,
     pub waiting_limit: usize,
     pub capacity_wait_timeout_ms: u64,
-    pub restarts_per_work: usize,
-    pub old_attempts_per_work: usize,
-    pub old_attempts_limit: usize,
     pub unknown_creates_limit: usize,
     /// Original global limit for live Work records, independent of Work class.
     pub scope_records_limit: usize,
@@ -764,7 +761,6 @@ pub struct CoordinatorWorkloadRuntimeConfig {
     pub logical_participation_admission_issue_capacity: usize,
     pub logical_participation_establish_capacity: usize,
     pub logical_rows_delivery_capacity: usize,
-    pub logical_replacement_reservation_ms: u64,
     pub logical_remote_cleanup_timeout_ms: u64,
 }
 
@@ -781,9 +777,6 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
                 .all_objects_bytes[2],
             waiting_limit: 1024,
             capacity_wait_timeout_ms: 30_000,
-            restarts_per_work: 2,
-            old_attempts_per_work: 2,
-            old_attempts_limit: 128,
             unknown_creates_limit: 4096,
             scope_records_limit: 8192,
             joint_progress_turn_budget: 7,
@@ -794,7 +787,6 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
             logical_participation_admission_issue_capacity: 16,
             logical_participation_establish_capacity: 16,
             logical_rows_delivery_capacity: 32,
-            logical_replacement_reservation_ms: 30_000,
             logical_remote_cleanup_timeout_ms: 5_000,
         }
     }

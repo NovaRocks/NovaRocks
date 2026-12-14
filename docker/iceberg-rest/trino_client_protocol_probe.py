@@ -1075,7 +1075,7 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 raise ProbeFailure(f"JDBC admission observation returned HTTP {status}")
             state = json.loads(body)
             schema_version = state.get("schema_version")
-            if schema_version != 5:
+            if schema_version != 6:
                 raise ProbeFailure(f"unsupported cluster resource schema in JDBC admission observation: {schema_version}")
             workload = state["workload"]
             governance = workload["governance"]

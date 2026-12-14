@@ -4980,7 +4980,7 @@ impl CrossProcessCluster {
         );
         let body: serde_json::Value = serde_json::from_str(&response.body)?;
         ensure!(
-            body["schema_version"] == 5,
+            body["schema_version"] == 6,
             "unsupported cluster management schema"
         );
         let node_id = body["coordinator"]["node_id"]

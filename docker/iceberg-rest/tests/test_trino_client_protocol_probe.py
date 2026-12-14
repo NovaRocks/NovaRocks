@@ -445,7 +445,7 @@ class ReferenceInputTests(unittest.TestCase):
 
         def no_waiter(*args, **kwargs):
             stop.set()
-            return 200, b"", b'{"schema_version":5,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
+            return 200, b"", b'{"schema_version":6,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"waiting_records":0}}}'
 
         value.request = Mock(side_effect=no_waiter)
         with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
@@ -455,15 +455,15 @@ class ReferenceInputTests(unittest.TestCase):
     def test_jdbc_queue_observer_requires_the_current_cluster_schema(self):
         value = self.probe(metrics="http://127.0.0.1:9090/metrics?type=json")
         value.budget = Mock()
-        data = {"schema_version": 5, "workload": {
+        data = {"schema_version": 6, "workload": {
             "active": {"statement": 2},
             "governance": {"admitted_queries": 1, "waiting_records": 1},
         }}
         value.request = Mock(return_value=(200, b"", json.dumps(data).encode()))
         self.assertEqual(value.wait_jdbc_workload((2, 1, 1)), data)
-        data["schema_version"] = 4
+        data["schema_version"] = 5
         value.request.return_value = (200, b"", json.dumps(data).encode())
-        with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*4"):
+        with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*5"):
             value.wait_jdbc_workload((2, 1, 1))
 
     def test_entry_image_argument_is_forwarded_unchanged(self):

@@ -327,7 +327,6 @@ impl Scenario for RemoteCleanupRetires {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
                     && governance.obligations <= baseline_governance.obligations
-                    && governance.old_attempts <= baseline_governance.old_attempts
                     && governance.unknown_creates <= baseline_governance.unknown_creates
                     && governance.obligations_tracking_ended_remote_unknown
                         > baseline_governance.obligations_tracking_ended_remote_unknown
@@ -343,9 +342,8 @@ impl Scenario for RemoteCleanupRetires {
             "finite FE retirement required replacing BE[{target}]"
         );
         context.action(format!(
-            "retired q1 remote observation with obligations={} old_attempts={} unknown_creates={} and remote_unknown_endings={} while BE[{target}] remained live",
+            "retired q1 remote observation with obligations={} unknown_creates={} and remote_unknown_endings={} while BE[{target}] remained live",
             retired.workload.governance.obligations,
-            retired.workload.governance.old_attempts,
             retired.workload.governance.unknown_creates,
             retired.workload.governance.obligations_tracking_ended_remote_unknown,
         ));
@@ -467,7 +465,7 @@ impl Scenario for LateParticipationLeaseExpiry {
             state.diagnostic()
         );
         execute_follow_up_query(context)?;
-        context.action("restored delayed RPC traffic and completed a fresh query without reviving the retired attempt");
+        context.action("restored delayed RPC traffic and completed a fresh query after the original query timed out");
         drain_timed_hold(context, &observation)?;
         Ok(())
     }
@@ -529,34 +527,29 @@ impl Scenario for QueryConcurrency {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Deserialize)]
 struct CoordinatorState {
     workload: CoordinatorWorkload,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Deserialize)]
 struct CoordinatorWorkload {
     active: ActiveWorkloads,
     governance: Governance,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Deserialize)]
 struct ActiveWorkloads {
     statement: usize,
     background: usize,
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Deserialize)]
 struct Governance {
     root_responsibilities: usize,
     admitted_queries: usize,
     preparation: usize,
     execution: usize,
-    old_attempts: usize,
     unknown_creates: usize,
     obligations: usize,
     obligations_settled_with_evidence: usize,
@@ -573,7 +566,7 @@ impl CoordinatorState {
         let workload = &self.workload;
         let governance = &workload.governance;
         format!(
-            "active_statement={} active_background={} roots={} admitted={} preparation={} execution={} obligations={} old_attempts={} unknown_creates={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?} control_ready={} control_inflight={}",
+            "active_statement={} active_background={} roots={} admitted={} preparation={} execution={} obligations={} unknown_creates={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?} control_ready={} control_inflight={}",
             workload.active.statement,
             workload.active.background,
             governance.root_responsibilities,
@@ -581,7 +574,6 @@ impl CoordinatorState {
             governance.preparation,
             governance.execution,
             governance.obligations,
-            governance.old_attempts,
             governance.unknown_creates,
             governance.obligations_settled_with_evidence,
             governance.obligations_tracking_ended_remote_unknown,
@@ -898,6 +890,8 @@ fn await_convergence(context: &mut ScenarioContext) -> Result<()> {
         if state.workload.active.statement == 0
             && state.workload.governance.root_responsibilities == 0
             && state.workload.governance.waiting_records == 0
+            && state.workload.governance.obligations == 0
+            && state.workload.governance.unknown_creates == 0
             && state.workload.governance.result_window_positions == Some([0; 4])
         {
             return Ok(());

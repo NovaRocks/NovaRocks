@@ -142,9 +142,6 @@ impl CoordinatorWorkloadCapacityProfile {
             && self.workload.waiting_limit == other.waiting_limit
             && self.workload.waiting_bytes == other.waiting_bytes
             && self.workload.capacity_wait_timeout == other.capacity_wait_timeout
-            && self.workload.restarts_per_work == other.restarts_per_work
-            && self.workload.old_attempts_per_work == other.old_attempts_per_work
-            && self.workload.old_attempts_limit == other.old_attempts_limit
             && self.workload.unknown_creates_limit == other.unknown_creates_limit
             && self.workload.scope_records_limit == other.scope_records_limit
             && self.workload.obligation_records_limit == other.obligation_records_limit

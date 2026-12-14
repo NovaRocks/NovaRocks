@@ -345,9 +345,6 @@ pub(crate) fn apply_runtime_and_state(
         "internal-result-all-objects-bytes" => internal_result_all_objects_bytes: "Bytes",
         "waiting-limit" => waiting_limit: "Count",
         "capacity-wait-timeout-ms" => capacity_wait_timeout_ms: "Milliseconds",
-        "restarts-per-work" => restarts_per_work: "Count",
-        "old-attempts-per-work" => old_attempts_per_work: "Count",
-        "old-attempts-limit" => old_attempts_limit: "Count",
         "unknown-creates-limit" => unknown_creates_limit: "Count",
         "scope-records-limit" => scope_records_limit: "Count",
         "joint-progress-turn-budget" => joint_progress_turn_budget: "Count",
@@ -358,7 +355,6 @@ pub(crate) fn apply_runtime_and_state(
         "logical-participation-admission-issue-capacity" => logical_participation_admission_issue_capacity: "Count",
         "logical-participation-establish-capacity" => logical_participation_establish_capacity: "Count",
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
-        "logical-replacement-reservation-ms" => logical_replacement_reservation_ms: "Milliseconds",
         "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
     });
     settings!("novarocks.runtime.cache.", runtime.cache, Worker, {

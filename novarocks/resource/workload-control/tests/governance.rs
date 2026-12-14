@@ -25,45 +25,16 @@ use std::{
 };
 use tokio::time::Instant;
 
-fn config() -> WorkloadConfig {
-    WorkloadConfig {
-        root_limit: 8,
-        business_limit: 8,
-        query_concurrency_limit: 2,
-        preparation_limit: 2,
-        execution_limit: 2,
-        executions_per_root: 4,
-        waiting_limit: 4,
-        waiting_bytes: 256,
-        capacity_wait_timeout: Duration::from_secs(30),
-        restarts_per_work: 2,
-        old_attempts_per_work: 2,
-        old_attempts_limit: 2,
-        unknown_creates_limit: 2,
-        scope_records_limit: 32,
-        obligation_records_limit: 16,
-        control_inflight_limit: 2,
-        control_ready_limit: 2,
-    }
-}
+#[path = "it/fixtures.rs"]
+mod fixtures;
+use fixtures::{config, key, resources, root};
 
-fn resources() -> ResourceConfig {
-    ResourceConfig {
-        total_bytes: 128,
-        control_bytes: 16,
-        per_scope_bytes: 112,
-    }
-}
 fn control() -> WorkloadControl {
     let control = WorkloadControl::try_new_split(config(), resources())
         .unwrap()
         .owner;
     control.mark_ready().unwrap();
     control
-}
-fn root(control: &WorkloadControl, class: WorkClass) -> RootWork {
-    control.mark_ready().unwrap();
-    control.try_begin_root(WorkRequest::new(class)).unwrap()
 }
 fn pending_query(control: &WorkloadControl) -> PendingQueryRoot {
     control
@@ -80,9 +51,6 @@ fn request(scope: &WorkScope) -> StageAdmission {
             retained_bytes: 32,
         })
         .unwrap()
-}
-fn key(id: u8) -> ObligationKey {
-    ObligationKey([id; 32])
 }
 fn poll<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
     Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
@@ -472,68 +440,6 @@ async fn progress_wait_prioritizes_ready_control_work() {
     work.business.release();
     work.owner.complete();
     assert!(owner.shutdown().is_ok());
-}
-
-#[test]
-fn configuration_rejects_invalid_bounds_without_an_extra_queue_limit() {
-    let mut invalid = config();
-    invalid.root_limit = 0;
-    assert!(matches!(
-        WorkloadControl::try_new_split(invalid, resources()),
-        Err(WorkError::InvalidConfig(_))
-    ));
-    let mut invalid = config();
-    invalid.scope_records_limit = 7;
-    assert!(invalid.validate().is_err());
-    // Entries are allocated as they arrive; this configured queue limit does
-    // not imply preallocation or another policy ceiling.
-    for waiting_limit in [1_000_001, usize::MAX] {
-        let mut configured = config();
-        configured.waiting_limit = waiting_limit;
-        assert_eq!(configured.validate(), Ok(()));
-    }
-    let mut invalid = config();
-    invalid.waiting_bytes = u64::MAX;
-    assert!(invalid.validate().is_err());
-    let mut invalid = config();
-    invalid.old_attempts_per_work = 3;
-    assert!(invalid.validate().is_err());
-    assert_eq!(
-        WorkloadConfig::default().capacity_wait_timeout,
-        Duration::from_secs(30)
-    );
-    for timeout in [Duration::ZERO, Duration::from_secs(31), Duration::MAX] {
-        let mut invalid = config();
-        invalid.capacity_wait_timeout = timeout;
-        assert_eq!(
-            invalid.validate(),
-            Err(WorkError::InvalidConfig("capacity_wait_timeout"))
-        );
-    }
-    for invalid in [
-        ResourceConfig {
-            total_bytes: 0,
-            control_bytes: 1,
-            per_scope_bytes: 1,
-        },
-        ResourceConfig {
-            total_bytes: 10,
-            control_bytes: 10,
-            per_scope_bytes: 10,
-        },
-        ResourceConfig {
-            total_bytes: u64::MAX,
-            control_bytes: 1,
-            per_scope_bytes: 1,
-        },
-        ResourceConfig {
-            total_bytes: 10,
-            control_bytes: 1,
-            per_scope_bytes: 11,
-        },
-    ] {
-        assert!(invalid.validate().is_err());
-    }
 }
 
 #[test]
@@ -1237,115 +1143,6 @@ async fn allocation_waiter_wakes_on_real_release_and_cancel() {
             .await,
         Err(WorkError::Capacity(_))
     ));
-}
-
-#[test]
-fn unknown_create_and_old_attempt_bounds_preserve_last_known_usage() {
-    let control = control();
-    let work = root(&control, WorkClass::Query);
-    let scope = work.owner.scope();
-    let old = scope
-        .register_obligation(key(1), ObligationKind::RetiredAttempt)
-        .unwrap();
-    let duplicate = scope
-        .register_obligation(key(1), ObligationKind::RetiredAttempt)
-        .unwrap();
-    assert_eq!(control.snapshot().old_attempts, 1);
-    old.observe_usage(10_000).unwrap();
-    old.mark_current_unknown().unwrap();
-    let snapshot = control.snapshot();
-    let usage = snapshot.scopes[0].obligations[0].usage.as_ref().unwrap();
-    assert_eq!(usage.last_known_bytes, 10_000);
-    assert!(usage.current_unknown);
-    assert_eq!(control.resources().unwrap().snapshot().held_bytes(), 0);
-    let unknown1 = scope
-        .register_obligation(key(2), ObligationKind::UnknownCreate)
-        .unwrap();
-    let unknown2 = scope
-        .register_obligation(key(3), ObligationKind::UnknownCreate)
-        .unwrap();
-    assert!(matches!(
-        scope.register_obligation(key(4), ObligationKind::UnknownCreate),
-        Err(WorkError::Capacity(_))
-    ));
-    assert!(matches!(
-        scope.register_obligation(key(5), ObligationKind::RetiredAttempt),
-        Err(WorkError::Capacity(_))
-    ));
-    unknown1.resolve();
-    let second = scope
-        .register_obligation(key(5), ObligationKind::RetiredAttempt)
-        .unwrap();
-    old.resolve();
-    assert!(!duplicate.resolve());
-    second.resolve();
-    assert!(matches!(
-        scope.register_obligation(key(6), ObligationKind::RetiredAttempt),
-        Err(WorkError::Capacity("restart allowance"))
-    ));
-    work.owner.complete();
-    work.business.release();
-    assert_eq!(control.snapshot().root_responsibilities, 1);
-    unknown2.resolve();
-    assert_eq!(control.snapshot().root_responsibilities, 0);
-}
-
-#[test]
-fn finite_remote_tracking_retirement_returns_governance_capacity_without_claiming_stop() {
-    let mut limits = config();
-    limits.old_attempts_limit = 1;
-    limits.old_attempts_per_work = 1;
-    let control = WorkloadControl::try_new_split(limits, resources())
-        .unwrap()
-        .owner;
-    control.mark_ready().unwrap();
-    let first = root(&control, WorkClass::Query);
-    let first_scope = first.owner.scope();
-    let retired = first_scope
-        .register_obligation(key(31), ObligationKind::RetiredAttempt)
-        .unwrap();
-    let second = root(&control, WorkClass::Query);
-    assert!(matches!(
-        second
-            .owner
-            .scope()
-            .register_obligation(key(32), ObligationKind::RetiredAttempt),
-        Err(WorkError::Capacity("retired attempts"))
-    ));
-
-    assert!(retired.end_remote_tracking_unknown());
-    assert!(
-        !retired.resolve(),
-        "retirement is an exact one-winner transition"
-    );
-    let snapshot = control.snapshot();
-    assert_eq!(snapshot.obligations, 0);
-    assert_eq!(snapshot.old_attempts, 0);
-    assert_eq!(snapshot.obligation_endings.settled_with_evidence, 0);
-    assert_eq!(snapshot.obligation_endings.tracking_ended_remote_unknown, 1);
-    let second_retired = second
-        .owner
-        .scope()
-        .register_obligation(key(32), ObligationKind::RetiredAttempt)
-        .expect("released retired-attempt capacity admits another root");
-
-    let running = first_scope
-        .register_obligation(key(33), ObligationKind::RunningWork)
-        .unwrap();
-    assert!(
-        running.end_remote_tracking_unknown(),
-        "a remote-attempt holder may end finite observation without asserting physical completion"
-    );
-    assert_eq!(control.snapshot().obligations, 1);
-    assert!(
-        !running.resolve(),
-        "remote-tracking retirement is an exact one-winner transition"
-    );
-    second_retired.resolve();
-    first.owner.complete();
-    first.business.release();
-    second.owner.complete();
-    second.business.release();
 }
 
 #[test]

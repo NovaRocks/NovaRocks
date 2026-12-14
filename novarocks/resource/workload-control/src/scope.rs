@@ -119,13 +119,10 @@ pub struct WorkloadConfig {
     pub waiting_bytes: u64,
     /// Bound one capacity wait without changing the logical work's deadline.
     pub capacity_wait_timeout: Duration,
-    pub restarts_per_work: usize,
-    pub old_attempts_per_work: usize,
-    pub old_attempts_limit: usize,
     pub unknown_creates_limit: usize,
     /// Includes parent, child and unresolved orphan records.
     pub scope_records_limit: usize,
-    /// Includes known work and external completion obligations.
+    /// Includes running work, unknown creates and external completions.
     pub obligation_records_limit: usize,
     pub control_inflight_limit: usize,
     pub control_ready_limit: usize,
@@ -143,9 +140,6 @@ impl Default for WorkloadConfig {
             waiting_limit: 1024,
             waiting_bytes: 64 * 1024 * 1024,
             capacity_wait_timeout: Duration::from_secs(30),
-            restarts_per_work: 2,
-            old_attempts_per_work: 2,
-            old_attempts_limit: 128,
             unknown_creates_limit: 4096,
             scope_records_limit: 8192,
             obligation_records_limit: 8192,
@@ -165,9 +159,6 @@ impl WorkloadConfig {
             ("execution_limit", self.execution_limit),
             ("executions_per_root", self.executions_per_root),
             ("waiting_limit", self.waiting_limit),
-            ("restarts_per_work", self.restarts_per_work),
-            ("old_attempts_per_work", self.old_attempts_per_work),
-            ("old_attempts_limit", self.old_attempts_limit),
             ("unknown_creates_limit", self.unknown_creates_limit),
             ("scope_records_limit", self.scope_records_limit),
             ("obligation_records_limit", self.obligation_records_limit),
@@ -189,11 +180,10 @@ impl WorkloadConfig {
         if self.business_limit > self.root_limit || self.root_limit > self.scope_records_limit {
             return Err(WorkError::InvalidConfig("business/root/scope limits"));
         }
-        if self.old_attempts_per_work > self.old_attempts_limit
-            || self.old_attempts_limit > self.obligation_records_limit
-            || self.unknown_creates_limit > self.obligation_records_limit
-        {
-            return Err(WorkError::InvalidConfig("residual/obligation limits"));
+        if self.unknown_creates_limit > self.obligation_records_limit {
+            return Err(WorkError::InvalidConfig(
+                "unknown_creates_limit exceeds obligation_records_limit",
+            ));
         }
         Ok(())
     }
@@ -217,7 +207,6 @@ pub(crate) struct Node {
     pub pending_admissions: usize,
     pub root_executions: usize,
     pub obligations: BTreeMap<ObligationKey, ObligationRecord>,
-    pub restarts: usize,
     pub resource_holders: usize,
     pub resource_waiters: usize,
     pub reserved_bytes: u64,
@@ -256,7 +245,6 @@ impl Node {
             pending_admissions: 0,
             root_executions: 0,
             obligations: BTreeMap::new(),
-            restarts: 0,
             resource_holders: 0,
             resource_waiters: 0,
             reserved_bytes: 0,
@@ -306,7 +294,6 @@ pub(crate) struct State {
     pub execution_queue: FairQueue,
     pub query_queue: FairQueue,
     pub waiting_bytes: u64,
-    pub old_attempts: usize,
     pub unknown_creates: usize,
     pub obligations: usize,
     pub obligation_endings: crate::ObligationEndSnapshot,
@@ -453,7 +440,6 @@ impl State {
             && self.requests.is_empty()
             && self.resource_waiters.is_empty()
             && self.waiting_bytes == 0
-            && self.old_attempts == 0
             && self.unknown_creates == 0
             && self.obligations == 0
             && self.control_ready.is_empty()
