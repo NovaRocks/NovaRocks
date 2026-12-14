@@ -105,9 +105,6 @@ fn both_names_sample_valid_rows_in_fresh_and_frozen_instances() {
             let mut case =
                 ScalarCase::new(call, rows.len(), &runtime, &result, Some(&expected), &rows);
             case.compare_values = Some(in_range);
-            if bounded {
-                case.additional_selection = Some(&[1, 2, 3, 4])
-            }
             let report = check_scalar(&case).unwrap();
             let effects = report.pair.call_effects();
             assert_eq!(effects.value_stability, FunctionVolatility::Volatile);
@@ -124,9 +121,30 @@ fn both_names_sample_valid_rows_in_fresh_and_frozen_instances() {
                 let mut kernel = instance(prepared.prepared());
                 assert!(!kernel.permits_selected_row_reuse());
                 assert!(!kernel.supports_scalar_broadcast(0));
-                for _ in 0..2 {
-                    let selection = Selection::try_sparse(rows.len(), &[1, 2, 3, 4]).unwrap();
-                    let output = kernel.evaluate(selection, &runtime, &Control).unwrap();
+                // Volatile calls skip the testkit's repeated-result comparison. Run
+                // both representations explicitly through both preparation routes.
+                let empty = Selection::try_sparse(rows.len(), &[]).unwrap();
+                let empty_output = kernel.evaluate(empty, &runtime, &Control).unwrap();
+                assert!(empty_output.values().is_empty() && empty_output.errors().is_empty());
+                let selection = Selection::try_sparse(rows.len(), &[1, 2, 3, 4]).unwrap();
+                let selected = inputs
+                    .iter()
+                    .map(|input| {
+                        novarocks_functions::SelectedValues::try_new(
+                            selection,
+                            input.data_type(),
+                            input.slice(1, 4),
+                            Box::default(),
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>();
+                let compact = selected
+                    .iter()
+                    .map(EvaluatedArgument::SelectedColumn)
+                    .collect::<Vec<_>>();
+                for arguments in [&runtime, &compact] {
+                    let output = kernel.evaluate(selection, arguments, &Control).unwrap();
                     if bounded {
                         assert_eq!(output.errors().len(), 1);
                         assert_eq!(output.errors()[0].selected_ordinal(), 2);

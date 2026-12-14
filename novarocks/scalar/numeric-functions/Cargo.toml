@@ -28,12 +28,11 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-functions.workspace = true
-
-rand.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
+novarocks-functions.workspace = true
 novarocks-scalar-types.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 arrow-buffer.workspace = true

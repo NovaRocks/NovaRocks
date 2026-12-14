@@ -19,6 +19,7 @@ mod arithmetic;
 mod binary_runtime;
 mod bitwise;
 mod math;
+mod numeric_text;
 mod random;
 mod rounding;
 mod support;

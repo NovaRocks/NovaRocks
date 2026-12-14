@@ -100,6 +100,7 @@ mod arithmetic;
 pub use arithmetic::contribute_arithmetic;
 mod bitwise;
 mod math;
+mod numeric_text;
 mod primitive;
 mod random;
 mod rounding;
@@ -109,6 +110,7 @@ pub fn contribute_ordinary(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     math::contribute(builder)?;
+    numeric_text::contribute(builder)?;
     bitwise::contribute(builder)?;
     rounding::contribute(builder)?;
     random::contribute(builder)
