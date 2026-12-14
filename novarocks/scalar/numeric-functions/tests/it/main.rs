@@ -20,4 +20,5 @@ mod binary_runtime;
 mod bitwise;
 mod math;
 mod random;
+mod rounding;
 mod support;

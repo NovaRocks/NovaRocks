@@ -102,6 +102,7 @@ mod bitwise;
 mod math;
 mod primitive;
 mod random;
+mod rounding;
 
 /// Numeric names installed separately from the arithmetic operators.
 pub fn contribute_ordinary(
@@ -109,6 +110,7 @@ pub fn contribute_ordinary(
 ) -> Result<(), FunctionCatalogError> {
     math::contribute(builder)?;
     bitwise::contribute(builder)?;
+    rounding::contribute(builder)?;
     random::contribute(builder)
 }
 
