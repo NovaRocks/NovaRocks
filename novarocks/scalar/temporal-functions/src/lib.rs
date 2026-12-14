@@ -21,7 +21,10 @@ use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
 };
 
+mod arithmetic;
 mod last_day_of_month;
+
+pub use arithmetic::contribute_arithmetic;
 
 pub struct TemporalFunctions;
 

@@ -15,10 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod arithmetic;
+
 use std::sync::Arc;
 
 use arrow_array::{
-    ArrayRef, Date32Array, TimestampMicrosecondArray, builder::FixedSizeBinaryBuilder,
+    ArrayRef, Date32Array, Int32Array, Int64Array, TimestampMicrosecondArray,
+    builder::FixedSizeBinaryBuilder,
 };
 use arrow_schema::DataType;
 use novarocks_functions::{
@@ -43,6 +46,10 @@ const NAME: &str = "last_day_of_month";
 fn catalogue() -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
     TemporalFunctions.contribute(&mut builder).unwrap();
+    install(builder)
+}
+
+fn install(builder: EngineFunctionCatalogBuilder) -> PureEngineFunctionCatalog {
     let metadata = builder.seal_bound().unwrap();
 
     let mut builder = EngineFunctionCatalogBuilder::new();
@@ -232,11 +239,26 @@ fn check_timestamp(
     check_scalar(&case).unwrap();
 }
 
-fn temporal_array(values: [Option<TemporalValue>; 4], ty: TemporalType) -> ArrayRef {
+fn temporal_array<const N: usize>(
+    values: [Option<TemporalValue>; N],
+    ty: TemporalType,
+) -> ArrayRef {
     let values = values
         .into_iter()
         .map(|value| value.map(|value| value.to_carrier(ty).unwrap()));
     match ty.carrier() {
+        DataType::Int32 => Arc::new(Int32Array::from_iter(values.map(|value| {
+            value.map(|carrier| match carrier {
+                TemporalCarrier::I32(n) => n,
+                _ => panic!("expected i32 carrier"),
+            })
+        }))),
+        DataType::Int64 => Arc::new(Int64Array::from_iter(values.map(|value| {
+            value.map(|carrier| match carrier {
+                TemporalCarrier::I64(n) => n,
+                _ => panic!("expected i64 carrier"),
+            })
+        }))),
         DataType::Timestamp(_, _) => {
             Arc::new(TimestampMicrosecondArray::from_iter(values.map(|value| {
                 value.map(|carrier| {
@@ -252,16 +274,17 @@ fn temporal_array(values: [Option<TemporalValue>; 4], ty: TemporalType) -> Array
             for value in values {
                 match value {
                     None => builder.append_null(),
+                    Some(TemporalCarrier::ZonedTime(raw)) => builder.append_value(raw).unwrap(),
                     Some(TemporalCarrier::Wide(raw)) => builder.append_value(raw).unwrap(),
                     Some(TemporalCarrier::ZonedTimestamp(raw)) => {
                         builder.append_value(raw).unwrap()
                     }
-                    Some(other) => panic!("unexpected timestamp carrier: {other:?}"),
+                    Some(other) => panic!("unexpected temporal carrier: {other:?}"),
                 }
             }
             Arc::new(builder.finish())
         }
-        other => panic!("unexpected timestamp layout: {other:?}"),
+        other => panic!("unexpected temporal layout: {other:?}"),
     }
 }
 
