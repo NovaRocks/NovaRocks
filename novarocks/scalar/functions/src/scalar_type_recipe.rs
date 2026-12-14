@@ -107,6 +107,23 @@ impl<'a> ScalarTypeRecipe<'a> {
                     }
                 }
             }
+            TypeSpec::IntervalDifference(name) => {
+                use novarocks_scalar_types::{
+                    IntervalField::{Day, Second},
+                    IntervalQualifier, TemporalPrecision, TemporalType,
+                };
+                let precision = self.bindings.temporal_precision(name).ok_or_else(|| {
+                    Failure::Rule(format!("temporal precision variable {name} is unbound"))
+                })?;
+                let qualifier = IntervalQualifier::new(
+                    Day,
+                    Second,
+                    Day.max_leading_precision(),
+                    precision.max(TemporalPrecision::MICROSECONDS),
+                )
+                .map_err(|error| Failure::Rule(error.to_string()))?;
+                RealizationRule::Temporal(TemporalType::Interval(qualifier))
+            }
             TypeSpec::Time(name)
             | TypeSpec::TimeWithTimeZone(name)
             | TypeSpec::Timestamp(name)

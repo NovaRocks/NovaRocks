@@ -1280,3 +1280,45 @@ fn complete_type_names_preserve_nested_fields_and_observe_cancellation() {
     assert_eq!(status, Err("cancelled"));
     assert_eq!(render_value_type(&ty), r#"row("a""b" bigint)"#);
 }
+
+#[test]
+fn temporal_difference_uses_the_selected_precision_without_an_interval_argument() {
+    use novarocks_scalar_types::TemporalPrecision as P;
+    let signature = Signature::new(
+        vec![TypeSpec::Timestamp("p"); 2],
+        TypeSpec::IntervalDifference("p"),
+    );
+    let catalog = installed(&bound([(
+        "difference",
+        part(vec![batch_overload(signature.clone())]),
+    )]));
+    for (precision, expected) in [
+        (P::DEFAULT, "interval day(9) to second(6)"),
+        (P::PICOSECONDS, "interval day(9) to second(12)"),
+    ] {
+        let input = |p| {
+            let ty = TemporalType::Timestamp(p);
+            typed_value(ValueKind::Temporal(ty), ty.carrier())
+        };
+        let selected = bind_types(&catalog, &[input(P::DEFAULT), input(precision)]).unwrap();
+        assert_eq!(formal(&selected, 0), formal(&selected, 1));
+        assert_eq!(render_value_type(result(&selected)), expected);
+        let inputs = [
+            argument(formal(&selected, 0).clone()),
+            argument(formal(&selected, 1).clone()),
+        ];
+        certify_pair(
+            &CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &inputs),
+            &identity(&signature),
+        );
+    }
+    let invalid = Signature::new(
+        vec![TypeSpec::Time("p"); 2],
+        TypeSpec::IntervalDifference("q"),
+    );
+    assert!(
+        EngineFunctionCatalogBuilder::new()
+            .register_partial_scalar("invalid", part(vec![batch_overload(invalid)]),)
+            .is_err()
+    );
+}

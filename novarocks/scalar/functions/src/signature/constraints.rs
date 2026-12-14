@@ -231,6 +231,20 @@ fn orderable(
 impl super::Signature {
     pub(crate) fn validate_authored(&self, has_hook: bool) -> Result<(), &'static str> {
         use TypeSpec::{Comparison, Decimal128Of, Extrema};
+        if let TypeSpec::IntervalDifference(precision) = self.ret {
+            let [left, right] = self.args.as_slice() else {
+                return Err("a temporal difference requires two operands");
+            };
+            if self.variadic
+                || left != right
+                || !matches!(left,
+                TypeSpec::Time(p) | TypeSpec::TimeWithTimeZone(p)
+                | TypeSpec::Timestamp(p) | TypeSpec::TimestampWithTimeZone(p)
+                if *p == precision)
+            {
+                return Err("a temporal difference requires one shared temporal precision");
+            }
+        }
         if let TypeSpec::DecimalResult(template) = self.ret {
             let matches = match template {
                 DecimalResult::Arithmetic => {
@@ -249,6 +263,9 @@ impl super::Signature {
         }
         for argument in &self.args {
             match argument {
+                TypeSpec::IntervalDifference(_) => {
+                    return Err("a temporal difference is a result type");
+                }
                 TypeSpec::LargeInt if self.variadic || self.args.len() != 1 => {
                     return Err("explicit large integer operands require a unary signature");
                 }

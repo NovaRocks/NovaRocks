@@ -81,6 +81,8 @@ pub enum TypeSpec {
     TimeWithTimeZone(&'static str),
     /// Bind one complete interval qualifier. Distinct names bind independently.
     Interval(IntervalPattern, &'static str),
+    /// A DAY TO SECOND result derived from two temporal operands sharing precision.
+    IntervalDifference(&'static str),
     Timestamp(&'static str),
     TimestampWithTimeZone(&'static str),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
@@ -237,6 +239,7 @@ impl TypeSpec {
             | Self::Time(_)
             | Self::TimeWithTimeZone(_)
             | Self::Interval(..)
+            | Self::IntervalDifference(_)
             | Self::Comparison(_)
             | Self::Extrema(_)
             | Self::Timestamp(_)
@@ -271,6 +274,7 @@ impl TypeSpec {
             | Self::Timestamp(_)
             | Self::TimestampWithTimeZone(_) => self.write_canonical(output),
             Self::Interval(pattern, _) => output.push_str(pattern.public_sql()),
+            Self::IntervalDifference(_) => output.push_str("interval day(9) to second(r)"),
             Self::Comparison(_) => output.push('T'),
             Self::Extrema(variable) => output.push_str(variable),
             Self::DecimalResult(result) => output.push_str(result.public_sql()),
@@ -355,6 +359,11 @@ impl TypeSpec {
                 output.push_str(pattern.key());
                 output.push('<');
                 output.push_str(name);
+                output.push('>');
+            }
+            Self::IntervalDifference(precision) => {
+                output.push_str("interval-difference<");
+                output.push_str(precision);
                 output.push('>');
             }
             Self::Comparison(domain) => output.push_str(domain.key()),
@@ -575,6 +584,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Time(_)
         | TypeSpec::TimeWithTimeZone(_)
         | TypeSpec::Interval(..)
+        | TypeSpec::IntervalDifference(_)
         | TypeSpec::Comparison(_)
         | TypeSpec::Extrema(_)
         | TypeSpec::DecimalResult(_)
@@ -1202,9 +1212,9 @@ pub(crate) fn unify_value_with_construction<E>(
         TypeSpec::Extrema(name) => {
             bindings.bind_value_with_construction(name, ty, BindMode::TrinoCoercion, creation)?
         }
-        TypeSpec::DecimalResult(_) => {
+        TypeSpec::DecimalResult(_) | TypeSpec::IntervalDifference(_) => {
             return Err(ConstructionFailure::Rule(
-                "derived decimal cannot be a parameter".into(),
+                "a derived result cannot be a parameter".into(),
             ));
         }
         TypeSpec::Character(kind, width) => {
