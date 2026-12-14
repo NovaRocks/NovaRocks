@@ -3270,6 +3270,7 @@ dependencies = [
  "novarocks-scalar-types",
  "novarocks-string-functions",
  "novarocks-temporal-functions",
+ "novarocks-value-functions",
 ]
 
 [[package]]
@@ -4741,6 +4742,19 @@ dependencies = [
  "arrow-schema",
  "novarocks-failure-types",
  "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-value-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+ "rand 0.8.8",
 ]
 
 [[package]]

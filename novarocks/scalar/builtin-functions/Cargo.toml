@@ -32,6 +32,7 @@ novarocks-functions.workspace = true
 novarocks-numeric-functions.workspace = true
 novarocks-string-functions.workspace = true
 novarocks-temporal-functions.workspace = true
+novarocks-value-functions.workspace = true
 
 [dev-dependencies]
 novarocks-scalar-types.workspace = true
