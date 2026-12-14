@@ -170,3 +170,187 @@ fn elementary_math_uses_exact_names_and_real_constants() {
         );
     }
 }
+
+#[test]
+fn abs_clears_only_the_ieee_sign_bit_including_nan_payloads() {
+    use super::support::{Control, arguments, prepare};
+    use novarocks_functions::{EvaluatedArgument, Selection};
+    macro_rules! exact {
+        ($array:ty,$ty:ty,$bits:expr,$mask:expr) => {{
+            let bits = $bits;
+            let input =
+                Arc::new(<$array>::from_iter_values(bits.map(<$ty>::from_bits))) as ArrayRef;
+            let mut kernel = prepare("abs", &arguments(std::slice::from_ref(&input)));
+            let inputs = [EvaluatedArgument::Column(&input)];
+            let output = kernel
+                .evaluate(Selection::all(bits.len()), &inputs, &Control)
+                .unwrap();
+            let values = output.values().as_any().downcast_ref::<$array>().unwrap();
+            assert!(output.errors().is_empty());
+            for (row, bits) in bits.iter().enumerate() {
+                assert_eq!(values.value(row).to_bits(), bits & $mask);
+            }
+        }};
+    }
+    exact!(
+        Float32Array,
+        f32,
+        [
+            0x80000000, 0, 0xff800000, 0x7f800000, 0xffc12345, 0x7fc54321, 0xbf800000
+        ],
+        0x7fffffff
+    );
+    exact!(
+        Float64Array,
+        f64,
+        [
+            0x8000000000000000,
+            0,
+            0xfff0000000000000,
+            0x7ff0000000000000,
+            0xfff8123456789abc,
+            0x7ff8abcdef123456,
+            0xbff0000000000000
+        ],
+        0x7fffffffffffffff
+    );
+}
+
+#[test]
+fn abs_preserves_decimal_scale_and_validates_only_selected_values() {
+    use super::support::{Control, arguments, prepare};
+    use arrow_array::Decimal128Array;
+    use novarocks_functions::{EvaluatedArgument, KernelFailure, Selection};
+    for (p, s, magnitude) in [
+        (3, 1, 999_i128),
+        (18, -2, 123456789012345678),
+        (38, 7, 99999999999999999999999999999999999999),
+    ] {
+        let typed = |values: Vec<Option<i128>>| {
+            Arc::new(
+                Decimal128Array::from(values)
+                    .with_precision_and_scale(p, s)
+                    .unwrap(),
+            ) as ArrayRef
+        };
+        check(
+            "abs",
+            &[typed(vec![
+                Some(-magnitude),
+                Some(0),
+                Some(magnitude),
+                None,
+            ])],
+            typed(vec![Some(magnitude), Some(0), Some(magnitude), None]),
+            true,
+            &[Value, Value, Value, SqlNull],
+        );
+    }
+    let input = decimal(vec![9999, -123, 9999], 3, 1);
+    let mut kernel = prepare("abs", &arguments(std::slice::from_ref(&input)));
+    let args = [EvaluatedArgument::Column(&input)];
+    let sparse = Selection::try_sparse(3, &[1]).unwrap();
+    let output = kernel.evaluate(sparse, &args, &Control).unwrap();
+    assert_eq!(
+        output.values().to_data(),
+        decimal(vec![123], 3, 1).to_data()
+    );
+    assert!(output.errors().is_empty());
+    assert!(matches!(
+        kernel.evaluate(Selection::all(3), &args, &Control),
+        Err(KernelFailure::Internal(_))
+    ));
+}
+
+#[test]
+fn abs_and_sqrt_broadcast_only_the_selected_constant_ordinal() {
+    use super::support::{Control, argument, prepare};
+    use novarocks_functions::{
+        ConstantPolicy, ConstantPool, EvaluatedArgument, FunctionValueType, Selection,
+    };
+    use novarocks_scalar_types::CompilePhase;
+    for (name, array, expected) in [
+        (
+            "abs",
+            Arc::new(Int8Array::from(vec![None, Some(-3), Some(-8)])) as ArrayRef,
+            Arc::new(Int8Array::from(vec![8, 8])) as ArrayRef,
+        ),
+        (
+            "sqrt",
+            Arc::new(Float64Array::from(vec![None, Some(-1.0), Some(9.0)])),
+            Arc::new(Float64Array::from(vec![3.0, 3.0])),
+        ),
+    ] {
+        let ty = FunctionValueType::new(array.data_type().clone(), true);
+        // The original constant fixture fits three values and validation scratch.
+        let policy = ConstantPolicy {
+            max_rows: 3,
+            max_array_nodes: 1,
+            max_logical_elements: 3,
+            max_retained_buffer_bytes: 1024,
+            max_type_depth: 1,
+            max_type_nodes: 1,
+            max_dictionary_depth: 0,
+            max_metadata_bytes: 1024,
+            max_library_validation_work: 4096,
+            max_library_validation_bytes: 8192,
+        };
+        let pool = ConstantPool::try_new(
+            Arc::new(ty.try_to_field("input").unwrap()),
+            ty.clone(),
+            array.to_data(),
+            policy,
+            CompilePhase::Validate,
+            &Control,
+        )
+        .unwrap();
+        let value = pool.value(2).unwrap();
+        let args = [EvaluatedArgument::Constant(&value)];
+        let mut kernel = prepare(name, &[argument(ty)]);
+        let output = kernel
+            .evaluate(Selection::try_sparse(8, &[1, 6]).unwrap(), &args, &Control)
+            .unwrap();
+        assert_eq!(output.values().to_data(), expected.to_data());
+        assert!(Arc::ptr_eq(value.pool().array(), pool.array()));
+    }
+}
+
+#[test]
+fn primitive_output_extent_and_long_batch_control_are_checked_before_publication() {
+    use super::support::{Control, argument, prepare};
+    use novarocks_functions::{
+        EvaluatedArgument, FunctionValueType, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK, Selection,
+        testkit::ControlEvent,
+    };
+    let scalar = Arc::new(Float64Array::from(vec![1.0])) as ArrayRef;
+    for name in ["abs", "sqrt", "log", "pi", "e"] {
+        let arity = match name {
+            "log" => 2,
+            "pi" | "e" => 0,
+            _ => 1,
+        };
+        let args = vec![argument(FunctionValueType::new(DataType::Float64, true)); arity];
+        let mut kernel = prepare(name, &args);
+        let runtime = vec![EvaluatedArgument::Scalar(&scalar); arity];
+        assert!(matches!(
+            kernel.evaluate(Selection::all(usize::MAX), &runtime, &Control),
+            Err(KernelFailure::ResourceExhausted)
+        ));
+    }
+    let rows = MAX_UNOBSERVED_KERNEL_WORK as usize + 64;
+    let report = check(
+        "abs",
+        &[Arc::new(Int64Array::from(vec![i64::MIN + 1; rows]))],
+        Arc::new(Int64Array::from(vec![i64::MAX; rows])),
+        false,
+        &vec![Value; rows],
+    );
+    let trace = &report.runs[0].trace;
+    assert!(trace.events.contains(&ControlEvent::Checkpoint {
+        units: MAX_UNOBSERVED_KERNEL_WORK
+    }));
+    assert_eq!(
+        report.evaluation_replays.len(),
+        trace.injectable_positions().count() * 7
+    );
+}

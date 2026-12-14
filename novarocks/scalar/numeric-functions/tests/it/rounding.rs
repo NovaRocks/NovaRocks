@@ -413,3 +413,62 @@ fn cancellation_before_publication_latches_the_original_instance() {
         ));
     }
 }
+
+#[test]
+fn fresh_and_frozen_calls_reject_stale_arity_identity_result_and_effects() {
+    use novarocks_functions::{FunctionOverloadId, testkit::BoundCall};
+    use novarocks_scalar_types::{FunctionArgumentTypes, ValueLogicalType};
+    for name in ["round", "truncate", "abs", "sqrt"] {
+        let input = [argument(FunctionValueType::new(DataType::Float64, true))];
+        let call = CallCase::scalar(name, catalogue(), CallBinding::User(name), &input);
+        let bound = call.bind(&Control).unwrap();
+        let fresh = call.prepare_fresh(&bound, &Control).unwrap();
+        let effects = fresh.call_contract().effects();
+        let mut changed = effects.clone();
+        changed.own_row_error = MayRaise;
+        assert!(call.prepare_frozen(&bound, &changed, &Control).is_err());
+        for change in 0..3 {
+            let mut selection = (*bound.selected).clone();
+            match change {
+                0 => {
+                    selection.argument_types =
+                        FunctionArgumentTypes::from_pure_boxed(Box::default())
+                }
+                1 => {
+                    selection.overload =
+                        FunctionOverloadId::try_new(format!("builtin.scalar/{name}/dynamic-v1"))
+                            .unwrap()
+                }
+                _ => {
+                    selection.result_type =
+                        FunctionResultType::Scalar(FunctionValueType::new(DataType::Int64, true))
+                }
+            }
+            let stale = BoundCall {
+                function_id: bound.function_id.clone(),
+                kind: bound.kind,
+                selected: Arc::new(selection),
+            };
+            assert!(call.prepare_fresh(&stale, &Control).is_err());
+            assert!(call.prepare_frozen(&stale, effects, &Control).is_err());
+        }
+        for domain in [
+            ValueLogicalType::Physical,
+            ValueLogicalType::Uuid,
+            ValueLogicalType::LargeInt,
+        ] {
+            let ty = FunctionValueType::try_with_logical_type(
+                DataType::FixedSizeBinary(16),
+                false,
+                domain,
+            )
+            .unwrap();
+            let args = [argument(ty)];
+            let bad = CallCase::scalar(name, catalogue(), CallBinding::User(name), &args);
+            assert_eq!(
+                bad.bind(&Control).unwrap_err(),
+                FunctionBindingError::NoMatchingOverload
+            );
+        }
+    }
+}
