@@ -298,7 +298,7 @@ impl Scenario for JsonMembership {
         }
         await_resource_convergence(context, &baseline)?;
         if let Some(execution) = capacity_execution {
-            assert_retained_query_work(context, execution)?;
+            assert_retained_query_memory(context, execution)?;
         }
         // Empty RHS still preserves every outer occurrence, including SQL NULL.
         let empty_result = control.execute(format!("SELECT COUNT(*) FROM (SELECT id,json_parse(txt) IN (SELECT json_parse(txt) FROM {CATALOG}.{DATABASE}.rhs WHERE FALSE) AS m FROM {CATALOG}.{DATABASE}.probe) q WHERE m=FALSE"))?;
@@ -371,16 +371,16 @@ fn field<'a>(line: &'a str, name: &str) -> Result<&'a str> {
         .and_then(|(_, value)| value.split_whitespace().next())
         .with_context(|| format!("original observation lacks {name}"))
 }
-fn assert_retained_query_work(
+fn assert_retained_query_memory(
     context: &mut ScenarioContext,
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> Result<()> {
-    // Each BE has its own Work account. A producer can reach its limit while
+    // Each BE has its own query memory generation. A producer can reach its limit while
     // a participant on another BE retains the mark build.
     let task_prefix = format!("{}/", execution.query_id());
-    let mut retained_work_observed = false;
+    let mut retained_keys_observed = false;
     for index in 0..context.handle().be_count() {
-        let mut work_identity = None;
+        let mut observed_generation = None;
         let log = context.handle().be_log_contents(index)?;
         for line in log.lines().filter(|line| {
             line.contains(
@@ -397,31 +397,29 @@ fn assert_retained_query_work(
             {
                 continue;
             }
-            let account = scalar(line, "work_account")?;
-            let work_limit = scalar(line, "work_limit")?;
+            let generation = scalar(line, "query_generation")?;
             let node_query_limit = scalar(line, "node_query_limit")?;
             let input_slots = scalar(line, "input_slots")?;
             ensure!(
-                account > 0
-                    && work_limit > 0
-                    && work_identity.is_none_or(|original| original == (account, work_limit))
+                generation > 0
+                    && observed_generation.is_none_or(|original| original == generation)
                     && node_query_limit == CAPACITY_BYTES
                     && input_slots == u64::from(CAPACITY_SETTINGS.pipeline_dop),
-                "retained build did not identify the original Work and node query limit on BE[{index}]: {line}"
+                "retained build did not identify the original query generation and node query limit on BE[{index}]: {line}"
             );
             ensure!(
                 scalar(line, "retained_rows")? > 0,
                 "retained build witness lacks actual key rows"
             );
-            work_identity = Some((account, work_limit));
+            observed_generation = Some(generation);
             context.action(format!(
                 "original retained-key witness on BE[{index}]: {line}"
             ));
         }
-        retained_work_observed |= work_identity.is_some();
+        retained_keys_observed |= observed_generation.is_some();
     }
     ensure!(
-        retained_work_observed,
+        retained_keys_observed,
         "original query attempt lacks actual retained mark build keys"
     );
     Ok(())

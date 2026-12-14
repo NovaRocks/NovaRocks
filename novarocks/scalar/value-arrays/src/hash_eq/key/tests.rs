@@ -758,7 +758,8 @@ fn checked_pair_preserves_each_coverage_and_skips_rechecking_wide_domains() {
     let fields = (0..width)
         .map(|i| Field::new(format!("field_{i}"), DataType::Int32, false))
         .collect::<Vec<_>>();
-    let mut columns: Vec<ArrayRef> = vec![Arc::new(Int32Array::from(vec![0, 0, 0])); width];
+    let shared_zeros: ArrayRef = Arc::new(Int32Array::from(vec![0, 0, 0]));
+    let mut columns = vec![shared_zeros; width];
     columns[0] = Arc::new(Int32Array::from(vec![0, 1, 1]));
     columns[width - 1] = Arc::new(Int32Array::from(vec![2, 2, 3]));
     let values: ArrayRef = Arc::new(StructArray::new(fields.into(), columns, None));
