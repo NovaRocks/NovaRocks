@@ -54,6 +54,24 @@ pub struct Value<'batch, 'row, 'control> {
 }
 
 impl Value<'_, '_, '_> {
+    /// Compare borrowed arguments of the same invocation using its prepared ordering.
+    pub fn compare_for_extrema(
+        &self,
+        other: &Self,
+        order: &crate::ExtremaOrder,
+        direction: crate::aggregate_scalar::ExtremaDirection,
+    ) -> Result<std::cmp::Ordering, KernelFailure> {
+        if !std::ptr::eq(self.work, other.work) || self.ordinal != other.ordinal {
+            return Err(invalid("extrema arguments belong to different rows"));
+        }
+        order.compare(
+            (self.arg.array().as_ref(), self.position),
+            (other.arg.array().as_ref(), other.position),
+            direction,
+            &mut self.work.checkpoints.borrow_mut(),
+        )
+    }
+
     pub fn is_null(&self) -> bool {
         self.null
     }

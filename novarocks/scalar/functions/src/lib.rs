@@ -135,6 +135,7 @@ pub use frozen_writer_preparation::{
     prepare_frozen_writer_aggregate_with_empty_order_keys,
     prepare_frozen_writer_aggregate_with_empty_order_keys_and_creator_in,
 };
+pub mod radix;
 mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
@@ -144,7 +145,7 @@ mod table_call;
 mod table_kernel;
 mod temporal_call;
 pub mod temporal_carrier;
-mod unicode_decimal;
+pub mod unicode_decimal;
 pub mod variant_value;
 mod window_call;
 mod window_kernel;
@@ -185,8 +186,8 @@ pub use novarocks_constant_types::{
 };
 pub use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId as AggregateStateFormatIdentity,
-    FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
-    FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
+    ArithmeticOperator, FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior,
+    FunctionId, FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
     FunctionVolatility, ValueLogicalType,
 };
 pub use pure_catalogue::*;
@@ -2852,7 +2853,7 @@ pub mod binary_text;
 pub mod decimal_float_cast;
 pub mod float_decimal128;
 
-mod temporal_arithmetic;
+pub mod temporal_arithmetic;
 mod temporal_cast;
 pub mod temporal_value;
 pub mod temporal_zone_rules;

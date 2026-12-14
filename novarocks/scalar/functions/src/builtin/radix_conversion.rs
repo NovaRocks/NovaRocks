@@ -27,14 +27,13 @@ use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use super::string_measure::SelectedStrings;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
+use crate::radix::Radix;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
-use crate::unicode_decimal::bmp_decimal_digit;
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, RowDataError, ScalarCallInput, SelectedValues,
 };
 
-const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 const RADIX_ERROR: &str = "Radix must be between 2 and 36";
 
 pub(super) fn format<'a>(
@@ -64,8 +63,8 @@ pub(super) fn format<'a>(
                 integer_at(*number, numbers, ordinal, row),
                 integer_at(*radix, radixes, ordinal, row),
             ) {
-                (Some(number), Some(radix)) => match checked_radix(radix) {
-                    Some(radix) => Some(format_integer(number, radix, &mut scratch, &mut work)?),
+                (Some(number), Some(radix)) => match Radix::new(radix) {
+                    Some(radix) => Some(radix.format(number, &mut scratch, || work.step())?),
                     None => {
                         row_error(&mut errors, ordinal, RADIX_ERROR)?;
                         None
@@ -115,13 +114,13 @@ pub(super) fn parse<'a>(
                 values.append_null();
                 continue;
             };
-            let Some(radix) = checked_radix(radix) else {
+            let Some(base) = Radix::new(radix) else {
                 row_error(&mut errors, ordinal, RADIX_ERROR)?;
                 values.append_null();
                 continue;
             };
             let value = texts.value(text_row);
-            if let Some(parsed) = parse_integer(value, radix, &mut work)? {
+            if let Some(parsed) = base.parse(value, || work.step())? {
                 values.append_value(parsed);
             } else {
                 let message = BoundedDetail::truncating_display(format_args!(
@@ -176,77 +175,4 @@ fn row_error(
         message,
     ));
     Ok(())
-}
-
-fn checked_radix(radix: i64) -> Option<u32> {
-    (2..=36).contains(&radix).then_some(radix as u32)
-}
-
-fn format_integer<'a>(
-    value: i64,
-    radix: u32,
-    scratch: &'a mut [u8; 65],
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<&'a str, KernelFailure> {
-    let mut magnitude = value.unsigned_abs();
-    let radix = u64::from(radix);
-    let mut start = scratch.len();
-    loop {
-        work.step()?;
-        start -= 1;
-        scratch[start] = DIGITS[(magnitude % radix) as usize];
-        magnitude /= radix;
-        if magnitude == 0 {
-            break;
-        }
-    }
-    if value < 0 {
-        start -= 1;
-        scratch[start] = b'-';
-    }
-    std::str::from_utf8(&scratch[start..])
-        .map_err(|_| internal("radix conversion emitted invalid ASCII"))
-}
-
-fn parse_integer(
-    value: &str,
-    radix: u32,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Option<i64>, KernelFailure> {
-    let (negative, digits) = match value.as_bytes().first() {
-        Some(b'-') => (true, &value[1..]),
-        Some(b'+') => (false, &value[1..]),
-        _ => (false, value),
-    };
-    if digits.is_empty() {
-        return Ok(None);
-    }
-
-    // Accumulate a negative number so the signed minimum remains representable.
-    let radix = i64::from(radix);
-    let mut result = 0_i64;
-    for ch in digits.chars() {
-        work.step()?;
-        let digit = match ch {
-            'Ａ'..='Ｚ' => Some(i64::from(u32::from(ch) - u32::from('Ａ')) + 10),
-            'ａ'..='ｚ' => Some(i64::from(u32::from(ch) - u32::from('ａ')) + 10),
-            ch if ch.is_ascii() => ch.to_digit(36).map(i64::from),
-            ch => bmp_decimal_digit(ch, work)?,
-        };
-        let Some(digit) = digit.filter(|digit| *digit < radix) else {
-            return Ok(None);
-        };
-        let Some(next) = result
-            .checked_mul(radix)
-            .and_then(|num| num.checked_sub(digit))
-        else {
-            return Ok(None);
-        };
-        result = next;
-    }
-    Ok(if negative {
-        Some(result)
-    } else {
-        result.checked_neg()
-    })
 }

@@ -543,3 +543,28 @@ fn shift_retains_the_original_bounded_allocation_shape() {
         assert_eq!(facts.requests(), expected_requests);
     }
 }
+
+#[test]
+fn radix_conversion_stops_at_the_first_control_refusal() {
+    use novarocks_functions::{KernelFailure, radix::Radix};
+    let base = Radix::new(10).unwrap();
+    let mut calls = 0;
+    assert!(matches!(
+        base.parse("0000000000000000001", || {
+            calls += 1;
+            if calls == 3 {
+                Err(KernelFailure::Cancelled)
+            } else {
+                Ok(())
+            }
+        }),
+        Err(KernelFailure::Cancelled)
+    ));
+    assert_eq!(calls, 3);
+    assert!(matches!(
+        base.format(i64::MIN, &mut [0; 65], || Err(
+            KernelFailure::DeadlineExceeded
+        )),
+        Err(KernelFailure::DeadlineExceeded)
+    ));
+}

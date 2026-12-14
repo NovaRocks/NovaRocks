@@ -44,6 +44,12 @@ pub(super) trait Body: Send + Sync + 'static {
         control: &dyn PureCompileControl,
     ) -> Result<Self::State, KernelFailure>;
 
+    fn comparison<'a>(
+        &self,
+        _state: &'a Self::State,
+    ) -> Option<&'a crate::PreparedOperatorComparison> {
+        None
+    }
     fn permits_reuse(&self, state: &Self::State) -> bool;
     fn supports_broadcast(&self, state: &Self::State, ordinal: usize) -> bool;
 
@@ -64,10 +70,20 @@ pub(super) trait Body: Send + Sync + 'static {
     ) -> Result<RowResult<<Self::Output as RowOutput>::Value>, RowFailure>;
 }
 
-pub(super) struct Stateless<F>(pub(super) F);
+pub(super) struct Stateless<F, P>(pub(super) F, pub(super) P);
 pub(super) struct Stateful<F>(pub(super) F);
 
-impl<F: RowFunction> Body for Stateless<F> {
+impl<F: RowFunction, P> Body for Stateless<F, P>
+where
+    P: Fn(&F::State) -> Option<&crate::PreparedOperatorComparison> + Send + Sync + 'static,
+{
+    fn comparison<'a>(
+        &self,
+        state: &'a Self::State,
+    ) -> Option<&'a crate::PreparedOperatorComparison> {
+        (self.1)(state)
+    }
+
     type Inputs = F::Inputs;
     type Output = F::Output;
     type State = F::State;

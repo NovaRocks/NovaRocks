@@ -1567,7 +1567,7 @@ fn composite_array_comparison_distinguishes_ieee_equality_identity_and_member_nu
     );
 }
 
-fn composite_map(keys: [[Option<i64>; 1]; 2], values: [i64; 2]) -> ArrayRef {
+pub(super) fn composite_map(keys: [[Option<i64>; 1]; 2], values: [i64; 2]) -> ArrayRef {
     use arrow_buffer::OffsetBuffer;
     use arrow_schema::Field;
     let keys: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(

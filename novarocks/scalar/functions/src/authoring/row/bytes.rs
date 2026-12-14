@@ -703,7 +703,7 @@ fn complete(
         }
         Err(RowFailure::Data(cause)) => {
             writer.row.abort();
-            Ok((true, Some(cause.with_selected_ordinal(ordinal))))
+            Ok((true, Some(cause.into_selected_ordinal(ordinal))))
         }
         Err(RowFailure::Call(cause)) => Err(cause),
     }

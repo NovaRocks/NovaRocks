@@ -900,3 +900,145 @@ fn variadic_specialization_preserves_each_compile_refusal() {
     .unwrap();
     assert!(!report.replays.is_empty());
 }
+
+struct PairEquality;
+
+impl RowFunction for PairEquality {
+    type Inputs = novarocks_functions::authoring::row::ComparisonPair;
+    type Output = novarocks_functions::authoring::row::Boolean;
+    type State = novarocks_functions::PreparedOperatorComparison;
+
+    fn prepare(
+        &self,
+        contract: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Self::State, KernelFailure> {
+        let mut types = contract.value_argument_types();
+        Ok(Self::State::try_new(
+            novarocks_scalar_types::OperatorFunction::Equal,
+            [types.next().unwrap(), types.next().unwrap()],
+            control,
+        )
+        .unwrap())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &Self::State,
+        outcome: novarocks_functions::CompositeComparisonResult,
+        _: &mut (),
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<bool>, RowFailure> {
+        use novarocks_functions::CompositeComparisonResult::*;
+        match outcome {
+            Value(value) => Ok(value.map_or(RowResult::Null, RowResult::Value)),
+            Indeterminate => Err(RowFailure::Data(outcome.row_error(0).unwrap())),
+        }
+    }
+}
+
+fn pair_catalogue() -> PureEngineFunctionCatalog {
+    factory_catalogue(
+        Signature::new(vec![TypeSpec::Any("T"); 2], TypeSpec::Boolean),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        FunctionInstanceState::None,
+        RowKernelFactory::comparison(PairEquality),
+    )
+}
+
+#[test]
+fn paired_comparison_rebinds_map_keys_and_maps_sparse_errors_per_batch() {
+    use super::comparison::composite_map;
+    use arrow_select::concat::concat;
+    use novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE;
+
+    let catalog = pair_catalogue();
+    let good = composite_map([[Some(0)], [Some(1)]], [10, 11]);
+    let bad = composite_map([[None], [Some(1)]], [10, 11]);
+    let reordered = composite_map([[Some(1)], [None]], [11, 10]);
+    let other = composite_map([[Some(1)], [None]], [99, 10]);
+    let ty = FunctionValueType::new(good.data_type().clone(), true);
+    let null = arrow_array::new_null_array(ty.data_type(), 1);
+    let left = concat(&[&*bad, &*good, &*bad, &*bad, &*null]).unwrap();
+    let selection = Selection::try_sparse(5, &[1, 3, 4]).unwrap();
+    let kernel = prepare(&catalog, &[ty.clone(), ty.clone()]);
+    assert!(ScalarEvaluationInstance::instantiate_with_allocator(kernel.clone(), None).is_err());
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let mut instance =
+        ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone())).unwrap();
+    for (right, expected, failed) in [
+        (&reordered, None, true),
+        (&other, Some(false), false),
+        (&reordered, None, true),
+    ] {
+        let compact = SelectedValues::try_new(
+            selection,
+            ty.data_type(),
+            concat(&[&*good, &**right, &*other]).unwrap(),
+            Box::new([]),
+        )
+        .unwrap();
+        let args = [
+            EvaluatedArgument::Column(&left),
+            EvaluatedArgument::SelectedColumn(&compact),
+        ];
+        let result = instance.evaluate(selection, &args, &Control).unwrap();
+        let output = result
+            .values()
+            .as_any()
+            .downcast_ref::<arrow_array::BooleanArray>()
+            .unwrap();
+        assert_eq!(
+            output.iter().collect::<Vec<_>>(),
+            [Some(true), expected, None]
+        );
+        assert_eq!(result.errors().len(), usize::from(failed));
+        if failed {
+            assert_eq!(result.errors()[0].selected_ordinal(), 1);
+            assert_eq!(
+                result.errors()[0].reason(),
+                DataFailureReason::Domain(MAP_KEY_INDETERMINATE)
+            );
+        }
+    }
+    drop(instance);
+    assert_eq!(host.outstanding(), 0);
+}
+
+#[test]
+fn paired_comparison_releases_scratch_at_every_control_refusal() {
+    use super::comparison::composite_map;
+    use novarocks_functions::testkit::{EvaluationRecorder, Injection};
+    let catalog = pair_catalogue();
+    let good = composite_map([[Some(0)], [Some(1)]], [10, 11]);
+    let ty = FunctionValueType::new(good.data_type().clone(), false);
+    let kernel = prepare(&catalog, &[ty.clone(), ty]);
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let args = [EvaluatedArgument::Column(&good); 2];
+    let execute = |injection| {
+        let control = EvaluationRecorder::new(false, injection);
+        let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            Arc::clone(&kernel),
+            Some(host.clone()),
+        )
+        .unwrap();
+        let result = instance.evaluate(Selection::all(1), &args, &control);
+        (result, control.snapshot())
+    };
+    let (result, trace) = execute(None);
+    assert!(result.unwrap().errors().is_empty());
+    assert!(trace.violation.is_none());
+    assert!(host.reservation_totals().0 > 0);
+    for position in trace.injectable_positions() {
+        let (result, stopped) = execute(Some(Injection {
+            position,
+            cause: KernelFailure::Cancelled,
+        }));
+        assert!(matches!(result, Err(KernelFailure::Cancelled)));
+        assert!(stopped.violation.is_none(), "{position}: {stopped:?}");
+        assert!(stopped.matches_prefix(trace.prefix_at(position).unwrap()));
+        assert_eq!(host.outstanding(), 0);
+    }
+}

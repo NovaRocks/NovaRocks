@@ -62,7 +62,8 @@ fn wide_row(width: usize, first: &[i64], last: &[Option<i64>]) -> ArrayRef {
     let fields = (0..width)
         .map(|i| Field::new(format!("f{i}"), DataType::Int64, true))
         .collect::<Vec<_>>();
-    let mut columns: Vec<ArrayRef> = vec![Arc::new(Int64Array::from(vec![0; first.len()])); width];
+    let zeros: ArrayRef = Arc::new(Int64Array::from(vec![0; first.len()]));
+    let mut columns = vec![zeros; width];
     columns[0] = Arc::new(Int64Array::from(first.to_vec()));
     columns[width - 1] = Arc::new(Int64Array::from(last.to_vec()));
     Arc::new(StructArray::new(fields.into(), columns, None))

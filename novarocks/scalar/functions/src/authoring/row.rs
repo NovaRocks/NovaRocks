@@ -129,6 +129,8 @@ mod private {
 }
 
 mod body;
+mod comparison;
+pub use comparison::ComparisonPair;
 mod bytes;
 mod fixed;
 mod runtime;
@@ -238,7 +240,10 @@ pub struct RowKernelFactory(Box<PrepareRowKernel>);
 
 impl RowKernelFactory {
     pub fn new<F: RowFunction>(body: F) -> Self {
-        body::factory(body::Stateless(body))
+        fn ordinary<T>(_: &T) -> Option<&crate::PreparedOperatorComparison> {
+            None
+        }
+        body::factory(body::Stateless(body, ordinary::<F::State>))
     }
 
     pub fn stateful<F: StatefulRowFunction>(body: F) -> Self {

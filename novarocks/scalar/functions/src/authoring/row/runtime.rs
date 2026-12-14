@@ -53,6 +53,7 @@ pub struct Arguments<'batch> {
     pub(super) values: &'batch [EvaluatedArgument<'batch>],
     pub(super) types: &'batch [FunctionArgumentType],
     pub(super) slot: usize,
+    pub(super) comparison: Option<super::comparison::ComparisonBinding<'batch>>,
 }
 
 impl<'batch> Arguments<'batch> {
@@ -69,6 +70,7 @@ impl<'batch> Arguments<'batch> {
 
 pub trait Inputs: RowInputs + Sized {
     type Bound<'batch>;
+    const COMPARISON: bool = false;
     const READER: RowInput = RowInput::Variable;
 
     fn validate(
@@ -234,6 +236,9 @@ pub(super) fn prepare<F: Body>(
     }
     work.flush().map_err(compile_failure)?;
     let state = body.prepare(&contract, request, control)?;
+    if F::Inputs::COMPARISON != body.comparison(&state).is_some() {
+        return Err(invalid("paired operands require their selected comparison"));
+    }
     Ok(Arc::new(Prepared {
         contract,
         body,
@@ -286,6 +291,23 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<Instance<F>>()
+            + if self.instance_inline_allocation_bytes() != 0 {
+                crate::ComparisonAllocator::retained_bytes()
+            } else {
+                0
+            }
+    }
+
+    fn instance_inline_allocation_bytes(&self) -> usize {
+        if self
+            .body
+            .comparison(&self.state)
+            .is_some_and(|operation| operation.requires_allocator())
+        {
+            std::mem::size_of::<Instance<F>>()
+        } else {
+            0
+        }
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
@@ -304,7 +326,16 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         {
             return Err(invalid("row output requires an opaque allocation host"));
         }
+        let comparison_allocator = if self.instance_inline_allocation_bytes() != 0 {
+            Some(crate::ComparisonAllocator::try_new(
+                host.clone()
+                    .ok_or_else(|| invalid("typed key comparison requires its allocation host"))?,
+            )?)
+        } else {
+            None
+        };
         Ok(Box::new(Instance {
+            comparison_allocator,
             instance: F::Instance::default(),
             body: Arc::clone(&self.body),
             state: Arc::clone(&self.state),
@@ -314,6 +345,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 }
 
 struct Instance<F: Body> {
+    comparison_allocator: Option<crate::ComparisonAllocator>,
     instance: F::Instance,
     body: Arc<F>,
     state: Arc<F::State>,
@@ -326,6 +358,10 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
+        let observed = F::Inputs::COMPARISON.then(|| crate::KernelControlObservation::new(control));
+        let control = observed
+            .as_ref()
+            .map_or(control, |observer| observer as &dyn KernelEvaluationControl);
         let host = self.host.as_ref().map(Arc::clone);
         let work = RowWork {
             host: host.as_ref(),
@@ -333,11 +369,20 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
         };
         work.checkpoints.borrow_mut().flush()?;
         let result = self.evaluate_observed(input, &work);
-        work.checkpoints.into_inner().finish_result(result)
+        let result = work.checkpoints.into_inner().finish_result(result);
+        match observed {
+            Some(observer) => observer.finish(result),
+            None => result,
+        }
     }
 
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            + if self.comparison_allocator.is_some() {
+                crate::ComparisonAllocator::retained_bytes()
+            } else {
+                0
+            }
     }
 }
 
@@ -398,6 +443,13 @@ impl<F: Body> Instance<F> {
             values: input.arguments(),
             types: &contract.selected().argument_types,
             slot: 0,
+            comparison: self.body.comparison(&self.state).map(|prepared| {
+                super::comparison::ComparisonBinding {
+                    prepared,
+                    allocator: self.comparison_allocator.as_ref(),
+                    control: work.checkpoints.borrow().control(),
+                }
+            }),
         };
         let bound = F::Inputs::bind(&mut args)?;
         if args.slot != args.values.len() {
@@ -605,7 +657,7 @@ pub(super) fn fixed_result<T>(
         Ok(RowResult::Value(value)) => Ok((Some(value), None)),
         Ok(RowResult::Null) => Ok((None, None)),
         Err(RowFailure::Call(cause)) => Err(cause),
-        Err(RowFailure::Data(cause)) => Ok((None, Some(cause.with_selected_ordinal(ordinal)))),
+        Err(RowFailure::Data(cause)) => Ok((None, Some(cause.into_selected_ordinal(ordinal)))),
     }
 }
 

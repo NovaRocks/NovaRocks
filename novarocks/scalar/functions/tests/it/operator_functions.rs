@@ -264,3 +264,30 @@ fn selected_internal_wide_subtraction_keeps_negative_operands_and_exact_widths()
         }
     }
 }
+
+#[test]
+fn decimal_value_operations_preserve_both_scales_and_reject_non_decimal_inputs() {
+    use arrow_schema::DataType;
+    use novarocks_functions::{
+        ArithmeticOperator, FunctionValueType,
+        trino_decimal::{self, DecimalArithmetic},
+    };
+
+    let left = FunctionValueType::new(DataType::Decimal128(3, 1), false);
+    let right = FunctionValueType::new(DataType::Decimal128(4, 3), true);
+    let add = ArithmeticOperator::Add;
+    assert_eq!(
+        trino_decimal::result_shape(add, &left, &right).unwrap(),
+        (6, 3)
+    );
+    assert_eq!(
+        DecimalArithmetic::try_new(add, &left, &right)
+            .unwrap()
+            .evaluate(123, -345)
+            .unwrap(),
+        11955
+    );
+    let invalid = FunctionValueType::new(DataType::Int64, false);
+    assert!(trino_decimal::result_shape(add, &left, &invalid).is_err());
+    assert!(DecimalArithmetic::try_new(add, &invalid, &right).is_err());
+}
