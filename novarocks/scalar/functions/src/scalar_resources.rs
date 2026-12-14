@@ -23,6 +23,7 @@
 //! for admission (ADR-0190). The memory subsystem owns actual allocation accounting.
 
 use std::alloc::Layout;
+use std::any::TypeId;
 use std::fmt;
 use std::mem::size_of;
 
@@ -90,10 +91,55 @@ enum Source {
     PrimitiveBuilder {
         output: PrimitiveBuilderOutput,
         row_errors: bool,
+        inputs: Option<&'static RowInput>,
     },
 }
+/// Fixed readers carry their actual Arrow type in a static tuple description.
+/// The scalar wrapper still owns exact declaration, shape and NULL checks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PrimitiveBuilderOutput {
+pub enum RowInput {
+    Empty,
+    Exact(TypeId),
+    Pair(&'static Self, &'static Self),
+    /// One input with a declaration-dependent layout (for example Temporal).
+    Declared,
+    /// Variable payloads can require a host-owned diagnostic.
+    Variable,
+    Variadic,
+}
+
+impl RowInput {
+    pub(crate) const fn fixed_diagnostics(self) -> bool {
+        match self {
+            Self::Pair(left, right) => left.fixed_diagnostics() && right.fixed_diagnostics(),
+            Self::Variable | Self::Variadic => false,
+            _ => true,
+        }
+    }
+
+    fn arity(self) -> Option<usize> {
+        match self {
+            Self::Empty => Some(0),
+            Self::Pair(left, right) => left.arity()?.checked_add(right.arity()?),
+            Self::Variadic => None,
+            _ => Some(1),
+        }
+    }
+
+    fn matches(self, args: &mut std::slice::Iter<'_, crate::EvaluatedArgument<'_>>) -> bool {
+        match self {
+            Self::Empty | Self::Variadic => true,
+            Self::Pair(left, right) => left.matches(args) && right.matches(args),
+            Self::Exact(id) => args
+                .next()
+                .is_some_and(|arg| arg.array().as_any().type_id() == id),
+            Self::Declared | Self::Variable => args.next().is_some(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrimitiveBuilderOutput {
     Boolean,
     Int8,
     Int16,
@@ -103,12 +149,15 @@ pub(crate) enum PrimitiveBuilderOutput {
     Double,
     Decimal128,
     Decimal256,
+    Date32,
+    TimestampMicros,
+    FixedSizeBinary(usize),
     FixedSizeBinary16,
     FixedSizeBinary32,
 }
 
 impl PrimitiveBuilderOutput {
-    fn layout(self) -> Result<(Option<usize>, usize), ScalarResourceError> {
+    pub(crate) fn layout(self) -> Result<(Option<usize>, usize), ScalarResourceError> {
         use arrow_array::{
             BooleanArray, Decimal128Array, Decimal256Array, FixedSizeBinaryArray, Float32Array,
             Float64Array, Int8Array, Int16Array, Int32Array,
@@ -124,6 +173,14 @@ impl PrimitiveBuilderOutput {
             Self::Double => (Some(8), array_arc_bytes_for::<Float64Array>()?),
             Self::Decimal128 => (Some(16), array_arc_bytes_for::<Decimal128Array>()?),
             Self::Decimal256 => (Some(32), array_arc_bytes_for::<Decimal256Array>()?),
+            Self::Date32 => (Some(4), array_arc_bytes_for::<arrow_array::Date32Array>()?),
+            Self::TimestampMicros => (
+                Some(8),
+                array_arc_bytes_for::<arrow_array::TimestampMicrosecondArray>()?,
+            ),
+            Self::FixedSizeBinary(width) => {
+                (Some(width), array_arc_bytes_for::<FixedSizeBinaryArray>()?)
+            }
             Self::FixedSizeBinary16 => (Some(16), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
             Self::FixedSizeBinary32 => (Some(32), array_arc_bytes_for::<FixedSizeBinaryArray>()?),
         })
@@ -209,7 +266,25 @@ impl ScalarInvocationResourceProfile {
         row_errors: bool,
     ) -> Self {
         Self {
-            source: Source::PrimitiveBuilder { output, row_errors },
+            source: Source::PrimitiveBuilder {
+                output,
+                row_errors,
+                inputs: None,
+            },
+        }
+    }
+
+    pub(crate) const fn row_builder(
+        output: PrimitiveBuilderOutput,
+        row_errors: bool,
+        inputs: &'static RowInput,
+    ) -> Self {
+        Self {
+            source: Source::PrimitiveBuilder {
+                output,
+                row_errors,
+                inputs: Some(inputs),
+            },
         }
     }
 
@@ -258,9 +333,9 @@ impl ScalarInvocationResourceProfile {
                 ];
                 primitive_struct_requests(selected_rows, &fields[usize::from(!repair_bit)..])
             }
-            Source::PrimitiveBuilder { output, row_errors } => {
-                primitive_builder_requests(selected_rows, output, row_errors)
-            }
+            Source::PrimitiveBuilder {
+                output, row_errors, ..
+            } => primitive_builder_requests(selected_rows, output, row_errors),
             Source::Int64Shift => int64_shift_requests(selected_rows),
             Source::NarrowShift(width) => narrow_shift_requests(selected_rows, width),
             // The original shared integer finish has the same requests.
@@ -282,6 +357,19 @@ impl ScalarInvocationResourceProfile {
         arguments: &[crate::EvaluatedArgument<'_>],
     ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
         match self.source {
+            Source::PrimitiveBuilder {
+                inputs: Some(inputs),
+                ..
+            } => {
+                // A wrong arity exits at the wrapper before any carrier access.
+                // Still check the output arithmetic for every invocation.
+                if inputs.arity() == Some(arguments.len()) && !inputs.matches(&mut arguments.iter())
+                {
+                    return Err(ScalarResourceError::Invariant(
+                        "prepared row reader has a different actual Arrow carrier",
+                    ));
+                }
+            }
             // The wrapper checks requiredness and each fixed input layout
             // before invoking the prepared primitive or fixed-row kernel.
             Source::PrimitiveBuilder { .. }

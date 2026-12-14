@@ -15,43 +15,58 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{ops::Range, sync::Arc};
+use std::ops::Range;
 
 use arrow_array::{Array, ArrayRef, LargeStringArray, StringArray, StringViewArray};
-use novarocks_scalar_types::{CompileCheckpoints, ValueKind};
+use novarocks_scalar_types::{CompileCheckpoints, ValueKind, ValueLogicalType};
 use novarocks_value_arrays::{
     ByteLayout,
     access::{ByteRegion as Backing, ByteSource},
-    build::{RowWriter, ValueBuilder, WriteFailure},
+    build::{RowWriter, ValueBuilder, WriteFailure, check_value_extent},
 };
 
 use crate::{
-    AggregateStateAllocator, FunctionValueType, KernelFailure, RowDataError,
+    FunctionValueType, KernelFailure, RowDataError, ScalarCallInput,
+    aggregate_scalar::checked_utf8_output_offset,
     kernel_control::{internal, invalid},
     selected_copy::{ByteViewOutputCharge, byte_view_write_failure},
 };
 
 use super::{
-    BorrowedBytes, BorrowedText, Bytes, RowFailure, RowInputs, RowResult, RowWork, Text,
+    BorrowedBytes, BorrowedText, Bytes, RowFailure, RowInputs, RowOutput, RowResult, RowWork, Text,
+    TextPreflight, private,
     runtime::{Arguments, Inputs, Located, Output, RowCall, next_argument, validate_input},
+    values::scratch,
 };
 
-fn byte_layout(ty: &FunctionValueType, text: bool) -> Option<ByteLayout> {
-    let valid_domain = match ty.value_type().kind() {
-        ValueKind::String | ValueKind::BoundedCharacter(_) => text,
-        ValueKind::Binary => !text,
-        _ => false,
-    };
-    ByteLayout::from_data_type(ty.data_type())
-        .filter(|layout| valid_domain && layout.is_utf8() == text)
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Domain {
+    Text,
+    Binary,
+    Variant,
 }
 
-fn bind_bytes<'batch, 'types>(
-    args: &mut Arguments<'batch, 'types>,
-    text: bool,
+fn byte_layout(ty: &FunctionValueType, domain: Domain) -> Option<ByteLayout> {
+    let layout = ByteLayout::from_data_type(ty.data_type())?;
+    let valid = match ty.value_type().kind() {
+        ValueKind::String | ValueKind::BoundedCharacter(_) => {
+            domain == Domain::Text && layout.is_utf8()
+        }
+        ValueKind::Binary => domain == Domain::Binary && !layout.is_utf8(),
+        ValueKind::Nominal(ValueLogicalType::Variant) => {
+            domain == Domain::Variant && layout == ByteLayout::LargeBinary
+        }
+        _ => false,
+    };
+    valid.then_some(layout)
+}
+
+fn bind_bytes<'batch>(
+    args: &mut Arguments<'batch>,
+    domain: Domain,
 ) -> Result<Located<'batch, ByteSource<'batch>>, KernelFailure> {
     let (arg, ty) = next_argument(args)?;
-    let layout = byte_layout(ty, text)
+    let layout = byte_layout(ty, domain)
         .ok_or_else(|| invalid("byte reader differs from its selected value type"))?;
     let reader =
         ByteSource::parse(arg.array(), layout, None).map_err(KernelFailure::from_domain)?;
@@ -92,10 +107,10 @@ pub struct TextReader<'a> {
     source: ByteSource<'a>,
 }
 
-fn bind_text<'batch, 'types>(
-    args: &mut Arguments<'batch, 'types>,
+fn bind_text<'batch>(
+    args: &mut Arguments<'batch>,
 ) -> Result<Located<'batch, TextReader<'batch>>, KernelFailure> {
-    let bound = bind_bytes(args, true)?;
+    let bound = bind_bytes(args, Domain::Text)?;
     let values = TextCarrier::bind(bound.arg.array().as_ref())?;
     Ok(Located {
         arg: bound.arg,
@@ -113,17 +128,15 @@ impl Inputs for Text {
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        validate_input(types, work, |ty| byte_layout(ty, true).is_some())
+        validate_input(types, work, |ty| byte_layout(ty, Domain::Text).is_some())
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_text(args)
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         work: &'row RowWork<'control>,
@@ -148,14 +161,12 @@ impl Inputs for BorrowedText {
         <Text as Inputs>::validate(types, work)
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
         bind_text(args)
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         work: &'row RowWork<'control>,
@@ -173,17 +184,15 @@ impl Inputs for Bytes {
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        validate_input(types, work, |ty| byte_layout(ty, false).is_some())
+        validate_input(types, work, |ty| byte_layout(ty, Domain::Binary).is_some())
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
-        bind_bytes(args, false)
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+        bind_bytes(args, Domain::Binary)
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         work: &'row RowWork<'control>,
@@ -212,14 +221,53 @@ impl Inputs for BorrowedBytes {
         <Bytes as Inputs>::validate(types, work)
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
-        bind_bytes(args, false)
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+        bind_bytes(args, Domain::Binary)
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
+        ordinal: usize,
+        row: usize,
+        work: &'row RowWork<'control>,
+    ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
+        let value = bound
+            .reader
+            .value(bound.at(ordinal, row))
+            .map_err(KernelFailure::from_domain)?;
+        work.charge(value.map_or(0, <[u8]>::len))?;
+        Ok(value)
+    }
+}
+
+/// A serialized VARIANT is a complete envelope, distinct from plain binary.
+pub struct Variant;
+impl private::Inputs for Variant {}
+impl RowInputs for Variant {
+    type Values<'batch, 'work, 'control: 'work> = Option<&'batch [u8]>;
+}
+impl private::Output for Variant {}
+impl RowOutput for Variant {
+    type Value = ();
+    type Writer<'row, 'control: 'row> = VariantWriter<'row, 'control>;
+}
+
+impl Inputs for Variant {
+    type Bound<'batch> = Located<'batch, ByteSource<'batch>>;
+
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        validate_input(types, work, |ty| byte_layout(ty, Domain::Variant).is_some())
+    }
+
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+        bind_bytes(args, Domain::Variant)
+    }
+
+    fn read<'batch, 'row, 'control: 'row>(
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         work: &'row RowWork<'control>,
@@ -360,11 +408,60 @@ impl<I: DoubleEndedIterator> DoubleEndedIterator for Metered<'_, '_, I> {
     }
 }
 
+/// Only successful measured rows have a payload. Errors stay in the sole
+/// selected error journal, so writing neither repeats nor reorders them.
+pub(super) struct PayloadPlan {
+    pub(super) rows: Vec<Option<usize>>,
+    pub(super) total: usize,
+    _charge: ByteViewOutputCharge,
+}
+
+impl PayloadPlan {
+    pub(super) fn new(count: usize, work: &RowWork<'_>) -> Result<Self, KernelFailure> {
+        let charge = ByteViewOutputCharge::new(work.host)?;
+        Ok(Self {
+            rows: scratch(count, &charge, work)?,
+            total: 0,
+            _charge: charge,
+        })
+    }
+
+    pub(super) fn push(&mut self, extent: Option<usize>) -> Result<(), KernelFailure> {
+        if let Some(bytes) = extent {
+            self.total = self
+                .total
+                .checked_add(bytes)
+                .ok_or(KernelFailure::ResourceExhausted)?;
+        }
+        self.rows.push(extent);
+        Ok(())
+    }
+
+    pub(super) fn validate(&self) -> Result<(), KernelFailure> {
+        i32::try_from(self.total).map_err(|_| KernelFailure::ResourceExhausted)?;
+        ValueBuilder::<allocator_api2::alloc::Global>::planned_layouts(
+            ByteLayout::Utf8,
+            self.rows.len(),
+            self.total,
+            0,
+        )
+        .map_err(KernelFailure::from_domain)?;
+        Ok(())
+    }
+}
+
 pub struct TextWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct ByteWriter<'row, 'control>(ValueWriter<'row, 'control>);
+pub struct VariantWriter<'row, 'control>(ValueWriter<'row, 'control>);
 
 struct ValueWriter<'row, 'control> {
     row: RowWriter<'row>,
+    layout: ByteLayout,
+    committed_rows: usize,
+    offset: i32,
+    expected: Option<usize>,
+    measured: bool,
+    written: usize,
     charge: &'row ByteViewOutputCharge,
     work: &'row RowWork<'control>,
 }
@@ -380,6 +477,7 @@ fn observe(work: &RowWork<'_>, units: usize) -> Result<(), KernelFailure> {
 impl ValueWriter<'_, '_> {
     fn write(
         &mut self,
+        bytes: usize,
         f: impl FnOnce(
             &mut RowWriter<'_>,
             &mut dyn FnMut(std::alloc::Layout) -> Result<(), KernelFailure>,
@@ -387,6 +485,18 @@ impl ValueWriter<'_, '_> {
         ) -> Result<(), WriteFailure<KernelFailure>>,
     ) -> Result<(), KernelFailure> {
         self.work.charge(0)?;
+        let written = self
+            .written
+            .checked_add(bytes)
+            .ok_or(KernelFailure::ResourceExhausted)?;
+        if self.expected.is_some_and(|expected| written > expected) {
+            return Err(self
+                .work
+                .checkpoints
+                .borrow_mut()
+                .refuse(invalid("row writer exceeded its measured payload")));
+        }
+        self.written = written;
         f(
             &mut self.row,
             &mut |layout| self.charge.grow(layout),
@@ -402,9 +512,58 @@ impl ValueWriter<'_, '_> {
 }
 
 impl TextWriter<'_, '_> {
+    pub fn is_view(&self) -> bool {
+        self.0.layout.is_view()
+    }
+
+    /// Refuse an impossible view before computing its exact length.
+    pub fn check_lower_bound(&self, bytes: usize) -> Result<(), KernelFailure> {
+        let writer = &self.0;
+        writer.work.charge(0)?;
+        check_value_extent(writer.layout, 0, bytes as u64, writer.committed_rows).map_err(|error| {
+            writer
+                .work
+                .checkpoints
+                .borrow_mut()
+                .refuse(byte_view_write_failure(error))
+        })
+    }
+
+    /// Add an exact fragment length before emitting any part of this row.
+    /// Offset outputs preserve the original per-fragment refusal and extent.
+    pub fn preflight(&mut self, additional: usize) -> Result<(), KernelFailure> {
+        let writer = &mut self.0;
+        writer.work.charge(0)?;
+        if writer.measured || writer.written != 0 || writer.expected.is_none() {
+            return Err(invalid("text extent must precede a row-preflight write"));
+        }
+        let bytes = writer
+            .expected
+            .unwrap()
+            .checked_add(additional)
+            .ok_or(KernelFailure::ResourceExhausted)?;
+        if writer.layout == ByteLayout::Utf8 {
+            writer.offset = checked_utf8_output_offset(writer.offset, additional)
+                .map_err(|error| writer.work.checkpoints.borrow_mut().refuse(error))?;
+        } else {
+            check_value_extent(writer.layout, 0, bytes as u64, writer.committed_rows).map_err(
+                |error| {
+                    writer
+                        .work
+                        .checkpoints
+                        .borrow_mut()
+                        .refuse(byte_view_write_failure(error))
+                },
+            )?;
+        }
+        writer.expected = Some(bytes);
+        Ok(())
+    }
+
     pub fn append(&mut self, value: &str) -> Result<(), KernelFailure> {
-        self.0
-            .write(|row, grow, work| row.write_str(value, grow, work))
+        self.0.write(value.len(), |row, grow, work| {
+            row.write_str(value, grow, work)
+        })
     }
 
     pub fn append_char(&mut self, value: char) -> Result<(), KernelFailure> {
@@ -413,7 +572,7 @@ impl TextWriter<'_, '_> {
 
     pub fn borrow(&mut self, value: TextRegion<'_>) -> Result<(), KernelFailure> {
         match value.backing {
-            Some(backing) => self.0.write(|row, grow, work| {
+            Some(backing) => self.0.write(value.slice.len(), |row, grow, work| {
                 row.write_string_region(
                     backing.buffer,
                     backing.offset..backing.offset + backing.len,
@@ -427,10 +586,19 @@ impl TextWriter<'_, '_> {
     }
 }
 
+impl VariantWriter<'_, '_> {
+    pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
+        self.0.write(segment.len(), |row, grow, work| {
+            row.write_bytes(segment, grow, work)
+        })
+    }
+}
+
 impl ByteWriter<'_, '_> {
     pub fn append(&mut self, value: &[u8]) -> Result<(), KernelFailure> {
-        self.0
-            .write(|row, grow, work| row.write_bytes(value, grow, work))
+        self.0.write(value.len(), |row, grow, work| {
+            row.write_bytes(value, grow, work)
+        })
     }
 
     pub fn append_byte(&mut self, value: u8) -> Result<(), KernelFailure> {
@@ -439,7 +607,7 @@ impl ByteWriter<'_, '_> {
 
     pub fn borrow(&mut self, value: ByteRegion<'_>) -> Result<(), KernelFailure> {
         match value.backing {
-            Some(backing) => self.0.write(|row, grow, work| {
+            Some(backing) => self.0.write(value.slice.len(), |row, grow, work| {
                 row.write_binary_region(
                     backing.buffer,
                     backing.offset..backing.offset + backing.len,
@@ -454,20 +622,37 @@ impl ByteWriter<'_, '_> {
 
 pub struct ByteBuffer {
     values: ValueBuilder,
+    offset: i32,
     charge: ByteViewOutputCharge,
 }
 
 impl ByteBuffer {
     fn start(
         ty: &FunctionValueType,
-        text: bool,
-        host: Option<&Arc<dyn AggregateStateAllocator>>,
+        domain: Domain,
+        rows: usize,
+        payload: Option<usize>,
+        work: &RowWork<'_>,
     ) -> Result<Self, KernelFailure> {
-        let layout = byte_layout(ty, text)
+        let layout = byte_layout(ty, domain)
             .ok_or_else(|| invalid("byte writer has a foreign result layout"))?;
+        let charge = ByteViewOutputCharge::new(work.host)?;
+        let mut values = ValueBuilder::new(layout);
+        if let Some(payload) = payload {
+            values
+                .reserve_planned_observed(
+                    rows,
+                    payload,
+                    0,
+                    &mut |layout| charge.grow(layout),
+                    &mut |units| observe(work, units),
+                )
+                .map_err(|error| byte_view_write_failure(WriteFailure::Failure(error)))?;
+        }
         Ok(Self {
-            values: ValueBuilder::new(layout),
-            charge: ByteViewOutputCharge::new(host)?,
+            values,
+            offset: 0,
+            charge,
         })
     }
 
@@ -490,10 +675,20 @@ fn complete(
     writer: ValueWriter<'_, '_>,
     result: Result<RowResult<()>, RowFailure>,
     ordinal: usize,
+    committed: &mut i32,
 ) -> Result<(bool, Option<RowDataError>), KernelFailure> {
     writer.work.charge(0)?;
+    if writer.measured && matches!(result, Ok(RowResult::Null) | Err(RowFailure::Data(_))) {
+        return Err(invalid(
+            "successful text measurement changed during writing",
+        ));
+    }
     match result {
         Ok(RowResult::Value(())) => {
+            if writer.expected.is_some_and(|bytes| writer.written != bytes) {
+                return Err(invalid("text writer did not consume its measured payload"));
+            }
+            *committed = writer.offset;
             writer
                 .row
                 .commit(&mut |layout| writer.charge.grow(layout), &mut |n| {
@@ -515,22 +710,25 @@ fn complete(
 }
 
 macro_rules! byte_output {
-    ($marker:ty, $writer:ident, $text:literal) => {
+    ($marker:ty, $writer:ident, $domain:ident) => {
         impl Output for $marker {
             type Buffer = ByteBuffer;
+            const REQUIRES_HOST: bool = matches!(Domain::$domain, Domain::Variant);
+            const TEXT: bool = matches!(Domain::$domain, Domain::Text);
 
             fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
-                byte_layout(ty, $text)
+                byte_layout(ty, Domain::$domain)
                     .ok_or_else(|| invalid("byte writer differs from its exact selected result"))
                     .map(|_| ())
             }
 
             fn start(
                 ty: &FunctionValueType,
-                _: usize,
-                host: Option<&Arc<dyn AggregateStateAllocator>>,
+                rows: usize,
+                payload: Option<usize>,
+                work: &RowWork<'_>,
             ) -> Result<Self::Buffer, KernelFailure> {
-                ByteBuffer::start(ty, $text, host)
+                ByteBuffer::start(ty, Domain::$domain, rows, payload, work)
             }
 
             fn null(output: &mut Self::Buffer, work: &RowWork<'_>) -> Result<(), KernelFailure> {
@@ -545,13 +743,21 @@ macro_rules! byte_output {
             ) -> Result<Option<RowDataError>, KernelFailure> {
                 let (null, error) = {
                     let mut writer = $writer(ValueWriter {
+                        layout: output.values.layout(),
+                        committed_rows: output.values.len(),
+                        offset: output.offset,
+                        expected: run
+                            .measured()
+                            .or_else(|| (run.preflight() == TextPreflight::Row).then_some(0)),
+                        measured: run.measured().is_some(),
+                        written: 0,
                         row: output.values.begin_row(),
                         charge: &output.charge,
                         work,
                     });
                     let result = run.invoke(work, &mut writer);
                     let $writer(transaction) = writer;
-                    complete(transaction, result, ordinal)?
+                    complete(transaction, result, ordinal, &mut output.offset)?
                 };
                 if null {
                     output.null(work)?;
@@ -559,12 +765,17 @@ macro_rules! byte_output {
                 Ok(error)
             }
 
-            fn finish(output: Self::Buffer, work: &RowWork<'_>) -> Result<ArrayRef, KernelFailure> {
+            fn finish(
+                output: Self::Buffer,
+                _: ScalarCallInput<'_, '_>,
+                work: &RowWork<'_>,
+            ) -> Result<ArrayRef, KernelFailure> {
                 output.finish(work)
             }
         }
     };
 }
 
-byte_output!(Text, TextWriter, true);
-byte_output!(Bytes, ByteWriter, false);
+byte_output!(Text, TextWriter, Text);
+byte_output!(Bytes, ByteWriter, Binary);
+byte_output!(Variant, VariantWriter, Variant);
