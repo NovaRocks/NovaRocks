@@ -157,7 +157,7 @@ fn check_binary(
     report
 }
 
-fn float_value_matches(
+pub(super) fn float_value_matches(
     actual: &dyn Array,
     actual_row: usize,
     expected: &dyn Array,

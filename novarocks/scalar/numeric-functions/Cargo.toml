@@ -30,10 +30,13 @@ doctest = false
 [dependencies]
 novarocks-functions.workspace = true
 
-[dev-dependencies]
+rand.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
 novarocks-scalar-types.workspace = true
+
+[dev-dependencies]
+arrow-buffer.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

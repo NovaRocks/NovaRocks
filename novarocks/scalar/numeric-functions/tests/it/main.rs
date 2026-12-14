@@ -16,3 +16,7 @@
 // under the License.
 
 mod binary_runtime;
+mod bitwise;
+mod math;
+mod random;
+mod support;
