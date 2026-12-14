@@ -52,13 +52,11 @@ pub(crate) enum RpcDialAttempt {
 }
 
 /// All initial local positions, retained before the first network poll.
-/// Physical/connector fields precede the original lane/cache custody, so an
-/// unused handoff drops original physical positions before releasing its lane.
+/// Each slot has its own election. Physical stock is shared across dials.
 pub(crate) struct ReservedRpcDial {
     dial: Option<CoordinatorDialReservation>,
     connector: Option<RpcEndpointConnector>,
     endpoint: tonic::transport::Endpoint,
-    _lane: crate::rpc::data_runtime::RpcDialLane,
     reservation: Option<RpcDialReservation>,
 }
 
@@ -173,11 +171,7 @@ impl RpcChannelSource {
                 ));
             }
             let ready = match selected.reservation.ready_channel() {
-                Err(error) => {
-                    return std::task::Poll::Ready(Err(
-                        ChannelAcquisitionError::retryable_network(error),
-                    ));
-                }
+                Err(error) => return std::task::Poll::Ready(Err(error)),
                 Ok(Some(_)) => true,
                 Ok(None) => {
                     selected.reservation.is_leader()
@@ -263,11 +257,7 @@ impl RpcChannelSource {
                 Ok(RpcDialAttempt::Installed)
             }
             Self::Cold(selected) => {
-                if let Some(acquired) = selected
-                    .reservation
-                    .ready_channel()
-                    .map_err(ChannelAcquisitionError::retryable_network)?
-                {
+                if let Some(acquired) = selected.reservation.ready_channel()? {
                     *target = Some(RpcDialHandoff::Ready(acquired));
                     drop(source.take());
                     return Ok(RpcDialAttempt::Installed);
@@ -279,20 +269,15 @@ impl RpcChannelSource {
                 }
                 let runtime = selected.reservation.data_runtime();
                 let lane = selected.reservation.lane();
-                let Some(lane_position) = runtime.try_dial_lane(lane) else {
-                    return Ok(RpcDialAttempt::Pending);
-                };
                 let dial = match runtime
                     .transport_admission()
                     .try_reserve_coordinator_dial(lane)
                 {
                     Ok(dial) => dial,
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        drop(lane_position);
                         return Ok(RpcDialAttempt::Pending);
                     }
                     Err(error) => {
-                        drop(lane_position);
                         return Err(ChannelAcquisitionError::retryable_network(format!(
                             "RPC dial reservation refused: {error}",
                         )));
@@ -300,14 +285,9 @@ impl RpcChannelSource {
                 };
                 // Recheck after foreign admission callbacks. Close/retirement
                 // must not turn a stale elected source into another slot.
-                if let Some(acquired) = selected
-                    .reservation
-                    .ready_channel()
-                    .map_err(ChannelAcquisitionError::retryable_network)?
-                {
+                if let Some(acquired) = selected.reservation.ready_channel()? {
                     *target = Some(RpcDialHandoff::Ready(acquired));
                     drop(dial);
-                    drop(lane_position);
                     drop(source.take());
                     return Ok(RpcDialAttempt::Installed);
                 }
@@ -324,7 +304,6 @@ impl RpcChannelSource {
                     dial: Some(dial),
                     connector,
                     endpoint,
-                    _lane: lane_position,
                     reservation: Some(reservation),
                 })));
                 Ok(RpcDialAttempt::Installed)
@@ -337,7 +316,7 @@ impl ReservedRpcDial {
     /// Poll only after this carrier AND the original same-ticket Joint stage
     /// have entered the original stable input. Keep this actual F through
     /// cancellation/cleanup; its Drop does not prove a spawned driver exit.
-    /// The target is filled before releasing the original lane guard (wake).
+    /// Publication wakes the other callers on this exact cache generation.
     pub(crate) async fn connect_in(
         mut self: Box<Self>,
         target: &mut Option<CachedRpcChannel>,
@@ -352,11 +331,7 @@ impl ReservedRpcDial {
             .as_ref()
             .expect("original cache election retained");
         // ready_channel also checks process close and the exact generation.
-        if reservation
-            .ready_channel()
-            .map_err(ChannelAcquisitionError::retryable_network)?
-            .is_some()
-        {
+        if reservation.ready_channel()?.is_some() {
             return Err(ChannelAcquisitionError::retryable_network(
                 "selected cold RPC channel became ready before connect",
             ));
@@ -369,13 +344,15 @@ impl ReservedRpcDial {
             .expect("original dial retained")
             .into_connector(self.connector.take().expect("original connector retained"));
         // Endpoint consumes the nonClone service without reacquiring its first
-        // physical/handshake positions. H2 setup runs with the original lane
-        // guard and the caller's same stage still held.
-        let created = self
-            .endpoint
-            .connect_with_connector(connector)
-            .await
-            .map_err(ChannelAcquisitionError::failed_connection)?;
+        // physical/handshake positions. Only this elected slot and the caller's
+        // original stage remain held during H2 setup.
+        let created = await_current_dial(reservation, async {
+            self.endpoint
+                .connect_with_connector(connector)
+                .await
+                .map_err(ChannelAcquisitionError::failed_connection)
+        })
+        .await?;
         let channel = RpcLaneChannel::new(created, RpcLane::coordinator(lane), Some(&admission));
         let acquired = self
             .reservation
@@ -389,5 +366,4 @@ impl ReservedRpcDial {
 }
 
 #[cfg(test)]
-#[path = "cold_dial_tests.rs"]
 mod tests;

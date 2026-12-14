@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_execution_types::result_support::ResultSupportGeometry;
@@ -15,20 +15,21 @@ use novarocks_rpc_trust::RpcTrust;
 use tokio::runtime::Handle;
 
 use super::apply_send_owner::{ApplySendOwner, ApplySendPort, DrainObservation};
+use super::transport::ChannelAcquisitionError;
 use super::transport_capacity::RpcTransportCapacity;
 #[cfg(test)]
 use super::transport_supervisor::RpcTransportSupervisor;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_native_adapter::CoordinatorRpcTransport;
 
-/// Exact peer generation and physical lane. Methods in one manifest lane
-/// share its connections; other lanes and replacement processes cannot alias
-/// them.
+/// Exact peer generation, endpoint and physical pool. Observation reads
+/// use the same manifest lane as subscriptions but a different socket.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) struct RpcChannelKey {
     pub(super) endpoint: RpcEndpoint,
     pub(super) peer: RpcChannelPeer,
     pub(super) lane: CoordinatorRpcLane,
+    pub(super) short_read: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -145,6 +146,9 @@ impl CachedRpcChannel {
 
 struct DialGeneration {
     retired: AtomicBool,
+    // Immutable evidence for callers of this same failed dial. The
+    // original cache row, not this diagnostic, governs election and wakes.
+    failure: OnceLock<ChannelAcquisitionError>,
 }
 
 enum RpcChannelCacheRow {
@@ -176,13 +180,13 @@ struct ChannelPools {
     heartbeat_channels: HashMap<RpcEndpoint, HeartbeatChannelGeneration>,
 }
 
-/// Every live Backend's four lanes, once for a process and once for its
+/// Four manifest lanes plus the short-read pool, for each process and its
 /// replacement while the old one is still being invalidated.
 fn pool_limit() -> usize {
     let backends = usize::try_from(ResultSupportGeometry::V1.transport_maximum_live_workers)
         .expect("validated RPC geometry fits the target");
     backends
-        .checked_mul(4 * 2)
+        .checked_mul(5 * 2)
         .expect("validated RPC geometry fits the target")
 }
 
@@ -270,7 +274,12 @@ impl ChannelPools {
                 self.pools.remove(&cold);
             }
             let mut rows = Vec::new();
-            rows.resize_with(coordinator_lane_connections(key.lane), || None);
+            let slots = if key.short_read {
+                1
+            } else {
+                coordinator_lane_connections(key.lane)
+            };
+            rows.resize_with(slots, || None);
             self.pools.insert(key.clone(), LanePool { next: 0, rows });
         }
         Ok(self.pools.get_mut(key).expect("pool admitted above"))
@@ -327,14 +336,25 @@ impl RpcDialReservation {
         self.leader
     }
 
-    pub(super) fn ready_channel(&self) -> Result<Option<CachedRpcChannel>, String> {
+    pub(super) fn record_failure(&self, error: &ChannelAcquisitionError) {
+        debug_assert!(self.leader);
+        let _ = self.generation.failure.set(error.clone());
+    }
+
+    pub(super) fn ready_channel(
+        &self,
+    ) -> Result<Option<CachedRpcChannel>, ChannelAcquisitionError> {
         let channels = self
             .runtime
             .channels
             .lock()
             .expect("coordinator RPC channel cache lock");
         if channels.closed || self.is_retired() {
-            return Err("RPC channel generation retired before ready".to_owned());
+            return Err(self.generation.failure.get().cloned().unwrap_or_else(|| {
+                ChannelAcquisitionError::retryable_network(
+                    "RPC channel generation retired before ready",
+                )
+            }));
         }
         match channels.row(&self.slot) {
             Some(RpcChannelCacheRow::Ready(channel))
@@ -347,7 +367,9 @@ impl RpcDialReservation {
             {
                 Ok(None)
             }
-            _ => Err("RPC channel dial generation is no longer current".to_owned()),
+            _ => Err(ChannelAcquisitionError::retryable_network(
+                "RPC channel dial generation is no longer current",
+            )),
         }
     }
 
@@ -418,19 +440,6 @@ impl Drop for RpcDialReservation {
     }
 }
 
-/// The existing lane mutex position, with notification only after its actual
-/// guard exits. This adds no mutex, capacity, pool, limit or lock-order edge.
-pub(crate) struct RpcDialLane {
-    original: Option<tokio::sync::OwnedMutexGuard<()>>,
-    ready: Arc<tokio::sync::Notify>,
-}
-impl Drop for RpcDialLane {
-    fn drop(&mut self) {
-        drop(self.original.take());
-        self.ready.notify_waiters();
-    }
-}
-
 /// The Coordinator role's explicitly composed Tokio runtime capability.
 ///
 /// RPC transport ports are synchronous Core-facing traits.  Their RPC work
@@ -443,7 +452,6 @@ pub(crate) struct CoordinatorDataRuntime {
     task_message_limits: novarocks_rpc_codec::TransportMessageLimits,
     transport_admission: RpcTransportAdmission,
     channels: Arc<Mutex<ChannelPools>>,
-    dial_gates: [Arc<tokio::sync::Mutex<()>>; 4],
     rpc_ready: Arc<tokio::sync::Notify>,
     transport_capacity: Arc<RpcTransportCapacity>,
     #[cfg(test)]
@@ -463,7 +471,6 @@ impl Clone for CoordinatorDataRuntime {
             task_message_limits: self.task_message_limits,
             transport_admission: self.transport_admission.clone(),
             channels: Arc::clone(&self.channels),
-            dial_gates: self.dial_gates.clone(),
             rpc_ready: Arc::clone(&self.rpc_ready),
             transport_capacity: Arc::clone(&self.transport_capacity),
             #[cfg(test)]
@@ -526,7 +533,6 @@ impl CoordinatorDataRuntime {
         let transport_capacity =
             Arc::new(RpcTransportCapacity::from_transport(task_transport_budget)?);
         let channels = Arc::new(Mutex::new(ChannelPools::default()));
-        let dial_gates = std::array::from_fn(|_| Arc::new(tokio::sync::Mutex::new(())));
         let connector_blocking_io = ConnectorBlockingIoSupervisor::new(handle.clone());
         let (original_apply_owner, apply_send_port) =
             ApplySendOwner::new(handle.clone(), task_transport_budget)
@@ -540,7 +546,6 @@ impl CoordinatorDataRuntime {
             task_message_limits: task_transport_budget.message_limits(),
             transport_admission,
             channels,
-            dial_gates,
             rpc_ready: Arc::new(tokio::sync::Notify::new()),
             transport_capacity,
             #[cfg(test)]
@@ -753,12 +758,50 @@ impl CoordinatorDataRuntime {
             .lock()
             .expect("coordinator RPC channel cache lock");
         let pool = channels.pool(key)?;
-        let index = pool.next;
+        // The subscription semaphore follows the response body. Prefer
+        // another slot to waiting behind long streams when skew develops.
+        // A cold slot still gets its turn, so the pool can reach full size.
+        let index = if key.lane == CoordinatorRpcLane::Observation && !key.short_read {
+            (0..pool.rows.len())
+                .map(|offset| (pool.next + offset) % pool.rows.len())
+                .find(|&index| match &pool.rows[index] {
+                    Some(RpcChannelCacheRow::Ready(channel)) => {
+                        channel.channel().available_streams() != 0
+                    }
+                    Some(RpcChannelCacheRow::Dialing(_)) => false,
+                    None => true,
+                })
+                .unwrap_or(pool.next)
+        } else {
+            pool.next
+        };
         pool.next = (index + 1) % pool.rows.len();
         Ok(RpcChannelSlot {
             key: key.clone(),
             index,
         })
+    }
+
+    /// Capture immutable alternatives from this exact pool. Never poll
+    /// readiness or drop a qualification under the cache lock.
+    pub(super) fn sibling_channels(&self, slot: &RpcChannelSlot) -> Vec<CachedRpcChannel> {
+        let channels = self
+            .channels
+            .lock()
+            .expect("coordinator RPC channel cache lock");
+        let Some(pool) = channels.pools.get(&slot.key) else {
+            return Vec::new();
+        };
+        pool.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| match row {
+                Some(RpcChannelCacheRow::Ready(channel)) if index != slot.index => {
+                    Some(channel.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     pub(super) fn cached_channel(&self, slot: &RpcChannelSlot) -> Option<CachedRpcChannel> {
@@ -790,6 +833,7 @@ impl CoordinatorDataRuntime {
             None => {
                 let generation = Arc::new(DialGeneration {
                     retired: AtomicBool::new(false),
+                    failure: OnceLock::new(),
                 });
                 *row = Some(RpcChannelCacheRow::Dialing(Arc::clone(&generation)));
                 (generation, true)
@@ -885,8 +929,7 @@ impl CoordinatorDataRuntime {
     }
 
     /// An active registration supplies the only physical LifecycleControl
-    /// connection at its address. The Worker admits one such connection per
-    /// signed coordinator. Exact-process callers still send their original
+    /// pool at its address. Exact-process callers still send their original
     /// process fences; sharing the socket does not supply identity evidence.
     pub(crate) fn register_heartbeat_channel(
         &self,
@@ -964,11 +1007,8 @@ impl CoordinatorDataRuntime {
         drop(retired);
         self.rpc_ready.notify_waiters();
     }
-    /// Recheck the SAME physical authors after registering their notifications.
-    /// Class/handshake refusal takes no lane probe, so an observer cannot wake
-    /// itself by dropping a temporary lane while its actual blocker stays full.
-    /// A successful lane probe releases through the original notifying guard:
-    /// another source blocked on that real mutex must observe its actual exit.
+    /// Observe the physical stock only. Election is already per cache slot,
+    /// and probing must not release a temporary holder into our own waiter.
     pub(crate) fn rpc_physical_ready(&self, lane: CoordinatorRpcLane) -> Result<bool, String> {
         let admission = &self.transport_admission;
         if admission
@@ -979,49 +1019,11 @@ impl CoordinatorDataRuntime {
             return Ok(true);
         }
         let class = novarocks_native_adapter::rpc_lane::RpcLane::coordinator(lane).class();
-        if admission.available_positions(class) == 0 || admission.available_handshakes(class) == 0 {
-            return Ok(false);
-        }
-        let Some(probe) = self.try_dial_lane(lane) else {
-            return Ok(false);
-        };
-        drop(probe);
-        Ok(true)
+        Ok(admission.available_positions(class) != 0 && admission.available_handshakes(class) != 0)
     }
-    /// Original cache/dial-lane events only. A hint never grants a position.
+    /// Original cache generation events. A hint never grants a position.
     pub(crate) fn rpc_ready_notified(&self) -> tokio::sync::futures::OwnedNotified {
         Arc::clone(&self.rpc_ready).notified_owned()
-    }
-
-    /// Try the original lane's existing dial position. The owned guard can
-    /// enter the original stable input without borrowing a movable runtime.
-    pub(super) fn try_dial_lane(&self, lane: CoordinatorRpcLane) -> Option<RpcDialLane> {
-        let index = match lane {
-            CoordinatorRpcLane::ResultData => 0,
-            CoordinatorRpcLane::Submission => 1,
-            CoordinatorRpcLane::Observation => 2,
-            CoordinatorRpcLane::LifecycleControl => 3,
-        };
-        Arc::clone(&self.dial_gates[index])
-            .try_lock_owned()
-            .ok()
-            .map(|original| RpcDialLane {
-                original: Some(original),
-                ready: Arc::clone(&self.rpc_ready),
-            })
-    }
-
-    pub(super) async fn dial_lane(&self, lane: CoordinatorRpcLane) -> RpcDialLane {
-        let index = match lane {
-            CoordinatorRpcLane::ResultData => 0,
-            CoordinatorRpcLane::Submission => 1,
-            CoordinatorRpcLane::Observation => 2,
-            CoordinatorRpcLane::LifecycleControl => 3,
-        };
-        RpcDialLane {
-            original: Some(Arc::clone(&self.dial_gates[index]).lock_owned().await),
-            ready: Arc::clone(&self.rpc_ready),
-        }
     }
 }
 
@@ -1186,6 +1188,7 @@ mod tests {
             runtime.block_on(async { tonic::transport::Channel::balance_channel::<String>(1) });
         let endpoint = RpcEndpoint::from_host_port("be.example", 19040).expect("endpoint");
         let key = slot(RpcChannelKey {
+            short_read: false,
             endpoint: endpoint.clone(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
@@ -1210,6 +1213,7 @@ mod tests {
         let (first_channel, _first_updates) =
             runtime.block_on(async { tonic::transport::Channel::balance_channel::<String>(1) });
         let key = slot(RpcChannelKey {
+            short_read: false,
             endpoint: endpoint.clone(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
@@ -1228,40 +1232,10 @@ mod tests {
         assert!(data_runtime.cached_channel(&key).is_none());
     }
     #[tokio::test]
-    async fn independent_lane_dials_and_cancelled_reservations_do_not_hold_other_lanes() {
-        use novarocks_rpc_codec::rpc::CoordinatorRpcLane::{LifecycleControl, Observation};
-        let runtime = data_runtime(tokio::runtime::Handle::current());
-        let observation = runtime.dial_lane(Observation).await;
-        let control = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            runtime.dial_lane(LifecycleControl),
-        )
-        .await
-        .unwrap();
-        let mut pending = Box::pin(runtime.dial_lane(Observation));
-        assert!(
-            std::future::poll_fn(|cx| std::task::Poll::Ready(
-                pending.as_mut().poll(cx).is_pending()
-            ))
-            .await
-        );
-        drop(pending);
-        drop(observation);
-        drop(control);
-        drop(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(1),
-                runtime.dial_lane(Observation),
-            )
-            .await
-            .unwrap(),
-        );
-    }
-
-    #[tokio::test]
     async fn outgoing_close_retires_ready_and_dialing_generations_and_refuses_late_publish() {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = RpcChannelKey {
+            short_read: false,
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,
@@ -1297,6 +1271,7 @@ mod tests {
     async fn retired_inflight_dial_cannot_publish_or_delete_its_replacement_generation() {
         let runtime = data_runtime(tokio::runtime::Handle::current());
         let key = slot(RpcChannelKey {
+            short_read: false,
             endpoint: RpcEndpoint::from_host_port("be.example", 19040).unwrap(),
             peer: novarocks_cluster_types::testkit::worker_process_id().into(),
             lane: novarocks_rpc_codec::rpc::CoordinatorRpcLane::Submission,

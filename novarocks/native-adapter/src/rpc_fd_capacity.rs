@@ -243,17 +243,17 @@ mod tests {
         {
             let report = check(ClusterRole::Worker, 1024, ResultSupportGeometry::V1).unwrap();
             assert_eq!(report.required_soft_limit, 1024);
-            assert_eq!(report.backend_data_socket_positions, 518);
+            assert_eq!(report.backend_data_socket_positions, 520);
             assert_eq!(report.backend_control_socket_positions, 20);
             assert_eq!(report.backend_listener_positions, 2);
             assert_eq!(report.backend_refusal_positions, 2);
             assert_eq!(report.dns_resolution_positions, 4);
-            assert_eq!(report.backend_rpc_socket_positions, 546);
-            assert_eq!(report.backend_baseline_headroom, 478);
-            // 32 BEs * (10 data + 3 lanes * 2 tails) + 32 * (1 control + 2 tails).
-            assert_eq!(report.coordinator_outgoing_socket_positions, 512 + 96);
-            assert_eq!(report.coordinator_rpc_socket_positions, 608 + 4);
-            assert_eq!(report.coordinator_baseline_headroom, 2048 - 612);
+            assert_eq!(report.backend_rpc_socket_positions, 548);
+            assert_eq!(report.backend_baseline_headroom, 476);
+            // 32 BEs * (11 data + 3 lanes * 2 tails) + 32 * (1 control + 2 tails).
+            assert_eq!(report.coordinator_outgoing_socket_positions, 544 + 96);
+            assert_eq!(report.coordinator_rpc_socket_positions, 640 + 4);
+            assert_eq!(report.coordinator_baseline_headroom, 2048 - 644);
             assert_eq!(report.soft_limit, 1024);
             assert!(!report.soft_unlimited);
             assert_eq!(report.hard_limit, u64::MAX);
@@ -327,17 +327,17 @@ mod tests {
         let mut control = ResultSupportGeometry::V1;
         control.transport_control_handshake_positions = 9;
         let report = check(ClusterRole::Worker, 1024, control).unwrap();
-        assert_eq!(report.backend_data_socket_positions, 518);
+        assert_eq!(report.backend_data_socket_positions, 520);
         assert_eq!(report.backend_control_socket_positions, 21);
-        assert_eq!(report.backend_baseline_headroom, 477);
+        assert_eq!(report.backend_baseline_headroom, 475);
 
         let mut peer = ResultSupportGeometry::V1;
         peer.transport_maximum_live_workers = 33;
         let report = check(ClusterRole::Worker, 1024, peer).unwrap();
-        assert_eq!(report.backend_data_socket_positions, 532);
+        assert_eq!(report.backend_data_socket_positions, 534);
         assert_eq!(report.backend_control_socket_positions, 20);
-        assert_eq!(report.backend_rpc_socket_positions, 560);
-        assert_eq!(report.backend_baseline_headroom, 464);
+        assert_eq!(report.backend_rpc_socket_positions, 562);
+        assert_eq!(report.backend_baseline_headroom, 462);
     }
 
     #[test]
@@ -347,9 +347,9 @@ mod tests {
         let mut addition = ResultSupportGeometry::V1;
         addition.transport_connections_per_coordinator_worker_result = u64::MAX;
         let mut headroom = ResultSupportGeometry::V1;
-        headroom.worker_minimum_open_file_limit = 545;
+        headroom.worker_minimum_open_file_limit = 547;
         let mut coordinator_headroom = ResultSupportGeometry::V1;
-        coordinator_headroom.coordinator_minimum_open_file_limit = 611;
+        coordinator_headroom.coordinator_minimum_open_file_limit = 643;
         for g in [multiply, addition, headroom, coordinator_headroom] {
             assert_eq!(
                 check(ClusterRole::Worker, u64::MAX, g).unwrap_err().kind(),

@@ -169,67 +169,7 @@ async fn cold_source_follower_keeps_the_exact_generation_without_reelection() {
 }
 
 #[tokio::test]
-async fn cold_source_lane_refusal_preserves_source_and_takes_no_physical_holder() {
-    let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerControl);
-    let mut source = Some(
-        client
-            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
-            .unwrap(),
-    );
-    let identity = observed(&source);
-    let held = runtime
-        .try_dial_lane(CoordinatorRpcLane::LifecycleControl)
-        .unwrap();
-    let before = runtime
-        .transport_admission()
-        .coordinator_outgoing_snapshot()
-        .unwrap();
-    let mut target = None;
-    assert_eq!(
-        RpcChannelSource::try_reserve_in(&mut source, &mut target).unwrap(),
-        RpcDialAttempt::Pending
-    );
-    original_source(&source, &identity, true);
-    assert!(target.is_none());
-    assert_eq!(
-        runtime
-            .transport_admission()
-            .coordinator_outgoing_snapshot()
-            .unwrap(),
-        before
-    );
-    no_io(&socket);
-    drop(held);
-    assert_eq!(
-        RpcChannelSource::try_reserve_in(&mut source, &mut target).unwrap(),
-        RpcDialAttempt::Installed
-    );
-    assert!(source.is_none());
-    let held = runtime
-        .transport_admission()
-        .coordinator_outgoing_snapshot()
-        .unwrap();
-    assert_eq!((held.control_connections, held.control_handshakes), (1, 1));
-    no_io(&socket);
-    drop(target.take());
-    let returned = runtime
-        .transport_admission()
-        .coordinator_outgoing_snapshot()
-        .unwrap();
-    assert_eq!(
-        (returned.control_connections, returned.control_handshakes),
-        (0, 0)
-    );
-    assert!(
-        runtime
-            .try_dial_lane(CoordinatorRpcLane::LifecycleControl)
-            .is_some()
-    );
-    runtime.close_rpc_outgoing().unwrap();
-}
-
-#[tokio::test]
-async fn cold_source_actual_handshake_refusal_returns_partial_physical_and_lane() {
+async fn cold_source_actual_handshake_refusal_returns_partial_physical() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerData);
     let admission = runtime.transport_admission();
     let count = admission.handshake_positions(TransportClass::Data);
@@ -268,12 +208,6 @@ async fn cold_source_actual_handshake_refusal_returns_partial_physical_and_lane(
     assert_eq!(
         admission.refused_connections(TransportClass::Data),
         refused + 1
-    );
-    assert!(
-        runtime
-            .try_dial_lane(CoordinatorRpcLane::Observation)
-            .is_some(),
-        "failed physical handoff kept the original lane"
     );
     no_io(&socket);
     drop(holders);
@@ -408,11 +342,6 @@ async fn cold_source_close_or_retirement_after_handoff_refuses_before_first_io()
         assert_eq!(
             (after.control_connections, after.control_handshakes),
             (0, 0)
-        );
-        assert!(
-            runtime
-                .try_dial_lane(CoordinatorRpcLane::LifecycleControl)
-                .is_some()
         );
         runtime.close_rpc_outgoing().unwrap();
     }
@@ -683,48 +612,6 @@ async fn async_follower_wakes_from_original_leader_exit_and_keeps_same_generatio
     runtime.close_rpc_outgoing().unwrap();
 }
 #[tokio::test]
-async fn async_lane_refusal_parks_without_wc_or_partial_release_pingpong() {
-    let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerControl);
-    let mut source = Some(
-        client
-            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
-            .unwrap(),
-    );
-    let identity = observed(&source);
-    let held = runtime
-        .try_dial_lane(CoordinatorRpcLane::LifecycleControl)
-        .unwrap();
-    let (count, wake) = ready_context();
-    let mut cx = Context::from_waker(&wake);
-    let mut target = None;
-    assert!(RpcChannelSource::poll_reserve_in(&mut source, &mut target, &mut cx).is_pending());
-    for _ in 0..32 {
-        assert!(RpcChannelSource::poll_selected_ready(&mut source, &mut cx).is_pending());
-    }
-    assert_eq!(count.0.load(Ordering::SeqCst), 0);
-    original_source(&source, &identity, true);
-    drop(held);
-    assert!(count.0.load(Ordering::SeqCst) > 0);
-    assert!(matches!(
-        RpcChannelSource::poll_selected_ready(&mut source, &mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    assert!(matches!(
-        RpcChannelSource::poll_reserve_in(&mut source, &mut target, &mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    no_io(&socket);
-    drop(target);
-    runtime.close_rpc_outgoing().unwrap();
-    assert!(
-        runtime
-            .transport_admission()
-            .coordinator_outgoing_snapshot()
-            .unwrap()
-            .is_drained()
-    );
-}
-#[tokio::test]
 async fn async_handshake_refusal_ignores_its_own_partial_exit_until_real_ready() {
     let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerData);
     let admission = runtime.transport_admission();
@@ -778,73 +665,6 @@ async fn async_handshake_refusal_ignores_its_own_partial_exit_until_real_ready()
     runtime.close_rpc_outgoing().unwrap();
     assert!(
         admission
-            .coordinator_outgoing_snapshot()
-            .unwrap()
-            .is_drained()
-    );
-}
-
-struct ActualLaneReleaseWake {
-    runtime: CoordinatorDataRuntime,
-    released: std::sync::atomic::AtomicBool,
-    wakes: AtomicUsize,
-}
-impl std::task::Wake for ActualLaneReleaseWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wakes.fetch_add(1, Ordering::SeqCst);
-        self.released.store(
-            self.runtime
-                .rpc_physical_ready(CoordinatorRpcLane::LifecycleControl)
-                .unwrap(),
-            Ordering::SeqCst,
-        );
-    }
-}
-
-#[tokio::test]
-async fn readiness_probe_release_wakes_another_source_after_actual_lane_exit() {
-    let (runtime, client, socket, _) = local_case(RpcEndpointDomain::WorkerControl);
-    let mut selected = Some(
-        client
-            .prepare_channel_source(RpcMethod::FetchCatalogManifestPage)
-            .unwrap(),
-    );
-    let observer = Arc::new(ActualLaneReleaseWake {
-        runtime: runtime.clone(),
-        released: std::sync::atomic::AtomicBool::new(false),
-        wakes: AtomicUsize::new(0),
-    });
-    let wake = std::task::Waker::from(Arc::clone(&observer));
-    let mut cx = Context::from_waker(&wake);
-    let mut notified = Box::pin(runtime.rpc_ready_notified());
-    notified.as_mut().enable();
-    assert!(notified.as_mut().poll(&mut cx).is_pending());
-    // A different observation can briefly own this SAME mutex. Its exit must
-    // notify a source that happened to see the position held at that instant.
-    assert!(
-        runtime
-            .rpc_physical_ready(CoordinatorRpcLane::LifecycleControl)
-            .unwrap()
-    );
-    assert!(observer.wakes.load(Ordering::SeqCst) > 0);
-    assert!(observer.released.load(Ordering::SeqCst));
-    let mut target = None;
-    assert!(matches!(
-        RpcChannelSource::poll_reserve_in(&mut selected, &mut target, &mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    no_io(&socket);
-    drop(target);
-    drop(selected);
-    drop(notified);
-    drop(observer);
-    runtime.close_rpc_outgoing().unwrap();
-    assert!(
-        runtime
-            .transport_admission()
             .coordinator_outgoing_snapshot()
             .unwrap()
             .is_drained()
