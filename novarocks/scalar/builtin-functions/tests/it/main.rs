@@ -16,3 +16,4 @@
 // under the License.
 
 mod mixed_catalogue;
+mod operators;
