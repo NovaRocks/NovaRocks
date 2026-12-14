@@ -306,6 +306,13 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
     assert!(queue.matches_send(&registration, &resolved.keys));
     let client_for_pre = client.clone();
     let pre = prepare_input(PreparationInput {
+        #[cfg(novarocks_dev_controls)]
+        create: resolved.operations.iter().find_map(|intent| match intent {
+            crate::task_execution::intent::OperationIntent::CreateTask(request) => {
+                Some((request.identity(), intent.operation_id()))
+            }
+            _ => None,
+        }),
         authority,
         original_quote,
         ledger,
@@ -484,6 +491,11 @@ async fn encode_and_send(
 }
 
 struct PreparationInput {
+    #[cfg(novarocks_dev_controls)]
+    create: Option<(
+        novarocks_execution_types::TaskIdentity,
+        novarocks_execution_types::TaskOperationId,
+    )>,
     authority: RpcAsyncActionAuthority,
     original_quote: RpcAsyncActionQuote,
     ledger: RuntimeLedger,
@@ -513,6 +525,15 @@ async fn prepare_input(
             .all(|(index, (loan, key))| loan.matches_send(&input.registration, index, *key)),
         "original send owns every exact loan"
     );
+    #[cfg(novarocks_dev_controls)]
+    if let Some((identity, operation)) = input.create
+        && let Some(control) = input.client.control_rpc()
+        && control.refuse_create(identity, operation)
+    {
+        return Err(super::prepare::PreparationFailure::WorkloadAdmission(
+            novarocks_workload_control::WorkError::RpcAdmissionConflict,
+        ));
+    }
     let client = input.client.clone();
     let mut ready = match PrepareSend::new(
         &input.authority,

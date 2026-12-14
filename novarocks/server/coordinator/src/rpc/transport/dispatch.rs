@@ -249,19 +249,41 @@ impl Client {
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
         let method = RpcMethod::SubscribeTaskStatus;
         let first = channel(&self.data_runtime, self.channel_key(method)?).await?;
-        // Prefer the rotating slot. When blocked on long-lived streams or
-        // the local queue, keep each real waiter until one is ready. Dropping
-        // the losers cancels their semaphore and buffer qualifications.
-        let siblings = self.data_runtime.sibling_channels(first.slot());
-        let candidates = std::iter::once(first).chain(siblings).map(|acquired| {
-            Box::pin(async move {
-                self.wait_call(&acquired, method)
-                    .await
-                    .map(|call| (call, acquired))
-            })
-        });
-        let ((call, acquired), unused) = futures::future::select_ok(candidates).await?;
-        drop(unused);
+        // A sibling can still be dialing when we start waiting on a full
+        // socket. Keep existing SDK waiters in place and add newly published
+        // slots without losing a wake between the snapshot and the wait.
+        use futures::{StreamExt, stream::FuturesUnordered};
+        let mut pending = FuturesUnordered::new();
+        let mut waiting = Vec::new();
+        let slot = first.slot().clone();
+        let mut preferred = Some(first);
+        let (call, acquired) = loop {
+            let changed = self.original_ready_notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            let siblings = self.data_runtime.sibling_channels(&slot);
+            for acquired in preferred.take().into_iter().chain(siblings) {
+                let index = acquired.slot().index;
+                if waiting.contains(&index) {
+                    continue;
+                }
+                waiting.push(index);
+                pending.push(async move {
+                    let result = self.wait_call(&acquired, method).await;
+                    (acquired, result)
+                });
+            }
+            tokio::select! {
+                biased;
+                Some((acquired, result)) = pending.next() => match result {
+                    Ok(call) => break (call, acquired),
+                    Err(error) if pending.is_empty() => return Err(error),
+                    Err(_) => continue,
+                },
+                _ = &mut changed => {}
+            }
+        };
+        drop(pending);
         Ok((
             self.observation_client(call, acquired.clone(), method, deadline),
             acquired,

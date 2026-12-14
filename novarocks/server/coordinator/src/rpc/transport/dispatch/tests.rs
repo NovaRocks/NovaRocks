@@ -125,6 +125,46 @@ fn publish(client: &Client, method: RpcMethod, queue: usize) -> CachedRpcChannel
         .unwrap()
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_waiting_subscription_observes_a_later_sibling_publication() {
+    let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let client = client(&runtime, "127.0.0.1:1".parse().unwrap());
+    let key = client.channel_key(LONG).unwrap();
+    let mut held = Vec::new();
+    for _ in 1..coordinator_lane_connections(key.lane) {
+        let lane = publish(&client, LONG, 128);
+        for _ in 0..lane.channel().stream_limit() {
+            held.push(
+                lane.channel()
+                    .select_local_call()
+                    .reserve(LONG)
+                    .await
+                    .unwrap(),
+            );
+        }
+    }
+    let slot = runtime.select_slot(&key).unwrap();
+    let leader = runtime.begin_dial(slot).unwrap();
+    assert!(leader.is_leader());
+    let mut opening = Box::pin(client.grpc_for_covered_subscription());
+    assert!(futures::poll!(&mut opening).is_pending());
+    let connection = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+    let ready = leader
+        .publish(RpcLaneChannel::new(
+            connection,
+            RpcLane::Observation,
+            Some(runtime.transport_admission()),
+        ))
+        .unwrap();
+    let (_, acquired) = timeout_at(Instant::now() + Duration::from_secs(1), opening)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(ready.same_generation_for_test(&acquired));
+    drop(held);
+    runtime.close_rpc_outgoing().unwrap();
+}
+
 #[tokio::test]
 async fn every_long_slot_can_fill_and_release_a_non_primary_waiter() {
     let runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());

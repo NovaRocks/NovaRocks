@@ -136,8 +136,12 @@ impl CachedRpcChannel {
     }
 
     /// Read-only component identity; grants no selection or dial authority.
-    #[cfg(test)]
-    pub(super) fn same_generation_for_test(&self, other: &Self) -> bool {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn probe_slot(&self) -> usize {
+        self.slot().index
+    }
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(crate) fn same_generation_for_test(&self, other: &Self) -> bool {
         self.slot() == other.slot()
             && Arc::ptr_eq(self.generation(), other.generation())
             && !self.is_retired()
@@ -446,6 +450,10 @@ impl Drop for RpcDialReservation {
 /// runs on this role-owned handle, and they retain the historical two-path
 /// `block_on` behavior when called both inside and outside a Tokio context.
 pub(crate) struct CoordinatorDataRuntime {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) observation_execution: Option<novarocks_execution_types::QueryExecutionId>,
     handle: Handle,
     native_trust: Arc<RpcTrust>,
     rpc_transport: CoordinatorRpcTransport,
@@ -465,6 +473,10 @@ pub(crate) struct CoordinatorDataRuntime {
 impl Clone for CoordinatorDataRuntime {
     fn clone(&self) -> Self {
         Self {
+            #[cfg(novarocks_dev_controls)]
+            control_rpc: self.control_rpc.clone(),
+            #[cfg(novarocks_dev_controls)]
+            observation_execution: self.observation_execution,
             handle: self.handle.clone(),
             native_trust: Arc::clone(&self.native_trust),
             rpc_transport: self.rpc_transport.clone(),
@@ -483,6 +495,14 @@ impl Clone for CoordinatorDataRuntime {
 }
 
 impl CoordinatorDataRuntime {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn for_observation(
+        mut self,
+        execution: novarocks_execution_types::QueryExecutionId,
+    ) -> Self {
+        self.observation_execution = Some(execution);
+        self
+    }
     /// Capture facts from the original installed owners without requiring a
     /// predicted layout of their records or SDK pointees.
     pub(crate) fn installed_runtime_sources(
@@ -552,6 +572,10 @@ impl CoordinatorDataRuntime {
             task_transport_supervisor: None,
             connector_blocking_io,
             apply_send_port,
+            #[cfg(novarocks_dev_controls)]
+            control_rpc: None,
+            #[cfg(novarocks_dev_controls)]
+            observation_execution: None,
             original_apply_owner: Some(Mutex::new(original_apply_owner)),
         })
     }

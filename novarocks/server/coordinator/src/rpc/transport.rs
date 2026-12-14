@@ -286,6 +286,29 @@ pub(crate) fn apply_operations_max_bytes(
 }
 
 impl Client {
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observation_probe(&self) -> Self {
+        let mut client = self.clone();
+        client.data_runtime.control_rpc = None;
+        client
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn retire_short_probe_channel(&self) -> Result<(), String> {
+        let key = self
+            .channel_key(RpcMethod::GetFinalTaskInfo)
+            .map_err(|error| error.to_string())?;
+        let slot = self.data_runtime.select_slot(&key)?;
+        if let Some(current) = self.data_runtime.cached_channel(&slot)
+            && !self.data_runtime.invalidate_channel_if_current(&current)
+        {
+            return Err("short channel changed during fixture setup".into());
+        }
+        Ok(())
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn control_rpc(&self) -> Option<&crate::test_session::control_rpc::ControlRpc> {
+        self.data_runtime.control_rpc.as_deref()
+    }
     /// Read-only original cache/generation progress. This observes
     /// no pool or authority other than the original selected role runtime.
     pub(crate) fn original_ready_notified(&self) -> tokio::sync::futures::OwnedNotified {
@@ -539,6 +562,14 @@ async fn channel(
             break;
         }
         changed.await;
+    }
+    #[cfg(novarocks_dev_controls)]
+    if key.short_read
+        && let RpcChannelPeer::Process(peer) = key.peer
+        && let Some(control) = &data_runtime.control_rpc
+        && let Some(execution) = data_runtime.observation_execution
+    {
+        control.before_dial(execution, peer).await;
     }
     let endpoint = key.endpoint.clone();
     // The URI only provides Tonic's HTTP/2 origin. The connector below owns

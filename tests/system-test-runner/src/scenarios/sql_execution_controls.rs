@@ -195,6 +195,7 @@ enum StatementRefinement<'a> {
     TerminalSplitReplay(usize),
     WorkerDrain(usize),
     ManifestSplitOpen(&'a [ManifestSplitOpenTarget]),
+    ControlRpc(Option<&'a std::path::Path>),
 }
 impl SqlIntentOwner {
     pub fn freeze(
@@ -373,6 +374,21 @@ impl SqlIntentOwner {
         )
     }
 
+    pub(super) fn freeze_control_rpc(
+        &self,
+        specs: Vec<StatementSpec>,
+        cluster_size: usize,
+        deadline: Instant,
+        barrier: Option<&std::path::Path>,
+    ) -> Result<ClusterTestSessionPlan> {
+        self.freeze_internal(
+            specs,
+            &[],
+            cluster_size,
+            deadline,
+            Some(StatementRefinement::ControlRpc(barrier)),
+        )
+    }
     fn freeze_internal(
         &self,
         specs: Vec<StatementSpec>,
@@ -432,6 +448,20 @@ impl SqlIntentOwner {
                     launch,
                     novarocks_dev_controls::ROLE_LIFECYCLE_DOMAIN,
                     json!({"point": novarocks_dev_controls::ROLE_AFTER_WORKER_DRAIN, "token": token}),
+                );
+            }
+            if let Some(StatementRefinement::ControlRpc(barrier)) = refinement
+                && (statement_index == 0 || barrier.is_some())
+            {
+                let action = match (statement_index, barrier) {
+                    (0, None) => "refuse-create",
+                    (0, Some(_)) => "hold-dial",
+                    _ => "observe",
+                };
+                add(
+                    launches.get_mut(&RoleSlot::Coordinator).unwrap(),
+                    "control-rpc",
+                    json!({"token":token,"action":action,"barrier":barrier.filter(|_|statement_index==0)}),
                 );
             }
             if let Some(StatementRefinement::ManifestSplitOpen(targets)) = refinement {
