@@ -54,6 +54,8 @@ impl<'a> ScalarTypeRecipe<'a> {
     fn rule<E>(self) -> Result<RealizationRule<'a>, Failure<E>> {
         Ok(match self.spec {
             TypeSpec::Any(name)
+            | TypeSpec::Interval(_, name)
+            | TypeSpec::Extrema(name)
             | TypeSpec::Decimal128Of(name)
             | TypeSpec::Decimal256Of(name)
             | TypeSpec::MapWithUninhabitedKey { map: name, .. } => {
@@ -61,6 +63,11 @@ impl<'a> ScalarTypeRecipe<'a> {
                     || Failure::Rule(format!("value type variable {name} is unbound")),
                 )?)
             }
+            TypeSpec::Comparison(_) => RealizationRule::Source(
+                self.bindings
+                    .lookup_value_borrowed("T")
+                    .ok_or_else(|| Failure::Rule("comparison type is unbound".into()))?,
+            ),
             TypeSpec::AnyType | TypeSpec::AnyDecimal128 => {
                 return Err(Failure::Rule(
                     "wildcard has no intrinsic result type".into(),
@@ -100,17 +107,23 @@ impl<'a> ScalarTypeRecipe<'a> {
                     }
                 }
             }
-            TypeSpec::Timestamp(name) | TypeSpec::TimestampWithTimeZone(name) => {
+            TypeSpec::Time(name)
+            | TypeSpec::TimeWithTimeZone(name)
+            | TypeSpec::Timestamp(name)
+            | TypeSpec::TimestampWithTimeZone(name) => {
                 use novarocks_scalar_types::TemporalType;
-                let precision = self.bindings.timestamp_precision(name).ok_or_else(|| {
-                    Failure::Rule(format!("timestamp precision variable {name} is unbound"))
+                let precision = self.bindings.temporal_precision(name).ok_or_else(|| {
+                    Failure::Rule(format!("temporal precision variable {name} is unbound"))
                 })?;
-                let ty = if matches!(self.spec, TypeSpec::TimestampWithTimeZone(_)) {
-                    TemporalType::TimestampWithTimeZone(precision)
-                } else {
-                    TemporalType::Timestamp(precision)
-                };
-                RealizationRule::Temporal(ty)
+                RealizationRule::Temporal(match self.spec {
+                    TypeSpec::Time(_) => TemporalType::Time(precision),
+                    TypeSpec::TimeWithTimeZone(_) => TemporalType::TimeWithTimeZone(precision),
+                    TypeSpec::Timestamp(_) => TemporalType::Timestamp(precision),
+                    TypeSpec::TimestampWithTimeZone(_) => {
+                        TemporalType::TimestampWithTimeZone(precision)
+                    }
+                    _ => unreachable!(),
+                })
             }
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),

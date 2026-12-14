@@ -93,6 +93,10 @@ impl PartialScalarRegistry {
         let mut signatures = BTreeMap::new();
         let mut overloads = Vec::with_capacity(part.overloads.len());
         for definition in part.overloads {
+            definition
+                .signature
+                .validate_authored(definition.result_type.is_some())
+                .map_err(|error| catalogue_error("authored scalar signature", error))?;
             let canonical: Box<str> = definition.signature.canonical().into();
             let first_bundle = existing
                 .and_then(|existing| existing.signatures.get(canonical.as_ref()).copied())
@@ -270,6 +274,11 @@ impl AuthoredScalar {
         resolved: ResolvedScalarValueSignature,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
+        overload.definition.signature.require_operations(
+            &resolved.argument_types,
+            &resolved.return_type,
+            work,
+        )?;
         let mut argument_types = Vec::with_capacity(resolved.argument_types.len());
         for value in resolved.argument_types {
             work.step()?;
@@ -296,7 +305,10 @@ impl AuthoredScalar {
             let overload = self.overload(&selected.overload, work)?;
             let arguments = request_arguments(request, work)?;
             work.flush()?;
-            let signature = || Ok(&overload.definition.signature);
+            let declared = overload
+                .applicable_signature(arguments)
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            let signature = || Ok(declared);
             let mut decision = match crate::scalar_construction::borrow_creator(&mut creation) {
                 Some(creation) => scalar_value_decision_at_overload_with_creator_in(
                     signature,
@@ -335,6 +347,11 @@ impl AuthoredScalar {
             if !binding_control::exact_type(&resolved.return_type, actual, work)? {
                 return Err(invalid_selection().into());
             }
+            overload.definition.signature.require_operations(
+                &resolved.argument_types,
+                &resolved.return_type,
+                work,
+            )?;
             Ok(())
         })
     }
@@ -409,9 +426,12 @@ impl FunctionBindingResolver for AuthoredScalar {
             let mut candidates = Vec::with_capacity(self.overloads.len());
             for (index, overload) in self.overloads.iter().enumerate() {
                 work.step()?;
+                let Some(signature) = overload.applicable_signature(arguments) else {
+                    continue;
+                };
                 candidates.push(OverloadCandidate {
                     index,
-                    signature: &overload.definition.signature,
+                    signature,
                     canonical: &overload.canonical,
                     returns_null_on_unknown: returns_null_on_unknown(
                         FunctionKind::Scalar,
@@ -438,12 +458,12 @@ impl FunctionBindingResolver for AuthoredScalar {
             let overload = self.overload(overload, work)?;
             let arguments = request_arguments(request, work)?;
             work.flush()?;
-            let mut decision = scalar_value_decision_at_overload(
-                || Ok(&overload.definition.signature),
-                arguments,
-                work.control(),
-            )
-            .map_err(binding_resolution_error)?;
+            let declared = overload
+                .applicable_signature(arguments)
+                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            let mut decision =
+                scalar_value_decision_at_overload(|| Ok(declared), arguments, work.control())
+                    .map_err(binding_resolution_error)?;
             decision.finish_authored(arguments, overload.definition.result_type, work)?;
             Self::selection(overload, decision.into_signature(), work)
         })
@@ -497,6 +517,19 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
 }
 
 impl AuthoredOverload {
+    // The original declaration is the only source of the internal integer
+    // identity. The legacy negation binder still has its own UNKNOWN policy.
+    fn applicable_signature(&self, arguments: ScalarTypes<'_>) -> Option<&super::Signature> {
+        let signature = &self.definition.signature;
+        if matches!(signature.args.as_slice(), [super::TypeSpec::LargeInt])
+            && arguments.get(0)?.logical_type()
+                != novarocks_scalar_types::ValueLogicalType::LargeInt
+        {
+            return None;
+        }
+        Some(signature)
+    }
+
     fn row_error(
         &self,
         selected: &FunctionBindingSelection,

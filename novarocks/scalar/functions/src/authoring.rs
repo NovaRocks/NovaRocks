@@ -24,7 +24,10 @@ use crate::{
     PreparedScalarKernel, PureImplementationId, ScalarCallContract,
 };
 
-pub use crate::signature::{CharacterWidth, Signature, TypeSpec};
+pub use crate::signature::{
+    CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, Signature, TypeSpec,
+    render_value_type, write_type_name,
+};
 pub use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, FunctionEffectDeclaration,
     FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
@@ -47,6 +50,13 @@ pub struct ScalarPartialDefinition {
     pub facts: ScalarFunctionFacts,
     pub overloads: Vec<ScalarOverload>,
 }
+
+/// Verify the implementation needed by a winner without selecting a different overload.
+pub type OperationRequirement = fn(
+    arguments: &[FunctionValueType],
+    result: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError>;
 
 /// Derive the result from the current applicable candidate's exact bindings.
 pub type ResultTypeHook = fn(

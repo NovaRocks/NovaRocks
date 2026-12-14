@@ -23,13 +23,15 @@
 //! etc.), so a single record can stand in for a family of concrete
 //! signatures like `array_append(List<T>, T) -> List<T>`.
 
+mod constraints;
+mod display;
+pub use constraints::{ComparisonDomain, DecimalResult, IntervalPattern};
+pub use display::{render_value_type, write_type_name};
 use std::sync::Arc;
 
 use crate::FunctionValueType;
 use arrow_schema::{DataType, Field};
-use novarocks_scalar_types::{
-    CharacterKind, TemporalPrecision, TemporalType, ValueKind, ValueLogicalType,
-};
+use novarocks_scalar_types::{CharacterKind, TemporalPrecision, ValueKind, ValueLogicalType};
 
 /// Literal parameters of a Trino character declaration. Widths are SQL
 /// type facts, independent of the Utf8 carrier and the current value.
@@ -51,18 +53,10 @@ pub enum CharacterWidth {
 
 /// Structural type used in registered function signatures.
 ///
-/// The variants split into three groups:
-///
-/// 1. Anchor variants that name a concrete `DataType` family (`Boolean`,
-///    `Int64`, `Float64`, `Utf8`, ...). At resolution time these must match
-///    the concrete argument type exactly (strict match) or via implicit
-///    widening (cast match, not yet implemented).
-/// 2. Container variants (`List`, `Map`) that recurse into a child
-///    `TypeSpec`. Used to express `List<T>` / `Map<K, V>`.
-/// 3. The `Any(name)` variant — a type variable that binds to whatever
-///    concrete type the caller passes for that argument position. Every
-///    occurrence of `Any("T")` in a single signature must bind to the same
-///    concrete type for the match to succeed.
+/// Concrete domains match exactly or by directional Trino coercion. Named
+/// parameters share a binding across occurrences within a single candidate.
+/// Pair and sequence constraints are evaluated on the bound declarations
+/// before the result hook and separately from the winner's operation checks.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeSpec {
     Boolean,
@@ -83,12 +77,14 @@ pub enum TypeSpec {
     Bitmap,
     Date,
     Datetime,
+    Time(&'static str),
+    TimeWithTimeZone(&'static str),
+    /// Bind one complete interval qualifier. Distinct names bind independently.
+    Interval(IntervalPattern, &'static str),
     Timestamp(&'static str),
     TimestampWithTimeZone(&'static str),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
-    /// `DataType::Decimal128(_, _)`. (We don't yet propagate decimal scale
-    /// derivation through the registry — the legacy `infer_*` path is still
-    /// responsible for that until Step B.)
+    /// `DataType::Decimal128(_, _)` without binding an argument variable.
     #[allow(
         dead_code,
         reason = "Retained for staged SQL planner migration consumers and test helpers."
@@ -100,15 +96,19 @@ pub enum TypeSpec {
     /// same decimal on both sides of the signature. `AnyDecimal128`
     /// carries no name to refer back to.
     Decimal128Of(&'static str),
+    /// A decimal result whose precision and scale come from its result hook.
+    DecimalResult(DecimalResult),
+    /// The shared Trino type of one or more ordered arguments.
+    Extrema(&'static str),
+    /// A pair constraint created by Signature::comparison.
+    Comparison(ComparisonDomain),
     /// Result of rounding a declared decimal towards an integer.
     DecimalIntegralOf(&'static str),
     /// Decimal128 with exact, declared precision and scale.
     Decimal128(u8, i8),
     /// Analogous named decimal template for the Decimal256 carrier.
     Decimal256Of(&'static str),
-    /// LARGEINT, whose physical carrier is `FixedSizeBinary(16)`. It is one
-    /// of this engine's integer types; the registry could not name it at all
-    /// before, so every numeric family silently refused it.
+    /// Internal LARGEINT requires the original nominal type, not just its width.
     LargeInt,
     /// `List<inner>`. `inner` may itself be `Any(...)` for polymorphic
     /// signatures such as `array_append(List<T>, T) -> List<T>`.
@@ -139,6 +139,7 @@ pub struct Signature {
     pub args: Vec<TypeSpec>,
     pub ret: TypeSpec,
     pub variadic: bool,
+    pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
 }
 
 impl Signature {
@@ -147,6 +148,7 @@ impl Signature {
             args,
             ret,
             variadic: false,
+            requirement: None,
         }
     }
 
@@ -155,7 +157,19 @@ impl Signature {
             args,
             ret,
             variadic: true,
+            requirement: None,
         }
+    }
+
+    /// Check operations only on the selected instantiation, including exact replay.
+    /// Operation availability cannot participate in overload ranking.
+    pub fn with_requirement(mut self, check: crate::authoring::OperationRequirement) -> Self {
+        self.requirement = Some(check);
+        self
+    }
+
+    pub fn comparison(domain: ComparisonDomain) -> Self {
+        Self::new(vec![TypeSpec::Comparison(domain); 2], TypeSpec::Boolean)
     }
 
     pub(crate) fn public_signature(
@@ -167,7 +181,16 @@ impl Signature {
             if index > 0 {
                 arguments.push_str(", ");
             }
-            argument.write_public_sql(&mut arguments);
+            if matches!(self.args.as_slice(), [TypeSpec::Decimal128Of(left), TypeSpec::Decimal128Of(right)] if left != right)
+            {
+                arguments.push_str(if index == 0 {
+                    "decimal(p1,s1)"
+                } else {
+                    "decimal(p2,s2)"
+                });
+            } else {
+                argument.write_public_sql(&mut arguments);
+            }
         }
         if self.variadic {
             arguments.push_str("...");
@@ -211,6 +234,11 @@ impl TypeSpec {
             | Self::Decimal256Of(_)
             | Self::AnyDecimal128
             | Self::Character(_, CharacterWidth::Argument(_))
+            | Self::Time(_)
+            | Self::TimeWithTimeZone(_)
+            | Self::Interval(..)
+            | Self::Comparison(_)
+            | Self::Extrema(_)
             | Self::Timestamp(_)
             | Self::TimestampWithTimeZone(_)
             | Self::MapWithUninhabitedKey { .. } => true,
@@ -238,7 +266,14 @@ impl TypeSpec {
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
-            Self::Timestamp(_) | Self::TimestampWithTimeZone(_) => self.write_canonical(output),
+            Self::Time(_)
+            | Self::TimeWithTimeZone(_)
+            | Self::Timestamp(_)
+            | Self::TimestampWithTimeZone(_) => self.write_canonical(output),
+            Self::Interval(pattern, _) => output.push_str(pattern.public_sql()),
+            Self::Comparison(_) => output.push('T'),
+            Self::Extrema(variable) => output.push_str(variable),
+            Self::DecimalResult(result) => output.push_str(result.public_sql()),
             Self::AnyDecimal128 | Self::Decimal128Of(_) | Self::Decimal256Of(_) => {
                 output.push_str("decimal(p,s)");
             }
@@ -316,11 +351,36 @@ impl TypeSpec {
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
-            Self::Timestamp(name) | Self::TimestampWithTimeZone(name) => {
-                output.push_str("timestamp(");
+            Self::Interval(pattern, name) => {
+                output.push_str(pattern.key());
+                output.push('<');
+                output.push_str(name);
+                output.push('>');
+            }
+            Self::Comparison(domain) => output.push_str(domain.key()),
+            Self::Extrema(name) => {
+                output.push_str("extrema<");
+                output.push_str(name);
+                output.push('>');
+            }
+            Self::DecimalResult(result) => output.push_str(result.public_sql()),
+            Self::Time(name)
+            | Self::TimeWithTimeZone(name)
+            | Self::Timestamp(name)
+            | Self::TimestampWithTimeZone(name) => {
+                output.push_str(
+                    if matches!(self, Self::Time(_) | Self::TimeWithTimeZone(_)) {
+                        "time("
+                    } else {
+                        "timestamp("
+                    },
+                );
                 output.push_str(name);
                 output.push(')');
-                if matches!(self, Self::TimestampWithTimeZone(_)) {
+                if matches!(
+                    self,
+                    Self::TimestampWithTimeZone(_) | Self::TimeWithTimeZone(_)
+                ) {
                     output.push_str(" with time zone");
                 }
             }
@@ -512,8 +572,15 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Binary | TypeSpec::Bitmap => DataType::Binary,
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
-        TypeSpec::Timestamp(_) | TypeSpec::TimestampWithTimeZone(_) => {
-            return Err("timestamp precision requires complete SQL value types".into());
+        TypeSpec::Time(_)
+        | TypeSpec::TimeWithTimeZone(_)
+        | TypeSpec::Interval(..)
+        | TypeSpec::Comparison(_)
+        | TypeSpec::Extrema(_)
+        | TypeSpec::DecimalResult(_)
+        | TypeSpec::Timestamp(_)
+        | TypeSpec::TimestampWithTimeZone(_) => {
+            return Err("parameterized declarations require complete SQL value types".into());
         }
 
         TypeSpec::LargeInt => {
@@ -591,7 +658,7 @@ pub(crate) enum BindMode {
 pub(crate) struct Bindings {
     entries: Vec<(&'static str, FunctionValueType)>,
     character_widths: Vec<(&'static str, Option<u32>)>,
-    timestamp_precisions: Vec<(&'static str, TemporalPrecision)>,
+    temporal_precisions: Vec<(&'static str, TemporalPrecision)>,
     ordinary_views: bool,
     ordinary_offsets: bool,
 }
@@ -631,7 +698,7 @@ impl Bindings {
         }
     }
 
-    fn bind_timestamp_precision<E>(
+    fn bind_temporal_precision<E>(
         &mut self,
         name: &'static str,
         precision: TemporalPrecision,
@@ -639,7 +706,7 @@ impl Bindings {
         creation: &mut ScalarConstruction<'_, E>,
     ) -> Result<bool, ConstructionFailure<E>> {
         if let Some((_, bound)) = self
-            .timestamp_precisions
+            .temporal_precisions
             .iter_mut()
             .find(|(n, _)| *n == name)
         {
@@ -649,13 +716,13 @@ impl Bindings {
             }
             return Ok(*bound == precision);
         }
-        creation.push(&self.timestamp_precisions)?;
-        self.timestamp_precisions.push((name, precision));
+        creation.push(&self.temporal_precisions)?;
+        self.temporal_precisions.push((name, precision));
         Ok(true)
     }
 
-    pub(crate) fn timestamp_precision(&self, name: &str) -> Option<TemporalPrecision> {
-        self.timestamp_precisions
+    pub(crate) fn temporal_precision(&self, name: &str) -> Option<TemporalPrecision> {
+        self.temporal_precisions
             .iter()
             .find_map(|(bound, precision)| (*bound == name).then_some(*precision))
     }
@@ -1113,21 +1180,32 @@ pub(crate) fn unify_value_with_construction<E>(
         return Ok(false);
     }
     Ok(match spec {
-        TypeSpec::Timestamp(name) | TypeSpec::TimestampWithTimeZone(name) => {
-            let zoned = matches!(spec, TypeSpec::TimestampWithTimeZone(_));
-            let coercion = matches!(mode, BindMode::TrinoCoercion);
-            let precision = match ty.value_type().kind() {
-                ValueKind::Temporal(TemporalType::Timestamp(precision)) if !zoned || coercion => {
-                    *precision
-                }
-                ValueKind::Temporal(TemporalType::TimestampWithTimeZone(precision)) if zoned => {
-                    *precision
-                }
-                ValueKind::Scalar(DataType::Date32) if coercion => TemporalPrecision::WHOLE_SECONDS,
-                ValueKind::Scalar(DataType::Null) if coercion => TemporalPrecision::DEFAULT,
-                _ => return Ok(false),
+        TypeSpec::Time(name)
+        | TypeSpec::TimeWithTimeZone(name)
+        | TypeSpec::Timestamp(name)
+        | TypeSpec::TimestampWithTimeZone(name) => {
+            let Some(precision) = spec.temporal_precision(ty, mode) else {
+                return Ok(false);
             };
-            bindings.bind_timestamp_precision(name, precision, mode, creation)?
+            bindings.bind_temporal_precision(name, precision, mode, creation)?
+        }
+        TypeSpec::Interval(pattern, name) => {
+            let Some(target) = pattern.target(ty, mode)? else {
+                return Ok(false);
+            };
+            let value = creation.temporal(target, ty.nullable())?;
+            bindings.bind_value_with_construction(name, &value, mode, creation)?
+        }
+        TypeSpec::Comparison(_) => {
+            bindings.bind_value_with_construction("T", ty, BindMode::TrinoCoercion, creation)?
+        }
+        TypeSpec::Extrema(name) => {
+            bindings.bind_value_with_construction(name, ty, BindMode::TrinoCoercion, creation)?
+        }
+        TypeSpec::DecimalResult(_) => {
+            return Err(ConstructionFailure::Rule(
+                "derived decimal cannot be a parameter".into(),
+            ));
         }
         TypeSpec::Character(kind, width) => {
             let actual_width = match ty.value_type().kind() {
@@ -1262,6 +1340,9 @@ pub(crate) fn unify_value_with_construction<E>(
                     }
             }
         }
+        // The legacy negation catalogue still needs the UNKNOWN competitor.
+        // Remove this arm's coercions with that catalogue. Authored declarations
+        // require the logical identity before candidate enumeration.
         TypeSpec::LargeInt => {
             if ty.data_type() == &DataType::Null
                 || (ty.logical_type() == ValueLogicalType::LargeInt
@@ -1353,71 +1434,6 @@ pub fn ambiguous_overload<'a>(
     crate::FunctionBindingError::AmbiguousOverload {
         arguments: arguments.into_iter().map(render_value_type).collect(),
         candidates: Box::new([]),
-    }
-}
-
-pub(crate) fn render_value_type(ty: &FunctionValueType) -> String {
-    render_kind(ty.value_type().kind())
-}
-
-fn render_kind(kind: &ValueKind) -> String {
-    match kind {
-        ValueKind::Scalar(carrier) => match carrier {
-            DataType::Null => "unknown".into(),
-            DataType::Boolean => "boolean".into(),
-            DataType::Int8 => "tinyint".into(),
-            DataType::Int16 => "smallint".into(),
-            DataType::Int32 => "integer".into(),
-            DataType::Int64 => "bigint".into(),
-            DataType::Float32 => "real".into(),
-            DataType::Float64 => "double".into(),
-            DataType::Date32 => "date".into(),
-            DataType::Decimal128(p, s) | DataType::Decimal256(p, s) => format!("decimal({p},{s})"),
-            other => other.to_string(),
-        },
-        ValueKind::String => "varchar".into(),
-        ValueKind::Binary => "varbinary".into(),
-        ValueKind::BoundedCharacter(ty) => {
-            let name = match ty.kind() {
-                CharacterKind::Char => "char",
-                CharacterKind::Varchar => "varchar",
-            };
-            format!("{name}({})", ty.length())
-        }
-        ValueKind::Temporal(ty) => match ty {
-            TemporalType::Timestamp(precision) => format!("timestamp({})", precision.digits()),
-            TemporalType::TimestampWithTimeZone(precision) => {
-                format!("timestamp({}) with time zone", precision.digits())
-            }
-            TemporalType::Time(precision) => format!("time({})", precision.digits()),
-            TemporalType::TimeWithTimeZone(precision) => {
-                format!("time({}) with time zone", precision.digits())
-            }
-            TemporalType::Interval(qualifier) if qualifier.is_year_month() => {
-                "interval year to month".into()
-            }
-            TemporalType::Interval(_) => "interval day to second".into(),
-        },
-        ValueKind::List(item) | ValueKind::FixedSizeList { item, .. } => {
-            format!("array({})", render_kind(item.kind()))
-        }
-        ValueKind::Map { key, value } => {
-            format!(
-                "map({}, {})",
-                render_kind(key.kind()),
-                render_kind(value.kind())
-            )
-        }
-        ValueKind::Struct(fields) => format!(
-            "row({})",
-            fields
-                .iter()
-                .map(|field| render_kind(field.value_type().kind()))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        ValueKind::Nominal(ty) => format!("{ty:?}").to_ascii_lowercase(),
-        ValueKind::Union(_) => "union".into(),
     }
 }
 

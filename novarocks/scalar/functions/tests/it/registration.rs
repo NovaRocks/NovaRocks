@@ -22,18 +22,19 @@ use arrow_schema::DataType;
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, CheckedCallPreparationFailure, CheckedPureInstallation,
     EngineFunctionCatalog, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
-    FunctionBindingCreationFailure, FunctionBindingError, FunctionBindingRequest,
-    FunctionCatalogError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
-    FunctionKind, FunctionOverloadId, FunctionResultType, FunctionSpecializationFailure,
-    FunctionValueType, FunctionVisibility, FunctionVolatility, KernelEvaluationControl,
-    KernelFailure, PreparedPureKernel, PreparedScalarKernel, PureCatalogError,
-    PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract, ScalarCallInput,
-    ScalarKernelInstance, SelectedValues,
+    FunctionArgumentType, FunctionBindingCreationFailure, FunctionBindingError,
+    FunctionBindingRequest, FunctionCatalogError, FunctionFailureBehavior, FunctionId,
+    FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionResultType,
+    FunctionSpecializationFailure, FunctionValueType, FunctionVisibility, FunctionVolatility,
+    KernelEvaluationControl, KernelFailure, PreparedPureKernel, PreparedScalarKernel,
+    PureCatalogError, PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract,
+    ScalarCallInput, ScalarKernelInstance, SelectedValues,
     authoring::{
-        ArgumentControl, CharacterWidth, FunctionEffectDeclaration, FunctionInstanceState,
-        FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
-        ScalarImplementation, ScalarOverload, ScalarPartialDefinition, ScalarResultType, Signature,
-        TypeSpec,
+        ArgumentControl, CharacterWidth, ComparisonDomain, DecimalResult,
+        FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, IntervalPattern,
+        ObservableEffects, PureCompileControl, ScalarFunctionFacts, ScalarImplementation,
+        ScalarOverload, ScalarPartialDefinition, ScalarResultType, Signature, TypeSpec,
+        render_value_type,
         row::{Double, RowFailure, RowFunction, RowKernelFactory, RowResult, RowWork},
     },
     testkit::{
@@ -717,27 +718,29 @@ fn frozen_preparation_uses_the_original_schema_creator() {
         &bound.selected
     ));
 
-    let failure_at = requests.get();
-    let mut consumed = 0;
-    let mut refuse_layout = |_: Layout| {
-        consumed += 1;
-        if consumed == failure_at {
-            Err("original creator refused")
-        } else {
-            Ok(())
-        }
-    };
-    let mut creation = ValueSchemaCreation::new(
-        ValueTypeStorageLifetime::pure(),
-        &mut refuse_layout,
-        &mut observe_opaque,
-    );
-    assert!(matches!(
-        prepare(&mut creation),
-        Err(CheckedCallPreparationFailure::Binding(
-            FunctionBindingCreationFailure::Creator("original creator refused")
-        ))
-    ));
+    for failure_at in 1..=requests.get() {
+        let mut consumed = 0;
+        let mut refuse_layout = |_: Layout| {
+            consumed += 1;
+            if consumed == failure_at {
+                Err("original creator refused")
+            } else {
+                Ok(())
+            }
+        };
+        let mut creation = ValueSchemaCreation::new(
+            ValueTypeStorageLifetime::pure(),
+            &mut refuse_layout,
+            &mut observe_opaque,
+        );
+        assert!(matches!(
+            prepare(&mut creation),
+            Err(CheckedCallPreparationFailure::Binding(
+                FunctionBindingCreationFailure::Creator("original creator refused")
+            ))
+        ));
+        assert_eq!(consumed, failure_at);
+    }
 }
 
 #[test]
@@ -826,4 +829,454 @@ fn neither_types_nor_call_evidence_may_widen_a_row_error_bound() {
             ))
         ));
     }
+}
+
+fn bind_types(
+    catalog: &PureEngineFunctionCatalog,
+    values: &[FunctionValueType],
+) -> Result<novarocks_functions::testkit::BoundCall, FunctionBindingError> {
+    let arguments: Vec<_> = values.iter().cloned().map(argument).collect();
+    CallCase::scalar(NAME, catalog, CallBinding::User(NAME), &arguments).bind(&Control)
+}
+
+fn formal(bound: &novarocks_functions::testkit::BoundCall, index: usize) -> &FunctionValueType {
+    let FunctionArgumentType::Value(value) = &bound.selected.argument_types[index] else {
+        panic!("expected a scalar argument");
+    };
+    value
+}
+
+fn refuse_operation(
+    _: &[FunctionValueType],
+    _: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError> {
+    work.step()?;
+    Err(FunctionBindingError::InvalidBinding(
+        "operation unavailable".into(),
+    ))
+}
+
+#[test]
+fn operation_availability_is_checked_only_for_the_winner_or_exact_replay() {
+    let bigint = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let double = fixed(TypeSpec::Float64, TypeSpec::Float64);
+    let inputs = [argument(FunctionValueType::new(DataType::Int32, false))];
+    let function = FunctionId::try_new(FUNCTION).unwrap();
+    for missing_bigint in [false, true] {
+        let require = |s: &Signature, missing| {
+            batch_overload(if missing {
+                s.clone().with_requirement(refuse_operation)
+            } else {
+                s.clone()
+            })
+        };
+        let catalog = installed(&bound([
+            ("first", part(vec![require(&bigint, missing_bigint)])),
+            ("second", part(vec![require(&double, !missing_bigint)])),
+        ]));
+        let ordinary =
+            CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &inputs).bind(&Control);
+        if missing_bigint {
+            assert!(
+                matches!(ordinary, Err(FunctionBindingError::InvalidBinding(message)) if message.as_ref() == "operation unavailable")
+            );
+        } else {
+            assert_eq!(ordinary.unwrap().selected.overload, identity(&bigint));
+        }
+        for (signature, missing, target) in [
+            (&bigint, missing_bigint, DataType::Int64),
+            (&double, !missing_bigint, DataType::Float64),
+        ] {
+            let overload = identity(signature);
+            let inputs = [argument(FunctionValueType::new(target, false))];
+            let exact = CallCase::scalar(
+                NAME,
+                &catalog,
+                CallBinding::Exact {
+                    function: &function,
+                    overload: &overload,
+                },
+                &inputs,
+            )
+            .bind(&Control);
+            if missing {
+                assert!(
+                    matches!(exact, Err(FunctionBindingError::InvalidBinding(message)) if message.as_ref() == "operation unavailable")
+                );
+            } else {
+                assert_eq!(exact.unwrap().selected.overload, overload);
+            }
+        }
+    }
+}
+
+#[test]
+fn decimal_arguments_bind_independently_and_publish_a_derived_result() {
+    fn derive(
+        operands: &[FunctionValueType],
+        _: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<ScalarResultType, FunctionBindingError> {
+        work.step()?;
+        assert_eq!(operands[0].data_type(), &DataType::Decimal128(10, 0));
+        assert_eq!(operands[1].data_type(), &DataType::Decimal128(3, 2));
+        Ok(ScalarResultType::Decimal128 {
+            precision: 13,
+            scale: 2,
+            nullable: true,
+        })
+    }
+    let signature = Signature::new(
+        vec![TypeSpec::Decimal128Of("a"), TypeSpec::Decimal128Of("b")],
+        TypeSpec::DecimalResult(DecimalResult::Arithmetic),
+    );
+    let mut definition = batch_overload(signature.clone());
+    definition.result_type = Some(derive);
+    let catalog = installed(&bound([("decimal", part(vec![definition]))]));
+    let public = catalog.public_function_overloads().next().unwrap();
+    assert_eq!(public.argument_types, "decimal(p1,s1), decimal(p2,s2)");
+    assert_eq!(public.return_type, "decimal(result_precision,result_scale)");
+    let right = FunctionValueType::new(DataType::Decimal128(3, 2), true);
+    let selection = bind_types(
+        &catalog,
+        &[
+            FunctionValueType::new(DataType::Int32, false),
+            right.clone(),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result(&selection).data_type(), &DataType::Decimal128(13, 2));
+    assert!(!formal(&selection, 0).nullable());
+    let inputs = [argument(formal(&selection, 0).clone()), argument(right)];
+    let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &inputs);
+    let replay = certify_pair(&case, &identity(&signature));
+    assert_eq!(result(replay.bound()), result(&selection));
+}
+
+#[test]
+fn explicit_logical_identity_is_required_for_wide_integer_operands() {
+    use novarocks_scalar_types::ValueLogicalType;
+    let wide = fixed(TypeSpec::LargeInt, TypeSpec::LargeInt);
+    let catalog = installed(&bound([("wide", part(vec![batch_overload(wide.clone())]))]));
+    let bytes = DataType::FixedSizeBinary(16);
+    let nominal =
+        |domain| FunctionValueType::try_with_logical_type(bytes.clone(), true, domain).unwrap();
+    let int = nominal(ValueLogicalType::LargeInt);
+    assert_eq!(
+        bind_types(&catalog, std::slice::from_ref(&int))
+            .unwrap()
+            .selected
+            .overload,
+        identity(&wide)
+    );
+    for refused in [
+        FunctionValueType::new(DataType::Null, true),
+        FunctionValueType::new(DataType::Int64, false),
+        nominal(ValueLogicalType::Uuid),
+        FunctionValueType::new(bytes, true),
+    ] {
+        assert!(matches!(
+            bind_types(&catalog, &[refused]),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
+}
+
+#[test]
+fn equality_preserves_signed_array_layouts_and_does_not_grant_ordering() {
+    use arrow_schema::Field;
+    let array = |name: &str, ty, nullable| {
+        FunctionValueType::new(
+            DataType::List(Arc::new(Field::new(name, ty, true))),
+            nullable,
+        )
+    };
+    let inputs = [
+        array("narrow", DataType::Int8, false),
+        array("wide", DataType::Int64, true),
+    ];
+    for domain in [
+        ComparisonDomain::Equality,
+        ComparisonDomain::Ordering,
+        ComparisonDomain::Identity,
+        ComparisonDomain::FloatEquality,
+    ] {
+        let signature =
+            Signature::comparison(domain).with_requirement(|_, _, work| Ok(work.step()?));
+        let catalog = installed(&bound([(
+            "comparison",
+            part(vec![batch_overload(signature)]),
+        )]));
+        let selected = bind_types(&catalog, &inputs);
+        match domain {
+            ComparisonDomain::Equality => {
+                let selected = selected.unwrap();
+                assert_eq!(formal(&selected, 0), &inputs[0]);
+                assert_eq!(formal(&selected, 1), &inputs[1]);
+            }
+            ComparisonDomain::Identity => {
+                let selected = selected.unwrap();
+                assert_eq!(
+                    formal(&selected, 0).data_type(),
+                    formal(&selected, 1).data_type()
+                );
+                assert!(!formal(&selected, 0).nullable());
+                assert!(formal(&selected, 1).nullable());
+            }
+            _ => assert!(matches!(
+                selected,
+                Err(FunctionBindingError::NoMatchingOverload)
+            )),
+        }
+    }
+    let signature = Signature::variadic(vec![TypeSpec::Extrema("E")], TypeSpec::Any("E"));
+    let catalog = installed(&bound([("extrema", part(vec![batch_overload(signature)]))]));
+    assert!(matches!(
+        bind_types(&catalog, &[]),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
+    assert!(bind_types(&catalog, &inputs).is_ok());
+    let single = bind_types(&catalog, &inputs[..1]).unwrap();
+    assert_eq!(result(&single), &inputs[0]);
+    let unknown = FunctionValueType::new(DataType::Null, true);
+    let nulls = bind_types(&catalog, &[unknown.clone(), unknown.clone()]).unwrap();
+    assert_eq!(result(&nulls), &unknown);
+    let mixed = bind_types(
+        &catalog,
+        &[
+            unknown,
+            FunctionValueType::new(DataType::Int16, true),
+            FunctionValueType::new(DataType::Int64, false),
+        ],
+    )
+    .unwrap();
+    assert_eq!(result(&mixed).data_type(), &DataType::Int64);
+    assert!(formal(&mixed, 0).nullable());
+    assert!(!formal(&mixed, 2).nullable());
+}
+
+#[test]
+fn interval_shift_and_scale_use_distinct_formals_on_replay() {
+    use novarocks_scalar_types::{IntervalField::*, IntervalQualifier, TemporalPrecision as P};
+    let delta = TypeSpec::Interval(IntervalPattern::DayTime, "i");
+    let scale = Signature::new(vec![delta.clone(), TypeSpec::Float64], delta);
+    let shift = Signature::new(
+        vec![
+            TypeSpec::Date,
+            TypeSpec::Interval(IntervalPattern::DayToSecond, "i"),
+        ],
+        TypeSpec::Date,
+    );
+    let catalog = installed(&bound([(
+        "time",
+        part(vec![
+            batch_overload(scale.clone()),
+            batch_overload(shift.clone()),
+        ]),
+    )]));
+    let day =
+        TemporalType::Interval(IntervalQualifier::new(Day, Day, 4, P::WHOLE_SECONDS).unwrap());
+    let day = typed_value(ValueKind::Temporal(day), day.carrier());
+    for factor in [DataType::Null, DataType::Int32, DataType::Decimal128(2, 1)] {
+        let selected = bind_types(
+            &catalog,
+            &[day.clone(), FunctionValueType::new(factor, true)],
+        )
+        .unwrap();
+        assert_eq!(formal(&selected, 0), &day);
+        assert_eq!(formal(&selected, 1).data_type(), &DataType::Float64);
+        assert_eq!(result(&selected), &day);
+        let inputs = [
+            argument(day.clone()),
+            argument(formal(&selected, 1).clone()),
+        ];
+        certify_pair(
+            &CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &inputs),
+            &identity(&scale),
+        );
+    }
+    let date = FunctionValueType::new(DataType::Date32, false);
+    let selected = bind_types(&catalog, &[date.clone(), day]).unwrap();
+    assert_eq!(
+        render_value_type(formal(&selected, 1)),
+        "interval day(4) to second(0)"
+    );
+    let inputs = [argument(date), argument(formal(&selected, 1).clone())];
+    certify_pair(
+        &CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &inputs),
+        &identity(&shift),
+    );
+}
+
+#[test]
+fn decimal_variable_specificity_and_null_instantiation_are_independent_of_order() {
+    use TypeSpec::{Decimal128Of, Float32, Float64, Int8, Int32};
+    let decimal = Decimal128Of("D");
+    let null = FunctionValueType::new(DataType::Null, true);
+    for include_integer in [false, true] {
+        for reverse in [false, true] {
+            let mut forms = vec![
+                batch_overload(fixed(Float32, Float32)),
+                batch_overload(fixed(Float64, Float64)),
+            ];
+            if include_integer {
+                forms.push(batch_overload(fixed(Int8, Int8)));
+            }
+            let mut integral = batch_overload(fixed(
+                decimal.clone(),
+                TypeSpec::DecimalResult(DecimalResult::Integral),
+            ));
+            integral.result_type = Some(|_, _, _| {
+                Ok(ScalarResultType::Decimal128 {
+                    precision: 1,
+                    scale: 0,
+                    nullable: true,
+                })
+            });
+            let mut rescaled = batch_overload(Signature::new(
+                vec![decimal.clone(), Int32],
+                TypeSpec::DecimalResult(DecimalResult::Rescaled),
+            ));
+            rescaled.result_type = Some(|_, _, _| {
+                Ok(ScalarResultType::Decimal128 {
+                    precision: 4,
+                    scale: 2,
+                    nullable: true,
+                })
+            });
+            forms.extend([integral, rescaled]);
+            if reverse {
+                forms.reverse();
+            }
+            let catalog = installed(&bound([("numeric", part(forms))]));
+            let selected = bind_types(&catalog, std::slice::from_ref(&null)).unwrap();
+            assert_eq!(
+                formal(&selected, 0).data_type(),
+                &if include_integer {
+                    DataType::Int8
+                } else {
+                    DataType::Decimal128(1, 0)
+                }
+            );
+            for (source, precision) in [
+                (DataType::Int16, 5),
+                (DataType::Int32, 10),
+                (DataType::Int64, 19),
+            ] {
+                let selected =
+                    bind_types(&catalog, &[FunctionValueType::new(source, false)]).unwrap();
+                assert_eq!(
+                    formal(&selected, 0).data_type(),
+                    &DataType::Decimal128(precision, 0)
+                );
+            }
+            let value = FunctionValueType::new(DataType::Decimal128(3, 2), false);
+            let selected = bind_types(
+                &catalog,
+                &[value.clone(), FunctionValueType::new(DataType::Int16, true)],
+            )
+            .unwrap();
+            assert_eq!(formal(&selected, 1).data_type(), &DataType::Int32);
+            assert_eq!(result(&selected).data_type(), &DataType::Decimal128(4, 2));
+            assert!(matches!(
+                bind_types(
+                    &catalog,
+                    &[value, FunctionValueType::new(DataType::Int64, true)]
+                ),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+            assert!(matches!(
+                bind_types(
+                    &catalog,
+                    &[FunctionValueType::new(DataType::Decimal128(3, -1), false)]
+                ),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ));
+            for (args, ret) in [
+                ("decimal(p,s)", "decimal(rp,0)"),
+                ("decimal(p,s), integer", "decimal(rp,s)"),
+            ] {
+                assert!(
+                    catalog
+                        .public_function_overloads()
+                        .any(|row| row.argument_types == args && row.return_type == ret)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unknown_tie_compares_the_realized_temporal_results_and_full_precision() {
+    use novarocks_scalar_types::TemporalPrecision as P;
+    let day = TypeSpec::Interval(IntervalPattern::DayToSecond, "i");
+    let year = TypeSpec::Interval(IntervalPattern::YearToMonth, "i");
+    let stamp = TypeSpec::Timestamp("p");
+    let mut shift = batch_overload(Signature::new(vec![stamp.clone(), day], stamp.clone()));
+    shift.result_type = Some(|args, _, work| {
+        work.step()?;
+        let precision = args[0]
+            .value_type()
+            .temporal()
+            .unwrap()
+            .precision()
+            .max(args[1].value_type().temporal().unwrap().precision());
+        Ok(ScalarResultType::Temporal {
+            ty: TemporalType::Timestamp(precision),
+            nullable: true,
+        })
+    });
+    let year_shift = batch_overload(Signature::new(vec![stamp.clone(), year], stamp));
+    let catalog = installed(&bound([("shifts", part(vec![shift, year_shift]))]));
+    let bind = |p| {
+        let ty = TemporalType::Timestamp(p);
+        bind_types(
+            &catalog,
+            &[
+                typed_value(ValueKind::Temporal(ty), ty.carrier()),
+                FunctionValueType::new(DataType::Null, true),
+            ],
+        )
+    };
+    let FunctionBindingError::AmbiguousOverload {
+        arguments,
+        candidates,
+    } = bind(P::DEFAULT).unwrap_err()
+    else {
+        panic!("the two result precisions must not tie")
+    };
+    assert_eq!(&*arguments, &["timestamp(3)", "unknown"]);
+    assert_eq!(
+        &*candidates,
+        &[
+            "(timestamp(3), interval day(9) to second(6)) -> timestamp(6)",
+            "(timestamp(3), interval year(9) to month) -> timestamp(3)",
+        ]
+    );
+    assert_eq!(
+        render_value_type(result(&bind(P::MICROSECONDS).unwrap())),
+        "timestamp(6)"
+    );
+}
+
+#[test]
+fn complete_type_names_preserve_nested_fields_and_observe_cancellation() {
+    use arrow_schema::Field;
+    use novarocks_functions::authoring::write_type_name;
+    let ty = FunctionValueType::new(
+        DataType::Struct(vec![Field::new("a\"b", DataType::Int64, true)].into()),
+        true,
+    );
+    let mut name = String::new();
+    let mut remaining = 2;
+    let status = write_type_name(ty.value_type(), &mut name, || {
+        if remaining == 0 {
+            return Err("cancelled");
+        }
+        remaining -= 1;
+        Ok(())
+    });
+    assert_eq!(status, Err("cancelled"));
+    assert_eq!(render_value_type(&ty), r#"row("a""b" bigint)"#);
 }
