@@ -593,8 +593,10 @@ impl QueryTaskExecution {
             return;
         }
         let kind = reply.kind();
-        if kind == OperationKind::AcquireParticipationAdmissionTicket
-            && reply.local_workload_refusal().is_some()
+        if matches!(
+            kind,
+            OperationKind::AcquireParticipationAdmissionTicket | OperationKind::UpdateParticipation
+        ) && reply.local_workload_refusal().is_some()
             && self.lifecycle_owner_tracks(target, kind, operation)
         {
             // The local refusal closes only this replay. Its earlier

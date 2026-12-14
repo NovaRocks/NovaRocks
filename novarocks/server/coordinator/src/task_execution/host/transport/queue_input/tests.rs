@@ -20,7 +20,10 @@ use novarocks_coordination_types::AttemptActionId;
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
     WorkloadConfig, WorkloadControl,
-    joint_admission::{JointProgress, JointProgressDriver, ResponsibilityConfig},
+    joint_admission::{
+        JointAdjustmentReceipt, JointProgress, JointProgressDriver, JointTryBegin,
+        ResponsibilityConfig,
+    },
 };
 use std::{
     alloc::Layout,
@@ -42,6 +45,7 @@ pub(crate) struct Governed {
     root: novarocks_workload_control::RootWork,
     window: novarocks_workload_control::ResultWindowGrant,
     listener: std::net::TcpListener,
+    origin: novarocks_resource_api::SharedDependency,
 }
 impl Governed {
     pub(crate) fn new() -> Self {
@@ -97,10 +101,9 @@ impl Governed {
             .selected_network_origin(endpoint.unwrap_or(&local_endpoint).rpc_endpoint())
             .unwrap()
             .into_owned();
+        let origin = novarocks_resource_api::SharedDependency::Network(origin);
         let mut binding = scope.begin_control_binding().unwrap();
-        binding
-            .push_dependency(&novarocks_resource_api::SharedDependency::Network(origin))
-            .unwrap();
+        binding.push_dependency(&origin).unwrap();
         binding.end_change().unwrap();
         let mut pending = binding.submit().unwrap();
         drive(&mut driver);
@@ -126,8 +129,34 @@ impl Governed {
             root,
             window,
             listener,
+            origin,
         }
     }
+
+    pub(crate) fn pending_rebinding(&mut self) -> JointAdjustmentReceipt {
+        let scope = self.root.owner.scope();
+        let JointTryBegin::Started(mut binding) = scope.try_begin_control_binding().unwrap() else {
+            panic!("expected a proposal slot for an existing network origin");
+        };
+        binding.push_dependency(&self.origin).unwrap();
+        binding.end_change().unwrap();
+        let mut pending = binding.submit().unwrap();
+        self.progress();
+        match Pin::new(&mut pending).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(mut grant)) => grant.adjustment.take().unwrap(),
+            _ => panic!("reselecting the original network origin must grant"),
+        }
+    }
+
+    pub(crate) fn install_rebinding(&mut self, mut pending: JointAdjustmentReceipt) {
+        pending
+            .install_control_scope_in(&self.root.owner.scope())
+            .unwrap()
+            .notify();
+        drop(pending);
+        self.progress();
+    }
+
     pub(crate) fn authority(&self) -> RpcAsyncActionAuthority {
         self.window
             .retain_alias()
@@ -160,6 +189,7 @@ impl Governed {
             root,
             window,
             listener,
+            origin: _,
         } = self;
         drop((window, listener));
         root.owner.complete_after_terminal_cancel_settled();

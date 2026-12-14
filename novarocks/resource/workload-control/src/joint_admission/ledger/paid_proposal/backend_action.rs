@@ -327,7 +327,7 @@ fn node_facts<'a>(
     state: &'a State,
     node_fence: &RpcNodeFence,
     foreground: bool,
-) -> Result<&'a Arc<ResponsibilityFacts>, WorkError> {
+) -> Result<(&'a Arc<ResponsibilityFacts>, bool), WorkError> {
     let ledger = state.joint.as_ref().ok_or(WorkError::NotReady)?;
     if ledger.driver_closed {
         return Err(WorkError::Closed);
@@ -352,7 +352,6 @@ fn node_facts<'a>(
         || claim.owner != ClaimOwner::ControlSlot(node_fence.slot)
         || claim.structure_revision != node_fence.structure_revision
         || claim.release_revision != node_fence.release_revision
-        || claim.pending.is_some()
         || claim.amounts != slot.base
         || claim.active_amounts != slot.base
         || claim.facts.key != claim.active_facts.key
@@ -368,7 +367,7 @@ fn node_facts<'a>(
             return Err(WorkError::Closed);
         }
     }
-    Ok(&claim.active_facts)
+    Ok((&claim.active_facts, claim.pending.is_some()))
 }
 fn source_facts<'a>(
     state: &'a State,
@@ -386,10 +385,15 @@ fn source_facts<'a>(
     // result holder leaves. It still needs both live original control nodes,
     // their exact slot/generation/revisions and a fresh paid Joint proof; it
     // neither retains nor reacquires the released result position.
-    Ok((
-        node_facts(state, &fence.root, fence.lane == JointLane::Foreground)?,
-        node_facts(state, &fence.execution, fence.lane == JointLane::Foreground)?,
-    ))
+    // Validate both original sources before reporting a normal contention
+    // refusal. A pending root must never hide a broken execution claim.
+    let foreground = fence.lane == JointLane::Foreground;
+    let (root, root_pending) = node_facts(state, &fence.root, foreground)?;
+    let (execution, execution_pending) = node_facts(state, &fence.execution, foreground)?;
+    if root_pending || execution_pending {
+        return Err(WorkError::RpcAdmissionConflict);
+    }
+    Ok((root, execution))
 }
 fn exact_union(
     facts: &ResponsibilityFacts,
@@ -779,5 +783,78 @@ impl BackendActionFence {
             frozen: false,
             lane: self.lane,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::joint_admission::tests::drive;
+
+    #[test]
+    fn an_approved_rebinding_is_pending_without_masking_a_broken_rpc_fence() {
+        let (control, _, mut driver) =
+            crate::scope::fixed_control_storage_tests::prototype_profile(8, 1, 2, 2);
+        let work = control
+            .try_begin_root(WorkRequest::new(WorkClass::Query))
+            .unwrap();
+        let scope = work.owner.scope();
+        let origin = SharedDependency::Network(
+            novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
+                &url::Url::parse("https://backend.example").unwrap(),
+            )
+            .unwrap(),
+        );
+        for initial in [true, false] {
+            let JointTryBegin::Started(mut binding) = scope.try_begin_control_binding().unwrap()
+            else {
+                panic!("original binding must have a proposal slot");
+            };
+            binding.push_dependency(&origin).unwrap();
+            binding.end_change().unwrap();
+            let mut submitted = binding.submit().unwrap();
+            drive(&mut driver);
+            let Poll::Ready(Ok(mut grant)) =
+                Pin::new(&mut submitted).poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("original binding was not granted");
+            };
+            if !initial {
+                let mut fence = capture_node(&scope).unwrap();
+                let state = control.inner.state.lock().unwrap();
+                let (active, pending) = node_facts(&state, &fence, true).unwrap();
+                assert!(pending);
+                assert_eq!(active.dependencies.len(), 1);
+                assert!(
+                    state
+                        .joint
+                        .as_ref()
+                        .unwrap()
+                        .control_has_domains_for_test(fence.claim, std::slice::from_ref(&origin))
+                );
+                fence.generation += 1;
+                assert!(matches!(
+                    node_facts(&state, &fence, true),
+                    Err(WorkError::Conflict)
+                ));
+            }
+            grant
+                .adjustment
+                .as_mut()
+                .unwrap()
+                .install_control_scope_in(&scope)
+                .unwrap()
+                .notify();
+            drop((grant, submitted));
+            drive(&mut driver);
+        }
+        let fence = capture_node(&scope).unwrap();
+        assert!(matches!(
+            node_facts(&control.inner.state.lock().unwrap(), &fence, true),
+            Ok((_, false))
+        ));
+        work.business.release();
+        work.owner.complete();
+        drive(&mut driver);
     }
 }

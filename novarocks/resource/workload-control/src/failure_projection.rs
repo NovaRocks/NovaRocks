@@ -37,6 +37,7 @@ impl FailureProjection for WorkError {
             Self::CapacityWaitTimeout => (FailureClass::Resource, 8, false),
             Self::AlreadyAdmitted => (FailureClass::Invariant, 9, false),
             Self::AlreadyWaitingForResource(_) => (FailureClass::Invariant, 10, false),
+            Self::RpcAdmissionConflict => (FailureClass::Control, 14, false),
             Self::Conflict => (FailureClass::Invariant, 11, false),
             Self::OwnerStillPresent => (FailureClass::Invariant, 12, false),
             Self::ArithmeticOverflow => (FailureClass::Resource, 13, false),
@@ -73,6 +74,27 @@ mod tests {
             WorkError::CapacityWaitTimeout.failure_fact().reason()
         );
     }
+    #[test]
+    fn rpc_contention_is_an_originating_control_failure() {
+        let error = WorkError::RpcAdmissionConflict;
+        let fact = error.failure_fact();
+        assert_eq!(fact.class(), FailureClass::Control);
+        assert_eq!(
+            fact.evidence(),
+            novarocks_failure_types::FailureEvidence::Originating
+        );
+        assert_eq!(fact.reason().domain(), domain::WORKLOAD.get());
+        assert_ne!(fact.reason(), WorkError::Conflict.failure_fact().reason());
+        assert_eq!(
+            WorkError::Conflict.failure_fact().class(),
+            FailureClass::Invariant
+        );
+        assert_eq!(
+            error.to_string(),
+            "RPC admission conflicts with a control binding adjustment"
+        );
+    }
+
     #[test]
     fn observing_the_existing_stop_is_not_a_new_originating_cause() {
         assert_eq!(

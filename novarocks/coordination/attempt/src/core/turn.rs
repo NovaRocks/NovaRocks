@@ -2131,6 +2131,19 @@ impl Core {
         terminal: crate::port_output::AttemptTerminal<AttemptFailure>,
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
+        if self.terminal.stop_reason().is_none()
+            && matches!(
+                &terminal,
+                crate::port_output::AttemptTerminal::Failed(AttemptFailure::Host(
+                    crate::failure::HostProjectedFailure {
+                        kind: crate::failure::HostFailureKind::Workload,
+                        ..
+                    }
+                ))
+            )
+        {
+            self.execution.stop_after_local_admission_refusal();
+        }
         let normal = matches!(terminal, crate::port_output::AttemptTerminal::Completed);
         result.effect = Some(self.port_effect(AttemptToLogicalBody::AttemptTerminal(terminal))?);
         if normal {

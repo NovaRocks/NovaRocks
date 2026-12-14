@@ -1275,3 +1275,99 @@ fn establish_authorization_requires_its_original_admission_ticket() {
     );
     assert!(ledger.snapshot(p).unwrap().identity.is_none());
 }
+
+#[test]
+fn local_refusal_closes_redemption_but_preserves_pending_and_late_grants() {
+    let p = participation(2);
+    let q = participation(3);
+    let mut ledger = ledger(&[p, q], 3, 2);
+    let original = grant(&mut ledger, p, 1);
+    let request = request(q, 2);
+    let pending = begin(&mut ledger, request, time(1));
+    assert!(matches!(
+        admission_settlement(&mut ledger, pending, request, None, None, true, time(2)),
+        Err(EstablishIssueError::AdmissionRejected)
+    ));
+    ledger.close_after_local_refusal();
+    assert!(!ledger.authority_open());
+    assert_eq!(
+        ledger.stand_down_fact(p),
+        Ok(EstablishStandDownFact::TicketExpires)
+    );
+    assert_eq!(
+        ledger.stand_down_fact(q),
+        Ok(EstablishStandDownFact::TicketExpires)
+    );
+    assert!(
+        ledger
+            .authorize(time(3), establish(p, original, 1))
+            .is_err()
+    );
+    let late = ticket(q, 2);
+    assert_eq!(
+        admission_settlement(
+            &mut ledger,
+            pending,
+            request,
+            Some(OperationOutcome::Accepted),
+            Some(late),
+            false,
+            time(3)
+        ),
+        Ok(AttemptAuthorizationDecision::AdmissionGranted)
+    );
+    assert_eq!(
+        ledger.stand_down_fact(q),
+        Ok(EstablishStandDownFact::TicketExpires)
+    );
+    assert!(ledger.authorize(time(4), establish(q, late, 2)).is_err());
+}
+
+#[test]
+fn local_refusal_only_retires_an_establish_excluded_by_its_entire_history() {
+    for prior_unknown in [false, true] {
+        let (mut ledger, p, first, op) = owned_issue(2);
+        let current = if prior_unknown {
+            ledger
+                .settle_establish(first, p, op, AttemptIssueSettlement::TransportUnknown)
+                .unwrap();
+            let next = reauthorize(&mut ledger, p, op, time(3)).unwrap();
+            ledger
+                .settle_establish(next, p, op, AttemptIssueSettlement::TransportOwned)
+                .unwrap();
+            next
+        } else {
+            first
+        };
+        ledger.close_after_local_refusal();
+        assert_eq!(
+            ledger.stand_down_fact(p),
+            Ok(EstablishStandDownFact::AbortRequired)
+        );
+        ledger
+            .settle_establish(current, p, op, AttemptIssueSettlement::DefinitelyUnsent)
+            .unwrap();
+        assert_eq!(
+            ledger.stand_down_fact(p),
+            Ok(if prior_unknown {
+                EstablishStandDownFact::AbortRequired
+            } else {
+                EstablishStandDownFact::TicketExpires
+            })
+        );
+        if prior_unknown {
+            ledger
+                .settle_establish(
+                    first,
+                    p,
+                    op,
+                    AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
+                )
+                .unwrap();
+            assert_eq!(
+                ledger.stand_down_fact(p),
+                Ok(EstablishStandDownFact::AbortRequired)
+            );
+        }
+    }
+}

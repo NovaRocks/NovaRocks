@@ -260,5 +260,19 @@ impl Drop for AdmitQueuedInput {
     }
 }
 
+/// Only the original workload admission boundary can identify a normal
+/// refusal. A missing transport row or inconsistent claim remains a fault.
+pub(super) fn is_local_rpc_refusal(error: &WorkError) -> bool {
+    matches!(
+        error,
+        WorkError::RpcAdmissionConflict
+            | WorkError::Cancelled(_)
+            | WorkError::Closed
+            | WorkError::Released
+            | WorkError::Capacity(_)
+            | WorkError::CapacityWaitTimeout
+    )
+}
+
 #[cfg(test)]
 pub(super) mod tests;

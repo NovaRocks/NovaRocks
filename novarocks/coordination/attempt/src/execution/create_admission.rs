@@ -249,10 +249,25 @@ impl QueryTaskExecution {
         let Some(row) = self.create_receipts.get(&reply.operation_id()) else {
             return;
         };
-        let still_unknown = reply.dispatch_result() == OperationDispatchResult::TransportUnknown
-            && self
-                .task_by_identity_ref(row.task)
-                .is_some_and(crate::remote_task::RemoteTask::create_result_is_unresolved);
+        let unresolved = self
+            .task_by_identity_ref(row.task)
+            .is_some_and(crate::remote_task::RemoteTask::create_result_is_unresolved);
+        if unresolved
+            && (reply.local_workload_refusal().is_some()
+                || matches!(
+                    reply.dispatch_result(),
+                    OperationDispatchResult::IngressRejected(_)
+                ))
+        {
+            // A refused replay cannot retire the original unknown generation.
+            return;
+        }
+        let still_unknown = unresolved
+            && matches!(
+                reply.dispatch_result(),
+                OperationDispatchResult::TransportUnknown
+                    | OperationDispatchResult::NonWorkerRejected
+            );
         self.create_receipts
             .get_mut(&reply.operation_id())
             .expect("pre-registered Create")
