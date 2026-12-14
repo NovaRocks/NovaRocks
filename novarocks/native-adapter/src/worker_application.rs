@@ -2559,11 +2559,6 @@ mod tests {
         use novarocks_connector_api::PureProviderProgramCatalog;
         use novarocks_execution_types::task_execution::identity::TaskIdentity;
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-        use novarocks_functions::{
-            EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
-            InstalledPureKernel, PureImplementationDeclaration, PureImplementationId,
-            PureKernelAbi,
-        };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_rpc_codec::identity::{
             encode_participation_ref, encode_task_identity, encode_task_operation_id,
@@ -2583,41 +2578,7 @@ mod tests {
         let mut limits = novarocks_plan_codec::physical_package_v2::test_support::decode_limits();
         limits.wire.max_input_bytes = 64;
         let metadata = test_execution_function_set();
-        let mut builder = EngineFunctionCatalogBuilder::new();
-        builder
-            .register(
-                metadata
-                    .catalog()
-                    .definition("rand", FunctionKind::Scalar)
-                    .expect("rand")
-                    .clone(),
-            )
-            .expect("register rand");
-        let functions = builder
-            .seal_pure(
-                [
-                    "builtin.scalar/rand/()->f64;strict;legacy",
-                    "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                    "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                    "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                    "builtin.scalar/rand/(i64)->i64;strict;coerce",
-                ]
-                .into_iter()
-                .map(|overload| InstalledPureKernel {
-                    function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                    kind: FunctionKind::Scalar,
-                    implementation: PureImplementationDeclaration {
-                        overload: FunctionOverloadId::try_new(overload).unwrap(),
-                        implementation: PureImplementationId::try_new(
-                            "builtin.scalar/rand/selected-v1",
-                        )
-                        .unwrap(),
-                        abi: PureKernelAbi::ScalarV1,
-                    },
-                    aggregate_state_format: None,
-                }),
-            )
-            .expect("sealed rand subset");
+        let functions = novarocks_builtin_functions::testkit::rng_subset();
         let providers = PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
             &[],
             vec![],

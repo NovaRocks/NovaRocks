@@ -809,16 +809,6 @@ impl FunctionBindingResolverOwner {
     ) -> Self {
         Self(BindingResolverOwnerKind::ArrayOrder(owner))
     }
-    #[cfg(any(test, novarocks_dev_controls))]
-    pub(crate) fn fixed_scalar_author(
-        &self,
-    ) -> Option<Arc<crate::builtin::catalogue::BuiltinScalarResolver>> {
-        match &self.0 {
-            BindingResolverOwnerKind::FixedScalar(owner) => Some(owner.clone()),
-            _ => None,
-        }
-    }
-
     /// Fresh FE authoring has no allocation creator. The MV state owners
     /// nevertheless require a loan from the sealed exact binding for it.
     pub(crate) fn requires_checked_preparation(&self) -> bool {

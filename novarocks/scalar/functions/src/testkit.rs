@@ -26,82 +26,11 @@ pub use call::*;
 pub use control::*;
 pub use counting_allocator::CountingAllocator;
 
-use crate::{
-    EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
-    InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
-    PureImplementationId, PureKernelAbi,
-};
 #[cfg(test)]
-use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-
-pub fn rng_subset() -> PureEngineFunctionCatalog {
-    let mut bundle = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_legacy_builtin_functions(&mut bundle).unwrap();
-    let definition = bundle
-        .definition("rand", FunctionKind::Scalar)
-        .unwrap()
-        .clone();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(definition).unwrap();
-    // This deliberately seals a real RAND-only subset, not the Server catalogue.
-    // These independent records name the actual installed implementation ABI.
-    builder
-        .seal_pure(
-            [
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| InstalledPureKernel {
-                function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: PureImplementationId::try_new(
-                        "builtin.scalar/rand/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap()
-}
-
-/// Compose the original ABS adapter with one narrower support rule for a
-/// compatibility test. The process declarations remain the same.
-pub fn catalogue_with_restricted_i32_abs(
-    metadata: &crate::EngineFunctionCatalog,
-) -> crate::EngineFunctionCatalog {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in metadata.definitions() {
-        let definition =
-            if definition.canonical_name() == "abs" && definition.kind() == FunctionKind::Scalar {
-                crate::builtin::definition_with_restricted_i32(definition).unwrap()
-            } else {
-                definition.clone()
-            };
-        builder.register(definition).unwrap();
-    }
-    builder.seal_bound().unwrap()
-}
+use crate::{EngineFunctionCatalogBuilder, PureEngineFunctionCatalog};
 
 #[cfg(test)]
-struct FixtureCompileControl;
-
-#[cfg(test)]
-impl PureCompileControl for FixtureCompileControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-// Use the same checked installation and declaration closure as Server.
+// Only the definitions contributed by this package are present.
 pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog> {
     static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
         std::sync::OnceLock::new();
@@ -113,16 +42,93 @@ pub fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFu
 #[cfg(test)]
 pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
     let metadata = crate::builtin::catalogue::builtin_engine_function_catalog();
-    let control = FixtureCompileControl;
     let mut builder = EngineFunctionCatalogBuilder::new();
     for definition in metadata.definitions() {
         if definition.pure_definition_exclusion().is_none() {
             builder.register(definition.clone()).unwrap();
         }
     }
-    let catalog = builder
+    builder
         .seal_checked_pure(metadata.checked_pure_installations())
-        .unwrap();
-    crate::validate_installed_operator_functions(&catalog, &control).unwrap();
-    catalog
+        .unwrap()
+}
+
+/// A minimal identity author for catalogue and preparation tests. Only the
+/// checked support profile changes when preparation is disabled.
+pub fn identity_scalar(
+    name: &'static str,
+    visibility: crate::FunctionVisibility,
+    refuse_preparation: bool,
+) -> crate::FunctionDefinition {
+    use crate::{
+        FunctionBindingRequest, FunctionFailureBehavior, FunctionIntrinsicRowError,
+        FunctionVolatility, KernelFailure, PureImplementationId, ScalarCallContract,
+        authoring::{
+            ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState,
+            FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
+            ScalarImplementation, ScalarOverload, ScalarPartialDefinition, Signature, TypeSpec,
+            registration::AuthoredScalar,
+            row::{Integer, RowFailure, RowFunction, RowKernelFactory, RowResult, RowWork},
+        },
+    };
+
+    struct Identity;
+    impl RowFunction for Identity {
+        type Inputs = Integer;
+        type Output = Integer;
+        type State = ();
+
+        fn prepare(
+            &self,
+            _: &ScalarCallContract,
+            _: FunctionBindingRequest<'_>,
+            _: &dyn PureCompileControl,
+        ) -> Result<(), KernelFailure> {
+            Ok(())
+        }
+
+        fn evaluate<'batch, 'row, 'control: 'row>(
+            &self,
+            _: &(),
+            input: Option<i32>,
+            _: &mut (),
+            _: &'row RowWork<'control>,
+        ) -> Result<RowResult<i32>, RowFailure> {
+            Ok(input.map_or(RowResult::Null, RowResult::Value))
+        }
+    }
+
+    AuthoredScalar::fixture(
+        ScalarPartialDefinition {
+            facts: ScalarFunctionFacts {
+                name,
+                visibility,
+                description: "",
+            },
+            overloads: vec![ScalarOverload {
+                signature: Signature::new(vec![TypeSpec::Int32], TypeSpec::Int32),
+                effects: FunctionEffectDeclaration {
+                    value_stability: FunctionVolatility::Immutable,
+                    own_row_error: FunctionIntrinsicRowError::NoRowError,
+                    failure_behavior: FunctionFailureBehavior::Propagate,
+                    null_behavior: FunctionNullBehavior::Strict,
+                    argument_control: ArgumentControl::OrderedNull,
+                    instance_state: FunctionInstanceState::None,
+                    observable_effects: ObservableEffects::NONE,
+                    environment_dependencies: Box::new([]),
+                },
+                implementation_id: PureImplementationId::try_new("test/identity/v1").unwrap(),
+                support_version: if refuse_preparation {
+                    "identity-denied-v1"
+                } else {
+                    "identity-v1"
+                },
+                result_type: None,
+                static_row_error: None,
+                refine_effects: None,
+                implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
+            }],
+        },
+        refuse_preparation,
+    )
 }

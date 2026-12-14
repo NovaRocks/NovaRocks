@@ -161,10 +161,6 @@ impl FunctionBindingResolver for RandOwner {
     }
 }
 impl PureFunctionMetadataOwner for RandOwner {
-    fn permits_filter_row_elimination(&self) -> bool {
-        true
-    }
-
     fn binding_resolver_owner(self: Arc<Self>) -> crate::FunctionBindingResolverOwner {
         crate::FunctionBindingResolverOwner::fixed_scalar(Arc::clone(&self.resolver))
     }

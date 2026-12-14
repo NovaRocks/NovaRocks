@@ -18,15 +18,14 @@
 //! Checked RAND fixture with the original physical Project, Filter and Limit.
 use super::{FixtureControl, options, package_admission};
 use arrow::datatypes::DataType;
+use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_connector_api::PureProviderProgramCatalog;
 use novarocks_expression::testkit::{
     ClaimAuthor, add_call, declare_call_controls, finish_unit, register_call_requests,
     register_constant,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
-use novarocks_functions::{
-    ConstantValue, FunctionArgument, PureEngineFunctionCatalog, testkit::rng_subset,
-};
+use novarocks_functions::{ConstantValue, FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{

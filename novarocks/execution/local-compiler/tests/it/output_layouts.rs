@@ -17,6 +17,7 @@
 
 use super::fragment_fixture::{compile, install_claims, numeric_catalogue, options, package};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
+use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, add_call, checked_constants, register_constant,
@@ -25,7 +26,6 @@ use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::builtin::value_conversion::{
     VALUE_CONVERSION_NAME, value_conversion_definition,
 };
-use novarocks_functions::testkit::rng_subset;
 use novarocks_functions::{
     ConstantValue, EngineFunctionCatalogBuilder, FunctionArgument, FunctionId, FunctionKind,
     FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,

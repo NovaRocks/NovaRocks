@@ -23,13 +23,12 @@ use super::{
 };
 use crate::{CompiledExprSet, EvaluationEnvironment, ScopeLayouts};
 use arrow::datatypes::{DataType, Field, Schema};
+use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
 };
-use novarocks_functions::{
-    FunctionArgument, KernelEvaluationControl, KernelFailure, testkit::rng_subset,
-};
+use novarocks_functions::{FunctionArgument, KernelEvaluationControl, KernelFailure};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
     FunctionValueType, SemanticParameters,

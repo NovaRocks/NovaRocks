@@ -108,7 +108,6 @@ pub fn path_static_effects(
     crate::StaticScalarCallEffects {
         own_effects,
         argument_control: ArgumentControl::JsonPath,
-        permits_filter_row_elimination: !own_effects.may_raise_row_error,
     }
 }
 

@@ -212,7 +212,7 @@ fn read_unit_like(program: &LocalProgram, like: ProgramRootRef) -> AuthoredInput
     work.finish().unwrap();
     let pools = novarocks_physical_plan::ConstantPools::empty();
     let parameters = SemanticParameters::try_new([]).unwrap();
-    let functions = novarocks_functions::testkit::rng_subset();
+    let functions = novarocks_builtin_functions::testkit::rng_subset();
     let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::LowerProgram).unwrap();
     let compiled = compile_expr_set_pure(
         &unit,
@@ -304,7 +304,7 @@ fn read_join_output_unit(
     .unwrap();
     let pools = novarocks_physical_plan::ConstantPools::empty();
     let parameters = SemanticParameters::try_new([]).unwrap();
-    let catalog = novarocks_functions::testkit::rng_subset();
+    let catalog = novarocks_builtin_functions::testkit::rng_subset();
     let compiled = compile_expr_set_pure(
         &unit,
         EvaluationEnvironment {

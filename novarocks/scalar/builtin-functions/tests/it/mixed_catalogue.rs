@@ -236,3 +236,28 @@ fn mixed_reverse_dispatches_all_three_overloads_by_name_and_exact_identity() {
         }
     }
 }
+
+#[test]
+fn only_the_complete_catalogue_installs_all_operators() {
+    use novarocks_functions::{
+        OperatorFunctionCatalogError, validate_installed_operator_functions,
+    };
+    use novarocks_scalar_types::OperatorFunction;
+
+    let control = CompileRecorder::new(None);
+    let complete = shared_installed_builtin_owner_catalogue();
+    validate_installed_operator_functions(&complete, &control).unwrap();
+    let subset = novarocks_builtin_functions::testkit::rng_subset();
+    assert_eq!(subset.metadata().definitions().len(), 1);
+    assert!(
+        subset
+            .metadata()
+            .definition("rand", FunctionKind::Scalar)
+            .is_some()
+    );
+    assert!(matches!(
+        validate_installed_operator_functions(&subset, &control),
+        Err(OperatorFunctionCatalogError::MissingDefinition(id))
+            if id == OperatorFunction::Negation.function_id()
+    ));
+}

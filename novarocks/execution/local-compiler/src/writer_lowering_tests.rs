@@ -32,6 +32,7 @@ use novarocks_connector_types::*;
 use novarocks_expression_types::{
     BoundFunction, ExprKind, PhysicalCallRequest, RootOrdinal, RootScope,
 };
+use novarocks_functions::FunctionBundleContributor;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionId, FunctionKind, FunctionOverloadId,
     InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
@@ -738,41 +739,7 @@ fn providers() -> PureProviderProgramCatalog<ConnectorError> {
 
 // A real RAND-only sealed subset; the fixtures call no function.
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("rand", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    builder
-        .seal_pure(
-            [
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| InstalledPureKernel {
-                function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: PureImplementationId::try_new(
-                        "builtin.scalar/rand/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap()
+    novarocks_builtin_functions::testkit::rng_subset()
 }
 
 fn options(pipeline_dop: usize, root_sink_dop: Option<usize>) -> LocalCompileOptions {
@@ -1140,8 +1107,8 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
 use novarocks_functions::{
     AggregateBindingSelection, AggregateKernelPhase, AggregatePreparationOptions,
     AggregateStateFormatIdentity, CallArgumentUses, CallEffectInput, FunctionBindingRequest,
-    FunctionBindingSelection, FunctionBundleContributor, FunctionResultType, PureCallPreparation,
-    PurePreparationSource, ScopedRelationalEffects,
+    FunctionBindingSelection, FunctionResultType, PureCallPreparation, PurePreparationSource,
+    ScopedRelationalEffects,
 };
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,

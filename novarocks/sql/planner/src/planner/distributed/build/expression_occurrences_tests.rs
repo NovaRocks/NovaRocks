@@ -746,7 +746,7 @@ fn occurrence_metadata_only_refusal_and_nested_typed_controls_never_fallback_or_
         project(&mut b, &[root]);
         b
     };
-    let subset = novarocks_functions::testkit::rng_subset();
+    let subset = novarocks_builtin_functions::testkit::rng_subset();
     assert!(matches!(
         run(source(), &subset, &Control::default()),
         Err(ComponentSealError::Author(

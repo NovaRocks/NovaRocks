@@ -19,8 +19,8 @@
 
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionBundleContributor,
-    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionSemantics,
-    FunctionValueType, FunctionVisibility, FunctionVolatility, KernelFailure, PureImplementationId,
+    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionValueType,
+    FunctionVisibility, FunctionVolatility, KernelFailure, PureImplementationId,
     ScalarCallContract,
     authoring::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
@@ -56,7 +56,6 @@ impl FunctionBundleContributor for NumericFunctions {
                 name,
                 visibility: FunctionVisibility::Public,
                 description: "",
-                semantics: FunctionSemantics::from_effects(&effects),
             };
             let overload = ScalarOverload {
                 signature: Signature::new(vec![TypeSpec::Float64; 2], TypeSpec::Float64),
@@ -70,6 +69,7 @@ impl FunctionBundleContributor for NumericFunctions {
                         nullable: arguments.iter().any(FunctionValueType::nullable),
                     })
                 }),
+                static_row_error: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
             };

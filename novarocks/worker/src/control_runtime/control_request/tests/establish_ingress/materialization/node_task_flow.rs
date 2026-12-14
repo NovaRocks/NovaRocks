@@ -189,34 +189,7 @@ fn compiled_count_root() -> Arc<LocalProgram> {
     // The real catalogue forbids an empty closure. Use its actual RAND-only
     // metadata/installed ABI subset for both compiler and execution, although
     // this Noop program itself has no function calls.
-    let mut functions = novarocks_functions::EngineFunctionCatalogBuilder::new();
-    functions.register(function_metadata()).unwrap();
-    let catalog = functions
-        .seal_pure(
-            [
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| novarocks_functions::InstalledPureKernel {
-                function: novarocks_functions::FunctionId::try_new("builtin.scalar/rand/v1")
-                    .unwrap(),
-                kind: novarocks_functions::FunctionKind::Scalar,
-                implementation: novarocks_functions::PureImplementationDeclaration {
-                    overload: novarocks_functions::FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: novarocks_functions::PureImplementationId::try_new(
-                        "builtin.scalar/rand/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: novarocks_functions::PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap();
+    let catalog = novarocks_builtin_functions::testkit::rng_subset();
     let providers =
         PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &CompileControl)
             .unwrap();

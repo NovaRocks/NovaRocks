@@ -921,37 +921,7 @@ fn non_topological_dense_definitions_compile_to_exact_source_mapping() {
 }
 
 fn scalar_catalogue() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut b = EngineFunctionCatalogBuilder::new();
-    b.register(
-        actual
-            .definition("rand", FunctionKind::Scalar)
-            .unwrap()
-            .clone(),
-    )
-    .unwrap();
-    b.seal_pure(
-        [
-            "()->f64;strict;legacy",
-            "(i8)->i8;strict;coerce",
-            "(i16)->i16;strict;coerce",
-            "(i32)->i32;strict;coerce",
-            "(i64)->i64;strict;coerce",
-        ]
-        .map(|overload| InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(format!("builtin.scalar/rand/{overload}"))
-                    .unwrap(),
-                implementation: PureImplementationId::try_new("builtin.scalar/rand/selected-v1")
-                    .unwrap(),
-                abi: PureKernelAbi::ScalarV1,
-            },
-            aggregate_state_format: None,
-        }),
-    )
-    .unwrap()
+    novarocks_builtin_functions::testkit::rng_subset()
 }
 fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) {
     use novarocks_functions::{

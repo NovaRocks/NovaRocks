@@ -35,14 +35,21 @@ impl PureCompileControl for Control {
 }
 
 #[test]
-fn full_catalogue_validation_accepts_actual_builtin_owners() {
-    let catalog = super::legacy_catalogue::shared_installed_builtin_owner_catalogue();
-    validate_installed_operator_functions(&catalog, &Control).unwrap();
-}
-
-#[test]
 fn otherwise_valid_partial_catalogue_has_no_operator_definition() {
-    let catalog = testkit::rng_subset();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder
+        .register(testkit::identity_scalar(
+            "identity_fixture",
+            novarocks_functions::FunctionVisibility::Public,
+            false,
+        ))
+        .unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder.register(metadata.definitions()[0].clone()).unwrap();
+    let catalog = builder
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap();
     assert!(matches!(
         validate_installed_operator_functions(&catalog, &Control),
         Err(OperatorFunctionCatalogError::MissingDefinition(id))
@@ -52,7 +59,15 @@ fn otherwise_valid_partial_catalogue_has_no_operator_definition() {
 
 #[test]
 fn an_operator_definition_without_all_of_its_installation_records_cannot_seal() {
-    let metadata = builtin_engine_function_catalog();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder
+        .register(testkit::identity_scalar(
+            OperatorFunction::Negation.catalog_name(),
+            novarocks_functions::FunctionVisibility::Hidden,
+            false,
+        ))
+        .unwrap();
+    let metadata = builder.seal_bound().unwrap();
     let id = OperatorFunction::Negation.function_id();
     let definition = metadata.definition_by_id(&id).unwrap();
     let mut installed: Vec<_> = definition

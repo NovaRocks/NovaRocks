@@ -72,30 +72,10 @@ pub(super) fn definition(
     )
 }
 
-#[cfg(any(test, novarocks_dev_controls))]
-pub(crate) fn definition_with_restricted_i32(
-    original: &FunctionDefinition,
-) -> Result<FunctionDefinition, crate::PureCatalogError> {
-    let mut owner = AbsOwner::new(
-        original
-            .binding_declaration()
-            .expect("original ABS declaration")
-            .clone(),
-        original
-            .binding_resolver()
-            .and_then(|resolver| resolver.fixed_scalar_author())
-            .expect("original ABS fixed resolver"),
-    )?;
-    owner.restrict_i32 = true;
-    FunctionDefinition::try_new_pure_scalar("abs", FunctionVisibility::Public, Arc::new(owner))
-}
-
 struct AbsOwner {
     resolver: Arc<BuiltinScalarResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
-    #[cfg(any(test, novarocks_dev_controls))]
-    restrict_i32: bool,
 }
 impl AbsOwner {
     fn new(
@@ -129,17 +109,7 @@ impl AbsOwner {
             resolver,
             declaration,
             implementations,
-            #[cfg(any(test, novarocks_dev_controls))]
-            restrict_i32: false,
         })
-    }
-
-    #[cfg(any(test, novarocks_dev_controls))]
-    fn restricted_i32(&self, overload: &crate::FunctionOverloadId) -> bool {
-        self.restrict_i32
-            && self.declaration.overloads().iter().any(|declared| {
-                &declared.identity == overload && declared.argument_pattern.starts_with("(i32)")
-            })
     }
 
     fn call_effects(
@@ -201,22 +171,6 @@ impl PureFunctionMetadataOwner for AbsOwner {
         &self.declaration
     }
 
-    #[cfg(any(test, novarocks_dev_controls))]
-    fn admit_selected_profile_observed(
-        &self,
-        selected: &FunctionBindingSelection,
-        _logical_argument_count: usize,
-        control: &dyn PureCompileControl,
-    ) -> Result<(), FunctionBindingError> {
-        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
-        if self.restricted_i32(&selected.overload) {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                selected.overload.clone(),
-            ));
-        }
-        Ok(())
-    }
-
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration] {
         &self.implementations
     }
@@ -262,24 +216,7 @@ impl FunctionEffectOwner for AbsOwner {
 }
 
 impl PureScalarImplementation for AbsOwner {
-    #[cfg(not(any(test, novarocks_dev_controls)))]
     crate::register_checked_pure_preparation!(scalar, "abs-profile-v1");
-
-    #[cfg(any(test, novarocks_dev_controls))]
-    fn checked_scalar_preparation(
-        &self,
-        overload: &crate::FunctionOverloadId,
-    ) -> Option<crate::CheckedPureRoute<crate::CheckedScalarPreparation<Self>>> {
-        let version = if self.restricted_i32(overload) {
-            "abs-profile-without-i32-v1"
-        } else {
-            "abs-profile-v1"
-        };
-        Some(crate::CheckedPureRoute::new(
-            version,
-            Self::prepare_scalar_checked,
-        ))
-    }
 
     fn prepare_scalar(
         &self,
@@ -333,13 +270,6 @@ impl AbsOwner {
             FunctionBindingError::Control(error) => FunctionEffectOwnerError::Control(error),
             other => FunctionEffectOwnerError::Owner(other),
         })?;
-        #[cfg(any(test, novarocks_dev_controls))]
-        if self.restricted_i32(&input.selected.overload) {
-            return Err(FunctionBindingError::UnavailableImplementation(
-                input.selected.overload.clone(),
-            )
-            .into());
-        }
         let result = self.call_effects(input)?;
         work.finish().map_err(FunctionEffectOwnerError::Control)?;
         Ok(result)

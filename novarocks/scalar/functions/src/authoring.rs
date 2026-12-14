@@ -20,7 +20,7 @@
 use std::sync::Arc;
 
 use crate::{
-    FunctionBindingError, FunctionSemantics, FunctionValueType, FunctionVisibility, KernelFailure,
+    FunctionBindingError, FunctionValueType, FunctionVisibility, KernelFailure,
     PreparedScalarKernel, PureImplementationId, ScalarCallContract,
 };
 
@@ -40,7 +40,6 @@ pub struct ScalarFunctionFacts {
     pub name: &'static str,
     pub visibility: FunctionVisibility,
     pub description: &'static str,
-    pub semantics: FunctionSemantics,
 }
 
 /// A contributor's ordered overloads for a scalar name.
@@ -76,6 +75,12 @@ pub enum ScalarResultType {
     },
 }
 
+/// Narrow the declaration using only the selected types, without preparing a call.
+pub type StaticRowErrorHook = fn(
+    selected: &crate::FunctionBindingSelection,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::FunctionIntrinsicRowError, FunctionBindingError>;
+
 /// Refine the original use effects under the exact selected call.
 pub type RefineEffectsHook = fn(
     input: crate::CallEffectInput<'_>,
@@ -90,6 +95,7 @@ pub struct ScalarOverload {
     pub implementation_id: PureImplementationId,
     pub support_version: &'static str,
     pub result_type: Option<ResultTypeHook>,
+    pub static_row_error: Option<StaticRowErrorHook>,
     pub refine_effects: Option<RefineEffectsHook>,
     pub implementation: ScalarImplementation,
 }

@@ -25,10 +25,9 @@ use arrow_schema::DataType;
 use novarocks_functions::{
     AggregateStateAllocator, CanonicalConstantView, ConstantPolicy, ConstantPool,
     EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument, FunctionBindingRequest,
-    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionSemantics, FunctionValueType,
-    FunctionVisibility, FunctionVolatility, KernelFailure, PreparedPureKernel,
-    PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract, ScalarEvaluationInstance,
-    SelectedValues, Selection,
+    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionValueType, FunctionVisibility,
+    FunctionVolatility, KernelFailure, PreparedPureKernel, PureEngineFunctionCatalog,
+    PureImplementationId, ScalarCallContract, ScalarEvaluationInstance, SelectedValues, Selection,
     authoring::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
         ObservableEffects, PureCompileControl, ScalarFunctionFacts, ScalarImplementation,
@@ -62,7 +61,6 @@ pub(super) fn catalogue(
             name: "test_row_body",
             visibility: FunctionVisibility::Public,
             description: "",
-            semantics: FunctionSemantics::from_effects(&effects),
         },
         overloads: vec![ScalarOverload {
             signature,
@@ -70,6 +68,7 @@ pub(super) fn catalogue(
             implementation_id: PureImplementationId::try_new("test/row-body/v1").unwrap(),
             support_version: "test-v1",
             result_type: None,
+            static_row_error: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
         }],

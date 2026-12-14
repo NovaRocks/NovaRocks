@@ -24,11 +24,11 @@ use novarocks_functions::{
     EngineFunctionCatalog, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
     FunctionBindingCreationFailure, FunctionBindingError, FunctionBindingRequest,
     FunctionCatalogError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
-    FunctionKind, FunctionOverloadId, FunctionResultType, FunctionSemantics,
-    FunctionSpecializationFailure, FunctionValueType, FunctionVisibility, FunctionVolatility,
-    KernelEvaluationControl, KernelFailure, PreparedPureKernel, PreparedScalarKernel,
-    PureCatalogError, PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract,
-    ScalarCallInput, ScalarKernelInstance, SelectedValues,
+    FunctionKind, FunctionOverloadId, FunctionResultType, FunctionSpecializationFailure,
+    FunctionValueType, FunctionVisibility, FunctionVolatility, KernelEvaluationControl,
+    KernelFailure, PreparedPureKernel, PreparedScalarKernel, PureCatalogError,
+    PureEngineFunctionCatalog, PureImplementationId, ScalarCallContract, ScalarCallInput,
+    ScalarKernelInstance, SelectedValues,
     authoring::{
         ArgumentControl, CharacterWidth, FunctionEffectDeclaration, FunctionInstanceState,
         FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
@@ -157,7 +157,6 @@ fn part(overloads: Vec<ScalarOverload>) -> ScalarPartialDefinition {
             name: NAME,
             visibility: FunctionVisibility::Public,
             description: DESCRIPTION,
-            semantics: FunctionSemantics::from_effects(&effects()),
         },
         overloads,
     }
@@ -175,6 +174,7 @@ fn overload(signature: Signature, implementation: ScalarImplementation) -> Scala
         implementation_id: PureImplementationId::try_new(implementation_id).unwrap(),
         support_version: "test-v1",
         result_type: None,
+        static_row_error: None,
         refine_effects: None,
     }
 }
@@ -738,4 +738,92 @@ fn frozen_preparation_uses_the_original_schema_creator() {
             FunctionBindingCreationFailure::Creator("original creator refused")
         ))
     ));
+}
+
+#[test]
+fn merged_effects_are_selected_before_type_and_call_refinement() {
+    let int = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let double = fixed(TypeSpec::Float64, TypeSpec::Float64);
+    let mut integer = batch_overload(int.clone());
+    integer.static_row_error = Some(|selected, work| {
+        work.step()?;
+        assert_eq!(selected.argument_types.len(), 1);
+        Ok(FunctionIntrinsicRowError::NoRowError)
+    });
+    let mut floating = batch_overload(double.clone());
+    floating.effects.value_stability = FunctionVolatility::Volatile;
+    floating.effects.own_row_error = FunctionIntrinsicRowError::NoRowError;
+    let metadata = bound([
+        ("integer", part(vec![integer])),
+        ("double", part(vec![floating])),
+    ]);
+    let declaration = metadata.definitions()[0].binding_declaration().unwrap();
+    assert_eq!(declaration.volatility(), FunctionVolatility::Volatile);
+    let catalog = installed(&metadata);
+    for (signature, ty, volatility, error) in [
+        (
+            int,
+            DataType::Int64,
+            FunctionVolatility::Immutable,
+            FunctionIntrinsicRowError::MayRaise,
+        ),
+        (
+            double,
+            DataType::Float64,
+            FunctionVolatility::Volatile,
+            FunctionIntrinsicRowError::NoRowError,
+        ),
+    ] {
+        let id = identity(&signature);
+        let entry = declaration
+            .overloads()
+            .iter()
+            .find(|entry| entry.identity == id)
+            .unwrap();
+        assert_eq!(entry.semantics.volatility, volatility);
+        assert_eq!(entry.semantics.intrinsic_row_error, error);
+        let args = [argument(FunctionValueType::new(ty, false))];
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
+        let pair = certify_pair(&case, &id);
+        let bound = pair.bound();
+        let effects = catalog
+            .installed_overload_observed(&bound.function_id, bound.kind, &id, &Control)
+            .unwrap()
+            .static_scalar_effects_observed(&bound.function_id, &bound.selected, &Control)
+            .unwrap();
+        assert_eq!(effects.own_effects.value_stability, volatility);
+        assert!(!effects.own_effects.may_raise_row_error);
+        assert_eq!(
+            pair.call_effects().own_row_error,
+            FunctionIntrinsicRowError::NoRowError
+        );
+        assert_eq!(pair.call_effects().value_stability, volatility);
+    }
+}
+
+#[test]
+fn neither_types_nor_call_evidence_may_widen_a_row_error_bound() {
+    for widen_at_call in [false, true] {
+        let mut declared = batch_overload(fixed(TypeSpec::Int64, TypeSpec::Int64));
+        if widen_at_call {
+            declared.static_row_error = Some(|_, _| Ok(FunctionIntrinsicRowError::NoRowError));
+            declared.refine_effects = Some(|_, mut effects, _| {
+                effects.own_row_error = FunctionIntrinsicRowError::MayRaise;
+                Ok(effects)
+            });
+        } else {
+            declared.effects.own_row_error = FunctionIntrinsicRowError::NoRowError;
+            declared.static_row_error = Some(|_, _| Ok(FunctionIntrinsicRowError::MayRaise));
+        }
+        let catalog = installed(&bound([("invalid", part(vec![declared]))]));
+        let args = [argument(FunctionValueType::new(DataType::Int64, true))];
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
+        let bound = case.bind(&Control).unwrap();
+        assert!(matches!(
+            case.prepare_fresh(&bound, &Control),
+            Err(FunctionSpecializationFailure::Binding(
+                FunctionBindingError::InvalidBinding(_)
+            ))
+        ));
+    }
 }

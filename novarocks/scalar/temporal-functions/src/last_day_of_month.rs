@@ -19,9 +19,9 @@ use std::fmt;
 
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingRequest,
-    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionSemantics,
-    FunctionValueType, FunctionVisibility, FunctionVolatility, KernelDiagnostic, KernelFailure,
-    PureImplementationId, ScalarCallContract,
+    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionValueType,
+    FunctionVisibility, FunctionVolatility, KernelDiagnostic, KernelFailure, PureImplementationId,
+    ScalarCallContract,
     authoring::{
         ArgumentControl, CompileCheckpoints, FunctionEffectDeclaration, FunctionInstanceState,
         FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
@@ -76,6 +76,7 @@ pub(super) fn contribute(
         implementation_id: implementation_id.clone(),
         support_version: "date-shift-profile-v1",
         result_type: Some(result_type),
+        static_row_error: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(body),
     })
@@ -87,7 +88,6 @@ pub(super) fn contribute(
                 name: "last_day_of_month",
                 visibility: FunctionVisibility::Public,
                 description: "",
-                semantics: FunctionSemantics::from_effects(&effects),
             },
             overloads,
         },
