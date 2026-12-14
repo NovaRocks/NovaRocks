@@ -557,3 +557,151 @@ fn public_mod_preserves_compact_arguments_for_every_numeric_overload() {
         ]
     );
 }
+
+#[test]
+fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
+    use novarocks_functions::{
+        FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVolatility,
+        authoring::{
+            ArgumentControl, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
+        },
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let unary = [
+        "acos", "asin", "atan", "cbrt", "ceil", "ceiling", "cos", "degrees", "exp", "floor", "ln",
+        "log10", "log2", "radians", "sign", "sin", "sqrt", "tan",
+    ];
+    let profiles = [
+        ("abs", 7, "abs-profile-v1"),
+        ("rand", 5, "rand-profile-v1"),
+        ("random", 5, "rand-profile-v1"),
+        ("log", 1, "numeric-elementary-profile-v1"),
+        ("pi", 1, "numeric-elementary-profile-v1"),
+        ("e", 1, "numeric-elementary-profile-v1"),
+        ("round", 14, "round-profile-v1"),
+        ("truncate", 4, "truncate-profile-v1"),
+    ];
+    for (name, count, support) in profiles.into_iter().chain(unary.map(|name| {
+        let count = if matches!(name, "ceil" | "ceiling" | "floor" | "sign") {
+            7
+        } else {
+            1
+        };
+        (name, count, "numeric-unary-profile-v1")
+    })) {
+        let metadata = catalogue.metadata();
+        let declaration = metadata
+            .definition(name, FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap();
+        let function = declaration.function_id();
+        assert_eq!(function.as_str(), format!("builtin.scalar/{name}/v1"));
+        assert_eq!(declaration.overloads().len(), count);
+        assert_eq!(
+            metadata
+                .checked_pure_installations()
+                .filter(|record| &record.identity().function == function)
+                .count(),
+            count
+        );
+        let random = matches!(name, "rand" | "random");
+        let version = if matches!(name, "round" | "truncate") {
+            2
+        } else {
+            1
+        };
+        for overload in declaration.overloads() {
+            let installed = catalogue
+                .installed_overload_observed(
+                    function,
+                    FunctionKind::Scalar,
+                    &overload.identity,
+                    &control,
+                )
+                .unwrap();
+            let (kernel, actual_support) = installed.checked_installation().unwrap();
+            assert_eq!(actual_support, support);
+            assert_eq!(kernel.implementation.overload, overload.identity);
+            assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+            assert_eq!(
+                kernel.implementation.implementation.as_str(),
+                format!("builtin.scalar/{name}/selected-v{version}")
+            );
+            let effects = installed.effects();
+            assert_eq!(
+                effects.value_stability,
+                if random {
+                    FunctionVolatility::Volatile
+                } else {
+                    FunctionVolatility::Immutable
+                }
+            );
+            assert_eq!(
+                effects.instance_state,
+                if random {
+                    FunctionInstanceState::ScalarInstance
+                } else {
+                    FunctionInstanceState::None
+                }
+            );
+            let may_raise = name == "round"
+                || (name == "abs" || random) && overload.argument_pattern.starts_with("(i");
+            assert_eq!(
+                effects.own_row_error,
+                if may_raise {
+                    FunctionIntrinsicRowError::MayRaise
+                } else {
+                    FunctionIntrinsicRowError::NoRowError
+                },
+                "{name} {}",
+                overload.argument_pattern
+            );
+            assert_eq!(effects.failure_behavior, FunctionFailureBehavior::Propagate);
+            assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+            let mut observable = ObservableEffects::NONE;
+            observable.rng_sampling = random;
+            assert_eq!(effects.observable_effects, observable);
+            assert!(effects.environment_dependencies.is_empty());
+        }
+    }
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    for name in ["sinh", "cosh", "tanh"] {
+        let declaration = metadata
+            .definition(name, FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap();
+        assert_eq!(declaration.overloads().len(), 1);
+        assert!(
+            metadata
+                .checked_pure_installations()
+                .all(|record| &record.identity().function != declaration.function_id())
+        );
+    }
+}
+
+#[test]
+fn abs_sealing_requires_the_complete_original_installation_in_any_order() {
+    use novarocks_functions::EngineFunctionCatalogBuilder;
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let definition = metadata.definition("abs", FunctionKind::Scalar).unwrap();
+    let function = definition.binding_declaration().unwrap().function_id();
+    let seal = |entries| {
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(definition.clone()).unwrap();
+        builder.seal_checked_pure(entries)
+    };
+    let mut entries = metadata
+        .checked_pure_installations()
+        .filter(|record| &record.identity().function == function)
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 7);
+    let original = seal(entries.clone()).unwrap();
+    entries.reverse();
+    assert_eq!(original.digest(), seal(entries.clone()).unwrap().digest());
+    entries.pop();
+    assert!(seal(entries).is_err());
+}

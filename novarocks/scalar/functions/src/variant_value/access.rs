@@ -23,9 +23,6 @@ use std::fmt;
 use crate::KernelFailure;
 use novarocks_value_arrays::variant::{Envelope, Primitive, ValueKind, VariantError, VariantRef};
 
-mod legacy;
-pub(crate) use legacy::{IS_NULL, Operation, SUBSCRIPT};
-
 pub fn is_null(bytes: &[u8]) -> Result<bool, KernelFailure> {
     let root = VariantRef::from_serialized(bytes).map_err(KernelFailure::from_domain)?;
     Ok(matches!(

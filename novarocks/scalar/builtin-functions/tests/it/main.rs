@@ -15,5 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod exact_installed_owner_selection;
 mod mixed_catalogue;
+mod numeric_binding;
 mod operators;
+mod public_function_metadata;
+mod scalar_invocation;

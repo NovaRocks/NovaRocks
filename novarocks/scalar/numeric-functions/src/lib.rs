@@ -54,7 +54,7 @@ impl FunctionBundleContributor for NumericFunctions {
                 )],
             )?;
         }
-        Ok(())
+        contribute_ordinary(builder)
     }
 }
 

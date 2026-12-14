@@ -3743,7 +3743,6 @@ dependencies = [
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
  "num-traits",
- "rand 0.8.8",
  "regex",
  "regex-syntax",
  "roaring 0.10.12",

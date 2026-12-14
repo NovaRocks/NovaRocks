@@ -150,6 +150,11 @@ largest	precision_overflow	alias_precision_overflow	integer_overflow	width_overf
 negative	below_tie	exact_tie	rounded_without_rescaling	not_a_number	positive_infinity	negative_infinity
 -12.35K	1K	1.13K	1000K	0	9223Q	-9223.37Q
 
+-- query 29
+-- types	decimal(38, 0)
+_col0
+NULL
+
 -- query 30
 -- types	integer	double	double	double
 id	angle	powered	alias_powered
@@ -157,3 +162,78 @@ id	angle	powered	alias_powered
 2	-2.356	2.0	2.0
 3	0.785	9.0	9.0
 4	NULL	NULL	NULL
+
+-- query 32
+-- types	integer	decimal(38, 0)
+id	bytes
+1	1536
+2	0
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+
+-- query 34
+-- types	integer	decimal(38, 0)
+id	bytes
+1	0
+2	0
+3	0
+4	0
+
+-- query 35
+-- types	integer	decimal(38, 0)
+id	bytes
+1	0
+2	0
+3	0
+4	0
+
+-- query 36
+-- types	integer	decimal(38, 0)
+id	bytes
+1	0
+2	0
+3	0
+4	0
+5	NULL
+
+-- query 38
+-- types	integer	decimal(38, 0)
+id	bytes
+1	1536
+2	0
+3	NULL
+4	NULL
+5	NULL
+6	NULL
+
+-- query 40
+-- types	integer	decimal(38, 0)
+id	bytes
+1	0
+2	0
+3	0
+4	0
+
+-- query 41
+-- types	integer	decimal(38, 0)
+id	bytes
+1	0
+2	0
+3	0
+4	0
+
+-- query 42
+-- types	integer	decimal(38, 0)
+id	bytes
+1	0
+2	0
+3	0
+4	0
+5	NULL
+
+-- query 44
+-- types	integer	boolean
+id	in_range
+3	true

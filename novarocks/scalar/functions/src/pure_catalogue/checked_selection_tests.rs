@@ -154,7 +154,17 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let control = Control::new();
-        let catalog = crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        for name in ["test_checked_identity", "test_extra_identity"] {
+            builder
+                .register(crate::testkit::identity_scalar(
+                    name,
+                    crate::FunctionVisibility::Public,
+                    false,
+                ))
+                .unwrap();
+        }
+        let catalog = builder.seal_bound().unwrap();
         let policy = policy();
         let ty = FunctionValueType::new(DataType::Int32, false);
         let pool = ConstantPool::try_new(
@@ -174,7 +184,7 @@ impl Fixture {
         }];
         let bound = catalog
             .resolve_bound_user(
-                "abs",
+                "test_checked_identity",
                 FunctionKind::Scalar,
                 FunctionBindingRequest {
                     arguments: &arguments,
@@ -245,13 +255,13 @@ impl KernelEvaluationControl for EvaluationControl {
         Ok(())
     }
     fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("ABS does not wait")
+        panic!("identity does not wait")
     }
 }
-fn assert_original_abs_values(prepared: &PureCallSpecialization) {
+fn assert_original_identity_values(prepared: &PureCallSpecialization) {
     assert_eq!(
         prepared.implementation().implementation.as_str(),
-        "builtin.scalar/abs/selected-v1"
+        "test/identity/v1"
     );
     let PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
         panic!("scalar ABI")
@@ -271,24 +281,23 @@ fn assert_original_abs_values(prepared: &PureCallSpecialization) {
             &EvaluationControl,
         )
         .unwrap();
-    assert_eq!(output.errors().len(), 1);
-    let error = &output.errors()[0];
-    assert_eq!(error.selected_ordinal(), 0);
-    assert_eq!(error.reason(), crate::DataFailureReason::NumericOutOfRange);
+    assert!(output.errors().is_empty());
     let output = output
         .values()
         .as_any()
         .downcast_ref::<Int32Array>()
         .unwrap();
-    assert!(output.is_null(0));
-    assert_eq!(output.value(1), 7);
+    assert_eq!(
+        output.iter().collect::<Vec<_>>(),
+        [Some(i32::MIN), Some(-7)]
+    );
 }
 #[test]
-fn independent_installed_manifest_seals_the_actual_checked_abs_dispatch() {
+fn independent_installed_manifest_seals_the_actual_checked_identity_dispatch() {
     let mut fixture = Fixture::new();
     let declaration = fixture
         .catalog
-        .definition("abs", FunctionKind::Scalar)
+        .definition("test_checked_identity", FunctionKind::Scalar)
         .unwrap()
         .clone();
     let entries: Vec<_> = fixture
@@ -296,7 +305,7 @@ fn independent_installed_manifest_seals_the_actual_checked_abs_dispatch() {
         .checked_pure_installations()
         .filter(|entry| entry.identity().function == fixture.function)
         .collect();
-    assert_eq!(entries.len(), 7);
+    assert_eq!(entries.len(), 1);
     let builder = || {
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder.register(declaration.clone()).unwrap();
@@ -332,7 +341,7 @@ fn independent_installed_manifest_seals_the_actual_checked_abs_dispatch() {
 
     let mut different = entries.clone();
     different[0].identity.implementation.implementation =
-        PureImplementationId::try_new("fixture/different-abs-implementation").unwrap();
+        PureImplementationId::try_new("fixture/different-identity-implementation").unwrap();
     assert!(matches!(
         builder().seal_checked_pure(different),
         Err(PureCatalogError::CheckedInstallationMismatch { overload, reason, .. })
@@ -358,7 +367,7 @@ fn independent_installed_manifest_seals_the_actual_checked_abs_dispatch() {
         .unwrap();
     let (implementation, version) = entry.checked_installation().unwrap();
     assert_eq!(implementation.implementation.abi, PureKernelAbi::ScalarV1);
-    assert_eq!(version, "abs-profile-v1");
+    assert_eq!(version, "identity-v1");
     let fresh = forward
         .prepare_fresh(
             fixture.input(),
@@ -378,11 +387,11 @@ fn independent_installed_manifest_seals_the_actual_checked_abs_dispatch() {
             &control,
         )
         .unwrap();
-    assert_original_abs_values(&checked);
+    assert_original_identity_values(&checked);
 }
 
 #[test]
-fn abs_checked_registered_adapter_preserves_actual_fresh_frozen_values_and_exact_contract() {
+fn checked_registered_adapter_preserves_actual_fresh_frozen_values_and_exact_contract() {
     let fixture = Fixture::new();
     let pure = fixture
         .catalog
@@ -403,7 +412,7 @@ fn abs_checked_registered_adapter_preserves_actual_fresh_frozen_values_and_exact
         created.call_contract().selected_owner(),
         &fixture.selected
     ));
-    assert_original_abs_values(&created);
+    assert_original_identity_values(&created);
     let frozen = created.call_contract().effects().clone();
     let sealed_control = Control::new();
     let mut sealed_scope = Scope::new(&sealed_control);
@@ -411,7 +420,7 @@ fn abs_checked_registered_adapter_preserves_actual_fresh_frozen_values_and_exact
         .checked(&sealed_control, &mut sealed_scope, Some(&frozen))
         .unwrap();
     assert_eq!(sealed.source(), PurePreparationSource::Frozen);
-    assert_original_abs_values(&sealed);
+    assert_original_identity_values(&sealed);
     let mut inaccurate = frozen;
     inaccurate.proof_scope = CallProofScope::Region(EvaluationRegionId::new(8));
     assert!(matches!(
@@ -436,7 +445,7 @@ fn abs_checked_registered_adapter_preserves_actual_fresh_frozen_values_and_exact
     ));
 }
 #[test]
-fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_policy() {
+fn checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_policy() {
     let fixture = Fixture::new();
     let control = Control::new();
     let mut scope = Scope::new(&control);
@@ -449,7 +458,7 @@ fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_po
     assert!(checked.require_catalog(&other.catalog).is_err());
     let definition = fixture
         .catalog
-        .definition("abs", FunctionKind::Scalar)
+        .definition("test_checked_identity", FunctionKind::Scalar)
         .unwrap();
     let declaration = definition.binding_declaration().unwrap();
     checked
@@ -462,7 +471,7 @@ fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_po
     );
     let other_declaration = other
         .catalog
-        .definition("abs", FunctionKind::Scalar)
+        .definition("test_checked_identity", FunctionKind::Scalar)
         .unwrap()
         .binding_declaration()
         .unwrap();
@@ -473,7 +482,7 @@ fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_po
     );
     let foreign_attachment = other
         .catalog
-        .definition("abs", FunctionKind::Scalar)
+        .definition("test_checked_identity", FunctionKind::Scalar)
         .unwrap()
         .binding
         .as_ref()
@@ -540,7 +549,7 @@ fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_po
         }
         assert!(checked.require_input(input).is_err(), "fault {fault}");
     }
-    // The loan does not certify refinement: legitimate original ABS proof/env
+    // The loan does not certify refinement: legitimate original identity proof/env
     // guards still execute after successful full signature admission.
     let mut invalid = fixture.input();
     invalid.proof_scope = CallProofScope::Region(EvaluationRegionId::new(8));
@@ -559,7 +568,7 @@ fn abs_checked_loan_keeps_exact_original_input_catalogue_registered_owner_and_po
     );
 }
 #[test]
-fn abs_checked_mint_only_after_original_footer_and_primary_h_has_no_callback_tail() {
+fn checked_mint_only_after_original_footer_and_primary_h_has_no_callback_tail() {
     let fixture = Fixture::new();
     let good = Control::new();
     let mut scope = Scope::new(&good);
@@ -653,7 +662,7 @@ fn control_cause(error: CheckedCallPreparationFailure<PrimaryH>) -> Option<Compi
     }
 }
 #[test]
-fn abs_checked_registered_every_original_control_failure_has_exact_primary_prefix() {
+fn checked_registered_every_original_control_failure_has_exact_primary_prefix() {
     let fixture = Fixture::new();
     let good = Control::new();
     let mut scope = Scope::new(&good);
@@ -682,7 +691,7 @@ fn abs_checked_registered_every_original_control_failure_has_exact_primary_prefi
     }
 }
 #[test]
-fn abs_checked_receipt_does_not_keep_validation_scope_or_catalogue_in_prepared_kernel() {
+fn checked_receipt_does_not_keep_validation_scope_or_catalogue_in_prepared_kernel() {
     let fixture = Fixture::new();
     let control = Control::new();
     let mut scope = Scope::new(&control);
@@ -698,17 +707,17 @@ fn abs_checked_receipt_does_not_keep_validation_scope_or_catalogue_in_prepared_k
     assert_eq!(exits.load(std::sync::atomic::Ordering::SeqCst), 1);
     drop(fixture);
     drop(control);
-    assert_original_abs_values(&value);
+    assert_original_identity_values(&value);
     drop(value);
     assert_eq!(exits.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 // Preserve an explicitly unconverted installed boundary even when all builtin
-// scalar owners join the checked route. Its original ABS CPU stays real.
-struct UnconvertedInstalledAbs {
+// scalar owners join the checked route. Its original identity CPU stays real.
+struct UnconvertedInstalledIdentity {
     original: Arc<dyn InstalledPureOwner>,
     pure_prepares: Arc<std::sync::atomic::AtomicUsize>,
 }
-impl InstalledPureOwner for UnconvertedInstalledAbs {
+impl InstalledPureOwner for UnconvertedInstalledIdentity {
     fn accepts_installed_abi(&self, abi: PureKernelAbi) -> bool {
         self.original.accepts_installed_abi(abi)
     }
@@ -728,7 +737,7 @@ impl InstalledPureOwner for UnconvertedInstalledAbs {
     // The original explicit UnconvertedOwner checked default is deliberate.
 }
 #[test]
-fn abs_pilot_unconverted_installed_scalar_refuses_checked_and_original_pure_remains_available() {
+fn identity_unconverted_installed_scalar_refuses_checked_and_original_pure_remains_available() {
     let mut fixture = Fixture::new();
     let pure_prepares = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let index = fixture.catalog.identities[&fixture.function];
@@ -739,7 +748,7 @@ fn abs_pilot_unconverted_installed_scalar_refuses_checked_and_original_pure_rema
         .pure
         .as_mut()
         .unwrap();
-    attachment.owner = Arc::new(UnconvertedInstalledAbs {
+    attachment.owner = Arc::new(UnconvertedInstalledIdentity {
         original: attachment.owner.clone(),
         pure_prepares: pure_prepares.clone(),
     });
@@ -758,7 +767,7 @@ fn abs_pilot_unconverted_installed_scalar_refuses_checked_and_original_pure_rema
         pure.call_contract().selected_owner(),
         &fixture.selected
     ));
-    assert_original_abs_values(&pure);
+    assert_original_identity_values(&pure);
     assert_eq!(pure_prepares.load(std::sync::atomic::Ordering::SeqCst), 1);
     let control = Control::new();
     let mut scope = Scope::new(&control);
@@ -773,7 +782,7 @@ fn abs_pilot_unconverted_installed_scalar_refuses_checked_and_original_pure_rema
             .events()
             .iter()
             .any(|event| !matches!(event, Event::Control(_))),
-        "actual ABS signature creator precedes installed staging refusal"
+        "actual identity signature creator precedes installed staging refusal"
     );
     assert_eq!(
         pure_prepares.load(std::sync::atomic::Ordering::SeqCst),
@@ -791,6 +800,6 @@ fn abs_pilot_unconverted_installed_scalar_refuses_checked_and_original_pure_rema
         .unwrap();
     assert_eq!(after.implementation().abi, PureKernelAbi::ScalarV1);
     assert_eq!(after.call_contract(), pure.call_contract());
-    assert_original_abs_values(&after);
+    assert_original_identity_values(&after);
     assert_eq!(pure_prepares.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

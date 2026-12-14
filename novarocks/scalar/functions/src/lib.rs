@@ -62,8 +62,6 @@ pub mod array_projection;
 pub mod authoring;
 mod binding;
 mod binding_control;
-pub mod bit_array;
-pub mod bit_numeric;
 pub mod bitmap_value;
 pub mod builtin;
 mod overload_selection;
@@ -93,8 +91,6 @@ mod scoped_relation_effects;
 pub use scoped_relation_effects::*;
 mod evaluation;
 mod evaluation_failure;
-#[cfg(test)]
-mod exact_installed_owner_selection_tests;
 #[cfg(test)]
 mod exact_overload_selection_tests;
 mod frozen_writer_preparation;

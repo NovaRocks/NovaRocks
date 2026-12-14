@@ -15,9 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use arrow_array::Array;
 use arrow_array::{Int32Array, Int64Array, StringArray};
+use arrow_schema::{DataType, Field};
+use novarocks_functions::*;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
+use std::sync::Arc;
 use std::{collections::HashMap, sync::Mutex};
 
 const CAUSES: [CompileControlError; 3] = [
@@ -47,7 +50,7 @@ impl PureCompileControl for Control {
     }
 }
 fn catalog() -> EngineFunctionCatalog {
-    builtin::catalogue::build_builtin_engine_function_catalog().unwrap()
+    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()
 }
 fn value(ty: DataType, nullable: bool) -> FunctionArgument {
     full_value(FunctionValueType::from_legacy_declared_projection(

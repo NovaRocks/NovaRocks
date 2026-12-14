@@ -3400,5 +3400,5 @@ mod selected_fresh_tests;
 mod pure_overload_declaration_tests;
 
 #[cfg(test)]
-#[path = "pure_catalogue/abs_checked_selection_tests.rs"]
-mod abs_checked_selection_tests;
+#[path = "pure_catalogue/checked_selection_tests.rs"]
+mod checked_selection_tests;

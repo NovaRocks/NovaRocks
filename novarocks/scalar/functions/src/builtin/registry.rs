@@ -25,7 +25,6 @@
 //! built-ins. A handful of functions whose return type depends on:
 //!
 //! - cross-argument type widening (`if`, `ifnull`, `coalesce`, `case`),
-//! - Decimal128 precision/scale propagation (`round`, `truncate`),
 //! - complex composite-type construction (`struct`, `named_struct`,
 //!   `map`, `map_from_arrays`, `map_entries`, `arrays_zip`,
 //!   `map_concat`, `array_generate`, `array_sum`, `array_avg`,
@@ -129,7 +128,6 @@ static SCALAR_FN_SIGNATURES: LazyLock<HashMap<String, Vec<LegacySignature>>> =
         register_condition_fns(&mut m);
         register_array_fns(&mut m);
         register_map_fns(&mut m);
-        register_bitwise_fns(&mut m);
         register_window_fns(&mut m);
         register_hll_fns(&mut m);
         register_json_fns(&mut m);
@@ -158,36 +156,6 @@ fn add(map: &mut HashMap<String, Vec<LegacySignature>>, name: &str, mut sig: Leg
     sig.canonical = legacy_signature_identity(&sig.signature, sig.widening, sig.coercion);
     map.entry(name.to_ascii_lowercase()).or_default().push(sig);
 }
-
-fn add_for_every<T>(
-    map: &mut HashMap<String, Vec<LegacySignature>>,
-    name: &str,
-    types: &[T],
-    mut build_sig: impl FnMut(&T) -> LegacySignature,
-) {
-    for t in types {
-        add(map, name, build_sig(t));
-    }
-}
-
-/// Numeric carriers used for generic registration. Parameterized decimals
-/// are registered separately.
-const NUMERIC_PRESERVING_TYPES: &[TypeSpec] = &[
-    TypeSpec::Int8,
-    TypeSpec::Int16,
-    TypeSpec::Int32,
-    TypeSpec::Int64,
-    TypeSpec::Float32,
-    TypeSpec::Float64,
-];
-
-/// Integer-only types used by bitwise ops and `crc32`.
-const INTEGER_TYPES: &[TypeSpec] = &[
-    TypeSpec::Int8,
-    TypeSpec::Int16,
-    TypeSpec::Int32,
-    TypeSpec::Int64,
-];
 
 // ---------------------------------------------------------------------------
 // String functions
@@ -373,21 +341,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             vec![fixed_char.clone(), TypeSpec::Int64, varchar_y.clone()],
             TypeSpec::Utf8,
         ),
-        (
-            "bar",
-            vec![TypeSpec::Float64, TypeSpec::Int64],
-            TypeSpec::Utf8,
-        ),
-        (
-            "width_bucket",
-            vec![
-                TypeSpec::Float64,
-                TypeSpec::Float64,
-                TypeSpec::Float64,
-                TypeSpec::Int64,
-            ],
-            TypeSpec::Int64,
-        ),
     ] {
         add(
             m,
@@ -547,63 +500,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    use crate::signature::CharacterWidth;
-    use novarocks_scalar_types::CharacterKind;
-
-    let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
-    add(
-        m,
-        "to_base",
-        LegacySignature::new(
-            vec![TypeSpec::Int64, TypeSpec::Int64],
-            varchar(CharacterWidth::Fixed(64)),
-        )
-        .with_argument_coercion(),
-    );
-    add(
-        m,
-        "from_base",
-        LegacySignature::new(
-            vec![varchar(CharacterWidth::Argument("x")), TypeSpec::Int64],
-            TypeSpec::Int64,
-        )
-        .with_argument_coercion(),
-    );
-    for name in ["parse_data_size", "parse_presto_data_size"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![varchar(CharacterWidth::Argument("x"))],
-                TypeSpec::Decimal128(38, 0),
-            )
-            .with_argument_coercion(),
-        );
-    }
-    for argument in [TypeSpec::Int64, TypeSpec::Float64] {
-        add(
-            m,
-            "format_number",
-            LegacySignature::new(vec![argument], TypeSpec::Utf8).with_argument_coercion(),
-        );
-    }
-    for name in ["abs", "ceil", "ceiling", "floor", "sign"] {
-        add_for_every(m, name, NUMERIC_PRESERVING_TYPES, |ty| {
-            LegacySignature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
-        });
-        let result = match name {
-            "abs" => TypeSpec::Decimal128Of("D"),
-            "sign" => TypeSpec::Decimal128(1, 0),
-            _ => TypeSpec::DecimalIntegralOf("D"),
-        };
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::Decimal128Of("D")], result)
-                .with_argument_coercion(),
-        );
-    }
-
     for (signature, _) in super::negation_owner::signatures() {
         add(
             m,
@@ -612,34 +508,13 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         );
     }
 
-    for name in [
-        "sqrt", "cbrt", "exp", "ln", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
-        "sinh", "cosh", "tanh", "radians", "degrees",
-    ] {
+    for name in ["sinh", "cosh", "tanh"] {
         add(
             m,
             name,
             LegacySignature::new(vec![TypeSpec::Float64], TypeSpec::Float64)
                 .with_argument_coercion(),
         );
-    }
-
-    add(
-        m,
-        "log",
-        LegacySignature::new(
-            vec![TypeSpec::Float64, TypeSpec::Float64],
-            TypeSpec::Float64,
-        )
-        .with_argument_coercion(),
-    );
-    for name in ["pi", "e", "rand", "random"] {
-        add(m, name, LegacySignature::new(vec![], TypeSpec::Float64));
-    }
-    for name in ["rand", "random"] {
-        add_for_every(m, name, INTEGER_TYPES, |ty| {
-            LegacySignature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
-        });
     }
 
     let vector = TypeSpec::List(Box::new(TypeSpec::Float64));
@@ -651,13 +526,6 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
                 .with_argument_coercion(),
         );
     }
-
-    // `greatest` / `least` are intentionally NOT registered: StarRocks
-    // widens pure Date32 inputs to Datetime (because the BE only ships
-    // a DATETIME-typed implementation), and that semantic isn't
-    // expressible as a `TypeSpec` widening. The legacy
-    // `infer_scalar_return_type` slim match in `sql/analyzer/functions.rs`
-    // handles them with the Date32→Datetime promotion.
 }
 
 // ---------------------------------------------------------------------------
@@ -1052,42 +920,6 @@ fn register_map_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 }
 
 // ---------------------------------------------------------------------------
-// Bitwise functions — preserve first-arg integer width.
-// ---------------------------------------------------------------------------
-
-fn register_bitwise_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    add(
-        m,
-        "bit_count",
-        LegacySignature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
-            .with_argument_coercion(),
-    );
-    for name in ["bitwise_and", "bitwise_or", "bitwise_xor"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
-                .with_argument_coercion(),
-        );
-    }
-    add(
-        m,
-        "bitwise_not",
-        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Int64).with_argument_coercion(),
-    );
-    for name in [
-        "bitwise_left_shift",
-        "bitwise_right_shift",
-        "bitwise_right_shift_arithmetic",
-    ] {
-        add_for_every(m, name, INTEGER_TYPES, |t| {
-            LegacySignature::new(vec![t.clone(), TypeSpec::Int32], t.clone())
-                .with_argument_coercion()
-        });
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Window / analytic functions.
 // ---------------------------------------------------------------------------
 
@@ -1384,27 +1216,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_misc_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    use crate::variant_value::access::{IS_NULL, SUBSCRIPT};
-    add(
-        m,
-        IS_NULL,
-        LegacySignature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
-    );
-    for key in [TypeSpec::Utf8, TypeSpec::Int64] {
-        add(
-            m,
-            SUBSCRIPT,
-            LegacySignature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant)
-                .with_argument_coercion(),
-        );
-    }
     add(m, "version", LegacySignature::new(vec![], TypeSpec::Utf8));
-    add(m, "uuid", LegacySignature::new(vec![], TypeSpec::Uuid));
-    add(
-        m,
-        "typeof",
-        LegacySignature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
-    );
     // cast: preserves first-arg type. (Special — analyzer's type_hint is
     // usually authoritative for cast, so the registry answer is rarely
     // used; we register defensively to avoid UnknownFunction.)

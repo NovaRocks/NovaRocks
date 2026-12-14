@@ -27,6 +27,7 @@ use novarocks_functions::{
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_string_functions::StringFunctions;
 use novarocks_temporal_functions::TemporalFunctions;
+use novarocks_value_functions::ValueFunctions;
 
 #[cfg(novarocks_dev_controls)]
 pub mod testkit;
@@ -39,6 +40,7 @@ pub fn contribute_builtin_functions(
     NumericFunctions.contribute(builder)?;
     StringFunctions.contribute(builder)?;
     TemporalFunctions.contribute(builder)?;
+    ValueFunctions.contribute(builder)?;
     LegacyBuiltinFunctions.contribute(builder)?;
     builder.finish_partial_scalars()
 }

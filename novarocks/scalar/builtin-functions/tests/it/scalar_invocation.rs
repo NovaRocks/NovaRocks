@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::legacy_catalogue::build_builtin_engine_function_catalog;
-use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_schema::{DataType, Field};
+use novarocks_builtin_functions::build_builtin_engine_function_catalog;
+use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
 use novarocks_functions::ConstantPolicy;
 use novarocks_functions::ConstantValue;
 use novarocks_functions::FunctionArgument;

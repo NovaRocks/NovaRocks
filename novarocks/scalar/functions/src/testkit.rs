@@ -123,7 +123,11 @@ pub fn identity_scalar(
                 } else {
                     "identity-v1"
                 },
-                result_type: None,
+                result_type: Some(|arguments, _, _| {
+                    Ok(crate::authoring::ScalarResultType::Declared {
+                        nullable: arguments[0].nullable(),
+                    })
+                }),
                 static_row_error: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
@@ -131,4 +135,35 @@ pub fn identity_scalar(
         },
         refuse_preparation,
     )
+}
+
+/// Provide a real prepared contract for tests of invocation storage.
+#[cfg(test)]
+pub(crate) fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {
+    use crate::{
+        EngineFunctionCatalogBuilder, FunctionArgument, FunctionValueType, FunctionVisibility,
+        PreparedPureKernel,
+    };
+    let name = "test_invocation_identity";
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    let definition = identity_scalar(name, FunctionVisibility::Public, false);
+    builder.register(definition.clone()).unwrap();
+    let metadata = builder.seal_bound().unwrap();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    builder.register(definition).unwrap();
+    let catalog = builder
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap();
+    let arguments = [FunctionArgument::Value {
+        value_type: FunctionValueType::new(arrow_schema::DataType::Int32, true),
+        constant: None,
+    }];
+    let case = CallCase::scalar(name, &catalog, CallBinding::User(name), &arguments);
+    let control = CompileRecorder::new(None);
+    let bound = case.bind(&control).unwrap();
+    let prepared = case.prepare_fresh(&bound, &control).unwrap();
+    let PreparedPureKernel::Scalar(kernel) = prepared.into_prepared() else {
+        panic!("expected a scalar kernel")
+    };
+    kernel.contract().clone()
 }

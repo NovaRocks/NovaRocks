@@ -18,9 +18,9 @@
 //! Builtin functions on typed scalar values.
 
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionCatalogError, FunctionFailureBehavior,
-    FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility, KernelDiagnostic,
-    KernelFailure,
+    EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
+    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
+    KernelDiagnostic, KernelFailure,
     authoring::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
         ObservableEffects, ScalarFunctionFacts, ScalarOverload, ScalarPartialDefinition,
@@ -32,6 +32,17 @@ mod extrema;
 mod typeof_value;
 mod uuid;
 mod variant;
+
+pub struct ValueFunctions;
+
+impl FunctionBundleContributor for ValueFunctions {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        contribute_values(builder)
+    }
+}
 
 pub fn contribute_values(
     builder: &mut EngineFunctionCatalogBuilder,

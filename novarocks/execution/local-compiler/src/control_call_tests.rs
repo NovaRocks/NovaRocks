@@ -26,10 +26,9 @@ use novarocks_expression_types::{
 use super::*;
 use arrow_schema::DataType;
 use novarocks_functions::{
-    CallEffectInput, EngineFunctionCatalogBuilder, FunctionArgument, FunctionBindingRequest,
-    FunctionId, FunctionKind, FunctionOverloadId, FunctionResultType, InstalledPureKernel,
-    PureCallPreparation, PureEngineFunctionCatalog, PureImplementationDeclaration,
-    PureImplementationId, PureKernelAbi, PurePreparationSource, ScopedExpressionEffects,
+    CallEffectInput, FunctionArgument, FunctionBindingRequest, FunctionKind, FunctionResultType,
+    PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, PurePreparationSource,
+    ScopedExpressionEffects,
 };
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind};
 use novarocks_physical_plan::{
@@ -53,62 +52,7 @@ impl PureCompileControl for Control {
 }
 
 fn catalogue() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for name in ["if", "coalesce", "rand"] {
-        builder
-            .register(
-                actual
-                    .definition(name, FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-    }
-    let mut records = Vec::new();
-    for (name, overloads, abi) in [
-        (
-            "if",
-            &["(bool,any<T>,any<T>)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        (
-            "coalesce",
-            &["(any<T>...)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        (
-            "rand",
-            &[
-                "()->f64;strict;legacy",
-                "(i8)->i8;strict;coerce",
-                "(i16)->i16;strict;coerce",
-                "(i32)->i32;strict;coerce",
-                "(i64)->i64;strict;coerce",
-            ][..],
-            PureKernelAbi::ScalarV1,
-        ),
-    ] {
-        for overload in overloads {
-            records.push(InstalledPureKernel {
-                function: FunctionId::try_new(format!("builtin.scalar/{name}/v1")).unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(format!(
-                        "builtin.scalar/{name}/{overload}"
-                    ))
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new(format!(
-                        "builtin.scalar/{name}/selected-v1"
-                    ))
-                    .unwrap(),
-                    abi,
-                },
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder.seal_pure(records).unwrap()
+    novarocks_builtin_functions::testkit::scalar_subset(&["if", "coalesce", "rand"])
 }
 
 fn options() -> LocalCompileOptions {

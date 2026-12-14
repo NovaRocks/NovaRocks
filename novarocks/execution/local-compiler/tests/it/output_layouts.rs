@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fragment_fixture::{compile, install_claims, numeric_catalogue, options, package};
+use super::fragment_fixture::{compile, install_claims, options, package};
 use arrow_schema::{DataType, IntervalUnit, TimeUnit};
 use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::ConstantPools;
@@ -274,55 +274,17 @@ fn literal_project_outputs_keep_declared_carrier_nullability_and_nominal_type() 
 }
 
 fn conversion_catalogue() -> PureEngineFunctionCatalog {
-    let actual = numeric_catalogue();
+    let selected =
+        novarocks_builtin_functions::testkit::scalar_subset(&["if", "coalesce", "round"]);
     let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut manifest = Vec::new();
-    for (name, overloads, abi) in [
-        (
-            "if",
-            &["(bool,any<T>,any<T>)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        (
-            "coalesce",
-            &["(any<T>...)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        ("round", &["dynamic-v1"][..], PureKernelAbi::ScalarV1),
-    ] {
-        builder
-            .register(
-                actual
-                    .metadata()
-                    .definition(name, FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-        let implementation = if name == "round" {
-            "selected-v2"
-        } else {
-            "selected-v1"
-        };
-        for overload in overloads {
-            manifest.push(InstalledPureKernel {
-                function: FunctionId::try_new(format!("builtin.scalar/{name}/v1")).unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(format!(
-                        "builtin.scalar/{name}/{overload}"
-                    ))
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new(format!(
-                        "builtin.scalar/{name}/{implementation}"
-                    ))
-                    .unwrap(),
-                    abi,
-                },
-                aggregate_state_format: None,
-            });
-        }
+    for definition in selected.metadata().definitions() {
+        builder.register(definition.clone()).unwrap();
     }
+    let mut manifest = selected
+        .metadata()
+        .checked_pure_installations()
+        .map(|entry| entry.identity().clone())
+        .collect::<Vec<_>>();
     builder
         .register(value_conversion_definition().unwrap())
         .unwrap();

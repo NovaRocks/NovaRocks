@@ -17,8 +17,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_schema::DataType;
+use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::FunctionBindingRequest;
 use novarocks_functions::FunctionKind;
@@ -26,7 +26,7 @@ use novarocks_functions::FunctionResultType;
 use novarocks_functions::FunctionValueType;
 use novarocks_functions::FunctionVisibility;
 
-use super::scalar_rows::Control;
+use novarocks_functions::testkit::CompileRecorder;
 
 #[test]
 fn installed_public_function_metadata_borrows_each_original_overload() {
@@ -96,7 +96,7 @@ fn public_aliases_resolve_to_the_overload_that_supplied_the_metadata() {
                     logical_argument_count: 0,
                     expected_result_type: None,
                 },
-                &Control,
+                &CompileRecorder::new(None),
             )
             .unwrap();
         let row = catalog
@@ -294,7 +294,7 @@ fn derived_owner_publishes_distinct_real_call_shapes() {
                     logical_argument_count: arguments.len(),
                     expected_result_type: None,
                 },
-                &Control,
+                &CompileRecorder::new(None),
             )
             .unwrap();
         let FunctionResultType::Scalar(bound_result) = binding.selected.result_type else {

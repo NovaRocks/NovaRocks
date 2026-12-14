@@ -318,7 +318,10 @@ fn power_aliases_keep_nan_infinity_and_sign_of_zero() {
 #[test]
 fn numeric_signatures_coerce_to_double_and_preserve_input_nullability() {
     let catalogue = installed_catalogue();
-    let public = catalogue.public_function_overloads().collect::<Vec<_>>();
+    let public = catalogue
+        .public_function_overloads()
+        .filter(|row| matches!(row.name, "atan2" | "power" | "pow"))
+        .collect::<Vec<_>>();
     assert_eq!(public.len(), 3);
     let control = CompileRecorder::new(None);
     for name in ["atan2", "power", "pow"] {

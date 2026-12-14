@@ -395,8 +395,8 @@ mod request_layout_tests {
     use super::*;
     use crate::opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge};
     use crate::source_custody_resources_tests::measured;
-    use crate::{AggregateStateAllocator, FunctionValueType, KernelEvaluationControl};
-    use arrow_schema::DataType;
+    use crate::{AggregateStateAllocator, KernelEvaluationControl};
+
     use std::{
         alloc::Layout,
         ptr::NonNull,
@@ -447,11 +447,7 @@ mod request_layout_tests {
     fn invocation_scalar_resources_direct_slot_matches_independent_original_requests() {
         // This original prepared author supplies only the immutable carrier
         // contract. This is a slot request probe, not a JSON funding receipt.
-        let prepared = super::super::numeric_unary_owner::prepared_for_test(
-            "sign",
-            FunctionValueType::new(DataType::Int64, true),
-        )
-        .unwrap();
+        let contract = crate::testkit::identity_contract();
         let rows: Vec<_> = (0..321).map(|i| 2 * i).collect();
         for selection in [
             Selection::all(9),
@@ -482,7 +478,7 @@ mod request_layout_tests {
             let mut work = EvaluationCheckpoints::new(&Control);
             let (slot, actual) = measured(|| {
                 ScalarDataSlot::prepare_direct_for_actual_invocation(
-                    prepared.contract().clone(),
+                    contract.clone(),
                     selection,
                     &allocator,
                     diagnostic,

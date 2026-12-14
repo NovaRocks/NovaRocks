@@ -17,7 +17,7 @@
 
 //! Selected SQL JSON operations with original host custody.
 
-use std::{fmt::Write, sync::Arc};
+use std::sync::Arc;
 
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, GenericBinaryArray, GenericStringArray,
@@ -165,33 +165,6 @@ pub(crate) fn assemble_bytes<'a, O: OffsetSizeTrait, T: AsRef<[u8]>>(
     host: &Arc<dyn AggregateStateAllocator>,
     work: &mut EvaluationCheckpoints<'_>,
     evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
-) -> Result<SelectedValues<'a>, KernelFailure> {
-    assemble_bytes_with_diagnostic::<O, T, _>(
-        ty,
-        selection,
-        inherited,
-        suppress_own_data,
-        allocator,
-        host,
-        work,
-        evaluate,
-    )
-}
-
-pub(crate) fn assemble_bytes_with_diagnostic<
-    'a,
-    O: OffsetSizeTrait,
-    T: AsRef<[u8]>,
-    D: std::fmt::Display,
->(
-    ty: &DataType,
-    selection: crate::Selection<'a>,
-    inherited: &[RowDataError],
-    suppress_own_data: bool,
-    allocator: &HostAggregateAllocator,
-    host: &Arc<dyn AggregateStateAllocator>,
-    work: &mut EvaluationCheckpoints<'_>,
-    evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure<D>>,
 ) -> Result<SelectedValues<'a>, KernelFailure> {
     let offset_count = add(selection.len(), 1)?;
     let mut charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
@@ -347,14 +320,14 @@ fn validate_output_utf8(
     }
 }
 
-fn evaluate_rows<T, D: std::fmt::Display>(
+fn evaluate_rows<T>(
     selection: crate::Selection<'_>,
     inherited: &[RowDataError],
     suppress_own_data: bool,
     charge: &OpaqueRetainedCharge,
     journal_charge: &mut OpaqueRetainedCharge,
     work: &mut EvaluationCheckpoints<'_>,
-    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure<D>>,
+    mut evaluate: impl FnMut(usize, usize, &mut RowWork<'_, '_>) -> Result<Option<T>, RowFailure>,
     mut append: impl FnMut(Option<T>, &mut EvaluationCheckpoints<'_>) -> Result<(), KernelFailure>,
 ) -> Result<Vec<RowDataError>, KernelFailure> {
     let mut errors = Vec::new();
@@ -372,22 +345,13 @@ fn evaluate_rows<T, D: std::fmt::Display>(
             None
         };
         let mut own_error = None;
-        let mut dynamic_message = crate::json_value::FixedText::<128>::new();
         let result = if inherited_error.is_some() {
             None
         } else {
             match evaluate(ordinal, batch_row, &mut row) {
                 Ok(value) => value,
                 Err(RowFailure::Outer(cause)) => return Err(cause),
-                Err(RowFailure::Data { .. } | RowFailure::Dynamic { .. }) if suppress_own_data => {
-                    None
-                }
-                Err(RowFailure::Dynamic { reason, diagnostic }) => {
-                    write!(&mut dynamic_message, "{diagnostic}")
-                        .map_err(|_| internal("Row diagnostic exceeds its fixed extent"))?;
-                    own_error = Some((reason, dynamic_message.as_str()));
-                    None
-                }
+                Err(RowFailure::Data { .. }) if suppress_own_data => None,
                 Err(RowFailure::Data { reason, message }) => {
                     own_error = Some((reason, message));
                     None
@@ -447,11 +411,7 @@ fn evaluate_rows<T, D: std::fmt::Display>(
     Ok(errors)
 }
 
-pub(crate) enum RowFailure<D = std::convert::Infallible> {
-    Dynamic {
-        reason: FailureReason,
-        diagnostic: D,
-    },
+pub(crate) enum RowFailure {
     Data {
         reason: FailureReason,
         message: &'static str,
@@ -459,7 +419,7 @@ pub(crate) enum RowFailure<D = std::convert::Infallible> {
     Outer(KernelFailure),
 }
 
-impl<D> From<KernelFailure> for RowFailure<D> {
+impl From<KernelFailure> for RowFailure {
     fn from(value: KernelFailure) -> Self {
         Self::Outer(value)
     }
