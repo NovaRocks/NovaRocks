@@ -163,7 +163,7 @@ fn original_establish(
         LeaseValidFor::new(Duration::from_secs(1)).unwrap(),
     );
     AttemptAuthorization::Establish {
-        participation: participation,
+        participation,
         operation_id: original.envelope().operation_id(),
         ticket_id: original.admission_ticket_id(),
         semantics: original.semantic_identity(),
@@ -262,7 +262,7 @@ async fn establish_all(
                 .enqueue(AttemptToLogicalBody::EstablishSettlement {
                     token: asked,
                     authorization,
-                    participation: participation,
+                    participation,
                     operation_id,
                     settlement,
                 });

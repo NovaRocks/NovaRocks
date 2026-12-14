@@ -231,6 +231,7 @@ struct MvResidual {
     original: MvCommandOriginal,
 }
 
+// Design: ADR-0328 (docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md)
 /// A command advances only after success. A failed step stays in the
 /// original Root for physical cleanup and cannot return to the request queue.
 struct CommandSteps<S> {

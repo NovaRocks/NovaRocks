@@ -75,7 +75,7 @@ struct OpenDelivery {
     end_slot_requested: bool,
 }
 
-/// Schema is logical-execution-wide; only the current delivery changes on retry.
+/// Schema, delivery and the End commitment belong to the original execution.
 #[derive(Debug)]
 pub(crate) struct VisibilityState {
     output: LogicalOutputMode,

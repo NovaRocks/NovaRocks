@@ -80,6 +80,10 @@ pub(crate) struct TerminalFacts<'a> {
     pub(crate) wake: TerminalWake,
 }
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the terminal turn moves the selected failure directly into the original port effect without a heap allocation"
+)]
 pub(crate) enum TerminalDirective {
     /// An intra-Core action. P09's gate owner performs the pure close and
     /// drives original settlement/withdrawal effects; not a host policy call.

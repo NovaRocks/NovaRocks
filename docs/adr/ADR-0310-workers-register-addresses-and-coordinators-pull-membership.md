@@ -5,6 +5,10 @@ domain: [cluster-membership, runtime-role, configuration]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0328
+    scope: "Only the cluster diagnostics schema version changes from 5 to 6. Worker identity, registration and placement remain active."
+    link: "ADR-0328-start-each-logical-execution-at-most-once.md"
 partially-supersedes:
   - {id: ADR-0111, scope: "Push-based descriptor registration and announce leases"}
   - {id: ADR-0112, scope: "Inbound coordinator RPC, frontend_endpoint, and announce transport"}

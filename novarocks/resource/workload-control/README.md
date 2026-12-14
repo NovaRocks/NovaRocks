@@ -43,8 +43,10 @@ cutover; it no longer implements `Clone`.
 - Register exact-key obligations before initiating work with a potentially unknown
   outcome. Retry the same key to recover its reporter. Only validated domain/local
   facts resolve obligations. Cancellation, timeout, failure, and process identity
-  replacement do not do so. A retired-attempt registration consumes the logical
-  scope's restart allowance without resetting its inherited deadline.
+  replacement do not do so. A logical execution can start only once. Track its
+  running work, unknown creates and cleanup until each original obligation
+  settles or tracking ends with the remote outcome still unknown. See
+  [ADR-0328](../../../docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md).
 - Queue declarations count actual retained capacity once. Backing memory also
   needs a local allocation charge. Product object locks remain external: acquire
   one condition, try the other without waiting, and return the stage/requeue when

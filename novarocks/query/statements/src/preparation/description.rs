@@ -461,9 +461,6 @@ fn validate_frozen_cost(cost: FrozenCostEstimate) -> Result<(), String> {
     Ok(())
 }
 
-/// An execution that commits outside this process cannot be retried by
-/// running it again.
-
 #[cfg(test)]
 mod tests {
     use super::*;

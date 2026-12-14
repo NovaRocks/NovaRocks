@@ -470,7 +470,7 @@ curl --noproxy '*' -fsS -H 'X-Trino-User: operator' "http://<coordinator-host>:8
 2. 找到该 PID 对应的 `NOVAROCKS_READY`，取安装 `node_id`、本次 `process_id`、本机监听端口及公布的 `control_endpoint`。NAT 场景下公布的 Control 端口可以与本机端口不同。
 3. 用 `control_endpoint` 在 `GET /novarocks/v1/workers` 的 schema 4 `workers[]` 中定位行，查看 `last_announce_age_ms`。登记后尚未取得描述符时，`node_id`、`process_id` 及 Data `endpoint` 均为空。
 4. 核对该行的 `node_id`、`process_id` 与 READY 一致，且 `identity_verified=true`。按安装名查询 `system.runtime.nodes`，它展示已观察到且版本匹配的 worker，失去资格后仍可显示为 `inactive`。同名安装分别产行；管理响应的 `conflicts` 列出当前进程及已知的 HTTP、Control RPC 和 Data RPC 地址。
-5. 核对 `eligible=true` 表示可参与新查询的放置。通过 `GET /novarocks/v1/cluster` 的 schema 5 `cluster.eligible_worker_count` 查看汇总。同一资源的顶层 `coordinator` 对象提供该 coordinator 的安装名和本次进程 UUID，零个合格 worker 时也可读取。
+5. 核对 `eligible=true` 表示可参与新查询的放置。通过 `GET /novarocks/v1/cluster` 的 schema 6 `cluster.eligible_worker_count` 查看汇总。同一资源的顶层 `coordinator` 对象提供该 coordinator 的安装名和本次进程 UUID，零个合格 worker 时也可读取。
 
 无登记行时，先查看 worker 日志里的公告入口和失败原因。coordinator 的 `novarocks_worker_announce_total{outcome}` 只统计进入登记处理的公告，网络发送失败与登记前的认证拒绝均未进入该计数。
 
@@ -505,6 +505,21 @@ discovery.uri=https://coordinator-gateway.example/analytics
 coordinator 可以运行独立的本机 SQL 入口。中断公告满 30 秒后，既有 worker RPC 即使仍健康也会失去新放置资格。确保代理随 coordinator 同步启动和恢复。多入口均可登记，部署者负责将 SQL 调度流量交给唯一的 active coordinator。
 
 升级时用目标版本的 `--print-config` 检查每份目录。将旧 `novarocks.internal-communication.frontend-endpoint` 迁到 worker 的 `discovery.uri`，删除旧 `novarocks.cluster.backend-announce-*` 键和 coordinator 的 RPC 监听键。成组替换所有角色二进制、目录、fixture 与管理读取器。
+
+### 单次执行与重提
+
+升级前检查每份 `novarocks.properties` 及其生成模板。从 `novarocks.runtime.coordinator-workload.` 和旧的 `novarocks.runtime.frontend-workload.` 两套前缀下删除以下四个后缀。保留其中任一键都会导致启动失败，设为零也会失败。
+
+- `restarts-per-work`
+- `old-attempts-per-work`
+- `old-attempts-limit`
+- `logical-replacement-reservation-ms`
+
+仓外脚本、监控和就绪探针读取 `/novarocks/v1/cluster` 时应核对 schema 6，删除对 `workload.governance.old_attempts` 的读取和告警。继续按原字段检查运行中工作、未知创建和清理。按资源分别判断版本，`/novarocks/v1/workers` 仍用 schema 4。
+
+每段分布式计算最多启动一次。执行中的 worker 退出导致计算失败时，即使尚未返回首行，原请求也会收到错误。同一页重取和同一操作的协议重放仍然有效。可用节点恢复放置资格后，可以另行提交读请求。新请求可能读取不同快照。
+
+容量不足、进程资源限制或 Connector 暂时不可用都可能使 MV 刷新失败。显式提交新的 `REFRESH` 时，系统按原 Pending 记录核验目标、绑定、源窗口和预算。多步命令可能已经产生外部效果。写入提交结果未知时，先核对实际发布结果，禁止盲目重提。详见 [ADR-0328](../../adr/ADR-0328-start-each-logical-execution-at-most-once.md)。
 
 ## 启停顺序
 
@@ -555,7 +570,7 @@ coordinator 只提供进程内存观测，并以条数和最小寿命约束查�
 `novarocks.runtime.memory.control-bytes`。旧版本的四分之一治理容量默认值改为 P 的 30%。
 内存监控改用池容量、已计、残留和 Query 汇总指标，旧 Work 与结清指标的对照见
 [指标迁移](metrics-migration.md#worker-池指标迁移)。会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。
-同一节点内，属于同一 QueryId 的各次尝试共用这个上限。越限返回
+同一节点内，属于同一 QueryId 的 Task 共用这个上限。越限返回
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
 

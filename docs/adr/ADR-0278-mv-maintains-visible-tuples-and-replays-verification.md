@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0328
+    scope: "Rule 6 permits rescheduling a failed step within the same statement on temporary shortages. Explicit recovery still verifies the original Pending record."
+    link: "ADR-0328-start-each-logical-execution-at-most-once.md"
   - id: ADR-0282
     scope: "Current named observations and exact lake conditions replace old writer registration and startup grace."
     link: "ADR-0282-materialized-view-mutations-use-lake-evidence.md"

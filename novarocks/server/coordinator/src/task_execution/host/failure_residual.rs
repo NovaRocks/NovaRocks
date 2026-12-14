@@ -16,7 +16,7 @@
 // under the License.
 
 //! Original failure-work handoff and bounded local-custody verification.
-//! Remote convergence and recovery decisions remain in the logical core.
+//! The logical core decides remote convergence for the original attempt.
 
 use super::{
     auxiliary::AttemptRawFailurePublisher,

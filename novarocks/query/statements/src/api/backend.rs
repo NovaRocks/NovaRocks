@@ -286,10 +286,7 @@ pub trait DormantAttemptOwner: fmt::Debug + Send + 'static {
         None
     }
 
-    /// Bind all control destinations before activating the original manifest.
-    /// The dormant owner retains the paid proposal, wait and reply across
-    /// Pending, cancellation and unwind.
-
+    /// Activate the original schedule against its captured placement and identity.
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
@@ -637,7 +634,7 @@ pub struct LogicalBackendSession {
     retiring: bool,
 }
 
-/// Explicit preparation custody. It is never shared by the logical ticket or
+// Design: ADR-0328 (docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreparationPhase {
     Fresh,
@@ -645,7 +642,7 @@ enum PreparationPhase {
     Dispatched,
 }
 
-/// the opaque Backend seed, and retires before remote convergence begins.
+/// The session alone holds preparation custody. It retires before remote convergence.
 struct AttemptPreparationState {
     port: Box<dyn AttemptPreparationPort>,
     result_capacity: Option<QueryResultCapacityBinding>,
