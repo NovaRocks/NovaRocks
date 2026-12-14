@@ -96,6 +96,8 @@ impl RowFunction for BinaryMath {
     }
 }
 
+mod arithmetic;
+pub use arithmetic::contribute_arithmetic;
 mod bitwise;
 mod math;
 mod primitive;

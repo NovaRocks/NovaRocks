@@ -52,6 +52,7 @@ pub fn catalogue() -> &'static PureEngineFunctionCatalog {
     static CATALOGUE: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
         let mut builder = EngineFunctionCatalogBuilder::new();
         novarocks_numeric_functions::contribute_ordinary(&mut builder).unwrap();
+        novarocks_numeric_functions::contribute_arithmetic(&mut builder).unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         for definition in metadata.definitions() {
