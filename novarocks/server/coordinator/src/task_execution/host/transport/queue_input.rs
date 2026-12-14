@@ -190,18 +190,10 @@ impl AdmitQueuedInput {
     pub(crate) fn new(
         key: SendKey,
         authority: &RpcAsyncActionAuthority,
-        control: bool,
         quote: RpcQueuedInputQuote,
     ) -> Result<Self, WorkError> {
         let admission = authority
-            .begin_queued_input_when_available(
-                if control {
-                    JointLane::Settlement
-                } else {
-                    JointLane::Foreground
-                },
-                quote,
-            )
+            .begin_queued_input_when_available(JointLane::Foreground, quote)
             .map_err(|failure| failure.error)?;
         Ok(Self {
             key,

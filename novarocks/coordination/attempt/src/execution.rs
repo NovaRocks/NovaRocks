@@ -4140,7 +4140,7 @@ mod bounded_drain_tests {
         assert_eq!(
             execution
                 .dispatcher
-                .lane_in_flight(backend, DispatchLane::Lifecycle),
+                .lane_in_flight(backend, DispatchLane::Control),
             1
         );
         settle_test_lease(
@@ -4530,7 +4530,7 @@ mod bounded_drain_tests {
         assert_eq!(
             execution
                 .dispatcher
-                .lane_in_flight(backend, DispatchLane::Lifecycle),
+                .lane_in_flight(backend, DispatchLane::Control),
             1
         );
         assert!(
@@ -4556,7 +4556,7 @@ mod bounded_drain_tests {
         assert_eq!(
             execution
                 .dispatcher
-                .lane_in_flight(backend, DispatchLane::Lifecycle),
+                .lane_in_flight(backend, DispatchLane::Control),
             0
         );
         assert_eq!(

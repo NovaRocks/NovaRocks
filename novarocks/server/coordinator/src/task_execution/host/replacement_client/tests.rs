@@ -107,12 +107,7 @@ impl QualificationFixture {
         let intent = OperationIntent::AcquireParticipationAdmissionTicket(request);
         let resources = self
             .layout
-            .queue_resources(
-                intent.worker_process_id(),
-                TransportCapacityLane::Ordinary,
-                1,
-                intent.queued_bytes(),
-            )
+            .queue_resources(intent.worker_process_id(), 1, intent.queued_bytes())
             .unwrap();
         reported(&self.scope, resources)
     }

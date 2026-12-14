@@ -32,6 +32,7 @@ use std::{any::Any, sync::Arc};
     )
 )]
 pub(crate) enum BodyOutcome {
+    ControlPrepared,
     /// The same real WC grant moves to its original Join owner.
     InputAdmitted {
         creation: Option<CreateTaskIntent>,

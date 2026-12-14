@@ -407,6 +407,7 @@ impl Client {
             .map(|(grpc, _)| grpc)
     }
 
+    #[cfg(test)]
     pub(crate) fn grpc_for_reserved_call(
         &self,
         call: novarocks_native_adapter::rpc_lane::ReservedRpcCall,

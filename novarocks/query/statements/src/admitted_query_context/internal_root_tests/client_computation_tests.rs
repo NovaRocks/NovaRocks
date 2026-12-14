@@ -220,7 +220,7 @@ fn client_seal_with_zero_activity_requires_actual_producer_exit_and_cannot_reope
     assert!(
         authority
             .action_source(JointLane::Settlement, quote)
-            .is_ok()
+            .is_err()
     );
     assert!(QueryResultCapacityBinding::try_new(&stage.scope(), old.try_clone().unwrap()).is_err());
     let descendant = joint_child(&stage.scope(), &mut driver);
@@ -546,7 +546,7 @@ fn owned_internal_read_uses_original_positive_grant_and_retains_data_after_actua
     assert!(
         authority
             .action_source(JointLane::Settlement, quote)
-            .is_ok()
+            .is_err()
     );
     tail.window_alias().check_backing_total(4).unwrap();
     assert!(

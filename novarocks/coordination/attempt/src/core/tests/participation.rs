@@ -544,12 +544,12 @@ fn take_abort_admission(effect: AttemptEffect) -> (AbortParticipation, SendGener
             EffectBody::AdmitQueuedInput {
                 operation: OperationIntent::AbortParticipation(request),
                 generation,
-                lane: DispatchLane::Lifecycle,
+                lane: DispatchLane::Control,
                 ..
             },
     } = effect
     else {
-        panic!("expected exact Lifecycle Abort admission, got {effect:?}");
+        panic!("expected exact control Abort measurement, got {effect:?}");
     };
     assert_eq!(generation.admission_effect(), id);
     (request, generation)
@@ -736,7 +736,7 @@ fn stop_dispatches_the_original_actor_abort_after_terminal_cleanup() {
         assert!(!fixture.core.execution.has_pending_terminal_cleanup());
 
         let operation = OperationIntent::AbortParticipation(request);
-        let grant = QueuedInputGrantRef::new(id(802), generation, 64);
+        let grant = QueuedInputGrantRef::control(generation, 64);
         let granted = fixture.step(
             fixture.sources.transport,
             AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
@@ -757,7 +757,7 @@ fn stop_dispatches_the_original_actor_abort_after_terminal_cleanup() {
                 panic!("unexpected post-cleanup effect {effect:?}");
             };
             assert!(!std::mem::replace(&mut sent, true));
-            assert_eq!(batch.lane, DispatchLane::Lifecycle);
+            assert_eq!(batch.lane, DispatchLane::Control);
             assert!(batch.control_progress);
             assert_eq!(batch.backend, request.participation().worker_process_id());
             assert_eq!(batch.queued_inputs.as_ref(), [grant]);
@@ -1077,7 +1077,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
         // The minimum dispatch quote is larger than the four-unit scan turn.
         fixture.units = 128;
         let abort = OperationIntent::AbortParticipation(request);
-        let grant = QueuedInputGrantRef::new(id(832), generation, 64);
+        let grant = QueuedInputGrantRef::control(generation, 64);
         let granted = fixture.step(
             fixture.sources.transport,
             AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
@@ -1097,7 +1097,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
             other => observe_terminal(other),
         });
         let (send, batch) = dispatched.expect("the original stand-down Abort dispatch");
-        assert_eq!(batch.lane, DispatchLane::Lifecycle);
+        assert_eq!(batch.lane, DispatchLane::Control);
         assert!(batch.control_progress);
         assert_eq!(batch.queued_inputs.as_ref(), [grant]);
         let [OperationIntent::AbortParticipation(sent)] = batch.operations.as_ref() else {

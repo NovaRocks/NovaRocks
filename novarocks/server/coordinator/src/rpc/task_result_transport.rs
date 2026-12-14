@@ -228,7 +228,7 @@ impl RpcTaskResultTransport {
             let expires_at = tokio::time::Instant::now() + DYNAMIC_FILTER_READ_TIMEOUT;
             let mut grpc = tokio::time::timeout_at(
                 expires_at,
-                client.grpc_with_channel_error(RpcMethod::FetchTaskDynamicFilters),
+                client.grpc_for_short_read(RpcMethod::FetchTaskDynamicFilters, expires_at),
             )
             .await
             .map_err(|_| {
@@ -377,7 +377,7 @@ impl TaskResultTransport for RpcTaskResultTransport {
             let response = loop {
                 let mut grpc = tokio::time::timeout_at(
                     expires_at,
-                    client.grpc_with_channel_error(RpcMethod::GetFinalTaskInfo),
+                    client.grpc_for_short_read(RpcMethod::GetFinalTaskInfo, expires_at),
                 )
                 .await
                 .map_err(|_| {

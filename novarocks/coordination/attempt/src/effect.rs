@@ -187,7 +187,7 @@ pub enum QueuedInputPayload {
 pub enum EffectBody {
     SendBatch {
         batch: DispatchBatch,
-        reservation: ReservationToken,
+        reservation: Option<ReservationToken>,
     },
     AdmitQueuedInput {
         operation: OperationIntent,
@@ -358,7 +358,11 @@ impl OperationIntent {
         }
     }
     pub fn lane(&self) -> DispatchLane {
-        crate::config::DispatchBudget::lane_of(self.shape())
+        if self.requires_control_progress() {
+            DispatchLane::Control
+        } else {
+            crate::config::DispatchBudget::lane_of(self.shape())
+        }
     }
     pub fn worker_process_id(&self) -> WorkerProcessId {
         match self {

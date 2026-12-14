@@ -1232,11 +1232,10 @@ mod tests {
         .unwrap();
         let ordinary = windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes;
         byte_starved.runtime.task_query_backend_max_queued_bytes = ordinary;
-        byte_starved.runtime.task_backend_max_queued_bytes =
-            ordinary + windows.control_reserved_bytes - 1;
+        byte_starved.runtime.task_backend_max_queued_bytes = ordinary - 1;
         assert!(
             compose_task_execution_budgets(&byte_starved).is_err(),
-            "the process byte bound must retain queued and encoded forms of ordinary and control batches"
+            "the process byte bound must retain queued and encoded forms of the ordinary batch"
         );
 
         let mut item_starved = crate::app_config::NovaRocksConfig::default();
@@ -1244,10 +1243,10 @@ mod tests {
         item_starved
             .runtime
             .task_query_backend_max_queued_operations = batch_items;
-        item_starved.runtime.task_backend_max_queued_operations = batch_items * 2 - 1;
+        item_starved.runtime.task_backend_max_queued_operations = batch_items;
         assert!(
-            compose_task_execution_budgets(&item_starved).is_err(),
-            "the process item bound must retain one ordinary and one control batch"
+            compose_task_execution_budgets(&item_starved).is_ok(),
+            "one ordinary batch fits without a control reserve"
         );
     }
 

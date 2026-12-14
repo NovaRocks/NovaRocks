@@ -15,29 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The original RPC transport windows, expressed by the shared ledger.
-//!
-//! Design: ADR-0228.
-//!
-//! Let I/B be process items/bytes, TI/TB the ordinary target items/bytes,
-//! CI the maximum batch items, MO/MC the ordinary/control method request
-//! limits, and CB=Qhat(MC)+MC from the original intent queue author. TB is
-//! the configured ordinary target window. Process dimensions precede keyed
-//! dimensions on admission; the grouping target is never a hard limit.
-//!
-//! | Dimension | Limit | Queue stage | Encoding stage | In-flight release |
-//! |---|---|---|---|---|
-//! | 1 total items | I | items | - | - |
-//! | 2 total bytes | B | queued bytes | encoded bytes | - |
-//! | 3 ordinary items | I-CI | ordinary items | - | - |
-//! | 4 ordinary bytes | B-CB | ordinary queued bytes | ordinary encoded bytes | - |
-//! | 5 ordinary queue bytes | B-CB-MO | ordinary queued bytes | - | queue bytes |
-//! | 6 control queue bytes | CB-MC | control queued bytes | - | queue bytes |
-//! | 7 target items | TI+CI | items | - | - |
-//! | 8 target bytes | TB+CB | queued bytes | encoded bytes | - |
-//! | 9 target ordinary items | TI | ordinary items | - | - |
-//! | 10 target ordinary bytes | TB | ordinary queued bytes | ordinary encoded bytes | - |
-//! | 11 target ordinary queue bytes | TB-MO | ordinary queued bytes | - | queue bytes |
+//! Ordinary Apply retains queue and encoding bytes on the process and
+//! the exact backend. Each window leaves room for one maximum encoding.
+//! Control and observation requests never enter this ledger.
 //!
 //! `process_limits` and `keyed_families` configure the original ledger once.
 //! `queue_resources`/`encoding_resources` describe one original reservation;
@@ -58,37 +38,15 @@ use novarocks_rpc_codec::TransportBudget;
 
 pub(crate) const TOTAL_ITEMS: DimensionId = DimensionId::new(1).unwrap();
 pub(crate) const TOTAL_BYTES: DimensionId = DimensionId::new(2).unwrap();
-pub(crate) const ORDINARY_ITEMS: DimensionId = DimensionId::new(3).unwrap();
-pub(crate) const ORDINARY_BYTES: DimensionId = DimensionId::new(4).unwrap();
 pub(crate) const ORDINARY_QUEUE_BYTES: DimensionId = DimensionId::new(5).unwrap();
-pub(crate) const CONTROL_QUEUE_BYTES: DimensionId = DimensionId::new(6).unwrap();
 pub(crate) const TARGET_ITEMS: DimensionId = DimensionId::new(7).unwrap();
 pub(crate) const TARGET_BYTES: DimensionId = DimensionId::new(8).unwrap();
-pub(crate) const TARGET_ORDINARY_ITEMS: DimensionId = DimensionId::new(9).unwrap();
-pub(crate) const TARGET_ORDINARY_BYTES: DimensionId = DimensionId::new(10).unwrap();
 pub(crate) const TARGET_ORDINARY_QUEUE_BYTES: DimensionId = DimensionId::new(11).unwrap();
 pub(crate) const TARGET_FAMILY: FamilyId = FamilyId::new(1).unwrap();
-const PROCESS_DIMENSIONS: [DimensionId; 6] = [
-    TOTAL_ITEMS,
-    TOTAL_BYTES,
-    ORDINARY_ITEMS,
-    ORDINARY_BYTES,
-    ORDINARY_QUEUE_BYTES,
-    CONTROL_QUEUE_BYTES,
-];
-const TARGET_DIMENSIONS: [DimensionId; 5] = [
-    TARGET_ITEMS,
-    TARGET_BYTES,
-    TARGET_ORDINARY_ITEMS,
-    TARGET_ORDINARY_BYTES,
-    TARGET_ORDINARY_QUEUE_BYTES,
-];
+const PROCESS_DIMENSIONS: [DimensionId; 3] = [TOTAL_ITEMS, TOTAL_BYTES, ORDINARY_QUEUE_BYTES];
+const TARGET_DIMENSIONS: [DimensionId; 3] =
+    [TARGET_ITEMS, TARGET_BYTES, TARGET_ORDINARY_QUEUE_BYTES];
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TransportCapacityLane {
-    Ordinary,
-    Control,
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TransportCapacityError {
     InvalidQueue,
@@ -118,8 +76,6 @@ pub(crate) struct TransportCapacityFacts {
     pub(crate) process_retained_bytes: usize,
     pub(crate) target_items: usize,
     pub(crate) target_retained_bytes: usize,
-    pub(crate) control_reserved_items: usize,
-    pub(crate) control_reserved_bytes: usize,
     pub(crate) batch_target_encoded_bytes: usize,
     pub(crate) ordinary_request_max_bytes: usize,
     pub(crate) control_request_max_bytes: usize,
@@ -143,22 +99,11 @@ impl RpcTransportCapacity {
         let items = source.max_backend_queued_operations();
         let bytes = windows.process_retained_bytes;
         let target_items = source.max_query_backend_queued_operations();
-        let batch_items = source.max_batch_items();
         let ordinary_request_bytes = windows.ordinary_request_max_bytes;
         let control_request_bytes = windows.control_request_max_bytes;
-        let control_bytes = windows.control_reserved_bytes;
         let target_bytes = windows.target_retained_bytes;
-        let process = [
-            items,
-            bytes,
-            items - batch_items,
-            bytes - control_bytes,
-            bytes - control_bytes - ordinary_request_bytes,
-            control_bytes - control_request_bytes,
-        ];
+        let process = [items, bytes, bytes - ordinary_request_bytes];
         let target = [
-            target_items.saturating_add(batch_items),
-            target_bytes.saturating_add(control_bytes),
             target_items,
             target_bytes,
             target_bytes - ordinary_request_bytes,
@@ -176,8 +121,6 @@ impl RpcTransportCapacity {
                 process_retained_bytes: bytes,
                 target_items,
                 target_retained_bytes: target_bytes,
-                control_reserved_items: batch_items,
-                control_reserved_bytes: control_bytes,
                 batch_target_encoded_bytes: source.batch_target_encoded_bytes(),
                 ordinary_request_max_bytes: ordinary_request_bytes,
                 control_request_max_bytes: control_request_bytes,
@@ -214,7 +157,6 @@ impl RpcTransportCapacity {
     pub(crate) fn queue_resources(
         &self,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         items: usize,
         queued_bytes: usize,
     ) -> Result<ReservationResources, TransportCapacityError> {
@@ -223,58 +165,37 @@ impl RpcTransportCapacity {
         }
         let i = amount(items)?;
         let b = amount(queued_bytes)?;
-        let ordinary = lane == TransportCapacityLane::Ordinary;
         let process = ResourceVector::new([
             (TOTAL_ITEMS, i),
             (TOTAL_BYTES, b),
-            (ORDINARY_ITEMS, if ordinary { i } else { 0 }),
-            (ORDINARY_BYTES, if ordinary { b } else { 0 }),
-            (ORDINARY_QUEUE_BYTES, if ordinary { b } else { 0 }),
-            (CONTROL_QUEUE_BYTES, if ordinary { 0 } else { b }),
+            (ORDINARY_QUEUE_BYTES, b),
         ])?;
         let target = ResourceVector::new([
             (TARGET_ITEMS, i),
             (TARGET_BYTES, b),
-            (TARGET_ORDINARY_ITEMS, if ordinary { i } else { 0 }),
-            (TARGET_ORDINARY_BYTES, if ordinary { b } else { 0 }),
-            (TARGET_ORDINARY_QUEUE_BYTES, if ordinary { b } else { 0 }),
+            (TARGET_ORDINARY_QUEUE_BYTES, b),
         ])?;
         Ok(ReservationResources::for_work(process).with_keyed(Self::keyed(backend, target)))
     }
     pub(crate) fn encoding_resources(
         &self,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         bytes: usize,
     ) -> Result<ReservationResources, TransportCapacityError> {
-        if bytes == 0
-            || bytes
-                > self
-                    .source
-                    .message_limits()
-                    .request_max_bytes(lane == TransportCapacityLane::Control)
-        {
+        if bytes == 0 || bytes > self.source.message_limits().request_max_bytes(false) {
             return Err(TransportCapacityError::InvalidEncodingBytes);
         }
-        self.byte_resources(backend, lane, bytes, true)
+        self.byte_resources(backend, bytes, true)
     }
     fn byte_resources(
         &self,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         bytes: usize,
         work: bool,
     ) -> Result<ReservationResources, TransportCapacityError> {
         let bytes = amount(bytes)?;
-        let ordinary = lane == TransportCapacityLane::Ordinary;
-        let process = ResourceVector::new([
-            (TOTAL_BYTES, bytes),
-            (ORDINARY_BYTES, if ordinary { bytes } else { 0 }),
-        ])?;
-        let target = ResourceVector::new([
-            (TARGET_BYTES, bytes),
-            (TARGET_ORDINARY_BYTES, if ordinary { bytes } else { 0 }),
-        ])?;
+        let process = ResourceVector::new([(TOTAL_BYTES, bytes)])?;
+        let target = ResourceVector::new([(TARGET_BYTES, bytes)])?;
         Ok(ReservationResources::new(
             process,
             if work {
@@ -288,45 +209,25 @@ impl RpcTransportCapacity {
     pub(crate) fn in_flight_release(
         &self,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         queued_bytes: usize,
     ) -> Result<ReservationResources, TransportCapacityError> {
         let bytes = amount(queued_bytes)?;
-        let ordinary = lane == TransportCapacityLane::Ordinary;
-        let process = ResourceVector::new([(
-            if ordinary {
-                ORDINARY_QUEUE_BYTES
-            } else {
-                CONTROL_QUEUE_BYTES
-            },
-            bytes,
-        )])?;
-        let target = ResourceVector::new([(
-            TARGET_ORDINARY_QUEUE_BYTES,
-            if ordinary { bytes } else { 0 },
-        )])?;
+        let process = ResourceVector::new([(ORDINARY_QUEUE_BYTES, bytes)])?;
+        let target = ResourceVector::new([(TARGET_ORDINARY_QUEUE_BYTES, bytes)])?;
         Ok(ReservationResources::new(process, Default::default())
             .with_keyed(Self::keyed(backend, target)))
     }
     pub(crate) fn encoding_shrink_release(
         &self,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         reserved: usize,
         actual: usize,
     ) -> Result<ReservationResources, TransportCapacityError> {
-        if reserved == 0
-            || reserved
-                > self
-                    .source
-                    .message_limits()
-                    .request_max_bytes(lane == TransportCapacityLane::Control)
-        {
+        if reserved == 0 || reserved > self.source.message_limits().request_max_bytes(false) {
             return Err(TransportCapacityError::InvalidEncodingBytes);
         }
         self.byte_resources(
             backend,
-            lane,
             reserved
                 .checked_sub(actual)
                 .ok_or(TransportCapacityError::InvalidShrink)?,
@@ -405,15 +306,15 @@ fn limits<const N: usize>(
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TransportCapacitySnapshot {
-    pub(crate) used: [u64; 6],
-    pub(crate) limits: [u64; 6],
+    pub(crate) used: [u64; 3],
+    pub(crate) limits: [u64; 3],
     pub(crate) targets: Vec<TransportTargetUsage>,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct TransportTargetUsage {
     pub(crate) backend: WorkerProcessId,
-    pub(crate) used: [u64; 5],
-    pub(crate) limits: [u64; 5],
+    pub(crate) used: [u64; 3],
+    pub(crate) limits: [u64; 3],
 }
 
 #[cfg(test)]
@@ -469,10 +370,8 @@ mod tests {
             source,
             crate::task_execution::intent::RequestWindows {
                 ordinary_queued_max_bytes: 10,
-                control_queued_max_bytes: 10,
                 ordinary_request_max_bytes: 10,
                 control_request_max_bytes: 10,
-                control_reserved_bytes: 20,
                 process_retained_bytes: source.max_backend_queued_bytes(),
                 target_retained_bytes: source.max_query_backend_queued_bytes(),
             },
@@ -485,21 +384,11 @@ mod tests {
         let layout = RpcTransportCapacity::from_transport(source).unwrap();
         assert_eq!(
             layout.process_limits.get(ORDINARY_QUEUE_BYTES),
-            (windows.process_retained_bytes
-                - windows.control_reserved_bytes
-                - windows.ordinary_request_max_bytes) as u64
+            (windows.process_retained_bytes - windows.ordinary_request_max_bytes) as u64
         );
         assert_eq!(
             layout.target_limits.get(TARGET_ORDINARY_QUEUE_BYTES),
             (windows.target_retained_bytes - windows.ordinary_request_max_bytes) as u64
-        );
-        assert_eq!(
-            layout.process_limits.get(CONTROL_QUEUE_BYTES),
-            windows.empty_queue_capacity(true) as u64
-        );
-        assert_eq!(
-            layout.facts.control_reserved_bytes,
-            windows.control_reserved_bytes
         );
         assert_eq!(
             layout.facts.batch_target_encoded_bytes,
@@ -515,17 +404,12 @@ mod tests {
         );
         let backend = backend(1);
         let above_target = source.batch_target_encoded_bytes() + 1;
-        assert!(
-            layout
-                .encoding_resources(backend, ORDINARY, above_target)
-                .is_ok()
-        );
+        assert!(layout.encoding_resources(backend, above_target).is_ok());
         assert!(
             layout
                 .encoding_resources(
                     backend,
-                    CONTROL,
-                    source.message_limits().control_request_max_bytes + 1
+                    source.message_limits().ordinary_request_max_bytes + 1
                 )
                 .is_err()
         );
@@ -546,14 +430,13 @@ mod tests {
         layout: &RpcTransportCapacity,
         scope: &ScopeHandle,
         target: WorkerProcessId,
-        lane: TransportCapacityLane,
         items: usize,
         bytes: usize,
     ) -> Result<Held, RuntimeError> {
         let (work, quota) = scope
             .reserve_next(
                 generation(),
-                layout.queue_resources(target, lane, items, bytes).unwrap(),
+                layout.queue_resources(target, items, bytes).unwrap(),
                 WorkKind::Business,
                 WorkAdmission::External,
             )?
@@ -565,14 +448,13 @@ mod tests {
         scope: &ScopeHandle,
         parent: &Held,
         target: WorkerProcessId,
-        lane: TransportCapacityLane,
         bytes: usize,
     ) -> Result<Held, RuntimeError> {
         let (work, quota) = scope
             .reserve_child_next(
                 generation(),
                 parent.quota.id(),
-                layout.encoding_resources(target, lane, bytes).unwrap(),
+                layout.encoding_resources(target, bytes).unwrap(),
                 WorkKind::Business,
             )?
             .bind(WorkKind::Business)?;
@@ -600,8 +482,6 @@ mod tests {
     fn sample(layout: &RpcTransportCapacity, ledger: &RuntimeLedger) -> TransportCapacitySnapshot {
         layout.snapshot(ledger).unwrap().unwrap()
     }
-    const ORDINARY: TransportCapacityLane = TransportCapacityLane::Ordinary;
-    const CONTROL: TransportCapacityLane = TransportCapacityLane::Control;
 
     #[test]
     fn dimension_limits_reproduce_original_configuration_and_saturating_target_bounds() {
@@ -612,7 +492,7 @@ mod tests {
                 .iter()
                 .map(|(_, limit)| limit)
                 .collect::<Vec<_>>(),
-            [4, 100, 3, 80, 70, 10]
+            [4, 100, 90]
         );
         assert_eq!(
             layout
@@ -620,10 +500,9 @@ mod tests {
                 .iter()
                 .map(|(_, limit)| limit)
                 .collect::<Vec<_>>(),
-            [5, 120, 4, 100, 90]
+            [4, 100, 90]
         );
         assert!(layout.accepts_transport_budget(transport(4, 100, 4, 100, 1)));
-        assert_eq!(layout.capacity_sources().control_reserved_bytes, 20);
         let huge =
             fixture_windows(transport(usize::MAX, usize::MAX, usize::MAX, usize::MAX, 1)).unwrap();
         assert_eq!(
@@ -636,54 +515,39 @@ mod tests {
         );
     }
     #[test]
-    fn ordinary_saturation_leaves_exact_control_item_and_byte_reserve() {
+    fn ordinary_saturation_uses_the_configured_window() {
         let layout = layout();
         let ledger = ledger(&layout);
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let target = backend(1);
-        let mut ordinary = queue(&layout, &scope, target, ORDINARY, 3, 70).unwrap();
-        let ordinary_encoding = encoding(&layout, &scope, &ordinary, target, ORDINARY, 10).unwrap();
-        partial(
-            &mut ordinary,
-            layout.in_flight_release(target, ORDINARY, 70).unwrap(),
-        );
+        let mut ordinary = queue(&layout, &scope, target, 4, 90).unwrap();
+        let ordinary_encoding = encoding(&layout, &scope, &ordinary, target, 10).unwrap();
+        partial(&mut ordinary, layout.in_flight_release(target, 90).unwrap());
         assert_eq!(
-            refused(
-                queue(&layout, &scope, target, ORDINARY, 1, 1)
-                    .err()
-                    .unwrap()
-            ),
+            refused(queue(&layout, &scope, target, 1, 1).err().unwrap()),
             TransportCapacityRefusal::ProcessFull
         );
-        let mut control = queue(&layout, &scope, target, CONTROL, 1, 10).unwrap();
-        let control_encoding = encoding(&layout, &scope, &control, target, CONTROL, 10).unwrap();
-        partial(
-            &mut control,
-            layout.in_flight_release(target, CONTROL, 10).unwrap(),
-        );
-        assert_eq!(sample(&layout, &ledger).used, [4, 100, 3, 80, 0, 0]);
-        release(&ledger, control_encoding);
-        release(&ledger, control);
+        assert_eq!(sample(&layout, &ledger).used, [4, 100, 0]);
         release(&ledger, ordinary_encoding);
         release(&ledger, ordinary);
         assert!(sample(&layout, &ledger).targets.is_empty());
     }
     #[test]
     fn process_shortfall_wins_even_when_target_is_also_full() {
-        let layout = fixture_windows(transport(4, 100, 1, 40, 1)).unwrap();
+        let layout = fixture_windows(transport(3, 100, 1, 40, 1)).unwrap();
         let ledger = ledger(&layout);
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let slow = backend(1);
         let healthy = backend(2);
-        let first = queue(&layout, &scope, slow, ORDINARY, 1, 1).unwrap();
+        let first = queue(&layout, &scope, slow, 1, 1).unwrap();
         assert_eq!(
-            refused(queue(&layout, &scope, slow, ORDINARY, 1, 1).err().unwrap()),
+            refused(queue(&layout, &scope, slow, 1, 1).err().unwrap()),
             TransportCapacityRefusal::TargetFull(slow)
         );
-        let other = queue(&layout, &scope, healthy, ORDINARY, 1, 1).unwrap();
-        let another = queue(&layout, &scope, backend(3), ORDINARY, 1, 1).unwrap();
+        let other = queue(&layout, &scope, healthy, 1, 1).unwrap();
+        let another = queue(&layout, &scope, backend(3), 1, 1).unwrap();
         assert_eq!(
-            refused(queue(&layout, &scope, slow, ORDINARY, 1, 1).err().unwrap()),
+            refused(queue(&layout, &scope, slow, 1, 1).err().unwrap()),
             TransportCapacityRefusal::ProcessFull
         );
         release(&ledger, another);
@@ -691,88 +555,52 @@ mod tests {
         release(&ledger, first);
     }
     #[test]
-    fn queue_window_keeps_one_encoded_batch_available_in_each_lane() {
+    fn queue_window_keeps_one_encoded_batch_available() {
         let layout = layout();
         let ledger = ledger(&layout);
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let target = backend(1);
-        let mut queued = queue(&layout, &scope, target, ORDINARY, 1, 70).unwrap();
+        let mut queued = queue(&layout, &scope, target, 1, 90).unwrap();
         assert_eq!(
-            refused(
-                queue(&layout, &scope, target, ORDINARY, 1, 1)
-                    .err()
-                    .unwrap()
-            ),
+            refused(queue(&layout, &scope, target, 1, 1).err().unwrap()),
             TransportCapacityRefusal::ProcessFull
         );
-        let mut encoded = encoding(&layout, &scope, &queued, target, ORDINARY, 10).unwrap();
+        let mut encoded = encoding(&layout, &scope, &queued, target, 10).unwrap();
         let before = sample(&layout, &ledger);
-        partial(
-            &mut queued,
-            layout.in_flight_release(target, ORDINARY, 70).unwrap(),
-        );
+        partial(&mut queued, layout.in_flight_release(target, 90).unwrap());
         let after = sample(&layout, &ledger);
-        assert_eq!(before.used[0..4], after.used[0..4]);
-        assert_eq!(after.used[4], 0);
-        assert_eq!(after.targets[0].used[4], 0);
+        assert_eq!(before.used[0..2], after.used[0..2]);
+        assert_eq!(after.used[2], 0);
+        assert_eq!(after.targets[0].used[2], 0);
         partial(
             &mut encoded,
-            layout
-                .encoding_shrink_release(target, ORDINARY, 10, 5)
-                .unwrap(),
+            layout.encoding_shrink_release(target, 10, 5).unwrap(),
         );
-        let extra = queue(&layout, &scope, target, ORDINARY, 1, 5).unwrap();
+        let extra = queue(&layout, &scope, target, 1, 5).unwrap();
         release(&ledger, extra);
         release(&ledger, encoded);
         release(&ledger, queued);
-        let control = queue(&layout, &scope, target, CONTROL, 1, 10).unwrap();
-        assert_eq!(
-            refused(queue(&layout, &scope, target, CONTROL, 1, 1).err().unwrap()),
-            TransportCapacityRefusal::ProcessFull
-        );
-        let control_encoding = encoding(&layout, &scope, &control, target, CONTROL, 10).unwrap();
-        release(&ledger, control_encoding);
-        release(&ledger, control);
     }
     #[test]
-    fn one_slow_target_across_attempts_preserves_healthy_and_control_capacity() {
+    fn one_slow_target_across_attempts_preserves_healthy_capacity() {
         let layout = fixture_windows(transport(8, 100, 4, 40, 2)).unwrap();
         let ledger = ledger(&layout);
         let first_scope = ledger.open_scope_next(None, generation()).unwrap();
         let second_scope = ledger.open_scope_next(None, generation()).unwrap();
         let slow = backend(1);
         let healthy = backend(2);
-        let mut first = queue(&layout, &first_scope, slow, ORDINARY, 1, 20).unwrap();
-        let first_encoding = encoding(&layout, &first_scope, &first, slow, ORDINARY, 10).unwrap();
-        partial(
-            &mut first,
-            layout.in_flight_release(slow, ORDINARY, 20).unwrap(),
-        );
-        let second = queue(&layout, &second_scope, slow, ORDINARY, 1, 10).unwrap();
+        let mut first = queue(&layout, &first_scope, slow, 1, 20).unwrap();
+        let first_encoding = encoding(&layout, &first_scope, &first, slow, 10).unwrap();
+        partial(&mut first, layout.in_flight_release(slow, 20).unwrap());
+        let second = queue(&layout, &second_scope, slow, 1, 10).unwrap();
         assert_eq!(
-            refused(
-                queue(&layout, &second_scope, slow, ORDINARY, 1, 1)
-                    .err()
-                    .unwrap()
-            ),
+            refused(queue(&layout, &second_scope, slow, 1, 1).err().unwrap()),
             TransportCapacityRefusal::TargetFull(slow)
         );
-        let mut normal = queue(&layout, &second_scope, healthy, ORDINARY, 1, 20).unwrap();
-        let normal_encoding =
-            encoding(&layout, &second_scope, &normal, healthy, ORDINARY, 10).unwrap();
-        partial(
-            &mut normal,
-            layout.in_flight_release(healthy, ORDINARY, 20).unwrap(),
-        );
-        let mut control = queue(&layout, &first_scope, slow, CONTROL, 1, 5).unwrap();
-        let control_encoding = encoding(&layout, &first_scope, &control, slow, CONTROL, 5).unwrap();
-        partial(
-            &mut control,
-            layout.in_flight_release(slow, CONTROL, 5).unwrap(),
-        );
-        assert_eq!(sample(&layout, &ledger).used[1], 80);
-        release(&ledger, control_encoding);
-        release(&ledger, control);
+        let mut normal = queue(&layout, &second_scope, healthy, 1, 20).unwrap();
+        let normal_encoding = encoding(&layout, &second_scope, &normal, healthy, 10).unwrap();
+        partial(&mut normal, layout.in_flight_release(healthy, 20).unwrap());
+        assert_eq!(sample(&layout, &ledger).used[1], 70);
         release(&ledger, normal_encoding);
         release(&ledger, normal);
         release(&ledger, second);
@@ -786,47 +614,28 @@ mod tests {
         let ledger = ledger(&layout);
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let target = backend(1);
-        let mut queued = queue(&layout, &scope, target, ORDINARY, 1, 30).unwrap();
-        let encoded = encoding(&layout, &scope, &queued, target, ORDINARY, 10).unwrap();
-        partial(
-            &mut queued,
-            layout.in_flight_release(target, ORDINARY, 30).unwrap(),
-        );
+        let mut queued = queue(&layout, &scope, target, 1, 30).unwrap();
+        let encoded = encoding(&layout, &scope, &queued, target, 10).unwrap();
+        partial(&mut queued, layout.in_flight_release(target, 30).unwrap());
         assert_eq!(
-            refused(
-                encoding(&layout, &scope, &queued, target, ORDINARY, 1)
-                    .err()
-                    .unwrap()
-            ),
+            refused(encoding(&layout, &scope, &queued, target, 1).err().unwrap()),
             TransportCapacityRefusal::TargetFull(target)
         );
         for invalid in [0, 11] {
             assert_eq!(
-                layout.encoding_resources(target, ORDINARY, invalid),
+                layout.encoding_resources(target, invalid),
                 Err(TransportCapacityError::InvalidEncodingBytes)
             );
         }
         assert_eq!(
-            layout.encoding_shrink_release(target, ORDINARY, 5, 6),
+            layout.encoding_shrink_release(target, 5, 6),
             Err(TransportCapacityError::InvalidShrink)
         );
         assert_eq!(
-            layout.queue_resources(target, ORDINARY, 0, 1),
+            layout.queue_resources(target, 0, 1),
             Err(TransportCapacityError::InvalidQueue)
         );
-        let control = queue(&layout, &scope, target, CONTROL, 1, 10).unwrap();
-        let control_encoding = encoding(&layout, &scope, &control, target, CONTROL, 10).unwrap();
-        assert_eq!(sample(&layout, &ledger).targets[0].used[1], 60);
-        assert_eq!(
-            refused(
-                encoding(&layout, &scope, &control, target, CONTROL, 1)
-                    .err()
-                    .unwrap()
-            ),
-            TransportCapacityRefusal::TargetFull(target)
-        );
-        release(&ledger, control_encoding);
-        release(&ledger, control);
+        assert_eq!(sample(&layout, &ledger).targets[0].used[1], 40);
         release(&ledger, encoded);
         release(&ledger, queued);
     }

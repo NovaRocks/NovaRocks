@@ -321,7 +321,11 @@ impl QueryTaskExecution {
         );
         Ok(AttemptEffect {
             id: effect,
-            class: EffectClass::Business,
+            class: if intent.requires_control_progress() {
+                EffectClass::Settlement
+            } else {
+                EffectClass::Business
+            },
             body: EffectBody::AdmitQueuedInput {
                 operation: intent,
                 generation,

@@ -25,7 +25,7 @@ use super::{
     send_binding::ResolvedBatch,
     send_reports::{SendReports, SingleSendReply},
     send_source::{
-        APPLY_DISPOSAL_ROLES, cleanup_role, send_queue_resources, shared_source_layouts,
+        APPLY_DISPOSAL_ROLES, cleanup_role, control_work_resources, shared_source_layouts,
     },
     source_ports::{BodyOutcome, TransportCompletionObligation, TransportLeg},
 };
@@ -33,7 +33,7 @@ use crate::{
     rpc::{
         apply_send_owner::{ApplySendPort, RegistrationFailure},
         transport::Client,
-        transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
+        transport_capacity::RpcTransportCapacity,
     },
     task_execution::{
         host::custody::{
@@ -76,11 +76,7 @@ use std::{
     pin::Pin,
     sync::{Arc, Mutex},
 };
-use tokio::{
-    runtime::Handle,
-    task::JoinError,
-    time::{Instant, timeout_at},
-};
+use tokio::{runtime::Handle, task::JoinError, time::Instant};
 
 /// A one-operation projection of its actual reply. It keeps the Worker header
 /// and participation state without retaining a second canonical reply owner.
@@ -138,6 +134,7 @@ pub(crate) enum SingleSendError<R> {
     WrongOwner,
     Governance(WorkError),
     Runtime(RuntimeError),
+    ControlPrepare(CustodyRefusal),
     Prepare(CustodyRefusal, QueueWindow, super::OriginalQueuedInput),
     Retire(
         TransportRetirementError,
@@ -155,7 +152,11 @@ impl<R> SingleSendError<R> {
     pub(crate) fn exit_unproven(&self) -> bool {
         matches!(
             self,
-            Self::Prepare(..) | Self::Retire(..) | Self::Header(..) | Self::DrivePanic(..)
+            Self::ControlPrepare(..)
+                | Self::Prepare(..)
+                | Self::Retire(..)
+                | Self::Header(..)
+                | Self::DrivePanic(..)
         )
     }
 }
@@ -165,7 +166,9 @@ impl<R> std::fmt::Debug for SingleSendError<R> {
             Self::WrongOwner => f.write_str("WrongOwner"),
             Self::Governance(error) => f.debug_tuple("Governance").field(error).finish(),
             Self::Runtime(error) => f.debug_tuple("Runtime").field(error).finish(),
-            Self::Prepare(error, ..) => f.debug_tuple("Prepare").field(&error.error).finish(),
+            Self::ControlPrepare(error) | Self::Prepare(error, ..) => {
+                f.debug_tuple("Prepare").field(&error.error).finish()
+            }
             Self::Header(error, ..) => f.debug_tuple("Header").field(error).finish(),
             Self::DrivePanic(..) => f.write_str("DrivePanic"),
             Self::Retire(error, ..) => {
@@ -295,51 +298,67 @@ impl BackendAbortSender<'_> {
             operation: request.envelope().operation_id(),
             generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
         };
-        let context = SingleSendContext {
-            ledger: &ctx.ledger,
-            scope: &ctx.scope,
-            layout: &ctx.layout,
-            transport: ctx.transport,
-            authority: &ctx.authority,
-            client: &ctx.client,
-            apply: &ctx.apply,
-            clock: &ctx.clock,
-            observer: ctx.observer,
-            executor: self.executor,
-        };
-        let prepared = PreparedSingleSend::new(context, operation, key)?;
-        let admission = prepared.admit().map_err(AbortSendError::Governance)?;
-        let input = timeout_at(deadline, admission)
-            .await
-            .map_err(|_| AbortSendError::Governance(WorkError::CapacityWaitTimeout))?
-            .map_err(AbortSendError::Governance)?;
-        let resources = send_queue_resources(
-            &ctx.layout,
-            request.participation().worker_process_id(),
-            TransportCapacityLane::Control,
-            1,
-            prepared.operation.queued_bytes(),
-        )
-        .map_err(|_| AbortSendError::Governance(WorkError::Capacity("Failure Abort queue")))?;
         let guard = ctx
             .scope
             .reserve_child_next(
                 gates.generation,
                 self.parent,
-                resources,
+                control_work_resources(),
                 WorkKind::Settlement,
             )
             .map_err(AbortSendError::Runtime)?;
-        prepared
-            .run(
-                guard,
-                input,
-                gates.generation,
-                deadline,
-                std::future::pending(),
-                AbortReceipt::observe,
-            )
-            .await
+        let (work, mut capacity) = guard.bind(WorkKind::Settlement).expect("abort work");
+        let header = work.retirement_observer();
+        let report = ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, ctx.observer)
+            .expect("abort exit observer");
+        let original = ReportedWork::try_new(work, capacity, report).expect("same abort work");
+        let panic = PanicSink::new();
+        let (owner, exit, launch) =
+            OriginalTransportJoinObligation::prepare(original, ctx.observer, panic.clone())
+                .map_err(AbortSendError::ControlPrepare)?;
+        let reply = Arc::new(SingleSendReply {
+            key,
+            kind: operation.kind(),
+            value: Mutex::new(None),
+            outcome: Mutex::new(None),
+        });
+        let control = send::ControlSend {
+            operations: vec![operation],
+            keys: Arc::new([key]),
+            transport: ctx.transport,
+            client: ctx.client.clone(),
+            reports: SendReports::Single(reply.clone()),
+            clock: ctx.clock.clone(),
+            lifecycle: None,
+            generation: gates.generation,
+            deadline,
+        };
+        let retirement = Box::new(TransportRetirement::new(
+            owner,
+            VecDeque::new(),
+            ctx.observer,
+        ));
+        let handoff = Arc::new(HandoffCell::new());
+        let _ = launch.spawn(self.executor, exit, |exit, _| {
+            control.run(TransportLeg {
+                exit,
+                handoff: handoff.clone(),
+                panic: panic.clone(),
+                result: Box::new(SingleSendBodyReport(reply.clone())),
+            })
+        });
+        finish_single(
+            self.executor,
+            &ctx.scope,
+            header,
+            panic,
+            retirement,
+            handoff,
+            reply,
+            std::future::pending(),
+            AbortReceipt::observe,
+        )
+        .await
     }
 }
 
@@ -374,8 +393,7 @@ impl<'a> PreparedSingleSend<'a> {
     ) -> Result<Self, SingleSendError<R>> {
         if !matches!(
             &operation,
-            OperationIntent::AbortParticipation(_)
-                | OperationIntent::AcquireParticipationAdmissionTicket(_)
+            OperationIntent::AcquireParticipationAdmissionTicket(_)
         ) || operation.operation_id() != key.operation
             || operation.worker_process_id() != context.client.worker_process_id()
             || !context.scope.belongs_to_ledger(context.ledger)
@@ -402,12 +420,7 @@ impl<'a> PreparedSingleSend<'a> {
                 original: &[super::proposal_wait::ProposalWait::owned_future_layout()],
             },
         )?;
-        AdmitQueuedInput::new(
-            self.key,
-            self.context.authority,
-            self.operation.requires_control_progress(),
-            queued_quote,
-        )
+        AdmitQueuedInput::new(self.key, self.context.authority, queued_quote)
     }
 
     /// The caller owns this one driver until its actual Join and original
@@ -430,18 +443,13 @@ impl<'a> PreparedSingleSend<'a> {
             return Err(SingleSendError::WrongOwner);
         }
         let backend = self.operation.worker_process_id();
-        let control_progress = self.operation.requires_control_progress();
-        let (lane, kind) = if control_progress {
-            (TransportCapacityLane::Control, WorkKind::Settlement)
-        } else {
-            (TransportCapacityLane::Ordinary, WorkKind::Business)
-        };
+
+        let kind = WorkKind::Business;
         let (work, mut capacity) = guard.bind(kind).expect("original single send guard");
         let window = QueueWindow::split(
             &mut capacity,
             ctx.layout.clone(),
             backend,
-            lane,
             1,
             self.operation.queued_bytes(),
         )
@@ -480,7 +488,6 @@ impl<'a> PreparedSingleSend<'a> {
         });
         let bound = Box::new(BoundSend {
             backend,
-            control_progress,
             scope_generation: generation,
             ledger: ctx.ledger.clone(),
             scope: ctx.scope.clone(),
@@ -499,7 +506,7 @@ impl<'a> PreparedSingleSend<'a> {
             deadline: Some(deadline),
             original_captures: Box::new(()),
         });
-        let mut retirement = Box::new(TransportRetirement::new(owner, cleanup, ctx.observer));
+        let retirement = Box::new(TransportRetirement::new(owner, cleanup, ctx.observer));
         let handoff = Arc::new(HandoffCell::new());
         let _ = launch.spawn(ctx.executor, exit, |exit, registration| {
             send::run(SendJob {
@@ -513,74 +520,99 @@ impl<'a> PreparedSingleSend<'a> {
                 bound,
             })
         });
-        let mut result = SingleSendResult {
-            receipt: None,
-            body: None,
-            rejected_attachment: None,
-            handoff_failure: None,
-            join_failure: None,
-            work_panic: None,
-            cleanup_panic: None,
-        };
-        // The driver borrows the original retirement row. A panic while
-        // advancing it returns that same owner with the raw cause.
-        let drive = async {
-            let mut stop = std::pin::pin!(stop);
-            let mut stopped = false;
-            loop {
-                let step = tokio::select! {
-                    biased;
-                    () = &mut stop, if !stopped && result.receipt.is_none() => {
-                        stopped = true;
-                        handoff.withdraw();
-                        continue;
-                    }
-                    step = poll_fn(|cx| retirement.poll_step(ctx.executor, cx)) => step,
-                };
-                result.rejected_attachment = result
-                    .rejected_attachment
-                    .take()
-                    .or_else(|| retirement.take_rejected_attachment());
-                result.handoff_failure = result
-                    .handoff_failure
-                    .take()
-                    .or_else(|| retirement.original().take_handoff_failure());
-                result.join_failure = result
-                    .join_failure
-                    .take()
-                    .or_else(|| retirement.original().take_join_failure());
-                result.work_panic = result
-                    .work_panic
-                    .take()
-                    .or_else(|| retirement.original().take_work_panic());
-                result.cleanup_panic = result.cleanup_panic.take().or_else(|| panic.take_cleanup());
-                if let Some(ack) = reply.value.lock().unwrap().take() {
-                    assert!(result.receipt.replace(observe(&ack)).is_none());
+        finish_single(
+            ctx.executor,
+            ctx.scope,
+            header,
+            panic,
+            retirement,
+            handoff,
+            reply,
+            stop,
+            observe,
+        )
+        .await
+    }
+}
+
+async fn finish_single<R>(
+    executor: &Handle,
+    scope: &ScopeHandle,
+    header: novarocks_control_runtime::obligation::WorkRetirementObserver,
+    panic: PanicSink,
+    mut retirement: Box<TransportRetirement>,
+    handoff: Arc<HandoffCell>,
+    reply: Arc<SingleSendReply>,
+    stop: impl Future<Output = ()>,
+    observe: fn(&OperationAcknowledgement) -> R,
+) -> Result<SingleSendResult<R>, SingleSendError<R>> {
+    let mut result = SingleSendResult {
+        receipt: None,
+        body: None,
+        rejected_attachment: None,
+        handoff_failure: None,
+        join_failure: None,
+        work_panic: None,
+        cleanup_panic: None,
+    };
+    // The driver borrows the original retirement row. A panic while
+    // advancing it returns that same owner with the raw cause.
+    let drive = async {
+        let mut stop = std::pin::pin!(stop);
+        let mut stopped = false;
+        loop {
+            let step = tokio::select! {
+                biased;
+                () = &mut stop, if !stopped && result.receipt.is_none() => {
+                    stopped = true;
+                    handoff.withdraw();
+                    continue;
                 }
-                if let Some(body) = reply.outcome.lock().unwrap().take() {
-                    assert!(result.body.replace(body).is_none());
-                }
-                match step {
-                    Ok(TransportRetirementStep::Retired) => {
-                        break Ok(());
-                    }
-                    Ok(TransportRetirementStep::Advanced | TransportRetirementStep::Scanned) => {}
-                    Ok(TransportRetirementStep::Report(original)) => {
-                        std::panic::resume_unwind(Box::new(original))
-                    }
-                    Err(error) => break Err(error),
-                }
+                step = poll_fn(|cx| retirement.poll_step(executor, cx)) => step,
+            };
+            result.rejected_attachment = result
+                .rejected_attachment
+                .take()
+                .or_else(|| retirement.take_rejected_attachment());
+            result.handoff_failure = result
+                .handoff_failure
+                .take()
+                .or_else(|| retirement.original().take_handoff_failure());
+            result.join_failure = result
+                .join_failure
+                .take()
+                .or_else(|| retirement.original().take_join_failure());
+            result.work_panic = result
+                .work_panic
+                .take()
+                .or_else(|| retirement.original().take_work_panic());
+            result.cleanup_panic = result.cleanup_panic.take().or_else(|| panic.take_cleanup());
+            if let Some(ack) = reply.value.lock().unwrap().take() {
+                assert!(result.receipt.replace(observe(&ack)).is_none());
             }
-        };
-        match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(drive)).await {
-            Ok(Ok(())) => match ctx.scope.reap_observed_header(&header) {
-                Ok(true) => Ok(result),
-                Ok(false) => Err(SingleSendError::Header(None, retirement, result)),
-                Err(error) => Err(SingleSendError::Header(Some(error), retirement, result)),
-            },
-            Ok(Err(error)) => Err(SingleSendError::Retire(error, retirement, result)),
-            Err(panic) => Err(SingleSendError::DrivePanic(panic, retirement, result)),
+            if let Some(body) = reply.outcome.lock().unwrap().take() {
+                assert!(result.body.replace(body).is_none());
+            }
+            match step {
+                Ok(TransportRetirementStep::Retired) => {
+                    break Ok(());
+                }
+                Ok(TransportRetirementStep::Advanced | TransportRetirementStep::Scanned) => {}
+                Ok(TransportRetirementStep::Report(original)) => {
+                    std::panic::resume_unwind(Box::new(original))
+                }
+                Err(error) => break Err(error),
+            }
         }
+    };
+    match futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(drive)).await {
+        Ok(Ok(())) => match scope.reap_observed_header(&header) {
+            Ok(true) => Ok(result),
+            Ok(false) => Err(SingleSendError::Header(None, retirement, result)),
+            Err(error) => Err(SingleSendError::Header(Some(error), retirement, result)),
+        },
+        Ok(Err(error)) => Err(SingleSendError::Retire(error, retirement, result)),
+        Err(panic) => Err(SingleSendError::DrivePanic(panic, retirement, result)),
     }
 }
 

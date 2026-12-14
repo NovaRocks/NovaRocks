@@ -358,13 +358,13 @@ fn destination_close_reservation_matches_frozen_control_class() {
     let preview =
         TaskOperationQueueRequest::task_update(producer.identity().worker_process_id(), &close);
     assert!(preview.requires_control_progress());
-    assert_eq!(preview.lane(), crate::config::DispatchLane::Update);
+    assert_eq!(preview.lane(), crate::config::DispatchLane::Control);
     enqueue(&mut producer, &mut ids, close).unwrap();
     let (frozen, _) = producer.next_update_intent().unwrap().unwrap();
     assert_eq!(preview, frozen.queue_request());
     assert!(
         producer.next_update_intent().unwrap().is_none(),
-        "control reserve does not bypass the Task's single in-flight Update"
+        "control priority does not bypass the Task's single in-flight Update"
     );
 
     let (mut ordinary_producer, edge, _, _, mut ordinary_ids) = producer_with_two_destinations();

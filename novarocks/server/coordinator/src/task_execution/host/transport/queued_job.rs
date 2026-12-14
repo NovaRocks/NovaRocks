@@ -42,7 +42,7 @@ pub(crate) struct BoundQueue {
     pub(crate) key: SendKey,
     pub(crate) scope_generation: Generation,
     pub(crate) control: bool,
-    pub(crate) quote: RpcQueuedInputQuote,
+    pub(crate) quote: Option<RpcQueuedInputQuote>,
     pub(crate) preflight: Result<usize, TaskExecutionError>,
     pub(crate) authority: RpcAsyncActionAuthority,
     pub(super) creation: Option<CreationAdmission>,
@@ -65,7 +65,7 @@ pub(crate) fn owned_preparation_layouts() -> [std::alloc::Layout; 5] {
             SendKey,
             RpcAsyncActionAuthority,
             bool,
-            RpcQueuedInputQuote,
+            Option<RpcQueuedInputQuote>,
             Result<usize, TaskExecutionError>,
         ) -> P,
         body: fn(Option<CreationAdmission>, P::Output) -> F,
@@ -89,15 +89,17 @@ async fn prepare_input(
     key: SendKey,
     authority: RpcAsyncActionAuthority,
     control: bool,
-    quote: RpcQueuedInputQuote,
+    quote: Option<RpcQueuedInputQuote>,
     preflight: Result<usize, TaskExecutionError>,
-) -> Result<OriginalQueuedInput, BodyOutcome> {
+) -> Result<Option<OriginalQueuedInput>, BodyOutcome> {
     preflight.map_err(BodyOutcome::CreationFailed)?;
-    let admitted = match AdmitQueuedInput::new(key, &authority, control, quote) {
+    assert_eq!(control, quote.is_none());
+    let Some(quote) = quote else { return Ok(None) };
+    let admitted = match AdmitQueuedInput::new(key, &authority, quote) {
         Ok(pre) => pre.await,
         Err(error) => Err(error),
     };
-    admitted.map_err(|error| {
+    admitted.map(Some).map_err(|error| {
         if super::queue_input::is_local_rpc_refusal(&error) {
             BodyOutcome::LocalFailure(error)
         } else {
@@ -123,8 +125,7 @@ pub(crate) fn run(job: QueueJob) -> impl std::future::Future<Output = ()> {
         creation,
     } = *bound;
     let pre = prepare_input(key, authority, control, quote, preflight);
-    let body: fn(Option<CreationAdmission>, Result<OriginalQueuedInput, BodyOutcome>) -> _ =
-        return_input;
+    let body = return_input;
     let running = GatedWork::new(exit, creation, handoff, panic).run(scope_generation, pre, body);
     async move {
         let outcome = match running.await {
@@ -138,10 +139,11 @@ pub(crate) fn run(job: QueueJob) -> impl std::future::Future<Output = ()> {
 
 async fn return_input(
     creation: Option<CreationAdmission>,
-    prepared: Result<OriginalQueuedInput, BodyOutcome>,
+    prepared: Result<Option<OriginalQueuedInput>, BodyOutcome>,
 ) -> BodyOutcome {
     let input = match prepared {
-        Ok(input) => input,
+        Ok(Some(input)) => input,
+        Ok(None) => return BodyOutcome::ControlPrepared,
         Err(outcome) => return outcome,
     };
     let creation = if let Some(CreationAdmission { envelope, seed }) = creation {
@@ -186,7 +188,7 @@ mod tests {
                 .unwrap();
         let authority = wc.authority();
         let pending = wc.pending_rebinding();
-        let prepared = prepare_input(key, authority, false, quote, Ok(0)).await;
+        let prepared = prepare_input(key, authority, false, Some(quote), Ok(0)).await;
         assert!(matches!(
             return_input(None, prepared).await,
             BodyOutcome::LocalFailure(novarocks_workload_control::WorkError::RpcAdmissionConflict)
@@ -214,7 +216,7 @@ mod tests {
             key,
             wc.authority(),
             false,
-            quote,
+            Some(quote),
             Err(TaskExecutionError::Capacity(bound)),
         )
         .await;

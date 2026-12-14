@@ -376,8 +376,8 @@ impl TaskOperationSink for RpcTaskOperationSink {
             let windows =
                 crate::task_execution::intent::RequestWindows::for_transport(self.transport)
                     .map_err(|_| WorkError::InvalidConfig("Request windows"))?;
-            if request.queued_bytes()
-                > windows.empty_queue_capacity(request.requires_control_progress())
+            if request.queued_bytes() > windows.empty_queue_capacity()
+                && !request.requires_control_progress()
             {
                 return Err(WorkError::Capacity("RPC operation empty queue window"));
             }

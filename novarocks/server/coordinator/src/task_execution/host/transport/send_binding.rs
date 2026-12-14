@@ -535,6 +535,10 @@ impl PreparedSendBatch {
         &self.keys
     }
 
+    pub(super) fn into_control(self) -> (Vec<OperationIntent>, Arc<[SendKey]>) {
+        (self.operations, self.keys)
+    }
+
     pub(super) fn check_grants(&self, inputs: &GrantedInputs) -> Result<(), SendBindingError> {
         let EffectBody::SendBatch { batch, .. } = &self.effect.protocol.body else {
             unreachable!("prepared original send");
@@ -543,7 +547,13 @@ impl PreparedSendBatch {
             .queued_inputs
             .iter()
             .zip(self.keys.iter())
-            .any(|(grant, key)| !inputs.matches(*grant, *key))
+            .any(|(grant, key)| {
+                if batch.control_progress {
+                    grant.funded()
+                } else {
+                    !grant.funded() || !inputs.matches(*grant, *key)
+                }
+            })
         {
             return Err(SendBindingError::MissingGrant);
         }
@@ -612,7 +622,8 @@ impl PreparedSendBatch {
         let EffectBody::SendBatch { batch, reservation } = &self.effect.protocol.body else {
             unreachable!("prepared original send");
         };
-        if window.parent_reservation().get() != reservation.0.get() || !window.matches_batch(batch)
+        if Some(window.parent_reservation().get()) != reservation.map(|token| token.0.get())
+            || !window.matches_batch(batch)
         {
             return Err(SendBindingError::WrongWindow);
         }

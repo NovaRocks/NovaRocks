@@ -40,7 +40,7 @@ pub(crate) struct PendingReceipt {
 }
 pub(crate) struct AcceptedReceipts {
     pending: VecDeque<PendingReceipt>,
-    publisher: OriginalReplyPublisher,
+    publisher: Option<OriginalReplyPublisher>,
     reports: SendReports,
 }
 impl AcceptedReceipts {
@@ -57,7 +57,14 @@ impl AcceptedReceipts {
         );
         Self {
             pending: sent.into(),
-            publisher,
+            publisher: Some(publisher),
+            reports,
+        }
+    }
+    pub(super) fn control(sent: Vec<PendingReceipt>, reports: SendReports) -> Self {
+        Self {
+            pending: sent.into(),
+            publisher: None,
             reports,
         }
     }
@@ -72,7 +79,8 @@ impl AcceptedReceipts {
         }
     }
 
-    pub(super) fn report_establish_starts(&self, clock: &dyn MonotonicClock) {
+    pub(super) fn report_submission(&self, clock: &dyn MonotonicClock) {
+        self.reports.send_started(clock.now());
         for item in &self.pending {
             if let Some(participation) = item.sent.establish_participation {
                 self.reports
@@ -80,17 +88,10 @@ impl AcceptedReceipts {
             }
         }
     }
-    pub(crate) async fn freeze_dispatch(&mut self, expires_at: tokio::time::Instant) -> bool {
-        if self.publisher.freeze_dispatch(expires_at).await.is_err() {
-            assert!(
-                self.publisher.dispatch_rejected(),
-                "the exact no-RPC fact precedes settlement"
-            );
-            self.uniform(OperationDispatchResult::NonWorkerRejected);
-            false
-        } else {
-            true
-        }
+    pub(super) fn dispatch_rejected(&self) -> bool {
+        self.publisher
+            .as_ref()
+            .is_some_and(|publisher| publisher.dispatch_rejected())
     }
     fn next(&mut self, ack: OperationAcknowledgement) {
         let item = self
@@ -102,7 +103,10 @@ impl AcceptedReceipts {
             ack.operation_id(),
             "canonical request order is unchanged"
         );
-        let original = self.publisher.canonicalize(ack);
+        let original = match &self.publisher {
+            Some(publisher) => publisher.canonicalize(ack),
+            None => ack,
+        };
         self.reports.record_ack(item.key, original);
     }
     pub(crate) fn uniform(&mut self, dispatch: OperationDispatchResult) {
@@ -161,7 +165,11 @@ impl Drop for AcceptedReceipts {
         // A remote NO_ERROR GOAWAY is already classified by P05. A dropped
         // accepted future is Unknown unless this same original dispatch cut
         // durably recorded that no RPC was dispatched.
-        let result = if self.publisher.dispatch_rejected() {
+        let result = if self
+            .publisher
+            .as_ref()
+            .is_some_and(OriginalReplyPublisher::dispatch_rejected)
+        {
             OperationDispatchResult::NonWorkerRejected
         } else {
             OperationDispatchResult::TransportUnknown

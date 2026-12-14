@@ -142,6 +142,9 @@ pub(crate) struct AdmissionSource {
     failures: FailureRecords,
     #[cfg(test)]
     create_grant_observer: Option<CreateGrantObserver>,
+    #[cfg(test)]
+    pub(crate) control_work_observer:
+        Option<Box<dyn FnMut(novarocks_control_runtime_core::identity::WorkId) + Send>>,
 }
 
 impl AdmissionSource {
@@ -173,6 +176,8 @@ impl AdmissionSource {
             failures: FailureRecords::default(),
             #[cfg(test)]
             create_grant_observer: None,
+            #[cfg(test)]
+            control_work_observer: None,
         })
     }
 
@@ -275,6 +280,21 @@ impl AdmissionSource {
         self.grants.take(grant, key)
     }
 
+    pub(super) fn control_work(
+        &mut self,
+    ) -> Result<novarocks_control_runtime::obligation::StepRegistration, RuntimeError> {
+        let work = self.scope.reserve_child_next(
+            self.generation,
+            self.parent,
+            super::send_source::control_work_resources(),
+            WorkKind::Settlement,
+        )?;
+        #[cfg(test)]
+        if let Some(observe) = self.control_work_observer.as_mut() {
+            observe(work.work_id());
+        }
+        Ok(work)
+    }
     pub(super) fn grants(&self) -> &GrantedInputs {
         &self.grants
     }
@@ -416,10 +436,13 @@ impl AdmissionSource {
             }
             .into());
         }
+        if control {
+            return Ok(encoded);
+        }
         let windows = RequestWindows::for_transport(transport).map_err(|_| {
             TaskExecutionError::Workload(WorkError::InvalidConfig("Request windows"))
         })?;
-        let limit = windows.empty_queue_capacity(control);
+        let limit = windows.empty_queue_capacity();
         let actual = operation.queued_bytes();
         if actual > limit {
             return Err(CapacityBound::OperationBytes { limit, actual }.into());
@@ -504,24 +527,29 @@ impl AdmissionSource {
             Self::validate_request(operation, encoded, transport)
         };
         let encoded_bytes = preflight.as_ref().ok().copied();
-        let [effect_layout, gate, bound, result, retirement, queue] =
-            actor_transport_layouts(false).expect("original admission layout");
-        let custody = crate::task_execution::host::custody::storage_layouts()
-            .expect("original admission custody layout");
-        let layouts = [
-            effect_layout,
-            gate,
-            bound,
-            result,
-            retirement,
-            queue,
-            custody.transport_record,
-            custody.transport_registration,
-            custody.exit_custody,
-            custody.panic_sink,
-        ];
-        let quote = queued_input_quote(payload_bytes, SourceLayouts { original: &layouts })
-            .expect("original queued input has a valid invoice");
+        let quote = if control {
+            None
+        } else {
+            let [effect_layout, gate, bound, result, retirement, queue] =
+                actor_transport_layouts(false).expect("original admission layout");
+            let custody = crate::task_execution::host::custody::storage_layouts()
+                .expect("original admission custody layout");
+            let layouts = [
+                effect_layout,
+                gate,
+                bound,
+                result,
+                retirement,
+                queue,
+                custody.transport_record,
+                custody.transport_registration,
+                custody.exit_custody,
+                custody.panic_sink,
+            ];
+            let quote = queued_input_quote(payload_bytes, SourceLayouts { original: &layouts })
+                .expect("original queued input has a valid invoice");
+            Some(quote)
+        };
         let kind = if effect.handoff().unwrap().state() == HandoffState::Withdrawn {
             WorkKind::Cleanup
         } else if control {
@@ -678,6 +706,31 @@ impl AdmissionSource {
         let operation = operation.operation_id();
         let generation = *generation;
         let publication = match result.outcome.as_ref() {
+            Some(BodyOutcome::ControlPrepared) if lane == 1 => {
+                let header = &self.headers[&result.effect.protocol.id];
+                let grant = QueuedInputGrantRef::control(
+                    generation,
+                    header.encoded_bytes.expect("valid control input"),
+                );
+                let EffectBody::AdmitQueuedInput {
+                    operation: intent, ..
+                } = &result.effect.protocol.body
+                else {
+                    unreachable!()
+                };
+                let fact = ExecutorFact::QueuedInputGranted {
+                    operation,
+                    grant,
+                    queued_bytes: intent.queued_bytes(),
+                };
+                result
+                    .original
+                    .fill_with_receipt(
+                        None,
+                        CoordinatorInput::Attempt(Box::new(AttemptInput::Executor(fact))),
+                    )
+                    .map(|(_, id)| id)
+            }
             Some(BodyOutcome::InputAdmitted { .. }) => {
                 match self.publish_grant(&mut result, requests) {
                     Ok(published) => published,
@@ -993,7 +1046,7 @@ mod tests {
         );
         let limit = crate::task_execution::intent::RequestWindows::for_transport(transport)
             .unwrap()
-            .empty_queue_capacity(false);
+            .empty_queue_capacity();
         assert_eq!(
             AdmissionSource::validate_request(&operation(limit + 1), Ok(message_bytes), transport),
             Err(TaskExecutionError::Capacity(

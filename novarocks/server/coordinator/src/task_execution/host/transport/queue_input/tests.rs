@@ -172,8 +172,7 @@ impl Governed {
             crate::task_execution::host::transport::SourceLayouts { original: &[] },
         )
         .unwrap();
-        let mut pre =
-            Box::pin(AdmitQueuedInput::new(key, &self.authority(), false, quote).unwrap());
+        let mut pre = Box::pin(AdmitQueuedInput::new(key, &self.authority(), quote).unwrap());
         for _ in 0..100_000 {
             match pre.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
                 Poll::Ready(result) => return result.unwrap(),
@@ -249,7 +248,6 @@ fn cancelling_pending_original_proposal_releases_its_actual_observer_and_queue_c
         AdmitQueuedInput::new(
             key(novarocks_execution_types::testkit::task_operation_id(), 1),
             &authority,
-            false,
             quote,
         )
         .unwrap(),

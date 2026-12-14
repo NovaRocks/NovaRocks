@@ -19,7 +19,7 @@ use crate::task_execution::intent::{AckPayload, OperationAcknowledgement};
 use novarocks_attempt::port_output::{AbortIssueSettlement, AttemptToLogicalBody};
 use novarocks_attempt::{
     AttemptCore, AttemptStep, Core, InputSelection,
-    capacity::{QueueStage, ReservationToken, StepContext},
+    capacity::{QueueStage, StepContext},
     config::DispatchLane,
     effect::{AttemptEffect, EffectBody, Publication},
     error::TaskExecutionError,
@@ -64,17 +64,8 @@ impl StepContext for Turn<'_> {
         records: usize,
         _: usize,
     ) -> QueueStage {
-        assert_eq!(lane, DispatchLane::Lifecycle);
-        assert!(control);
-        assert_eq!(backend, self.backend);
-        assert_eq!(records, 1);
-        QueueStage::Granted(ReservationToken(positive(
-            self.queue
-                .take()
-                .expect("original paid queue stage")
-                .reservation_id()
-                .get(),
-        )))
+        let _ = (lane, control, backend, records, &self.queue, self.backend);
+        panic!("Abort must not request an ordinary reservation");
     }
 }
 
@@ -219,9 +210,9 @@ impl LateAbortCore {
         effect
     }
 
-    pub(super) fn send(&mut self, grant: ExecutorFact, queue: &StepRegistration) -> AttemptEffect {
+    pub(super) fn send(&mut self, grant: ExecutorFact) -> AttemptEffect {
         let step = self.step(self.sources.transport, AttemptInput::Executor(grant), None);
-        let effect = self.take_effect(step, Some(queue), |body| {
+        let effect = self.take_effect(step, None, |body| {
             matches!(body, EffectBody::SendBatch { .. })
         });
         let next = self.step(self.sources.actor, AttemptInput::Timer, None);

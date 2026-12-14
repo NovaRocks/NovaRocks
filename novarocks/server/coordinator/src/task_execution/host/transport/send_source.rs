@@ -31,7 +31,7 @@ use crate::{
     rpc::{
         apply_send_owner::{ApplySendPort, shared_apply_layouts},
         transport::Client,
-        transport_capacity::{RpcTransportCapacity, TransportCapacityError, TransportCapacityLane},
+        transport_capacity::{RpcTransportCapacity, TransportCapacityError},
     },
     task_execution::host::{custody::storage_layouts, failure_lifecycle::LifecycleStarts},
 };
@@ -68,16 +68,19 @@ const ROLE_STORAGE: OwnedSlotNeed = OwnedSlotNeed {
     ..OwnedSlotNeed::work_only()
 };
 
-/// The Core pays the exact transport quotas and the bound report/capture
-/// positions together, before emitting the passive reservation address.
+/// Track actual work, completion and capture exit. A control send has no
+/// queue byte or item reservation and no Workload Control proposal.
+pub(super) fn control_work_resources() -> ReservationResources {
+    ReservationResources::new(ResourceVector::default(), ROLE_STORAGE)
+}
+
 pub(crate) fn send_queue_resources(
     layout: &RpcTransportCapacity,
     backend: WorkerProcessId,
-    lane: TransportCapacityLane,
     items: usize,
     bytes: usize,
 ) -> Result<ReservationResources, TransportCapacityError> {
-    let mut resources = layout.queue_resources(backend, lane, items, bytes)?;
+    let mut resources = layout.queue_resources(backend, items, bytes)?;
     resources.owned_slots = ROLE_STORAGE;
     Ok(resources)
 }
@@ -127,8 +130,7 @@ pub(crate) struct PreparedActorSend {
     effect: Arc<AttemptEffectEnvelope>,
     batch: PreparedSendBatch,
     context: SendContext,
-    quote: RpcAsyncActionQuote,
-    encoding: UnaryEncodingPlan,
+    ordinary: Option<(RpcAsyncActionQuote, UnaryEncodingPlan)>,
     reports: Arc<ActorSendReports>,
     lifecycle: Option<LifecycleStarts>,
 }
@@ -182,17 +184,18 @@ impl PreparedActorSend {
             {
                 return Err(SendPreflightError::Reports);
             }
-            let (quote, encoding) =
-                quote(batch.operations(), context.transport).map_err(SendPreflightError::Quote)?;
-            Ok((batch, quote, encoding))
+            let ordinary = (!protocol.control_progress)
+                .then(|| quote(batch.operations(), context.transport))
+                .transpose()
+                .map_err(SendPreflightError::Quote)?;
+            Ok((batch, ordinary))
         })();
         match prepared {
-            Ok((batch, quote, encoding)) => Ok(Self {
+            Ok((batch, ordinary)) => Ok(Self {
                 effect,
                 batch,
                 context,
-                quote,
-                encoding,
+                ordinary,
                 reports,
                 lifecycle: None,
             }),
@@ -237,7 +240,12 @@ impl PreparedActorSend {
             self.batch
                 .check_grants(admission.grants())
                 .map_err(|_| ActorTurnError::InputNotReserved)?;
-            runtime.take_step_reservation(ticket, ReservationId::new(reservation.0.get()).unwrap())
+            match (reservation, batch.control_progress) {
+                (Some(token), false) => runtime
+                    .take_step_reservation(ticket, ReservationId::new(token.0.get()).unwrap()),
+                (None, true) => admission.control_work().map_err(ActorTurnError::Runtime),
+                _ => Err(ActorTurnError::ReservationOwnerMismatch),
+            }
         })();
         let guard = match checked {
             Ok(guard) => guard,
@@ -249,18 +257,51 @@ impl PreparedActorSend {
                 });
             }
         };
-        let (lane, kind) = if batch.control_progress {
-            (TransportCapacityLane::Control, WorkKind::Settlement)
+
+        let kind = if batch.control_progress {
+            WorkKind::Settlement
         } else {
-            (TransportCapacityLane::Ordinary, WorkKind::Business)
+            WorkKind::Business
         };
         let (work, mut capacity) = guard.bind(kind).expect("original queue guard kind");
         let header = work.retirement_observer();
+        if batch.control_progress {
+            let report = ReportSlot::reserve_exit_observer_for_admitted(
+                &mut capacity,
+                self.context.observer,
+            )
+            .expect("control Work exit observer");
+            let original =
+                ReportedWork::try_new(work, capacity, report).expect("original control Work");
+            let (operations, keys) = self.batch.into_control();
+            let deadline = tokio::time::Instant::now() + operations[0].backend_run_key().1;
+            let control = super::send::ControlSend {
+                operations,
+                keys,
+                transport: self.context.transport,
+                client: self.context.client,
+                clock: self.context.clock,
+                generation: ticket.generation,
+                deadline,
+                lifecycle: self.lifecycle,
+                reports: super::send_reports::SendReports::Actor(self.reports),
+            };
+            let job = prepare_actor_transport(
+                self.effect,
+                result,
+                original,
+                VecDeque::new(),
+                self.context.observer,
+                |_| ActorTransportWork::Control(Box::new(control)),
+            )
+            .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
+            return Ok((job, header));
+        }
+        let (quote, encoding) = self.ordinary.expect("original ordinary invoice");
         let window = QueueWindow::split(
             &mut capacity,
             self.context.layout.clone(),
             batch.backend,
-            lane,
             batch.operations.len(),
             batch.queued_bytes,
         )
@@ -279,7 +320,6 @@ impl PreparedActorSend {
         let original = ReportedWork::try_new(work, capacity, report)
             .expect("same original queue Work and exit report");
         let backend = batch.backend;
-        let control_progress = batch.control_progress;
         let context = self.context;
         let job = prepare_actor_transport(
             self.effect,
@@ -293,7 +333,6 @@ impl PreparedActorSend {
                     .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));
                 ActorTransportWork::Send(Box::new(BoundSend {
                     backend,
-                    control_progress,
                     scope_generation: ticket.generation,
                     ledger: context.ledger,
                     scope: context.scope,
@@ -302,8 +341,8 @@ impl PreparedActorSend {
                     queue,
                     resolved,
                     authority: context.authority,
-                    original_quote: self.quote,
-                    encoding: self.encoding,
+                    original_quote: quote,
+                    encoding,
                     client: context.client,
                     apply: context.apply,
                     reports: super::send_reports::SendReports::Actor(self.reports),

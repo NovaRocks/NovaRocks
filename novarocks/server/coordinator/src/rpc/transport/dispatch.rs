@@ -217,6 +217,7 @@ impl Client {
         Ok(self.observation_client(call, acquired, method, Some(deadline)))
     }
 
+    #[cfg(test)]
     pub(crate) async fn grpc_for_covered_subscription(
         &self,
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {

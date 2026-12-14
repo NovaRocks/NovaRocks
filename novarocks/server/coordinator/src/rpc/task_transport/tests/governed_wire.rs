@@ -179,7 +179,7 @@ fn drive_original(driver: &mut JointProgressDriver) {
 /// Result delivery releases its position independently of the original
 /// control work. Only that original work may finish its paid settlement.
 #[tokio::test(flavor = "multi_thread")]
-async fn original_settlement_crosses_wire_after_last_result_window_alias_exits() {
+async fn ordinary_authority_cannot_be_reused_for_control_after_result_window_exit() {
     use crate::task_execution::intent::TaskOperationSink;
     use novarocks_workload_control::WorkError;
 
@@ -216,58 +216,18 @@ async fn original_settlement_crosses_wire_after_last_result_window_alias_exits()
     ));
     drop(foreground);
 
-    // The peer's explicit rejection is an independent wire oracle: a local
-    // successful admission or synthetic ACK cannot satisfy this assertion.
-    peer.peer.expect_apply(ApplyAnswer::Outcomes(vec![
-        OperationOutcome::ResourceExhausted,
-    ]));
-    let intent = cancel_intent(1, backend);
-    let mut preparation = TaskOperationQueuePreparation::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    let permit = tokio::time::timeout_at(deadline, async {
-        loop {
-            match sink.try_reserve_queue(intent.queue_request(), &mut preparation) {
-                TaskOperationQueueAdmission::Admitted(permit) => break permit,
-                TaskOperationQueueAdmission::Rejected(error) => {
-                    panic!("original settlement input refused: {error}")
-                }
-                _ => {}
-            }
-            drive_original(&mut driver);
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let mut batch = DispatchBatch::with_queue_permits(
-        backend,
-        DispatchLane::Lifecycle,
-        vec![intent.clone()],
-        vec![permit],
-        intent.queued_bytes(),
+    // Live control delivery without this authority is exercised in the
+    // production actor's pending-rebinding and failure-supervisor tests.
+    assert!(
+        authority
+            .begin_queued_input_when_available(
+                JointLane::Settlement,
+                queued_header_quote(0).unwrap()
+            )
+            .is_err()
     );
-    tokio::time::timeout_at(deadline, async {
-        loop {
-            batch = match sink.try_submit(batch) {
-                TaskOperationSubmit::Accepted => break,
-                TaskOperationSubmit::Backpressured(original) => original,
-                other => panic!("original settlement send refused: {other:?}"),
-            };
-            drive_original(&mut driver);
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
-    let received = settled(&acks, 1).await;
-    assert_eq!(received[0].operation_id(), intent.operation_id());
-    assert_eq!(
-        received[0].worker_outcome(),
-        Some(OperationOutcome::ResourceExhausted)
-    );
-    assert_eq!(peer.peer.control_requests(), 1);
-    assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
-    drop((received, preparation, intent, sink, acks));
+    assert_eq!(peer.control_requests(), 0);
+    drop((sink, acks));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     runtime.drain_original_apply_until(deadline).await.unwrap();
     runtime.drain_rpc_outgoing_until(deadline).await.unwrap();
@@ -280,13 +240,13 @@ async fn original_settlement_crosses_wire_after_last_result_window_alias_exits()
     assert_eq!(
         authority
             .begin_queued_input_when_available(
-                JointLane::Settlement,
+                JointLane::Foreground,
                 queued_header_quote(0).unwrap(),
             )
             .err()
             .map(|failure| failure.error),
         Some(WorkError::Released),
-        "settlement never revives an exited original Work"
+        "ordinary admission never revives an exited original Work"
     );
     control.close_admission();
     drive_original(&mut driver);
@@ -457,9 +417,9 @@ async fn same_sink_pending_preparations_keep_original_requests_without_quota_wai
     let mut preparations: [TaskOperationQueuePreparation; 3] =
         std::array::from_fn(|_| TaskOperationQueuePreparation::new());
     let intents = [
-        cancel_intent(1, backend),
-        cancel_intent(2, backend),
-        cancel_intent(3, backend),
+        update_intent(1, backend, 1),
+        update_intent(2, backend, 1),
+        update_intent(3, backend, 1),
     ];
     let original_permit = governed.reserve(&sink, &intents[0]);
     // Installation retires the constructor independently of the original
@@ -470,7 +430,6 @@ async fn same_sink_pending_preparations_keep_original_requests_without_quota_wai
         DispatchLane::Lifecycle,
         vec![intents[0].clone()],
         vec![original_permit],
-        intents[0].queued_bytes(),
     );
     let action_quote = sink.quote_original_batch(&action_input).unwrap();
     let scope = governed._root.owner.scope();
@@ -498,7 +457,7 @@ async fn same_sink_pending_preparations_keep_original_requests_without_quota_wai
         // dispatch or a reason to manufacture a quota-wait Source.
         let mut action = governed
             .authority()
-            .action_source(JointLane::Settlement, action_quote)
+            .action_source(JointLane::Foreground, action_quote)
             .unwrap()
             .begin_when_available()
             .unwrap();

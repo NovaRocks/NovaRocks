@@ -22,7 +22,7 @@ use crate::rpc::{
     data_runtime::CoordinatorDataRuntime,
     task_transport::{RpcCallSource, RpcPhysicalOffer},
     transport::{Client, RpcChannelSource, RpcDialAttempt},
-    transport_capacity::{RpcTransportCapacity, TOTAL_BYTES, TOTAL_ITEMS, TransportCapacityLane},
+    transport_capacity::{RpcTransportCapacity, TOTAL_BYTES, TOTAL_ITEMS},
 };
 use crate::task_execution::host::{
     custody::{
@@ -48,8 +48,9 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{CancelReason, CancelTask, TaskIdentity};
+use novarocks_execution_types::{
+    AttemptId, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
+};
 use novarocks_rpc_codec::rpc::{RpcEndpointDomain, RpcMethod};
 use novarocks_workload_control::{
     ControlStorageConfig, ResultCapacityConfig, ResultWindowClass, WorkClass, WorkRequest,
@@ -90,6 +91,7 @@ struct Governed {
     root: novarocks_workload_control::RootWork,
     window: novarocks_workload_control::ResultWindowGrant,
     listener: std::net::TcpListener,
+    origin: novarocks_resource_api::SharedDependency,
 }
 impl Governed {
     fn new() -> Self {
@@ -143,10 +145,9 @@ impl Governed {
             .selected_network_origin(peer_endpoint.unwrap_or(&endpoint).rpc_endpoint())
             .unwrap()
             .into_owned();
+        let origin = novarocks_resource_api::SharedDependency::Network(origin);
         let mut binding = scope.begin_control_binding().unwrap();
-        binding
-            .push_dependency(&novarocks_resource_api::SharedDependency::Network(origin))
-            .unwrap();
+        binding.push_dependency(&origin).unwrap();
         binding.end_change().unwrap();
         let mut pending = binding.submit().unwrap();
         drive(&mut driver);
@@ -172,6 +173,24 @@ impl Governed {
             root,
             window,
             listener,
+            origin,
+        }
+    }
+    fn pending_rebinding(
+        &mut self,
+    ) -> novarocks_workload_control::joint_admission::JointAdjustmentReceipt {
+        use novarocks_workload_control::joint_admission::JointTryBegin;
+        let scope = self.root.owner.scope();
+        let JointTryBegin::Started(mut binding) = scope.try_begin_control_binding().unwrap() else {
+            panic!("no proposal position")
+        };
+        binding.push_dependency(&self.origin).unwrap();
+        binding.end_change().unwrap();
+        let mut pending = binding.submit().unwrap();
+        drive(&mut self.driver);
+        match Pin::new(&mut pending).poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(Ok(mut grant)) => grant.adjustment.take().unwrap(),
+            _ => panic!("expected the same active network origin to grant"),
         }
     }
     fn authority(&self) -> RpcAsyncActionAuthority {
@@ -183,7 +202,7 @@ impl Governed {
     fn admit(&mut self, quote: RpcQueuedInputQuote) -> RpcQueuedInputGrant {
         let mut pending = self
             .authority()
-            .begin_queued_input_when_available(JointLane::Settlement, quote)
+            .begin_queued_input_when_available(JointLane::Foreground, quote)
             .unwrap();
         for _ in 0..100_000 {
             match pending
@@ -208,6 +227,7 @@ impl Governed {
             root,
             window,
             listener,
+            origin: _,
         } = self;
         drop((window, listener));
         root.owner.complete_after_terminal_cancel_settled();
@@ -271,11 +291,7 @@ impl Roles {
         items: usize,
         bytes: usize,
     ) -> (ReportedWork, transport::QueueWindow, ReservationId) {
-        let lane = TransportCapacityLane::Control;
-        let mut resources = self
-            .layout
-            .queue_resources(backend, lane, items, bytes)
-            .unwrap();
+        let mut resources = self.layout.queue_resources(backend, items, bytes).unwrap();
         resources.owned_slots = role_slots();
         let guard = self
             .scope
@@ -292,7 +308,6 @@ impl Roles {
             &mut capacity,
             self.layout.clone(),
             backend,
-            lane,
             items,
             bytes,
         )
@@ -337,10 +352,7 @@ impl Roles {
         bytes: usize,
         kind: WorkKind,
     ) -> StepRegistration {
-        let mut resources = self
-            .layout
-            .encoding_resources(backend, TransportCapacityLane::Control, bytes)
-            .unwrap();
+        let mut resources = self.layout.encoding_resources(backend, bytes).unwrap();
         resources.owned_slots = role_slots();
         self.scope
             .reserve_child_next(generation(), parent, resources, kind)
@@ -403,15 +415,12 @@ fn transport_factory(
 fn fixture_body(captures: Captures, (): ()) -> impl Future<Output = ()> {
     async move {
         if let Some((source, binding)) = captures.inline {
-            if let Some(scope) = captures.fail_scope {
-                assert_ne!(scope.fail().unwrap(), generation());
-            }
             let guard = captures.preparation.take_encoding().unwrap();
             let job = source.bind_encoding(guard, binding).unwrap();
             let encoding = transport::EncodingCustody::new(job.window, job.returned);
             novarocks_control_runtime::exit_work::run_future(
                 job.exit,
-                inline_encoding_body(encoding),
+                inline_encoding_body(encoding, captures.fail_scope),
                 captures.panic,
             )
             .await
@@ -450,14 +459,22 @@ fn fixture_body(captures: Captures, (): ()) -> impl Future<Output = ()> {
         }
     }
 }
-fn inline_encoding_body(mut encoding: transport::EncodingCustody) -> impl Future<Output = ()> {
+fn inline_encoding_body(
+    mut encoding: transport::EncodingCustody,
+    mut fail_scope: Option<ScopeHandle>,
+) -> impl Future<Output = ()> {
     poll_fn(move |_| {
+        // A business child must have actually started to own the returned
+        // partition during a concurrent failure of its parent.
+        if let Some(scope) = fail_scope.take() {
+            assert_ne!(scope.fail().unwrap(), generation());
+        }
         encoding.shrink_to(1).unwrap();
         Poll::Ready(())
     })
 }
 fn inline_encoding_layout<F: Future<Output = ()>>(
-    _: fn(transport::EncodingCustody) -> F,
+    _: fn(transport::EncodingCustody, Option<ScopeHandle>) -> F,
 ) -> Layout {
     Layout::new::<F>()
 }
@@ -512,18 +529,22 @@ fn source_layouts() -> Vec<Layout> {
     layouts.extend(actual_gated_backing(fixture_body));
     layouts
 }
-fn cancel(backend: WorkerProcessId) -> OperationIntent {
+fn ordinary_request(backend: WorkerProcessId) -> OperationIntent {
+    use novarocks_execution_types::{
+        AcquireParticipationAdmissionTicket, AdmissionEpochCapability, LeaseValidFor,
+        ParticipationRef,
+    };
     let execution =
         QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap();
-    OperationIntent::CancelTask(CancelTask::new(
+    OperationIntent::AcquireParticipationAdmissionTicket(AcquireParticipationAdmissionTicket::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        TaskIdentity::new(
+        ParticipationRef::new(
             execution,
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             backend,
         ),
-        CancelReason::UpstreamNoLongerNeeded,
+        LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
+        AdmissionEpochCapability::try_from_bytes([0x58; 16]).unwrap(),
     ))
 }
 fn send_key(operation: &OperationIntent) -> transport::SendKey {
@@ -559,7 +580,7 @@ fn pending_row(
     actor: Option<&custody::tests::WithdrawalInbox>,
 ) -> PendingRow {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operation = cancel(backend);
+    let operation = ordinary_request(backend);
     let mut layouts = source_layouts();
     if matches!(mode, Mode::InlineEncoded { .. }) {
         layouts.extend(custody::encoding_owned_layouts().unwrap());
@@ -596,7 +617,7 @@ fn pending_row(
     let cleanup = (0..4).map(|_| roles.cleanup(parent_id)).collect();
     let mut action = wc
         .authority()
-        .action_source(JointLane::Settlement, quote)
+        .action_source(JointLane::Foreground, quote)
         .unwrap()
         .begin_when_available()
         .unwrap_or_else(|e| panic!("{:?}", e.error));
@@ -609,7 +630,7 @@ fn pending_row(
         _ => panic!("original Action offer"),
     };
     let encoding_kind = if matches!(mode, Mode::InlineEncoded { .. }) {
-        WorkKind::Settlement
+        WorkKind::Business
     } else {
         WorkKind::Cleanup
     };
@@ -649,13 +670,13 @@ fn pending_row(
         novarocks_cluster_types::RpcEndpoint::from_socket_addr(wc.listener.local_addr().unwrap());
     let client = Client::for_endpoint(
         endpoint,
-        RpcEndpointDomain::WorkerControl,
+        RpcEndpointDomain::WorkerData,
         backend,
         runtime.clone(),
     );
     let mut selected = Some(
         client
-            .prepare_channel_source(RpcMethod::ApplyTaskControlOperations)
+            .prepare_channel_source(RpcMethod::ApplyTaskOperations)
             .unwrap(),
     );
     let mut handoff = None;
@@ -687,19 +708,22 @@ fn pending_row(
         use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 
         let key = send_key(&operation);
-        let OperationIntent::CancelTask(original) = &operation else {
+        let OperationIntent::AcquireParticipationAdmissionTicket(original) = &operation else {
             unreachable!()
         };
-        let protocol = novarocks_attempt::effect::OperationIntent::CancelTask(*original);
+        let protocol =
+            novarocks_attempt::effect::OperationIntent::AcquireParticipationAdmissionTicket(
+                *original,
+            );
         let id = AttemptActionId::new(NonZeroU64::new(2).unwrap());
         let effect = AttemptEffectEnvelope::new(AttemptEffect {
             id,
-            class: EffectClass::Settlement,
+            class: EffectClass::Business,
             body: EffectBody::SendBatch {
                 batch: DispatchBatch {
                     backend,
                     lane: protocol.lane(),
-                    control_progress: true,
+                    control_progress: false,
                     operations: Box::new([protocol]),
                     queued_bytes: operation.queued_bytes(),
                     queued_at: MonotonicInstant::from_origin(Duration::ZERO),
@@ -709,7 +733,7 @@ fn pending_row(
                         operation.encoded_protobuf_bytes().unwrap(),
                     )]),
                 },
-                reservation: ReservationToken(NonZeroU64::new(principal.get()).unwrap()),
+                reservation: Some(ReservationToken(NonZeroU64::new(principal.get()).unwrap())),
             },
         });
         receipt
@@ -749,7 +773,6 @@ fn pending_row(
     let inline = matches!(mode, Mode::InlineEncoded { .. }).then(|| custody::EncodingBinding {
         layout: roles.layout.clone(),
         backend,
-        lane: TransportCapacityLane::Control,
         quoted_bytes: plan.protobuf_bytes(),
     });
     let fail_scope =
@@ -1233,7 +1256,7 @@ async fn refused_attachment_survives_withdrawal_and_releases_only_after_join() {
         ApplySendOwner::new(Handle::current(), TransportBudget::DEFAULT).unwrap();
     apply.open_shared_bank().unwrap();
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operation = cancel(backend);
+    let operation = ordinary_request(backend);
     let (parent, queue, principal) = roles.parent(backend, operation.queued_bytes());
     let encoding = roles.encoding(principal, backend, 64, WorkKind::Cleanup);
     let input = wc.admit(RpcQueuedInputQuote::for_original_rpc_input(
@@ -1346,7 +1369,7 @@ async fn withdrawn_send_before_apply_retires_its_original_loan_after_join() {
     let inbox = custody::tests::WithdrawalInbox::new(&roles.scope);
     let mut wc = transport::GovernedQueuedInputFixture::new();
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let operations = [cancel(backend), cancel(backend)];
+    let operations = [ordinary_request(backend), ordinary_request(backend)];
     let keys = [
         send_key(&operations[0]),
         transport::SendKey {
@@ -1375,28 +1398,28 @@ async fn withdrawn_send_before_apply_retires_its_original_loan_after_join() {
     let result = inbox.reserve(&parent);
     let author = result.event_author().unwrap();
     let protocol = operations.each_ref().map(|operation| {
-        let OperationIntent::CancelTask(cancel) = operation else {
+        let OperationIntent::AcquireParticipationAdmissionTicket(cancel) = operation else {
             unreachable!()
         };
-        ProtocolIntent::CancelTask(*cancel)
+        ProtocolIntent::AcquireParticipationAdmissionTicket(*cancel)
     });
     let effect_id = AttemptActionId::new(NonZeroU64::new(3).unwrap());
     let effect = AttemptEffectEnvelope::new(AttemptEffect {
         id: effect_id,
-        class: EffectClass::Settlement,
+        class: EffectClass::Business,
         body: EffectBody::SendBatch {
             batch: DispatchBatch {
                 backend,
                 lane: protocol[0].lane(),
-                control_progress: true,
+                control_progress: false,
                 operations: Box::new(protocol),
                 queued_bytes,
                 queued_at: MonotonicInstant::from_origin(Duration::ZERO),
                 queued_inputs: Box::new(references),
             },
-            reservation: novarocks_attempt::capacity::ReservationToken(
+            reservation: Some(novarocks_attempt::capacity::ReservationToken(
                 NonZeroU64::new(principal.get()).unwrap(),
-            ),
+            )),
         },
     });
     let requests = transport::FrozenSendRequests::default();
@@ -1673,12 +1696,17 @@ async fn transport_reaper_releases_physical_funding_before_waiting_for_reply_ali
 }
 
 #[tokio::test]
-async fn actor_send_claims_core_guard_and_same_admission_grant_before_withdrawal() {
+async fn quiesce_receives_original_fence_while_same_origin_rebinding_is_pending() {
+    run_actor_send(ActorSendMode::PendingQuiesce, None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn actor_control_withdraws_without_an_ordinary_reservation() {
     run_actor_send(ActorSendMode::Withdraw, None).await;
 }
 
 #[tokio::test]
-async fn actor_send_delivers_backend_receipt_and_waits_for_its_final_alias() {
+async fn actor_control_delivers_the_original_receipt_without_an_apply_row() {
     run_actor_send(ActorSendMode::Send, None).await;
 }
 
@@ -1701,7 +1729,7 @@ async fn actor_send_wakes_when_its_first_warm_sdk_wait_is_retired() {
 }
 
 #[tokio::test]
-async fn actor_send_failure_tracks_live_rpc_row_until_original_exit() {
+async fn actor_send_failure_after_control_exit_keeps_the_original_participation() {
     run_actor_send(
         ActorSendMode::Send,
         Some(novarocks_execution_types::OperationOutcome::Accepted),
@@ -1724,7 +1752,7 @@ async fn actor_release_retires_the_exact_wc_grant_without_starting_a_send() {
 }
 
 #[tokio::test]
-async fn actor_replays_same_rpc_request_with_a_fresh_wc_input_after_original_queue_exit() {
+async fn control_replay_preserves_the_same_rpc_and_retires_both_sends() {
     run_actor_send(ActorSendMode::Replay, None).await;
 }
 
@@ -1739,17 +1767,18 @@ async fn actor_replays_same_create_without_charging_payload_bytes_twice() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn late_owner_failed_abort_withdraws_the_original_paid_rpc_replay() {
+async fn late_owner_failed_abort_withdraws_the_original_control_replay() {
     run_actor_send(ActorSendMode::LateOwnerFailed, None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn late_terminal_abort_withdraws_the_original_paid_rpc_replay() {
+async fn late_terminal_abort_withdraws_the_original_control_replay() {
     run_actor_send(ActorSendMode::LateTerminal, None).await;
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ActorSendMode {
+    PendingQuiesce,
     Send,
     IdentityMismatch { replace_pending_channel: bool },
     RetireWarmPreparation,
@@ -1847,7 +1876,9 @@ async fn run_actor_send(
     } else {
         OperationOutcome::Accepted
     };
-    let sends = mode == ActorSendMode::Send
+    let quiesce = mode == ActorSendMode::PendingQuiesce;
+    let sends = quiesce
+        || mode == ActorSendMode::Send
         || replay
         || identity_mismatch.is_some()
         || retire_warm_preparation;
@@ -1963,6 +1994,12 @@ async fn run_actor_send(
         });
     let execution = participation.query_execution_id();
     let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
+    let fence = novarocks_execution_types::QuiesceParticipationReceipt::new_with_fence(
+        participation,
+        NonZeroU64::new(17).unwrap(),
+        1,
+        novarocks_execution_types::ParticipationState::Quiescing,
+    );
     let lifecycle = FailureLifecycle::freeze([participation].into_iter());
     let starts = lifecycle.starts();
     if let Some(peer) = &peer {
@@ -1971,6 +2008,8 @@ async fn run_actor_send(
         }
         if let Some(seed) = creation_seed.as_ref() {
             peer.accept_create(seed.identity());
+        } else if quiesce {
+            peer.accept_quiesce(&fence);
         } else if !withdraw_replay && identity_mismatch.is_none() {
             peer.accept_abort(participation);
         }
@@ -1990,7 +2029,19 @@ async fn run_actor_send(
     let abort_request = AbortParticipation::new(operation, participation, AbortCause::QueryFailed);
     let mut late_core =
         frozen.map(|start| late_abort_core::LateAbortCore::new(start, activation, abort_request));
-    let protocol = if let Some((quote, original)) = &creation {
+    let quiesce_request =
+        novarocks_execution_types::QuiesceParticipation::new(operation, participation);
+    let release_request = novarocks_execution_types::AcquireParticipationAdmissionTicket::new(
+        operation,
+        participation,
+        novarocks_execution_types::LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
+        novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x58; 16]).unwrap(),
+    );
+    let protocol = if release {
+        ProtocolIntent::AcquireParticipationAdmissionTicket(release_request)
+    } else if quiesce {
+        ProtocolIntent::QuiesceParticipation(quiesce_request)
+    } else if let Some((quote, original)) = &creation {
         ProtocolIntent::CreateTask {
             envelope: OperationEnvelope::with_default_wait(operation, OperationKind::CreateTask),
             identity: original.seed.identity(),
@@ -2000,7 +2051,15 @@ async fn run_actor_send(
     } else {
         ProtocolIntent::AbortParticipation(abort_request)
     };
-    let encoded_bytes = if let Some((_, original)) = &creation {
+    let encoded_bytes = if release {
+        OperationIntent::AcquireParticipationAdmissionTicket(release_request)
+            .encoded_protobuf_bytes()
+            .unwrap()
+    } else if quiesce {
+        OperationIntent::QuiesceParticipation(quiesce_request)
+            .encoded_protobuf_bytes()
+            .unwrap()
+    } else if let Some((_, original)) = &creation {
         novarocks_rpc_codec::operation::wire_size::pending_create(
             original.seed.fragment().content().len(),
             original.sizing.lengths.metadata_bytes(),
@@ -2011,6 +2070,7 @@ async fn run_actor_send(
             .encoded_protobuf_bytes()
             .unwrap()
     };
+    let control = protocol.requires_control_progress();
     let reference_for = |effect: &AttemptEffect| {
         let EffectBody::AdmitQueuedInput {
             generation,
@@ -2026,37 +2086,24 @@ async fn run_actor_send(
         assert_eq!(exact.envelope(), abort_request.envelope());
         assert_eq!(exact.participation(), abort_request.participation());
         assert_eq!(exact.cause(), abort_request.cause());
-        QueuedInputGrantRef::new(
-            NonZeroU64::new(effect.id.get()).unwrap(),
-            *generation,
-            encoded_bytes,
-        )
+        QueuedInputGrantRef::control(*generation, encoded_bytes)
     };
     let core_admit = late_core.as_mut().map(|core| core.begin(1));
     let reference = core_admit.as_ref().map(reference_for).unwrap_or_else(|| {
-        QueuedInputGrantRef::new(
-            NonZeroU64::MIN,
-            SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
-            encoded_bytes,
-        )
+        let generation = SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN));
+        if control {
+            return QueuedInputGrantRef::control(generation, encoded_bytes);
+        }
+        QueuedInputGrantRef::new(NonZeroU64::MIN, generation, encoded_bytes)
     });
     let key = transport::SendKey {
         operation,
         generation: reference.generation(),
     };
-    let control = protocol.requires_control_progress();
-    let (lane, kind, class) = if control {
-        (
-            TransportCapacityLane::Control,
-            WorkKind::Settlement,
-            EffectClass::Settlement,
-        )
+    let (kind, class) = if control {
+        (WorkKind::Settlement, EffectClass::Settlement)
     } else {
-        (
-            TransportCapacityLane::Ordinary,
-            WorkKind::Business,
-            EffectClass::Business,
-        )
+        (WorkKind::Business, EffectClass::Business)
     };
     let make_admit = |reference: QueuedInputGrantRef| {
         AttemptEffectEnvelope::new(AttemptEffect {
@@ -2081,14 +2128,8 @@ async fn run_actor_send(
             .reserve_child_next(
                 generation(),
                 parent_reservation,
-                transport::send_queue_resources(
-                    &roles.layout,
-                    backend,
-                    lane,
-                    1,
-                    protocol.queued_bytes(),
-                )
-                .unwrap(),
+                transport::send_queue_resources(&roles.layout, backend, 1, protocol.queued_bytes())
+                    .unwrap(),
                 kind,
             )
             .unwrap()
@@ -2104,8 +2145,7 @@ async fn run_actor_send(
                 None,
             );
         }
-        let queue = make_queue();
-        let reservation = queue.reservation_id();
+        let queue = (!control).then(make_queue);
         let send = AttemptEffectEnvelope::new(AttemptEffect {
             id,
             class,
@@ -2119,10 +2159,12 @@ async fn run_actor_send(
                     queued_at: MonotonicInstant::ORIGIN,
                     queued_inputs: Box::new([reference]),
                 },
-                reservation: ReservationToken(NonZeroU64::new(reservation.get()).unwrap()),
+                reservation: queue.as_ref().map(|guard| {
+                    ReservationToken(NonZeroU64::new(guard.reservation_id().get()).unwrap())
+                }),
             },
         });
-        (send, Some(queue))
+        (send, queue)
     };
     let admit = core_admit
         .map(AttemptEffectEnvelope::new)
@@ -2149,16 +2191,21 @@ async fn run_actor_send(
     });
     let scripted_send_envelope = scripted_send.as_ref().map(|(send, _)| send.clone());
     let replay_generation = SendGeneration::new(AttemptActionId::new(NonZeroU64::new(3).unwrap()));
-    let replay_reference = QueuedInputGrantRef::new(
-        NonZeroU64::new(3).unwrap(),
-        replay_generation,
-        encoded_bytes,
-    );
+    let replay_reference = if control {
+        QueuedInputGrantRef::control(replay_generation, encoded_bytes)
+    } else {
+        QueuedInputGrantRef::new(
+            NonZeroU64::new(3).unwrap(),
+            replay_generation,
+            encoded_bytes,
+        )
+    };
     let replay_send_id = AttemptActionId::new(NonZeroU64::new(4).unwrap());
     let replay_commands = (replay && late_core.is_none()).then(|| {
         let (send, guard) = make_send(replay_send_id, replay_reference);
-        let original = guard.as_ref().expect("replay's original queue guard");
-        let custody = (original.work_id(), original.reservation_id());
+        let custody = guard
+            .as_ref()
+            .map(|original| (original.work_id(), original.reservation_id()));
         (
             [(make_admit(replay_reference), None), (send, guard)],
             custody,
@@ -2532,6 +2579,10 @@ async fn run_actor_send(
         admission_idle,
     )
     .unwrap_or_else(|_| panic!("original source payer"));
+    let control_works = Arc::new(Mutex::new(Vec::new()));
+    let work_trace = control_works.clone();
+    admission.control_work_observer =
+        Some(Box::new(move |work| work_trace.lock().unwrap().push(work)));
     let create_grants = Arc::new(Mutex::new(Vec::new()));
     let mut expected_payload = None;
     if let Some((_, original)) = creation {
@@ -2982,6 +3033,7 @@ async fn run_actor_send(
         }
         started.zip(original_report)
     };
+    let pending = quiesce.then(|| wc.pending_rebinding());
     let (first_grant, first_grant_fact) = admit_original(&mut wc, admit_command, reference).await;
     if release {
         tokio::time::timeout(Duration::from_secs(2), async {
@@ -3006,12 +3058,10 @@ async fn run_actor_send(
         );
     }
     let (send_id, send_custody) = if let Some(core) = &mut late_core {
-        let guard = make_queue();
-        let custody = (guard.reservation_id(), guard.work_id());
-        let effect = core.send(first_grant_fact, &guard);
+        let effect = core.send(first_grant_fact);
         let id = effect.id;
-        inbox.push_transport_command(AttemptEffectEnvelope::new(effect), Some(guard));
-        (id, Some(custody))
+        inbox.push_transport_command(AttemptEffectEnvelope::new(effect), None);
+        (id, None)
     } else {
         (scripted_send_id, scripted_send_custody)
     };
@@ -3057,13 +3107,10 @@ async fn run_actor_send(
         assert!(inbox.try_commit_next().is_none());
         None
     } else {
-        assert_eq!(
-            actor_runtime
-                .step_reservations(actor, send_input, None, 1)
-                .unwrap()[0]
-                .0,
-            reservation.unwrap()
-        );
+        let reservations = actor_runtime
+            .step_reservations(actor, send_input, None, 1)
+            .unwrap();
+        assert_eq!(reservations.first().map(|row| row.0), reservation);
         let mismatch_channels =
             if let Some((replace_pending_channel, client, method, original, release)) =
                 held_mismatch
@@ -3092,46 +3139,15 @@ async fn run_actor_send(
                 None
             };
         if let Some((client, method, original, held)) = &warm_preparation {
-            use novarocks_control_runtime_core::history::HistoryFact;
-
-            let scope = roles.scope.id();
-            let send_work = first_send_work.unwrap();
-            let history = history.as_ref().unwrap();
-            let mut encoding_attempts = std::collections::BTreeSet::new();
             tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    drive(&mut wc.driver);
+                while control_works.lock().unwrap().is_empty() {
                     advance_host();
-                    let observed = history.drain(4096);
-                    assert!(observed.complete && observed.remaining == 0);
-                    for entry in observed.entries {
-                        match entry.fact {
-                            HistoryFact::Admitted {
-                                scope: owner,
-                                reservation,
-                                parent: Some(parent),
-                                ..
-                            } if owner == scope
-                                && parent.scope == scope
-                                && parent.work == send_work =>
-                            {
-                                encoding_attempts.insert(reservation);
-                            }
-                            HistoryFact::UnboundReservationRolledBack {
-                                scope: owner,
-                                reservation,
-                                ..
-                            } if owner == scope && encoding_attempts.contains(&reservation) => {
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
                     tokio::task::yield_now().await;
                 }
             })
             .await
-            .expect("first warm SDK wait returned the same provisional encoding guard");
+            .expect("control handoff independent of SDK pressure");
+            tokio::task::yield_now().await;
             assert_eq!(
                 held.len(),
                 original.channel().stream_limit() - original.channel().available_streams()
@@ -3164,6 +3180,30 @@ async fn run_actor_send(
         }
         reports
     };
+    if let Some(mut pending) = pending {
+        let original = receipt.lock().unwrap();
+        let ack = original.as_ref().expect("original Quiesce receipt");
+        assert_eq!(ack.operation_id(), operation);
+        assert!(
+            matches!(ack.payload(),crate::task_execution::intent::AckPayload::Quiesce(actual) if actual==&fence)
+        );
+        assert_eq!(peer.as_ref().unwrap().control_requests(), 1);
+        assert_eq!(
+            roles
+                .ledger
+                .try_capacity_dimensions([TOTAL_ITEMS, TOTAL_BYTES])
+                .unwrap()
+                .unwrap()
+                .used,
+            [0, 0]
+        );
+        pending
+            .install_control_scope_in(&wc.root.owner.scope())
+            .unwrap()
+            .notify();
+        drop(pending);
+        drive(&mut wc.driver);
+    }
     // Create reports its exact Task send through the Original receipt path.
     assert_eq!(
         starts.was_started(participation),
@@ -3213,7 +3253,7 @@ async fn run_actor_send(
         );
         // The script holds the second unbound guard until its command. Only
         // that future send's capacity may remain when the first queue retires.
-        assert_transport_usage(if late_core.is_some() {
+        assert_transport_usage(if control {
             [0, 0]
         } else {
             [1, u64::try_from(protocol.queued_bytes()).unwrap()]
@@ -3225,21 +3265,23 @@ async fn run_actor_send(
             observed.error
         );
         use novarocks_control_runtime_core::history::HistoryFact;
-        let first_reservation = reservation.unwrap();
-        let (partition, split_at) = observed
-            .entries
-            .iter()
-            .find_map(|entry| match entry.fact {
-                HistoryFact::CapacitySplit { from, to } if from == first_reservation => {
-                    Some((to, entry.ordinal))
-                }
-                _ => None,
-            })
-            .expect("the original send split its queue partition");
-        assert!(observed.entries.iter().any(|entry| entry.ordinal > split_at
-            && matches!(entry.fact, HistoryFact::ReservationRetired { reservation }
+        let split_at = reservation.map(|first_reservation| {
+            let (partition, split_at) = observed
+                .entries
+                .iter()
+                .find_map(|entry| match entry.fact {
+                    HistoryFact::CapacitySplit { from, to } if from == first_reservation => {
+                        Some((to, entry.ordinal))
+                    }
+                    _ => None,
+                })
+                .expect("the original send split its queue partition");
+            assert!(observed.entries.iter().any(|entry| entry.ordinal > split_at
+                && matches!(entry.fact, HistoryFact::ReservationRetired { reservation }
                 if reservation == partition)));
 
+            split_at
+        });
         drop(original_receipt);
         let [admit_command, send_command] = replay_commands.expect("original replay commands");
         let replay_reference = if let Some(core) = &mut late_core {
@@ -3286,14 +3328,11 @@ async fn run_actor_send(
                 &replay_original.1
             ));
         }
-        let (replay_send_id, (replay_work, replay_reservation)) = if let Some(core) = &mut late_core
-        {
-            let guard = make_queue();
-            let custody = (guard.work_id(), guard.reservation_id());
-            let effect = core.send(replay_grant_fact, &guard);
+        let (replay_send_id, replay_physical) = if let Some(core) = &mut late_core {
+            let effect = core.send(replay_grant_fact);
             let id = effect.id;
-            inbox.push_transport_command(AttemptEffectEnvelope::new(effect), Some(guard));
-            (id, custody)
+            inbox.push_transport_command(AttemptEffectEnvelope::new(effect), None);
+            (id, None)
         } else {
             (replay_send_id, replay_custody.unwrap())
         };
@@ -3318,7 +3357,8 @@ async fn run_actor_send(
             // On this current-thread runtime the accepted Tokio job cannot
             // poll between the successful handoff above and this Host turn.
             if let Some(core) = &mut late_core {
-                assert_transport_usage([1, u64::try_from(protocol.queued_bytes()).unwrap()]);
+                assert!(control);
+                assert_transport_usage([0, 0]);
                 assert_eq!(peer.as_ref().unwrap().applied_requests().len(), 1);
                 let effect =
                     core.resolve_older(key.generation, replay_send_id, late_verdict.unwrap());
@@ -3337,6 +3377,9 @@ async fn run_actor_send(
             withdraw_replay,
         )
         .await;
+        let replay_work = replay_physical
+            .map(|row| row.0)
+            .unwrap_or_else(|| control_works.lock().unwrap()[1]);
         if withdraw_replay {
             tokio::time::timeout(Duration::from_secs(3), async {
                 while roles.scope.work_lifecycle(replay_work).unwrap().is_some() {
@@ -3382,34 +3425,40 @@ async fn run_actor_send(
         };
         let first_retired = recorded(
             |fact, original| matches!(fact, HistoryFact::WorkRetired { work, .. } if *work == original),
-            first_send_work.unwrap(),
+            first_send_work.unwrap_or_else(|| control_works.lock().unwrap()[0]),
         );
         // A single paid send result is reused only after the installed
         // Source has retired the first send, including its WC input.
-        assert!(split_at < first_retired);
+        if let Some(split_at) = split_at {
+            assert!(split_at < first_retired);
+        }
         if withdraw_replay {
-            let (partition, replay_split_at) = remaining
-                .entries
-                .iter()
-                .find_map(|entry| match entry.fact {
-                    HistoryFact::CapacitySplit { from, to } if from == replay_reservation => {
-                        Some((to, entry.ordinal))
-                    }
-                    _ => None,
-                })
-                .expect("the replay bound its own physical queue partition");
-            let partition_retired = remaining
+            if let Some((_, replay_reservation)) = replay_physical {
+                let (partition, replay_split_at) = remaining
+                    .entries
+                    .iter()
+                    .find_map(|entry| match entry.fact {
+                        HistoryFact::CapacitySplit { from, to } if from == replay_reservation => {
+                            Some((to, entry.ordinal))
+                        }
+                        _ => None,
+                    })
+                    .expect("the replay bound its own physical queue partition");
+                let partition_retired = remaining
                 .entries
                 .iter()
                 .find(|entry| matches!(entry.fact, HistoryFact::ReservationRetired { reservation } if reservation == partition))
                 .expect("the replay's actual queue partition retired")
                 .ordinal;
-            let replay_retired = recorded(
-                |fact, original| matches!(fact, HistoryFact::WorkRetired { work, .. } if *work == original),
-                replay_work,
-            );
-            assert!(first_retired < replay_split_at);
-            assert!(replay_split_at < partition_retired && partition_retired < replay_retired);
+                let replay_retired = recorded(
+                    |fact, original| matches!(fact, HistoryFact::WorkRetired { work, .. } if *work == original),
+                    replay_work,
+                );
+                assert!(first_retired < replay_split_at);
+                assert!(replay_split_at < partition_retired && partition_retired < replay_retired);
+            } else {
+                assert!(remaining.entries.iter().any(|entry|matches!(entry.fact,HistoryFact::WorkRetired{work,..} if work==replay_work)));
+            }
             assert!(!remaining.entries.iter().any(|entry| {
                 matches!(entry.fact, HistoryFact::Started { scope, work } if scope == roles.scope.id() && work == replay_work)
             }));
@@ -3498,11 +3547,15 @@ async fn run_actor_send(
             failure_action.get(),
             "same original current failure action"
         );
-        assert!(matches!(&lost.body,
+        assert!(
+            matches!(&lost.body,
             novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
                 failure, unknown_participations, unresolved_actions,
             } if failure.input() == &novarocks_attempt::port_projection::owner_failure()
-                && **unknown_participations == [participation] && **unresolved_actions == [send_id]));
+                && **unknown_participations == [participation] && unresolved_actions.is_empty()),
+            "completed control sends have no live Apply row: {:?}",
+            lost.body
+        );
         assert_eq!(
             logical_seen.lock().unwrap().len(),
             1,
@@ -3541,10 +3594,7 @@ async fn run_actor_send(
     host.close_registration();
     advance_host();
     if sends && !withdraw_replay && !create_replay {
-        assert!(
-            !*actual_ap_exit.borrow(),
-            "the original Original row still has a reply alias"
-        );
+        assert_transport_usage([0, 0]);
         let original = receipt.lock().unwrap().take().unwrap();
         if retire_warm_preparation {
             assert_eq!(

@@ -26,9 +26,7 @@ use super::transport::{
     OriginalQueuedInput, PreparedSingleSend, SendKey, SingleSendContext, SingleSendError,
     SingleSendResult, send_queue_resources,
 };
-use crate::rpc::transport_capacity::{
-    RpcTransportCapacity, TransportCapacityError, TransportCapacityLane,
-};
+use crate::rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityError};
 use crate::task_execution::{
     intent::{AckPayload, OperationAcknowledgement, OperationIntent},
     operation::OperationDispatchResult,
@@ -214,19 +212,10 @@ pub(crate) async fn reserve_replacement_send(
         return Err(ReplacementQueueError::WrongOriginalInput);
     }
     let intent = OperationIntent::AcquireParticipationAdmissionTicket(request);
-    let (lane, kind) = if intent.requires_control_progress() {
-        (TransportCapacityLane::Control, WorkKind::Settlement)
-    } else {
-        (TransportCapacityLane::Ordinary, WorkKind::Business)
-    };
-    let resources = send_queue_resources(
-        layout,
-        intent.worker_process_id(),
-        lane,
-        1,
-        intent.queued_bytes(),
-    )
-    .map_err(ReplacementQueueError::Layout)?;
+    let kind = WorkKind::Business;
+    let resources =
+        send_queue_resources(layout, intent.worker_process_id(), 1, intent.queued_bytes())
+            .map_err(ReplacementQueueError::Layout)?;
     let mut registrant: Option<CapacityRegistrant> = None;
     poll_fn(|cx| {
         let registrant = match registrant.as_mut() {

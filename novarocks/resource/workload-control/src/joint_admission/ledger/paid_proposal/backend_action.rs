@@ -51,7 +51,7 @@ impl RpcAsyncActionQuote {
         }
     }
     pub fn action(self, lane: JointLane) -> Result<JointResources, WorkError> {
-        if !matches!(lane, JointLane::Foreground | JointLane::Settlement) {
+        if lane != JointLane::Foreground {
             return Err(WorkError::Conflict);
         }
         Ok(JointResources::ZERO
@@ -326,7 +326,6 @@ fn capture_node(scope: &WorkScope) -> Result<RpcNodeFence, WorkError> {
 fn node_facts<'a>(
     state: &'a State,
     node_fence: &RpcNodeFence,
-    foreground: bool,
 ) -> Result<(&'a Arc<ResponsibilityFacts>, bool), WorkError> {
     let ledger = state.joint.as_ref().ok_or(WorkError::NotReady)?;
     if ledger.driver_closed {
@@ -361,11 +360,9 @@ fn node_facts<'a>(
     {
         return Err(WorkError::Conflict);
     }
-    if foreground {
-        node.check(&state.cancellations)?;
-        if state.closed {
-            return Err(WorkError::Closed);
-        }
+    node.check(&state.cancellations)?;
+    if state.closed {
+        return Err(WorkError::Closed);
     }
     Ok((&claim.active_facts, claim.pending.is_some()))
 }
@@ -378,18 +375,11 @@ fn source_facts<'a>(
         return Err(WorkError::Conflict);
     }
     validate_execution(state, owner, fence.execution.work)?;
-    if fence.lane == JointLane::Foreground {
-        fence.capacity.validate(state, owner)?;
-    }
-    // Settlement continues the original delegated responsibility after the
-    // result holder leaves. It still needs both live original control nodes,
-    // their exact slot/generation/revisions and a fresh paid Joint proof; it
-    // neither retains nor reacquires the released result position.
+    fence.capacity.validate(state, owner)?;
     // Validate both original sources before reporting a normal contention
     // refusal. A pending root must never hide a broken execution claim.
-    let foreground = fence.lane == JointLane::Foreground;
-    let (root, root_pending) = node_facts(state, &fence.root, foreground)?;
-    let (execution, execution_pending) = node_facts(state, &fence.execution, foreground)?;
+    let (root, root_pending) = node_facts(state, &fence.root)?;
+    let (execution, execution_pending) = node_facts(state, &fence.execution)?;
     if root_pending || execution_pending {
         return Err(WorkError::RpcAdmissionConflict);
     }
@@ -468,7 +458,7 @@ fn capture_rpc_source(
     lane: JointLane,
     quote: RpcSourceQuote,
 ) -> Result<RpcAsyncActionSource, WorkError> {
-    if !matches!(lane, JointLane::Foreground | JointLane::Settlement) {
+    if lane != JointLane::Foreground {
         return Err(WorkError::Conflict);
     }
     if !Arc::ptr_eq(&scope.inner, &execution.inner) {
@@ -752,9 +742,6 @@ pub(in crate::joint_admission::ledger) fn validate_backend_action_claim(
     Ok(())
 }
 impl BackendActionFence {
-    pub(in crate::joint_admission::ledger) fn permits_original_settlement(&self) -> bool {
-        self.lane == JointLane::Settlement
-    }
     pub(in crate::joint_admission::ledger) fn physical_owner(&self, index: usize) -> WorkId {
         match (self.quote, index) {
             (RpcSourceQuote::Action(_), 0) => self.execution.work,
@@ -822,7 +809,7 @@ mod tests {
             if !initial {
                 let mut fence = capture_node(&scope).unwrap();
                 let state = control.inner.state.lock().unwrap();
-                let (active, pending) = node_facts(&state, &fence, true).unwrap();
+                let (active, pending) = node_facts(&state, &fence).unwrap();
                 assert!(pending);
                 assert_eq!(active.dependencies.len(), 1);
                 assert!(
@@ -834,7 +821,7 @@ mod tests {
                 );
                 fence.generation += 1;
                 assert!(matches!(
-                    node_facts(&state, &fence, true),
+                    node_facts(&state, &fence),
                     Err(WorkError::Conflict)
                 ));
             }
@@ -850,7 +837,7 @@ mod tests {
         }
         let fence = capture_node(&scope).unwrap();
         assert!(matches!(
-            node_facts(&control.inner.state.lock().unwrap(), &fence, true),
+            node_facts(&control.inner.state.lock().unwrap(), &fence),
             Ok((_, false))
         ));
         work.business.release();
