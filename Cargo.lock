@@ -4020,9 +4020,11 @@ name = "novarocks-numeric-functions"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "rand 0.8.8",
 ]
 
 [[package]]

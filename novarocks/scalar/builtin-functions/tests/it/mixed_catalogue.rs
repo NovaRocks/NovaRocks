@@ -261,3 +261,299 @@ fn only_the_complete_catalogue_installs_all_operators() {
             if id == OperatorFunction::Negation.function_id()
     ));
 }
+
+fn combined_scalar_catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
+    use novarocks_functions::EngineFunctionCatalogBuilder;
+    let mut parts = EngineFunctionCatalogBuilder::new();
+    novarocks_numeric_functions::contribute_ordinary(&mut parts).unwrap();
+    novarocks_numeric_functions::contribute_arithmetic(&mut parts).unwrap();
+    novarocks_temporal_functions::contribute_arithmetic(&mut parts).unwrap();
+    novarocks_value_functions::contribute_values(&mut parts).unwrap();
+    novarocks_value_functions::contribute_comparisons(&mut parts).unwrap();
+    parts.finish_partial_scalars().unwrap();
+    let metadata = parts.seal_bound().unwrap();
+    let mut installed = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        installed.register(definition.clone()).unwrap();
+    }
+    installed
+        .seal_checked_pure(metadata.checked_pure_installations())
+        .unwrap()
+}
+
+fn temporal_type(ty: novarocks_scalar_types::TemporalType) -> FunctionValueType {
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    let storage = ValueTypeStorageLifetime::pure();
+    let value = ValueTypeRef::try_new(ValueKind::Temporal(ty), false, storage.clone()).unwrap();
+    let layout = ValueLayout::try_new(&ty.carrier(), storage).unwrap();
+    FunctionValueType::try_from_value(value, layout).unwrap()
+}
+
+#[test]
+fn arithmetic_overloads_compete_across_bundles_and_replay_the_selected_formals() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionBindingError, FunctionResultType,
+        authoring::render_value_type, testkit::PreparedCallPair,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Month, Second, Year},
+        IntervalQualifier,
+        OperatorFunction::*,
+        TemporalPrecision, TemporalType,
+    };
+    let catalog = combined_scalar_catalogue();
+    let control = CompileRecorder::new(None);
+    let sql_null = FunctionValueType::new(DataType::Null, true);
+    let integer = FunctionValueType::new(DataType::Int32, false);
+    let bigint = FunctionValueType::new(DataType::Int64, false);
+    let double = FunctionValueType::new(DataType::Float64, false);
+    let decimal = FunctionValueType::new(DataType::Decimal128(2, 1), false);
+    let date = FunctionValueType::new(DataType::Date32, false);
+    let interval = |first, last: novarocks_scalar_types::IntervalField| {
+        temporal_type(TemporalType::Interval(
+            IntervalQualifier::new(first, last, 9, last.default_fractional_precision()).unwrap(),
+        ))
+    };
+    let day = interval(Day, Day);
+    let ds = interval(Day, Second);
+    let year = interval(Year, Year);
+    let ym = interval(Year, Month);
+    let millis = temporal_type(TemporalType::Timestamp(TemporalPrecision::DEFAULT));
+    let micros = temporal_type(TemporalType::Timestamp(TemporalPrecision::MICROSECONDS));
+    let argument = |value_type: &FunctionValueType| FunctionArgument::Value {
+        value_type: value_type.clone(),
+        constant: None,
+    };
+    let bind = |operator: novarocks_scalar_types::OperatorFunction,
+                types: &[&FunctionValueType]| {
+        let args = types.iter().map(|ty| argument(ty)).collect::<Vec<_>>();
+        CallCase::scalar(
+            operator.catalog_name(),
+            &catalog,
+            CallBinding::Operator(operator),
+            &args,
+        )
+        .bind(&control)
+    };
+    for (operator, types) in [
+        (Add, [&sql_null, &sql_null]),
+        (Subtract, [&sql_null, &sql_null]),
+        (Multiply, [&sql_null, &sql_null]),
+        (Divide, [&sql_null, &sql_null]),
+        (Multiply, [&sql_null, &bigint]),
+        (Divide, [&sql_null, &double]),
+        (Add, [&sql_null, &ds]),
+        (Add, [&ds, &sql_null]),
+        (Add, [&sql_null, &ym]),
+        (Add, [&ym, &sql_null]),
+        (Add, [&millis, &sql_null]),
+    ] {
+        let failure = bind(operator, &types).unwrap_err();
+        let FunctionBindingError::AmbiguousOverload {
+            arguments,
+            candidates,
+        } = failure
+        else {
+            panic!("unexpected {operator:?} failure: {failure:?}")
+        };
+        assert_eq!(&*arguments, &types.map(render_value_type));
+        assert!(candidates.len() > 1, "{operator:?} {arguments:?}");
+    }
+    assert!(matches!(
+        bind(Negation, &[&sql_null]),
+        Err(FunctionBindingError::AmbiguousOverload { .. })
+    ));
+    for (operator, types) in [
+        (Modulo, [&day, &integer]),
+        (Add, [&date, &integer]),
+        (Divide, [&decimal, &day]),
+    ] {
+        assert_eq!(
+            bind(operator, &types).unwrap_err(),
+            FunctionBindingError::NoMatchingOverload
+        );
+    }
+    let day_name = "interval day(9)";
+    let ds_name = "interval day(9) to second(6)";
+    let ym_name = "interval year(9) to month";
+    let typed_null = FunctionValueType::new(DataType::Int32, true);
+    for (operator, types, expected, result) in [
+        (
+            Modulo,
+            [&sql_null, &sql_null],
+            ["tinyint", "tinyint"],
+            "tinyint",
+        ),
+        (
+            Multiply,
+            [&sql_null, &integer],
+            ["integer", "integer"],
+            "integer",
+        ),
+        (Divide, [&double, &sql_null], ["double", "double"], "double"),
+        (Multiply, [&day, &decimal], [day_name, "double"], day_name),
+        (Multiply, [&decimal, &day], ["double", day_name], day_name),
+        (Divide, [&day, &decimal], [day_name, "double"], day_name),
+        (Divide, [&day, &typed_null], [day_name, "double"], day_name),
+        (Divide, [&day, &sql_null], [day_name, "double"], day_name),
+        (Add, [&sql_null, &day], [ds_name, day_name], ds_name),
+        (Add, [&day, &sql_null], [day_name, ds_name], ds_name),
+        (
+            Add,
+            [&sql_null, &year],
+            [ym_name, "interval year(9)"],
+            ym_name,
+        ),
+        (
+            Add,
+            [&year, &sql_null],
+            ["interval year(9)", ym_name],
+            ym_name,
+        ),
+        (
+            Add,
+            [&date, &day],
+            ["date", "interval day(9) to second(0)"],
+            "date",
+        ),
+        (
+            Add,
+            [&millis, &day],
+            ["timestamp(3)", "interval day(9) to second(0)"],
+            "timestamp(3)",
+        ),
+        (
+            Add,
+            [&millis, &ds],
+            ["timestamp(3)", ds_name],
+            "timestamp(6)",
+        ),
+        (
+            Add,
+            [&micros, &day],
+            ["timestamp(6)", "interval day(9) to second(0)"],
+            "timestamp(6)",
+        ),
+    ] {
+        let bound = bind(operator, &types).unwrap();
+        assert_eq!(bound.function_id, operator.function_id());
+        let coerced = bound
+            .selected
+            .argument_types
+            .iter()
+            .enumerate()
+            .map(|(index, formal)| {
+                let FunctionArgumentType::Value(ty) = formal else {
+                    panic!("expected scalar argument")
+                };
+                assert_eq!(
+                    render_value_type(ty),
+                    expected[index],
+                    "{operator:?} {types:?}"
+                );
+                assert_eq!(ty.nullable(), types[index].nullable());
+                argument(ty)
+            })
+            .collect::<Vec<_>>();
+        let FunctionResultType::Scalar(output) = &bound.selected.result_type else {
+            panic!("expected scalar result")
+        };
+        assert_eq!(render_value_type(output), result, "{operator:?} {types:?}");
+        assert_eq!(output.nullable(), types.iter().any(|ty| ty.nullable()));
+        let call = CallCase::scalar(
+            operator.catalog_name(),
+            &catalog,
+            CallBinding::Operator(operator),
+            &coerced,
+        );
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let frozen = call
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        PreparedCallPair::try_new(bound, fresh, frozen).unwrap();
+    }
+}
+
+#[test]
+fn values_and_hidden_subscripts_use_the_same_combined_installation() {
+    use novarocks_functions::{FunctionResultType, testkit::PreparedCallPair};
+    use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
+    let catalogue = combined_scalar_catalogue();
+    let control = CompileRecorder::new(None);
+    let variant = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        ValueLogicalType::Variant,
+    )
+    .unwrap();
+    let number = FunctionValueType::new(DataType::Int64, false);
+    let boolean = FunctionValueType::new(DataType::Boolean, false);
+    let key = FunctionValueType::new(DataType::Utf8View, false);
+    let missing = variant.with_nullable(true).unwrap();
+    let subscript = OperatorFunction::VariantSubscript;
+    let equal = OperatorFunction::Equal;
+    for (binding, left, right, result) in [
+        (
+            CallBinding::Operator(subscript),
+            &variant,
+            &number,
+            &variant,
+        ),
+        (CallBinding::Operator(subscript), &variant, &key, &missing),
+        (CallBinding::Operator(equal), &number, &number, &boolean),
+        (CallBinding::User("greatest"), &number, &number, &number),
+        (CallBinding::User("least"), &number, &number, &number),
+    ] {
+        let args = [left, right].map(|ty| FunctionArgument::Value {
+            value_type: ty.clone(),
+            constant: None,
+        });
+        let call = CallCase::scalar("combined value declarations", &catalogue, binding, &args);
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(
+            *bound.selected.argument_types,
+            args.each_ref().map(FunctionArgument::argument_type)
+        );
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(result.clone())
+        );
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let frozen = call
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        PreparedCallPair::try_new(bound, fresh, frozen).unwrap();
+    }
+    assert!(
+        !catalogue
+            .public_function_overloads()
+            .any(|row| row.function_id == &subscript.function_id()
+                || row.function_id == &equal.function_id())
+    );
+}
+
+#[test]
+fn public_mod_preserves_compact_arguments_for_every_numeric_overload() {
+    let catalogue = combined_scalar_catalogue();
+    let mut forms = catalogue
+        .public_function_overloads()
+        .filter(|row| row.name == "mod")
+        .map(|row| (row.argument_types, row.return_type))
+        .collect::<Vec<_>>();
+    forms.sort_unstable();
+    assert_eq!(
+        forms,
+        [
+            ("bigint,bigint", "bigint"),
+            (
+                "decimal(p1,s1),decimal(p2,s2)",
+                "decimal(result_precision,result_scale)"
+            ),
+            ("double,double", "double"),
+            ("integer,integer", "integer"),
+            ("real,real", "real"),
+            ("smallint,smallint", "smallint"),
+            ("tinyint,tinyint", "tinyint"),
+        ]
+    );
+}

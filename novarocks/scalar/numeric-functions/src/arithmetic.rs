@@ -91,29 +91,31 @@ fn register_binary(
         RowKernelFactory::new(Decimal(operation)),
     );
     decimal.result_type = Some(decimal_result(operation));
-    profile.register(
-        builder,
-        visibility,
-        vec![
-            signed!(Int8, Int8Type, I8),
-            signed!(Int16, Int16Type, I16),
-            signed!(Int32, Int32Type, I32),
-            signed!(Int64, Int64Type, I64),
-            profile.overload(
-                vec![Float32; 2],
-                Float32,
-                NoRowError,
-                binary::<Float32Type, Float32Type>(move |l, r| Ok(float(operation, l, r))),
-            ),
-            profile.overload(
-                vec![Float64; 2],
-                Float64,
-                NoRowError,
-                binary::<Float64Type, Float64Type>(move |l, r| Ok(float(operation, l, r))),
-            ),
-            decimal,
-        ],
-    )
+    let mut overloads = vec![
+        signed!(Int8, Int8Type, I8),
+        signed!(Int16, Int16Type, I16),
+        signed!(Int32, Int32Type, I32),
+        signed!(Int64, Int64Type, I64),
+        profile.overload(
+            vec![Float32; 2],
+            Float32,
+            NoRowError,
+            binary::<Float32Type, Float32Type>(move |l, r| Ok(float(operation, l, r))),
+        ),
+        profile.overload(
+            vec![Float64; 2],
+            Float64,
+            NoRowError,
+            binary::<Float64Type, Float64Type>(move |l, r| Ok(float(operation, l, r))),
+        ),
+        decimal,
+    ];
+    if visibility == novarocks_functions::FunctionVisibility::Public {
+        for overload in &mut overloads {
+            overload.signature.compact_public_arguments();
+        }
+    }
+    profile.register(builder, visibility, overloads)
 }
 
 fn decimal_result(operation: ArithmeticOperator) -> ResultTypeHook {

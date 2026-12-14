@@ -142,6 +142,7 @@ pub struct Signature {
     pub ret: TypeSpec,
     pub variadic: bool,
     pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
+    compact_public_arguments: bool,
 }
 
 impl Signature {
@@ -151,6 +152,7 @@ impl Signature {
             ret,
             variadic: false,
             requirement: None,
+            compact_public_arguments: false,
         }
     }
 
@@ -160,6 +162,7 @@ impl Signature {
             ret,
             variadic: true,
             requirement: None,
+            compact_public_arguments: false,
         }
     }
 
@@ -174,6 +177,12 @@ impl Signature {
         Self::new(vec![TypeSpec::Comparison(domain); 2], TypeSpec::Boolean)
     }
 
+    /// Preserve compact argument lists in existing public metadata. Whitespace
+    /// is presentation only and cannot change overload identity or selection.
+    pub fn compact_public_arguments(&mut self) {
+        self.compact_public_arguments = true;
+    }
+
     pub(crate) fn public_signature(
         &self,
         result_domain: Option<novarocks_scalar_types::ValueLogicalType>,
@@ -181,7 +190,11 @@ impl Signature {
         let mut arguments = String::new();
         for (index, argument) in self.args.iter().enumerate() {
             if index > 0 {
-                arguments.push_str(", ");
+                arguments.push_str(if self.compact_public_arguments {
+                    ","
+                } else {
+                    ", "
+                });
             }
             if matches!(self.args.as_slice(), [TypeSpec::Decimal128Of(left), TypeSpec::Decimal128Of(right)] if left != right)
             {
