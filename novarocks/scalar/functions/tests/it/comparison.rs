@@ -1629,6 +1629,27 @@ fn composite_map_comparison_separates_row_error_from_null_and_retires_scratch() 
     let ordinary = composite_recipe(Equal, &left, &reordered);
     assert!(!ordinary.nullable_result());
     assert!(ordinary.may_raise_row_error());
+    let control = CompileControl::default();
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &control,
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    assert!(
+        PreparedCompositeComparisonRecipe::equal_may_raise_row_error_observed(
+            ordinary.left_type(),
+            &mut work
+        )
+        .unwrap()
+    );
+    assert!(
+        !PreparedCompositeComparisonRecipe::equal_may_raise_row_error_observed(
+            &ty(DataType::Int64, true),
+            &mut work
+        )
+        .unwrap()
+    );
+    work.finish().unwrap();
     assert!(ordinary.requires_allocator());
 
     let host = Arc::new(ComparisonTestHost::default());

@@ -237,13 +237,11 @@ impl PreparedCompositeComparisonRecipe {
 
     /// Row error possible for a selected ordinary equality domain.
     /// This is the same structural fact used by checked recipe preparation.
-    pub fn equal_may_raise_row_error(ty: &FunctionValueType) -> bool {
-        match comparison_facts(ty.value_type(), &mut || {
-            Ok::<_, std::convert::Infallible>(())
-        }) {
-            Ok(facts) => facts.may_raise_row_error,
-            Err(never) => match never {},
-        }
+    pub fn equal_may_raise_row_error_observed(
+        ty: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
+        Ok(comparison_facts(ty.value_type(), &mut || work.step())?.may_raise_row_error)
     }
 
     pub fn left_type(&self) -> &FunctionValueType {
