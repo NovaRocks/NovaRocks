@@ -3450,6 +3450,7 @@ dependencies = [
  "futures",
  "h2",
  "hex",
+ "loom",
  "mime",
  "novarocks-arrow-batch-codec",
  "novarocks-attempt",

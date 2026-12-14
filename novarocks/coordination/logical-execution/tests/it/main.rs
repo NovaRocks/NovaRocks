@@ -20,7 +20,7 @@ mod convergence;
 mod fixtures;
 mod phase;
 mod ready;
-mod recovery;
+
 mod support;
 mod visibility;
 

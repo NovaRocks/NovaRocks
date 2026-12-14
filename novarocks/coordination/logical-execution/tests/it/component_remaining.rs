@@ -20,9 +20,7 @@
 use crate::authorization::part3_support::{
     authorize, begin, grant, issue, request, roster, settle, with_roster,
 };
-use crate::recovery::contract::{
-    RecoveryFixture, admission, at, backend_failure, roster as recovery_roster,
-};
+use crate::fixtures::attempt::{AttemptFixture, at, backend_failure};
 use crate::support::*;
 use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptFailureClass, AttemptIssueSettlement, ExecutionFailure,
@@ -54,8 +52,8 @@ fn rejected(
 fn has_abort(f: &Fixture, p: ParticipationRef) -> bool {
     f.effects.iter().any(|e| matches!(&e.body, LogicalEffectBody::AttemptPort(m) if matches!(&m.body, LogicalToAttemptBody::Abort { request, .. } if request.participation() == p)))
 }
-fn internal_decoded_nonempty() -> (RecoveryFixture, InternalEndReceiptId) {
-    let mut r = RecoveryFixture::new(LogicalOutputMode::InternalResultStream);
+fn internal_decoded_nonempty() -> (AttemptFixture, InternalEndReceiptId) {
+    let mut r = AttemptFixture::new(LogicalOutputMode::InternalResultStream);
     r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
     let status = TaskStatus::try_new(
         root(1),
@@ -121,35 +119,21 @@ fn internal_decoded_nonempty() -> (RecoveryFixture, InternalEndReceiptId) {
 }
 
 #[test]
-fn internal_nonempty_decoded_end_can_recover_before_ready_but_never_after_its_cut() {
+fn internal_nonempty_decoded_end_fails_before_ready_and_is_final_after_its_cut() {
     let (mut r, _) = internal_decoded_nonempty();
     let first = backend_failure(1, "original failure after nonempty Internal EndDecoded");
     r.fail(activation(1), first.clone());
-    assert_eq!(r.f.core.facts().conclusion(), None);
+    assert_eq!(r.f.core.facts().failure(), Some(first.error()));
     assert!(!r.f.core.facts().output_visible());
     assert!(r.f.core.facts().ready_cut().is_none());
-    let (dispatch, _) = r.prepare(recovery_roster(2));
-    let grants = dispatch
-        .replacement
-        .iter()
-        .enumerate()
-        .map(|(i, p)| admission(*p, 30 + i as u8, 1000))
-        .collect();
-    r.f.now = at(10);
-    r.qualify(&dispatch, grants, at(5));
-    let (b, inherited) = r.activate(&dispatch);
-    assert_eq!(inherited.len(), 2);
-    assert_eq!(r.f.core.facts().current_activation(), Some(b));
     assert_eq!(
-        r.f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == activation(1))
-            .unwrap()
-            .accepted_failure,
+        r.f.core.facts().attempt().accepted_failure,
         Some(first.input())
     );
-    assert_eq!(r.f.core.facts().conclusion(), None);
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Failed)
+    );
     assert!(!r.f.core.facts().output_visible());
 
     let (mut accepted, receipt) = internal_decoded_nonempty();
@@ -177,10 +161,6 @@ fn internal_nonempty_decoded_end_can_recover_before_ready_but_never_after_its_cu
         Some(LogicalConclusion::ComputationReady)
     );
     assert_eq!(accepted.f.core.facts().ready_cut(), Some(cut));
-    assert!(!accepted.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
-    )));
 }
 
 #[test]
@@ -234,14 +214,7 @@ fn owner_failed_admission_rejects_a_fresh_operation_without_losing_abort_respons
     ));
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(owner_failed.error()));
-    assert!(
-        !f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .all_participations_closed
-    );
+    assert!(!f.core.facts().attempt().all_participations_closed);
     assert!(has_abort(&f, p));
     assert!(!f.core.facts().protocol_join_ready());
 }
@@ -277,7 +250,7 @@ fn original_unknown_worker_outcome_matrix_survives_authority_close_and_preserves
                 f.send(LogicalInput::Cancelled(
                     LogicalCancellationReason::Requested,
                 ));
-                assert!(!f.core.facts().attempts().next().unwrap().authority_open);
+                assert!(!f.core.facts().attempt().authority_open);
                 let denied = rejected(authorize(
                     &mut f,
                     AttemptAuthorization::ReauthorizeEstablish {
@@ -330,14 +303,7 @@ fn original_unknown_worker_outcome_matrix_survives_authority_close_and_preserves
                     "Worker rejected a required Establish operation"
                 );
             }
-            assert!(
-                !f.core
-                    .facts()
-                    .attempts()
-                    .next()
-                    .unwrap()
-                    .all_participations_closed
-            );
+            assert!(!f.core.facts().attempt().all_participations_closed);
             assert!(!f.core.facts().protocol_join_ready());
         }
     }
@@ -528,7 +494,7 @@ fn exact_process_replacement_closes_the_original_authorization_exhausted_abort_w
     );
     assert_eq!(closed.abort_operation, exhausted.abort_operation);
     assert_eq!(closed.abort_authorizations, 1);
-    let attempt = f.core.facts().attempts().next().unwrap();
+    let attempt = f.core.facts().attempt();
     assert!(attempt.all_participations_closed);
     assert_eq!(attempt.cleanup_path, Some(CleanupPath::ResolveThenFinish));
     assert!(!attempt.cleanup_complete);

@@ -37,7 +37,11 @@ fn control() -> WorkloadControl {
 fn activation() -> AttemptActivationIdentity {
     AttemptActivationIdentity::from_parts(
         3,
-        QueryExecutionId::new(QueryId::new(4, 8), AttemptId::new(1).unwrap()).unwrap(),
+        QueryExecutionId::new(
+            novarocks_execution_types::QueryId::new(4, 8),
+            AttemptId::new(1).unwrap(),
+        )
+        .unwrap(),
         2,
     )
 }
@@ -47,20 +51,13 @@ fn executor(control: &WorkloadControl) -> GovernanceExecutor {
         .unwrap();
     let stage = root.owner.scope().try_acquire(Stage::Execution).unwrap();
     root.business.release();
-    GovernanceExecutor::new(
-        activation().execution().query_id(),
-        activation().actor(),
-        root.owner,
-        stage,
-    )
-    .unwrap()
+    GovernanceExecutor::new(activation(), root.owner, stage).unwrap()
 }
-fn register(executor: &GovernanceExecutor, kind: ObligationKind) {
+fn register(executor: &GovernanceExecutor) {
     assert!(matches!(
         executor
             .apply(GovernanceEffect::RegisterObligation {
                 activation: activation(),
-                kind
             })
             .unwrap(),
         GovernanceFact::ObligationRegistered { .. }
@@ -84,14 +81,9 @@ fn constructor_returns_original_owner_and_foreign_stage() {
         .unwrap();
     let original = first.owner.scope();
     let stage = second.owner.scope().try_acquire(Stage::Execution).unwrap();
-    let refusal = GovernanceExecutor::new(
-        activation().execution().query_id(),
-        activation().actor(),
-        first.owner,
-        stage,
-    )
-    .err()
-    .unwrap();
+    let refusal = GovernanceExecutor::new(activation(), first.owner, stage)
+        .err()
+        .unwrap();
     assert!(refusal.owner.is_for_scope(&original));
     assert!(
         refusal
@@ -108,59 +100,37 @@ fn constructor_returns_original_owner_and_foreign_stage() {
 }
 
 #[test]
-fn both_original_obligation_kinds_have_distinct_lifetimes() {
+fn duplicate_registration_and_settlement_use_the_same_original_record() {
     let control = control();
     let executor = executor(&control);
-    register(&executor, ObligationKind::RunningWork);
-    register(&executor, ObligationKind::RetiredAttempt);
-    assert_eq!(executor.lock().obligations.len(), 2);
+    register(&executor);
+    register(&executor);
     assert_eq!(executor.owner_state(), GovernanceOwnerState::Held);
     assert!(executor.stage_held());
-    for kind in [ObligationKind::RunningWork, ObligationKind::RetiredAttempt] {
-        assert_eq!(
-            executor.obligation_state(activation(), kind).unwrap(),
-            GovernanceObligationState::Held
-        );
-    }
+    assert_eq!(
+        executor.cleanup_inventory().unwrap().state,
+        GovernanceObligationState::Held
+    );
     assert!(executor.apply(GovernanceEffect::CompleteWorkOwner).is_err());
     executor
         .apply(GovernanceEffect::ResolveObligation {
             activation: activation(),
-            kind: ObligationKind::RunningWork,
         })
         .unwrap();
     assert!(executor.apply(GovernanceEffect::CompleteWorkOwner).is_err());
-    executor
-        .apply(GovernanceEffect::EndRemoteTracking {
-            activation: activation(),
-            kind: ObligationKind::RetiredAttempt,
-        })
-        .unwrap();
     assert_eq!(
-        executor
-            .obligation_state(activation(), ObligationKind::RunningWork)
-            .unwrap(),
+        executor.cleanup_inventory().unwrap().state,
         GovernanceObligationState::Resolved
     );
-    assert_eq!(
-        executor
-            .obligation_state(activation(), ObligationKind::RetiredAttempt)
-            .unwrap(),
-        GovernanceObligationState::RemoteTrackingEnded
-    );
-    // Matching replays are idempotent; contradictory endings cannot replace
-    // the original positive fact versus the end-of-tracking decision.
     executor
-        .apply(GovernanceEffect::EndRemoteTracking {
+        .apply(GovernanceEffect::ResolveObligation {
             activation: activation(),
-            kind: ObligationKind::RetiredAttempt,
         })
         .unwrap();
     assert!(
         executor
-            .apply(GovernanceEffect::ResolveObligation {
+            .apply(GovernanceEffect::EndRemoteTracking {
                 activation: activation(),
-                kind: ObligationKind::RetiredAttempt
             })
             .is_err()
     );
@@ -176,30 +146,29 @@ fn false_original_settlement_retains_record_and_blocks_owner_completion() {
     for end in [End::Resolved, End::RemoteTrackingEnded] {
         let control = control();
         let executor = executor(&control);
-        register(&executor, ObligationKind::RunningWork);
-        let key = executor
-            .key(activation(), ObligationKind::RunningWork)
-            .unwrap();
-        let original = executor.lock().obligations[&key]
+        register(&executor);
+        let original = executor
+            .lock()
+            .obligation
+            .as_ref()
+            .unwrap()
             .original
             .as_ref()
             .unwrap()
             .clone();
         assert!(original.resolve()); // Another original consumer won the race.
-        let error = executor
-            .settle(activation(), ObligationKind::RunningWork, end)
-            .unwrap_err();
+        let error = executor.settle(activation(), end).unwrap_err();
         let fact = error.execution_failure().unwrap().fact();
         assert_eq!(fact.reason().code(), 93);
         assert_eq!(fact.class(), FailureClass::Unexpected);
         let mut state = executor.lock();
-        let record = &state.obligations[&key];
+        let record = state.obligation.as_ref().unwrap();
         assert!(record.original.is_some());
         assert_eq!(record.ended, None);
         assert!(state.owner.is_some());
         // Test cleanup consumes the already-resolved fixture, without asking
         // product code to manufacture an end fact for the false settlement.
-        state.obligations.clear();
+        state.obligation.take();
         drop(state);
         finish(&executor);
     }
@@ -232,11 +201,10 @@ fn foreign_activation_cannot_register_an_obligation() {
         executor
             .apply(GovernanceEffect::RegisterObligation {
                 activation: foreign,
-                kind: ObligationKind::RunningWork
             })
             .is_err()
     );
-    assert!(executor.lock().obligations.is_empty());
+    assert!(executor.lock().obligation.is_none());
     finish(&executor);
 }
 
@@ -249,14 +217,9 @@ fn cancellation_during_install_returns_both_original_objects() {
     let scope = root.owner.scope();
     let stage = scope.try_acquire(Stage::Execution).unwrap();
     root.owner.cancel(CancellationReason::Requested);
-    let refusal = GovernanceExecutor::new(
-        activation().execution().query_id(),
-        activation().actor(),
-        root.owner,
-        stage,
-    )
-    .err()
-    .unwrap();
+    let refusal = GovernanceExecutor::new(activation(), root.owner, stage)
+        .err()
+        .unwrap();
     assert!(refusal.owner.is_for_scope(&scope));
     // The returned stage remains the original paid stage even though its
     // cancellation check now refuses further work.
@@ -306,7 +269,7 @@ fn successful_original_owner_completion_never_manufactures_cancellation() {
 }
 
 #[test]
-fn cleanup_inventory_keeps_original_full_activation_and_independent_settlement_kinds() {
+fn cleanup_inventory_preserves_original_activation_and_unknown_remote_exit() {
     let control = control();
     let executor = executor(&control);
     let first = activation();
@@ -315,51 +278,23 @@ fn cleanup_inventory_keeps_original_full_activation_and_independent_settlement_k
         QueryExecutionId::new(first.execution().query_id(), AttemptId::new(2).unwrap()).unwrap(),
         17,
     );
-    for (activation, kind) in [
-        (first, ObligationKind::RetiredAttempt),
-        (replacement, ObligationKind::RunningWork),
-    ] {
+    assert!(
         executor
-            .apply(GovernanceEffect::RegisterObligation { activation, kind })
-            .unwrap();
-    }
-    let original = executor.cleanup_inventory();
-    assert_eq!(original.len(), 2);
-    assert!(
-        original
-            .iter()
-            .all(|row| row.state == GovernanceObligationState::Held)
+            .apply(GovernanceEffect::RegisterObligation {
+                activation: replacement
+            })
+            .is_err()
     );
-    assert!(
-        original
-            .iter()
-            .any(|row| row.activation == replacement && row.activation.generation() == 17)
-    );
+    register(&executor);
+    let original = executor.cleanup_inventory().unwrap();
+    assert_eq!(original.activation, first);
     executor
-        .apply(GovernanceEffect::ResolveObligation {
-            activation: first,
-            kind: ObligationKind::RetiredAttempt,
-        })
+        .apply(GovernanceEffect::EndRemoteTracking { activation: first })
         .unwrap();
-    executor
-        .apply(GovernanceEffect::EndRemoteTracking {
-            activation: replacement,
-            kind: ObligationKind::RunningWork,
-        })
-        .unwrap();
-    let settled = executor.cleanup_inventory();
-    assert!(
-        settled
-            .iter()
-            .any(|row| row.activation == first && row.state == GovernanceObligationState::Resolved)
-    );
-    assert!(settled.iter().any(|row| row.activation == replacement
-        && row.state == GovernanceObligationState::RemoteTrackingEnded));
-    assert!(
-        original
-            .iter()
-            .all(|row| row.state == GovernanceObligationState::Held),
-        "a snapshot is no settlement author"
+    assert_eq!(original.state, GovernanceObligationState::Held);
+    assert_eq!(
+        executor.cleanup_inventory().unwrap().state,
+        GovernanceObligationState::RemoteTrackingEnded
     );
     finish(&executor);
     assert_eq!(executor.owner_state(), GovernanceOwnerState::Completed);

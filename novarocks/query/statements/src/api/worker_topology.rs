@@ -20,7 +20,6 @@
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
@@ -44,15 +43,6 @@ pub trait WorkerTopologyPort: Send + Sync + 'static {
         &self,
         expected: &WorkerTopologySnapshot,
     ) -> Result<(), WorkerTopologyValidationError>;
-
-    /// Wait for a newer non-empty eligible snapshot without extending the
-    /// statement's original deadline. This is used only between a fully
-    /// aborted pre-ready round and its one permitted replacement round.
-    fn wait_for_eligible_after(
-        &self,
-        revision: u64,
-        deadline: Instant,
-    ) -> Result<WorkerTopologySnapshot, WorkerTopologyError>;
 
     /// Records one successfully acknowledged Stage batch.  `fragment_count`
     /// remains separate from the batch boundary so service-only participants
@@ -475,16 +465,6 @@ impl WorkerTopologyPort for NoopWorkerTopologyPort {
                 },
             )
         }
-    }
-
-    fn wait_for_eligible_after(
-        &self,
-        _revision: u64,
-        _deadline: Instant,
-    ) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
-        Err(WorkerTopologyError::Unavailable {
-            message: "backend topology port is not installed".to_string(),
-        })
     }
 
     fn record_successful_stage(&self, _backend_idx: usize, _fragment_count: usize) {}

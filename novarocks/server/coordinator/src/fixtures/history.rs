@@ -612,24 +612,6 @@ impl CapturedHistory {
         }
         keys
     }
-    pub(crate) fn actor_targets(&self) -> Vec<HistoryActorTarget> {
-        let mut keys = Vec::new();
-        for entry in self.entries() {
-            let target = match entry.fact {
-                HistoryFact::Effect { target, .. }
-                | HistoryFact::Claimed { target }
-                | HistoryFact::InputConsumed { target, .. }
-                | HistoryFact::InputAbandoned { target, .. }
-                | HistoryFact::BatchCommitted { target, .. }
-                | HistoryFact::FailurePublication { target, .. } => target,
-                _ => continue,
-            };
-            if !keys.contains(&target) {
-                keys.push(target);
-            }
-        }
-        keys
-    }
     pub(crate) fn scope_keys(&self) -> Vec<ScopeId> {
         let mut keys = Vec::new();
         for entry in self.entries() {

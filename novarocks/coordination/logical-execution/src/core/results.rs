@@ -157,7 +157,7 @@ impl LogicalExecutionCore {
                         return Err(CoreFault::ForeignExecution);
                     }
                     control.request_terminal();
-                    let _pending = self.visibility.failure(activation, true, false);
+                    self.visibility.freeze(activation);
                     self.reject_visibility_waiter(
                         LogicalRequestFailure::RootAttemptTerminal.error(),
                     );
@@ -267,17 +267,7 @@ impl LogicalExecutionCore {
                     current,
                     concluded,
                 ) {
-                    Ok(retired) => {
-                        if let Some(old) = retired {
-                            self.internal_reply(
-                                old.source,
-                                old.token,
-                                old.activation,
-                                InternalResponse::Rejected(
-                                    LogicalRequestFailure::StaleAuthority.error(),
-                                ),
-                            );
-                        }
+                    Ok(()) => {
                         self.internal_reply(
                             source,
                             token,
@@ -438,10 +428,7 @@ impl LogicalExecutionCore {
         if self.business_closed() {
             return Ok(());
         }
-        let attempt = self
-            .attempts
-            .get(&activation.execution())
-            .ok_or(CoreFault::ForeignActivation)?;
+        let attempt = &self.attempt;
         let finished = attempt.root.as_ref().is_some_and(RootControl::finished);
         let sealed = attempt.root.as_ref().is_some_and(RootControl::sealed)
             && attempt.pending_withdrawals.is_none();
@@ -509,19 +496,19 @@ impl LogicalExecutionCore {
         }
         Ok(())
     }
-    pub(super) fn drive_root_control(&mut self, execution: QueryExecutionId) {
+    pub(super) fn drive_root_control(&mut self) {
         let pending = !self.business_closed()
+            && self.attempt.closing.is_none()
             && self
-                .attempts
-                .get(&execution)
-                .filter(|a| a.closing.is_none())
-                .and_then(|a| a.root.as_ref())
+                .attempt
+                .root
+                .as_ref()
                 .is_some_and(RootControl::has_request);
         if !pending {
             return;
         }
         let token = self.issue_request();
-        let attempt = self.attempts.get_mut(&execution).unwrap();
+        let attempt = &mut self.attempt;
         let Some(request) = attempt.root.as_mut().unwrap().next_request(token) else {
             return;
         };

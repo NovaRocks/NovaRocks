@@ -85,7 +85,7 @@ async fn assert_original_deadline_abandons(
 async fn core_panic_stops_its_actual_attempt_but_sibling_completes_without_false_remote_resolution()
 {
     let mut fixture = CoordinatorFixture::new();
-    let mut start = LogicalScript::start(8201, 2, 1);
+    let mut start = LogicalScript::start(8201, 2);
     start.budgets.remote_cleanup_timeout = Duration::from_secs(1);
     let failed = fixture.install_logical(start, LogicalScript::default());
     let failed_attempt = fixture
@@ -95,8 +95,7 @@ async fn core_panic_stops_its_actual_attempt_but_sibling_completes_without_false
             AttemptScript::default(),
         )
         .await;
-    let sibling =
-        fixture.install_logical(LogicalScript::start(8202, 0, 1), LogicalScript::default());
+    let sibling = fixture.install_logical(LogicalScript::start(8202, 0), LogicalScript::default());
     let sibling_attempt = fixture
         .activate_attempt(
             &sibling,
@@ -157,7 +156,7 @@ async fn mandatory_executor_actual_exit_without_result_is_invariant_and_does_not
     let mut fixture = CoordinatorFixture::new();
     let script = LogicalScript::default();
     script.omit_run_result.store(true, Ordering::SeqCst);
-    let mut start = LogicalScript::start(8203, 2, 1);
+    let mut start = LogicalScript::start(8203, 2);
     start.budgets.remote_cleanup_timeout = Duration::from_secs(1);
     let failed = fixture.install_logical(start, script);
     let failed_attempt = fixture
@@ -167,8 +166,7 @@ async fn mandatory_executor_actual_exit_without_result_is_invariant_and_does_not
             AttemptScript::default(),
         )
         .await;
-    let sibling =
-        fixture.install_logical(LogicalScript::start(8204, 0, 1), LogicalScript::default());
+    let sibling = fixture.install_logical(LogicalScript::start(8204, 0), LogicalScript::default());
     let sibling_attempt = fixture
         .activate_attempt(
             &sibling,

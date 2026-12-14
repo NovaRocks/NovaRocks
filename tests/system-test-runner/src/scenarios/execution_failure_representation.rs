@@ -20,7 +20,8 @@
 use super::execution_failure::{
     INDEPENDENT_SQL, NEXT_SQL, assert_text_rows, run_original_pending, run_rejection_policy,
 };
-use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
+use super::query_lifecycle::observed_statement;
+use super::sql_execution_controls::SqlIntentOwner;
 use crate::actors::sql::SqlSession;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
@@ -91,36 +92,12 @@ impl Scenario for RepresentationRecoveryPolicy {
             cluster_size == REQUIRED_BACKENDS,
             "representation rejection requires 1FE+3BE"
         );
-        let rejected = StatementSpec {
-            sql: representation_sql(),
-            faults: vec![],
-            observations: (0..cluster_size)
-                .flat_map(|index| {
-                    [1, 2].map(move |attempt| {
-                        (
-                            index,
-                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                            Some(attempt),
-                        )
-                    })
-                })
-                .collect(),
-        };
-        let healthy = |sql: &str| StatementSpec {
-            sql: sql.into(),
-            faults: vec![],
-            observations: (0..cluster_size)
-                .map(|index| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    )
-                })
-                .collect(),
-        };
         Ok(Some(self.intent.freeze(
-            vec![rejected, healthy(NEXT_SQL), healthy(INDEPENDENT_SQL)],
+            vec![
+                observed_statement(&representation_sql()),
+                observed_statement(NEXT_SQL),
+                observed_statement(INDEPENDENT_SQL),
+            ],
             &[],
             cluster_size,
             deadline,

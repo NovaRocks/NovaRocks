@@ -211,7 +211,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         query_control::QueryApplicationControl,
         session_control::{QueryControlService, SessionIdentity},
     };
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::NonZeroUsize;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .max_blocking_threads(2)
@@ -237,11 +237,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::MIN,
-                    NonZeroU32::MIN,
-                    Duration::from_secs(1),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
             service.clone(),
         );

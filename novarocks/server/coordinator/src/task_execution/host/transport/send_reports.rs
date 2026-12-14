@@ -22,7 +22,7 @@ use super::{
     receipt_input::{BackendReceiptError, RetiredBackendReceipt, retire_passive_report_position},
     source_ports::BodyOutcome,
 };
-use crate::task_execution::host::port::abort::{AbortReceiptSlot, ClosedParticipations};
+use crate::task_execution::host::port::abort::AbortReceiptSlot;
 use crate::{
     control_runtime::actor::{CoordinatorActor, CoordinatorInput},
     task_execution::{
@@ -119,11 +119,7 @@ impl SendMemberReport {
             .bind_release_diagnostic(report);
     }
 
-    pub(super) fn retain_abort_receipt(
-        &mut self,
-        participation: ParticipationRef,
-        closed: ClosedParticipations,
-    ) {
+    pub(super) fn retain_abort_receipt(&mut self, participation: ParticipationRef) {
         let key = self
             .receipt
             .as_ref()
@@ -131,7 +127,7 @@ impl SendMemberReport {
             .key();
         assert!(
             self.abort_receipt
-                .replace(Arc::new(AbortReceiptSlot::new(key, participation, closed)))
+                .replace(Arc::new(AbortReceiptSlot::new(key, participation)))
                 .is_none()
         );
     }
@@ -1137,8 +1133,7 @@ mod tests {
             FailureRecords::default(),
             None,
         );
-        let closed = ClosedParticipations::new();
-        report.retain_abort_receipt(part, closed.clone());
+        report.retain_abort_receipt(part);
         let original = OperationAcknowledgement::worker_receipt(
             key.operation,
             OperationKind::AbortParticipation,
@@ -1152,7 +1147,6 @@ mod tests {
         let input = report.receipt_delivery.take().unwrap().unwrap();
         let slot = report.abort_receipt.take().unwrap();
         assert_eq!(slot.original_for_test(), Some(&original));
-        assert!(closed.contains(part));
         assert!(matches!(
             report
                 .receipt

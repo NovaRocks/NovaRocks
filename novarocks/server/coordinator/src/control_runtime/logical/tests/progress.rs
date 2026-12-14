@@ -194,7 +194,7 @@ fn assert_actual_ap_consumption_between_logical_claim_and_consumption(
 async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
     let mut fixture = CoordinatorFixture::new();
     let script = LogicalScript::default();
-    let start = LogicalScript::start(8101, 0, 1);
+    let start = LogicalScript::start(8101, 0);
     let logical = fixture.install_logical(start, script);
     let attempt = fixture
         .activate_attempt(
@@ -283,8 +283,7 @@ async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
 #[tokio::test]
 async fn full_original_fact_position_keeps_its_ticket_while_ap_steps_then_resumes_in_order() {
     let mut fixture = CoordinatorFixture::new();
-    let logical =
-        fixture.install_logical(LogicalScript::start(8102, 0, 1), LogicalScript::default());
+    let logical = fixture.install_logical(LogicalScript::start(8102, 0), LogicalScript::default());
     let attempt = fixture
         .activate_attempt(
             &logical,
@@ -364,7 +363,7 @@ async fn full_original_fact_position_keeps_its_ticket_while_ap_steps_then_resume
 #[tokio::test]
 async fn one_held_logical_claim_does_not_exclude_a_sibling_from_the_shared_runtime() {
     let mut fixture = CoordinatorFixture::new();
-    let first = fixture.install_logical(LogicalScript::start(8103, 0, 1), LogicalScript::default());
+    let first = fixture.install_logical(LogicalScript::start(8103, 0), LogicalScript::default());
     let first_attempt = fixture
         .activate_attempt(
             &first,
@@ -372,8 +371,7 @@ async fn one_held_logical_claim_does_not_exclude_a_sibling_from_the_shared_runti
             AttemptScript::default(),
         )
         .await;
-    let second =
-        fixture.install_logical(LogicalScript::start(8104, 0, 1), LogicalScript::default());
+    let second = fixture.install_logical(LogicalScript::start(8104, 0), LogicalScript::default());
     let second_attempt = fixture
         .activate_attempt(
             &second,

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::support::*;
-mod replacement;
+mod terminal;
 use novarocks_coordination_types::{QueryExecutionError, QueryFailureReason};
 fn original_error() -> QueryExecutionError {
     novarocks_logical_execution::failure::query_failure(
@@ -347,7 +347,7 @@ fn queued_authoritative_root_failure_prevents_the_ready_cut_and_keeps_exact_task
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(original.error()));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
+        f.core.facts().attempt().accepted_failure,
         Some(original.input())
     );
     assert!(f.effects.iter().any(|e| matches!(
@@ -372,7 +372,7 @@ fn original_internal_end_failure_rejects_the_pending_proof_without_losing_task_i
     assert_no_ready(&f);
     assert_eq!(f.core.facts().failure(), Some(original.error()));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
+        f.core.facts().attempt().accepted_failure,
         Some(original.input())
     );
     assert!(f.effects.iter().any(|e| matches!(
@@ -497,15 +497,7 @@ fn foreign_source_failure_cannot_conclude_or_release_original_pending_consumer()
     });
     assert_eq!(f.core.facts().conclusion(), None);
     assert!(f.core.facts().failure().is_none());
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .accepted_failure
-            .is_none()
-    );
+    assert!(f.core.facts().attempt().accepted_failure.is_none());
     assert!(!f.core.facts().original_internal_consumer_exited());
     assert!(f.effects.iter().any(|e| matches!(
         &e.body,

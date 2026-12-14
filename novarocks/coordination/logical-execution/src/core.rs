@@ -23,24 +23,19 @@ mod attempts;
 mod backend;
 mod convergence;
 mod facts;
-mod recovery;
 mod results;
 
 use crate::{
     CoreFault, EffectSink, LogicalActionId, StepBudget,
     cancel::LogicalCancellationReason,
-    convergence::{ConvergenceRecord, ObligationPresence},
+    convergence::ConvergenceRecord,
     effect::{
         BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody,
         RelayEffect,
     },
-    establish::{EstablishIssueLedger, EstablishLedgerBuilder},
-    input::{
-        LogicalInput, ObligationKind, QualificationIdentity, RegistryClose,
-        RegistryParticipationConvergence,
-    },
+    establish::EstablishIssueLedger,
+    input::{LogicalInput, RegistryClose, RegistryParticipationConvergence},
     ready::InternalReady,
-    replacement::{PreparationWindow, QualificationState},
     root_control::RootControl,
     stand_down::ParticipationStandDownLedger,
     start::{LogicalConclusion, LogicalOutputMode, LogicalStart},
@@ -49,10 +44,9 @@ use crate::{
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptConvergenceMode,
-    AttemptRequestToken, ExecutionFailure, MonotonicInstant, OperationIds, QueryExecutionError,
+    AttemptRequestToken, MonotonicInstant, OperationIds, QueryExecutionError,
 };
 use novarocks_execution_types::ParticipationRef;
-use novarocks_execution_types::QueryExecutionId;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     num::NonZeroU64,
@@ -64,7 +58,6 @@ pub enum InvariantViolation {
     State,
     Activation,
     OpenAuthorityAfterConclusion,
-    VisibleRecovery,
     MissingActionResult,
     PrematureRetirement,
 }
@@ -137,10 +130,7 @@ impl Attempt {
                 activation,
                 start.policy.output != LogicalOutputMode::CompletionOnly,
                 true,
-                ObligationPresence {
-                    running_work: true,
-                    retired_attempt: false,
-                },
+                true,
             ),
             root: None,
             activated: false,
@@ -174,39 +164,12 @@ impl Attempt {
     }
 }
 
-struct Recovery {
-    failed: AttemptActivationIdentity,
-    replacement: QueryExecutionId,
-    failure: ExecutionFailure,
-    prepared: Option<Arc<[ParticipationRef]>>,
-    identity: Option<QualificationIdentity>,
-    qualification: Option<QualificationState>,
-    builder: Option<EstablishLedgerBuilder>,
-    build_cursor: usize,
-    import_cursor: usize,
-    reservation_activated: bool,
-    candidate: Option<EstablishIssueLedger>,
-    inherited: Vec<novarocks_coordination_types::AttemptInheritedAdmission>,
-    roster_validated: bool,
-    prepare_finished: bool,
-    prepare_issued: bool,
-    qualification_issued: bool,
-    abandoning: bool,
-    dormant_converged: bool,
-}
-
 #[derive(Clone, Copy)]
 enum BackendAction {
     Activate(AttemptActivationIdentity),
     Run(AttemptActivationIdentity),
-    Prepare(QueryExecutionId),
-    Qualify(QualificationIdentity),
-    ActivateReservation(QualificationIdentity),
-    CancelQualification(QualificationIdentity),
-    AbandonReservation(QualificationIdentity),
     SealRead(AttemptActivationIdentity),
     Resources(AttemptActivationIdentity),
-    Dormant(QueryExecutionId),
     RecordCut,
     RecordSuccess,
     RecordReady(AttemptActivationIdentity),
@@ -226,9 +189,9 @@ enum ConsumerAction {
 }
 #[derive(Clone, Copy)]
 enum GovernanceAction {
-    Register(AttemptActivationIdentity, ObligationKind),
-    Resolve(AttemptActivationIdentity, ObligationKind),
-    EndTracking(AttemptActivationIdentity, ObligationKind),
+    Register(AttemptActivationIdentity),
+    Resolve(AttemptActivationIdentity),
+    EndTracking(AttemptActivationIdentity),
     ReleaseStage,
     Cancel,
     CompleteOwner,
@@ -252,18 +215,15 @@ struct Action {
     exited: bool,
 }
 
-/// Dynamic state is bounded by original attempts, participations, authorization
+/// Dynamic state is bounded by the original roster, participations, authorization
 /// budgets and the carrier's prepaid source positions. No independent queue or
 /// topology quota is introduced. Fanout is represented by resumable cursors.
 pub struct LogicalExecutionCore {
     start: LogicalStart,
     state: LogicalExecutionState,
-    attempts: BTreeMap<QueryExecutionId, Attempt>,
+    attempt: Attempt,
     visibility: VisibilityState,
     ready: Option<InternalReady>,
-    recovery: Option<Recovery>,
-    preparation_window: PreparationWindow,
-    qualification_history: Vec<QualificationState>,
     ids: OperationIds,
     actions: BTreeMap<LogicalActionId, Action>,
     outbox: VecDeque<LogicalEffect>,
@@ -276,16 +236,12 @@ pub struct LogicalExecutionCore {
     close: Option<RegistryClose>,
     close_deadline: Option<MonotonicInstant>,
     shortening_pass: bool,
-    shortening_cursor: Option<QueryExecutionId>,
     ingress_closed: bool,
     started: bool,
     output_exposed: bool,
     visibility_waiter: Option<RelayWaiter>,
     end_waiter: Option<RelayWaiter>,
-    closing_cursor: Option<QueryExecutionId>,
     closing_pass: bool,
-    scan_cursor: Option<QueryExecutionId>,
-    scan_dirty: bool,
     end_settled: bool,
     preparation_retiring: bool,
     preparation_retired: bool,
@@ -293,7 +249,6 @@ pub struct LogicalExecutionCore {
     stage_released: bool,
     owner_completing: bool,
     owner_completed: bool,
-    completed_attempts: usize,
     retirable: bool,
     continuation: bool,
     now: MonotonicInstant,
@@ -318,14 +273,7 @@ impl LogicalExecutionCore {
             establish,
             &start,
         );
-        let state = LogicalExecutionState::new(
-            initial,
-            start.policy.recovery,
-            start.policy.effect,
-            start.policy.output,
-            start.budgets.max_attempts.get(),
-        )
-        .expect("validated initial logical policy");
+        let state = LogicalExecutionState::new(initial, start.policy.output);
         let visibility = VisibilityState::new(start.policy.output, start.policy.root_carrier);
         let ready = start
             .policy
@@ -336,12 +284,9 @@ impl LogicalExecutionCore {
         Self {
             start,
             state,
-            attempts: BTreeMap::from([(initial.execution(), attempt)]),
+            attempt,
             visibility,
             ready,
-            recovery: None,
-            preparation_window: PreparationWindow::default(),
-            qualification_history: Vec::new(),
             ids,
             actions: BTreeMap::new(),
             outbox: VecDeque::new(),
@@ -354,24 +299,19 @@ impl LogicalExecutionCore {
             close: None,
             close_deadline: None,
             shortening_pass: false,
-            shortening_cursor: None,
             ingress_closed: false,
             started: false,
             output_exposed: false,
             end_settled: false,
             visibility_waiter: None,
             end_waiter: None,
-            closing_cursor: None,
             closing_pass: false,
-            scan_cursor: None,
-            scan_dirty: false,
             preparation_retiring: false,
             preparation_retired: false,
             stage_releasing: false,
             stage_released: false,
             owner_completing: false,
             owner_completed: false,
-            completed_attempts: 0,
             retirable: false,
             continuation: false,
             now,
@@ -391,11 +331,6 @@ impl LogicalExecutionCore {
         );
         self.now = now;
         self.continuation = false;
-        if !matches!(input, LogicalInput::Timer) {
-            // Preserve the fair cursor, but revisit the earlier prefix after
-            // this pass when a new fact may have changed its decisions.
-            self.scan_dirty = true;
-        }
         self.apply(input)?;
         if let Some(error) = self.supervision_failure.clone() {
             self.reject_pending_result_requests(error);
@@ -415,10 +350,7 @@ impl LogicalExecutionCore {
                 self.started = true;
                 let activation = self.start.first_attempt.activation;
                 self.queue(LogicalEffectBody::Governance(
-                    GovernanceEffect::RegisterObligation {
-                        activation,
-                        kind: ObligationKind::RunningWork,
-                    },
+                    GovernanceEffect::RegisterObligation { activation },
                 ));
                 if self.start.policy.output == LogicalOutputMode::ResultStream {
                     self.queue(LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput {
@@ -427,7 +359,6 @@ impl LogicalExecutionCore {
                 }
                 self.queue(LogicalEffectBody::Backend(BackendEffect::ActivateAttempt {
                     activation,
-                    inherited_admissions: Vec::new(),
                 }));
             }
             LogicalInput::AttemptPort(message) => self.apply_attempt(*message)?,
@@ -492,7 +423,6 @@ impl LogicalExecutionCore {
                         .map_or(self.now, |old| old.min(self.now)),
                 );
                 self.shortening_pass = true;
-                self.shortening_cursor = None;
                 if self.close != Some(RegistryClose::Shutdown) {
                     self.close = Some(close);
                 }
@@ -548,10 +478,7 @@ impl LogicalExecutionCore {
         if activation.execution().query_id() != self.start.identity {
             return Err(CoreFault::ForeignExecution);
         }
-        let held = self
-            .attempts
-            .get_mut(&activation.execution())
-            .ok_or(CoreFault::ForeignActivation)?;
+        let held = &mut self.attempt;
         if held.activation != activation {
             return Err(CoreFault::ForeignActivation);
         }
@@ -611,33 +538,10 @@ impl LogicalExecutionCore {
                 self.discard_unissued_business(&body);
                 continue;
             }
-            match &body {
-                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor {
-                    replacement, ..
-                }) => {
-                    self.recovery
-                        .as_mut()
-                        .filter(|r| r.replacement == *replacement)
-                        .expect("one original queued preparation")
-                        .prepare_issued = true;
-                }
-                LogicalEffectBody::Backend(BackendEffect::DispatchQualification {
-                    identity,
-                    ..
-                }) => {
-                    self.recovery
-                        .as_mut()
-                        .filter(|r| r.identity == Some(*identity))
-                        .expect("one original queued qualification")
-                        .qualification_issued = true;
-                }
-                LogicalEffectBody::Relay(RelayEffect::Start { activation }) => {
-                    self.attempts
-                        .get_mut(&activation.execution())
-                        .expect("original relay attempt")
-                        .relay_issued = true;
-                }
-                _ => {}
+            if let LogicalEffectBody::Relay(RelayEffect::Start { activation }) = &body {
+                self.attempt_mut(*activation)
+                    .expect("original relay attempt")
+                    .relay_issued = true;
             }
             if let Some(tag) = Self::tag(&body) {
                 self.actions.insert(
@@ -696,42 +600,23 @@ impl LogicalExecutionCore {
         }
     }
     fn discard_unissued_business(&mut self, body: &LogicalEffectBody) {
-        match body {
-            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { replacement, .. }) => {
-                if self
-                    .recovery
-                    .as_ref()
-                    .is_some_and(|r| r.replacement == *replacement && !r.prepare_issued)
-                {
-                    // No host ever received this intent, so no candidate or
-                    // preparation work exists. This is not an exit receipt.
-                    self.recovery = None;
-                }
-            }
-            LogicalEffectBody::Relay(RelayEffect::Start { activation }) => {
-                let attempt = self
-                    .attempts
-                    .get_mut(&activation.execution())
-                    .expect("queued relay retains its attempt");
-                assert!(
-                    !attempt.relay_issued,
-                    "only unissued relay work can be discarded"
-                );
-                attempt.relay_started = false;
-                attempt.convergence.observe_relay_stopped(true);
-            }
-            _ => {}
+        if let LogicalEffectBody::Relay(RelayEffect::Start { activation }) = body {
+            let attempt = self
+                .attempt_mut(*activation)
+                .expect("queued relay retains its attempt");
+            assert!(
+                !attempt.relay_issued,
+                "only unissued relay work can be discarded"
+            );
+            attempt.relay_started = false;
+            attempt.convergence.observe_relay_stopped(true);
         }
     }
     fn cancelled_business(body: &LogicalEffectBody) -> bool {
         matches!(
             body,
             LogicalEffectBody::Backend(
-                BackendEffect::ActivateAttempt { .. }
-                    | BackendEffect::RunAttempt { .. }
-                    | BackendEffect::PrepareSuccessor { .. }
-                    | BackendEffect::DispatchQualification { .. }
-                    | BackendEffect::ActivateReservation { .. }
+                BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
             ) | LogicalEffectBody::Relay(RelayEffect::Start { .. })
         )
     }

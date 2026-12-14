@@ -150,7 +150,6 @@ pub(super) fn description(
         Vec::new(),
         output,
         novarocks_coordination_types::ExecutionEffect::None,
-        novarocks_coordination_types::RecoveryMode::NoRecovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),

@@ -261,9 +261,6 @@ impl Core {
             RequestedLeaseDurations::new(initial_lease, steady_lease),
             split_source,
         )?;
-        if !activation.inherited_admissions.is_empty() {
-            execution.adopt_replacement_admissions(&activation.inherited_admissions)?;
-        }
         execution.activate_covered_observation();
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
@@ -680,6 +677,21 @@ impl Core {
             .advance(&mut self.execution, now, effect, token, context)
     }
 
+    /// Drive a first admission through the participant, dispatcher and original reply path.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn admit_original_for_test(&mut self, participation: ParticipationRef) {
+        use crate::execution::ack_phase::{admission_intent, dispatch_admission};
+        let request = admission_intent(&mut self.execution, participation);
+        let reply = dispatch_admission(
+            &mut self.execution,
+            request,
+            1,
+            novarocks_execution_types::OperationOutcome::Accepted,
+        );
+        self.execution.apply_dispatched_reply(&reply).1.unwrap();
+    }
+
     /// Issue a real subscription generation without a Backend startup fixture.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1090,7 +1102,6 @@ mod tests {
                     retain_diagnostics: true,
                     observe_task_summaries: false,
                 },
-                inherited_admissions: Box::new([]),
             },
             plan: FrozenAttemptPlan {
                 graph,

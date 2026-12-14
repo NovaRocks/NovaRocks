@@ -180,9 +180,11 @@ impl EffectSource for ObservedSource {
         if let Some(gate) = &gate {
             gate.visit(&self.original, runtime, false, false);
         }
+        // Split the first pass across two turns. Four families share the
+        // visit budget, so 24 purpose visits leave 12 for the indexing turn.
         let progress = self
             .original
-            .progress_retirement(runtime, turn, now, budget);
+            .progress_retirement(runtime, turn, now, budget.min(4 * 24));
         let visits = before_remaining.saturating_sub(self.original.remaining);
         let visited_link =
             (0..visits).any(|n| link_keys.contains(&((cursor + n) % self.original.purposes.len())));
@@ -289,7 +291,7 @@ impl EffectSource for ObservedSource {
             && self.original.header_remaining == 0
         {
             // This is an actual Full request: it registers the AP's waiter.
-            // The real bank's third role visit has finished port.more, while
+            // The real bank's final role visit has finished port.more, while
             // the unchanged production geometry still owes other purposes.
             let busy = endpoint
                 .facts
@@ -346,7 +348,7 @@ async fn actual_empty_fact_index_reopens_same_bank_after_its_source_pass_finishe
     let observed = Arc::new(Mutex::new(Observation::default()));
     let mut fixture = CoordinatorFixture::new();
     let script = LogicalScript::default();
-    let start = LogicalScript::start(9351, 0, 3);
+    let start = LogicalScript::start(9351, 0);
     observed.lock().unwrap().activation = Some(start.first_attempt.activation);
     NEXT.with(|next| *next.borrow_mut() = Some(observed.clone()));
     let logical = fixture.install_logical(start, script.clone());
@@ -357,9 +359,7 @@ async fn actual_empty_fact_index_reopens_same_bank_after_its_source_pass_finishe
             AttemptScript::default(),
         )
         .await;
-    // The original max_attempts=3 geometry has 98 purposes. Its unmodified
-    // Host allowance visits about 73 purposes per Source family, so a pass
-    // genuinely spans claims; no cursor or budget is manufactured here.
+    // Use the normal progress entry with a small budget so one pass spans turns.
     for _ in 0..256 {
         let drained = fixture.progress(ProgressSelection::All, budget(64)).await;
         if drained.actors == 0

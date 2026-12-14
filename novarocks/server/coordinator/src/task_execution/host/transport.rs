@@ -80,11 +80,11 @@ pub(crate) use establish_handoff_fixture::{
     OriginalSendHandoff, OriginalSendHandoffFixture, OriginalSendRelease, OriginalSendTarget,
 };
 pub(crate) use establish_material::{AttemptEstablishMaterial, EstablishMaterialPreparation};
-pub(crate) use failure_abort::{
-    BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort, PreparedSingleSend,
-    SingleSendContext, SingleSendError, SingleSendResult,
-};
+#[cfg(test)]
+pub(crate) use failure_abort::SingleSendError;
+pub(crate) use failure_abort::{BackendFailureCleanup, FailureAbortAttempt, FailureResidualPort};
 pub(crate) use granted_inputs::GrantedInputs;
+#[cfg(test)]
 pub(crate) use prepare::PreparationFailure;
 pub(crate) use process_observation::AttemptProcessObserver;
 #[cfg(test)]

@@ -17,14 +17,13 @@
 
 //! Original root read bindings, typed failures and producer-exit cuts.
 
-use crate::api::{AttemptTopologyRequirement, BoundedRootReadPort, QueryExecutionError};
-use crate::execution_error::ExecutionFailurePresentation;
+use crate::api::{BoundedRootReadPort, QueryExecutionError};
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_workload_control::WorkError;
 use std::sync::Arc;
 
-/// Typed adapter failure and its attempt-level recovery class.
+/// Typed adapter failure and its original failure class.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootResultFetchFailure {
@@ -40,9 +39,6 @@ impl RootResultFetchFailure {
         self.error
             .execution_failure()
             .expect("typed constructor retains its original failure input")
-    }
-    pub fn topology_requirement(&self) -> AttemptTopologyRequirement {
-        self.input().topology_requirement()
     }
     pub fn class(&self) -> AttemptFailureClass {
         self.input().attempt_class()

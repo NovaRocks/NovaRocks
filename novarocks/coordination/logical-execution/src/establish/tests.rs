@@ -985,36 +985,6 @@ fn authorized_issue_immediately_requires_abort_before_transport_handoff() {
 }
 
 #[test]
-fn inherited_admission_keeps_the_qualification_dispatch_time() {
-    let p = participation(2);
-    let mut ledger = ledger(&[p], 3, 2);
-    assert_eq!(
-        ledger.import_admission(request(p, 1), ticket(p, 1), time(3), time(12)),
-        Ok(AdmissionIssueDisposition::Granted)
-    );
-    assert_eq!(ledger.snapshot(p).unwrap().conservative_expiry, time(13));
-    assert_eq!(
-        ledger.authorize(time(13), establish(p, ticket(p, 1), 1)),
-        Err(EstablishIssueError::TicketExpired)
-    );
-}
-
-#[test]
-fn expired_inherited_admission_does_not_start_a_new_lifetime() {
-    let p = participation(2);
-    let mut ledger = ledger(&[p], 3, 2);
-    assert_eq!(
-        ledger.import_admission(request(p, 1), ticket(p, 1), time(3), time(13)),
-        Ok(AdmissionIssueDisposition::Retryable)
-    );
-    assert!(ledger.snapshot(p).is_none());
-    assert_eq!(
-        ledger.stand_down_fact(p),
-        Ok(EstablishStandDownFact::AbortRequired)
-    );
-}
-
-#[test]
 fn admission_and_establish_have_independent_budgets() {
     let p = participation(2);
     let mut ledger = ledger(&[p], 2, 1);

@@ -48,7 +48,6 @@ pub(crate) struct MvRefreshPreparationInput {
     pub(crate) statement: MvRefreshRequest,
     pub(crate) connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     pub(crate) repartition_fields: Option<MvRepartitionFields>,
-    pub(crate) replay: Option<Arc<PendingFence>>,
 
     pub(crate) request: MvRefreshPreparationRequest,
 }
@@ -105,7 +104,6 @@ async fn prepare_refresh_inner(
             request.target.clone(),
             repartition_fields.is_some(),
             input.session_properties.as_deref(),
-            input.replay.as_deref(),
             connector_context,
         ).await?;
     captured.refresh_start_ms = Some(refresh.refresh_start_ms);

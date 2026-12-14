@@ -325,28 +325,10 @@ impl std::fmt::Debug for FrozenAttemptTopology {
 
 impl FrozenAttemptTopology {
     pub(crate) fn capture(snapshot: WorkerTopologySnapshot) -> Result<Self, DistributedQueryError> {
-        Self::capture_for_candidate(
-            snapshot,
-            novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot,
-        )
-    }
-
-    pub(crate) fn capture_for_candidate(
-        snapshot: WorkerTopologySnapshot,
-        requirement: novarocks_query::api::AttemptTopologyRequirement,
-    ) -> Result<Self, DistributedQueryError> {
-        // Retain every exact owner-provided target. Selection constrains this
-        // attempt's placement, never the registry's membership snapshot.
         let backends = validate_backend_snapshot(snapshot.targets())?;
         let eligible_backends = backends
             .keys()
             .copied()
-            .filter(|process| match requirement {
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot => true,
-                novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(excluded) => {
-                    *process != excluded
-                }
-            })
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Ok(Self {
@@ -489,18 +471,18 @@ impl TaskManifestBinding {
             Ok(())
         } else {
             Err(contract_error(
-                "qualification reentry changed the original bound schedule",
+                "control binding reentry changed the original bound schedule",
             ))
         }
     }
 
     #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) fn qualification_fixture_for_test(
+    pub(crate) fn control_binding_fixture_for_test(
         execution: QueryExecutionId,
         processes: &[WorkerProcessId; 3],
         selected: usize,
     ) -> (Self, AttemptSchedule) {
-        tests::qualification_fixture(execution, processes, selected)
+        tests::control_binding_fixture(execution, processes, selected)
     }
 
     /// Finite neutral protocol topology from the caller's exact attempt and
@@ -2595,12 +2577,12 @@ mod tests {
             19010,
         ));
         let process = selected.descriptor().process_id();
-        let excluded = live_target(
+        let other = live_target(
             1,
             novarocks_cluster_types::testkit::worker_process_id(),
             19011,
         );
-        let excluded_process = excluded.descriptor().process_id();
+        let other_process = other.descriptor().process_id();
         let unplaced = live_target(
             2,
             novarocks_cluster_types::testkit::worker_process_id(),
@@ -2608,19 +2590,12 @@ mod tests {
         );
         let unplaced_process = unplaced.descriptor().process_id();
         let snapshot =
-            WorkerTopologySnapshot::try_new(87, vec![selected, excluded, unplaced]).unwrap();
-        let frozen = FrozenAttemptTopology::capture_for_candidate(
-            snapshot,
-            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(excluded_process),
-        )
-        .unwrap();
+            WorkerTopologySnapshot::try_new(87, vec![selected, other, unplaced]).unwrap();
+        let frozen = FrozenAttemptTopology::capture(snapshot).unwrap();
         let original = frozen.eligible_backends().as_ptr();
         let expected = frozen.eligible_backends().to_vec();
         let (revision, backends, eligible) = frozen.into_parts();
-        assert!(
-            backends.contains_key(&excluded_process),
-            "membership facts remain complete despite placement exclusion"
-        );
+        assert!(backends.contains_key(&other_process));
         let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let schedule = full_bind_schedule(execution, process, &template);
         let manifest = super::TaskManifestBinding::bind_facts(
@@ -2630,7 +2605,7 @@ mod tests {
         assert_eq!(manifest.eligible_backends(), expected);
         assert_eq!(manifest.eligible_backends().as_ptr(), original);
         assert!(manifest.eligible_backends().contains(&unplaced_process));
-        assert!(!manifest.eligible_backends().contains(&excluded_process));
+        assert!(manifest.eligible_backends().contains(&other_process));
         assert_eq!(
             manifest.participations().len(),
             1,
@@ -2657,7 +2632,7 @@ mod tests {
         assert_eq!(
             selected.len(),
             2,
-            "unplaced and excluded candidates create no selected service facts"
+            "unplaced candidates create no selected service facts"
         );
     }
 
@@ -2772,33 +2747,6 @@ mod tests {
         let error = validate_root_backend_support(foreign_root, &backends)
             .expect_err("root support must come from its original process");
         assert!(error.message().contains("absent from its frozen snapshot"));
-    }
-
-    #[test]
-    fn successor_selection_preserves_the_complete_owner_snapshot() {
-        let failed = novarocks_cluster_types::testkit::worker_process_id();
-        let remaining = novarocks_cluster_types::testkit::worker_process_id();
-        let snapshot = WorkerTopologySnapshot::try_new(
-            7,
-            vec![
-                live_target(0, failed, 18999),
-                live_target(1, remaining, 19000),
-            ],
-        )
-        .unwrap();
-        let frozen = FrozenAttemptTopology::capture_for_candidate(
-            snapshot,
-            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(failed),
-        )
-        .unwrap();
-        assert_eq!(frozen.eligible_backends(), &[remaining]);
-        assert_eq!(frozen.revision(), 7);
-        let (_, retained, _) = frozen.into_parts();
-        assert!(
-            retained.contains_key(&failed),
-            "failed target remains an exact snapshot fact"
-        );
-        assert!(retained.contains_key(&remaining));
     }
 
     #[test]
@@ -3476,7 +3424,7 @@ mod tests {
         // No open/activation, split source, client, DNS, socket or task.
     }
     #[cfg(novarocks_dev_controls)]
-    pub(super) fn qualification_fixture(
+    pub(super) fn control_binding_fixture(
         execution: QueryExecutionId,
         processes: &[WorkerProcessId; 3],
         selected: usize,
@@ -3493,7 +3441,7 @@ mod tests {
                 .unwrap();
         let template = full_bind_template(execution, FullBindPurpose::ClientRows);
         let facts = template.template.attempt_scheduling_facts().unwrap();
-        let schedule = novarocks_query::test_support::qualification_schedule(
+        let schedule = novarocks_query::test_support::control_binding_schedule(
             execution,
             novarocks_cluster_types::testkit::coordinator_process_id(),
             &[processes[selected]],
@@ -3505,24 +3453,24 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[test]
-    fn qualification_reentry_accepts_same_schedule_and_rejects_same_execution_new_placement() {
+    fn control_binding_reentry_accepts_same_schedule_and_rejects_same_execution_new_placement() {
         let processes = [
             novarocks_cluster_types::testkit::worker_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         ];
         let execution = execution();
-        let (manifest, original) = qualification_fixture(execution, &processes, 0);
+        let (manifest, original) = control_binding_fixture(execution, &processes, 0);
         manifest.validate_schedule(&original).unwrap();
         manifest.validate_schedule(&original).unwrap();
-        let (_, changed) = qualification_fixture(execution, &processes, 1);
+        let (_, changed) = control_binding_fixture(execution, &processes, 1);
         assert_eq!(original.execution(), changed.execution());
         assert_ne!(
             original.root().worker_process_id(),
             changed.root().worker_process_id()
         );
         assert!(manifest.validate_schedule(&changed).is_err());
-        let (_, different_participation) = qualification_fixture(execution, &processes, 0);
+        let (_, different_participation) = control_binding_fixture(execution, &processes, 0);
         assert_eq!(original.root(), different_participation.root());
         assert_ne!(
             original.participations(),

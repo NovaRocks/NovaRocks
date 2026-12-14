@@ -316,7 +316,7 @@ struct PendingPacket {
 
 /// Consumes actual Core permission effects. Queue-slot ownership precedes the
 /// first visibility request, while later packets reuse that activation grant.
-/// No receipt or external statement latch decides LP recovery or logical success.
+/// No receipt or external statement latch decides logical success.
 pub(crate) struct ResultPort {
     seed: Seed,
     tick: u64,

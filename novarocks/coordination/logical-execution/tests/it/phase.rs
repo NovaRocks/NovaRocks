@@ -58,9 +58,9 @@ fn exact_initial_activation_enters_running_once_and_completion_has_one_publicati
     );
     f.begin();
     assert_eq!(f.core.facts().phase(), LogicalPhase::Running(activation(1)));
-    assert_eq!(f.core.facts().attempts_started(), 1);
+    assert_eq!(f.core.facts().attempt().activation, activation(1));
     assert_eq!(f.core.facts().current_activation(), Some(activation(1)));
-    assert!(f.core.facts().attempts().next().unwrap().activated);
+    assert!(f.core.facts().attempt().activated);
     for _ in 0..2 {
         f.port(AttemptToLogicalBody::AttemptTerminal(
             AttemptTerminal::Completed,
@@ -80,7 +80,7 @@ fn exact_initial_activation_enters_running_once_and_completion_has_one_publicati
             .count(),
         1
     );
-    assert_eq!(f.core.facts().attempts_started(), 1);
+    assert_eq!(f.core.facts().attempt().activation, activation(1));
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn initial_task_failure_before_activation_return_keeps_original_input() {
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(original.error()));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
+        f.core.facts().attempt().accepted_failure,
         Some(original.input())
     );
     f.ack(
@@ -140,7 +140,7 @@ fn running_task_failure_has_one_original_client_cause_despite_late_commands() {
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(original.error()));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
+        f.core.facts().attempt().accepted_failure,
         Some(original.input())
     );
     assert_eq!(published_failures(&f), vec![original.error()]);
@@ -209,15 +209,7 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
         f.send(LogicalInput::Cancelled(R::ClientDisconnected));
         assert_eq!(f.core.facts().conclusion(), Some(conclusion), "{reason:?}");
         assert_eq!(f.core.facts().failure(), Some(&expected), "{reason:?}");
-        assert!(
-            f.core
-                .facts()
-                .attempts()
-                .next()
-                .unwrap()
-                .accepted_failure
-                .is_none()
-        );
+        assert!(f.core.facts().attempt().accepted_failure.is_none());
         assert_eq!(published_failures(&f), vec![&expected]);
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
@@ -248,7 +240,7 @@ fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     ));
     f.send(LogicalInput::Started);
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
-    let attempt = f.core.facts().attempts().next().unwrap();
+    let attempt = f.core.facts().attempt();
     assert!(!attempt.activated);
     assert!(!attempt.authority_open);
     assert!(attempt.all_participations_closed);
@@ -309,15 +301,7 @@ fn foreign_actor_or_generation_failure_cannot_install_a_local_canonical_cause() 
         assert_eq!(result, Err(CoreFault::ForeignActivation));
         assert_eq!(f.core.facts().phase(), LogicalPhase::Running(activation(1)));
         assert!(f.core.facts().failure().is_none());
-        assert!(
-            f.core
-                .facts()
-                .attempts()
-                .next()
-                .unwrap()
-                .accepted_failure
-                .is_none()
-        );
+        assert!(f.core.facts().attempt().accepted_failure.is_none());
         f.core.check_invariants().unwrap();
     }
 }
@@ -327,8 +311,6 @@ fn effectful_client_stream_configuration_is_rejected_before_installation() {
     let mut s = start(LogicalOutputMode::ResultStream);
     s.policy.effect = ExecutionEffect::External;
     assert_eq!(s.validate(), Err(StartRefusal::InvalidLifecyclePolicy));
-    s.policy.recovery = RecoveryMode::RestartAttemptBeforeVisibility;
-    assert_eq!(s.validate(), Err(StartRefusal::ExternalRecovery));
 }
 
 #[test]
@@ -380,7 +362,6 @@ fn required_initial_rows_root_missing_fences_before_backend_run_or_relay_start()
             register.action,
             ActionResult::Governance(GovernanceFact::ObligationRegistered {
                 activation: activation(1),
-                kind: ObligationKind::RunningWork,
             }),
         );
         if let Some(index) = f.effects.iter().position(|effect| {
@@ -401,7 +382,7 @@ fn required_initial_rows_root_missing_fences_before_backend_run_or_relay_start()
                 if *a == activation(1))
         });
         assert_eq!(f.core.facts().current_activation(), Some(activation(1)));
-        assert_eq!(f.core.facts().attempts_started(), 1);
+        assert_eq!(f.core.facts().attempt().activation, activation(1));
         f.result(
             issued.action,
             ActionResult::Backend(BackendFact::AttemptActivated {
@@ -441,12 +422,7 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         f.core.facts().failure().unwrap().kind(),
         QueryExecutionErrorKind::Failed
     );
-    let facts = f
-        .core
-        .facts()
-        .attempts()
-        .find(|a| a.activation == activation)
-        .unwrap();
+    let facts = f.core.facts().attempt();
     assert!(
         facts.activated,
         "the original successful activation/return remains real"
@@ -484,26 +460,16 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         },
     })));
     let resolve = f.take(|body| matches!(body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a, kind: ObligationKind::RunningWork }) if *a == activation));
+        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a,  }) if *a == activation));
     f.result(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved {
-            activation,
-            kind: ObligationKind::RunningWork,
-        }),
+        ActionResult::Governance(GovernanceFact::ObligationResolved { activation }),
     );
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(resolve.action);
     assert!(f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
-    assert!(
-        !f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == activation)
-            .unwrap()
-            .cleanup_complete
-    );
+    assert!(!f.core.facts().attempt().cleanup_complete);
     assert_eq!(f.core.facts().failure(), Some(&expected));
 }

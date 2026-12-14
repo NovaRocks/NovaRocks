@@ -28,6 +28,7 @@ use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner
 mod coordinator_crash;
 mod distributed_limit;
 mod limit_zero;
+pub(super) mod single_attempt;
 mod task_protocol_fences;
 mod worker_partition;
 
@@ -46,7 +47,7 @@ const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t
 pub(super) const NID2_FENCE_QUERY: &str =
     "SELECT v FROM (SELECT sleep(10) AS v UNION ALL SELECT sleep(10)) t ORDER BY v";
 
-fn observed_statement(sql: &str) -> StatementSpec {
+pub(super) fn observed_statement(sql: &str) -> StatementSpec {
     StatementSpec {
         sql: sql.into(),
         faults: vec![],
@@ -1160,13 +1161,8 @@ fn cancel_live_trino_query(actor: &TrinoClient, live_uri: Option<&str>) -> Resul
     Ok(())
 }
 
-/// A read may replace its attempt only before it has made any result visible.
-///
-/// This case stops continuation requests after the first empty Trino page
-/// until the selected BE has exited. A fresh task-create marker is the admission witness:
-/// it identifies the process that accepted this exact in-flight attempt without
-/// guessing a scheduler placement. The slow expression is workload, not the
-/// oracle; the marker is what orders the kill after task admission.
+/// Stop pulling after one empty page. The selected worker's TaskCreate
+/// marker, correlated with the exact POST, orders the kill before any rows.
 #[derive(Default)]
 struct NoEffectReadAfterBackendExit {
     intent: SqlIntentOwner,
@@ -1181,7 +1177,7 @@ impl Scenario for NoEffectReadAfterBackendExit {
         ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original Task Create observation and worker exit recovery identity",
+                "original Task Create, worker exit, failed read and independent resubmission",
             ))
     }
 
@@ -1196,173 +1192,152 @@ impl Scenario for NoEffectReadAfterBackendExit {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let statement = StatementSpec {
-            sql: NID2_FENCE_QUERY.into(),
-            faults: vec![],
-            observations: (0..REQUIRED_BACKENDS)
-                .flat_map(|index| {
-                    [1, 2].map(move |attempt| {
-                        (
-                            index,
-                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                            Some(attempt),
-                        )
-                    })
-                })
-                .collect(),
-        };
+        let workers = (0..cluster_size).collect::<Vec<_>>();
         Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[0, 1, 2],
+            vec![
+                observed_statement(NID2_FENCE_QUERY),
+                observed_statement(NID2_FENCE_QUERY),
+            ],
+            &workers,
             cluster_size,
             deadline,
         )?))
     }
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        require_three_backends(context)?;
-        let baseline = resource_snapshot(context)?;
-        let create_counts = (0..context.handle().be_count())
-            .map(|index| {
-                context
-                    .handle()
-                    .be_log_count(index, novarocks_observation_markers::TASK_CREATE_APPLIED)
-            })
-            .collect::<Result<Vec<_>>>()?;
-
         use super::paimon::scan_statement_actor::combine;
 
+        require_three_backends(context)?;
+        let baseline = resource_snapshot(context)?;
         let deadline = context.deadline();
         let actor = TrinoClient::new(
             context.trino_port(),
             context.sql_user(),
             deadline,
-            &context.scenario_root().join("no-effect-recovery-http"),
+            &context.scenario_root().join("no-effect-read-http"),
         )?;
         let selected = self.intent.take(0)?;
         let post = actor.submit(NID2_FENCE_QUERY)?;
         let mut live = post.next_uri()?;
-        let armed = (|| -> Result<_> {
-            let value = post.assert_success()?;
-            let id = value["id"]
-                .as_str()
-                .context("POST omitted query identity")?;
-            ensure!(live.is_some(), "POST omitted first continuation");
-            let observation = selected.arm_client_query(context, id, NID2_FENCE_QUERY)?;
-            Ok((id.to_owned(), observation))
-        })();
-        let (id, observation) = match armed {
-            Ok(armed) => armed,
-            Err(error) => {
-                return combine(Err(error), cancel_live_trino_query(&actor, live.as_deref()));
-            }
-        };
-
-        let recovery = (|| -> Result<_> {
-            let initial = actor.get(live.as_deref().context("missing first continuation")?)?;
+        let mut observation = None;
+        let mut restore = None;
+        let original = (|| -> Result<_> {
+            let details = actor.bind_query_details(&post)?;
+            let id = details.id();
+            ensure!(
+                post.assert_success()?.get("data").is_none(),
+                "POST exposed a result"
+            );
+            let first = live.as_deref().context("POST omitted first continuation")?;
+            let armed = selected.arm_client_query(context, id, NID2_FENCE_QUERY)?;
+            observation = Some(armed.clone());
+            context.action(format!("armed original read client={id}"));
+            let initial = actor.get(first)?;
             live = initial.next_uri()?;
             let value = initial.assert_success()?;
             ensure!(
                 value["id"] == id && value.get("data").is_none() && live.is_some(),
                 "first GET did not preserve the original running query without visible rows"
             );
-            let target = await_fresh_task_create(context, &create_counts)?;
-            context.action(format!(
-                "observed a fresh TaskCreate for the original unread query on BE[{target}]"
-            ));
-            context
-                .handle()
-                .kill_be(target)
-                .with_context(|| format!("kill admitted BE[{target}] without restarting it"))?;
-            await_backend_exit(context, target)?;
-            context.action(format!(
-                "confirmed BE[{target}] exited before fetching any result rows"
-            ));
-
-            let mut rows = 0;
-            while let Some(uri) = live.as_deref() {
-                let page = actor.get(uri)?;
-                let value = page.assert_success()?;
-                ensure!(
-                    value["id"] == id,
-                    "recovery changed the original Trino query identity"
-                );
-                live = page.next_uri()?;
-                if let Some(data) = value.get("data") {
-                    let columns = &value["columns"];
-                    ensure!(
-                        columns.as_array().is_some_and(|columns| columns.len() == 1)
-                            && columns[0]["name"] == "v"
-                            && columns[0]["typeSignature"]["rawType"] == "boolean"
-                            && columns[0]["typeSignature"]["arguments"] == serde_json::json!([]),
-                        "recovered read changed its boolean result declaration"
-                    );
-                    for row in data.as_array().context("invalid recovered data array")? {
-                        ensure!(
-                            *row == serde_json::json!([true]),
-                            "invalid recovered row: {row}"
-                        );
-                        rows += 1;
+            let binding = 'wait: loop {
+                for index in 0..context.handle().be_count() {
+                    if let Some(binding) = single_attempt::participant(context, &selected, index)? {
+                        break 'wait binding;
                     }
                 }
-                if live.is_none() {
+                thread::sleep(
+                    RESOURCE_POLL_INTERVAL.min(context.remaining("await original Task admission")?),
+                );
+            };
+            let target = binding.backend_index;
+            restore = Some(target);
+            context.handle().kill_be(target)?;
+            await_backend_exit(context, target)?;
+            context.action(format!(
+                "confirmed BE[{target}] exited before pulling any rows"
+            ));
+
+            let error = loop {
+                let page = actor.get(
+                    live.as_deref()
+                        .context("original read succeeded after worker exit")?,
+                )?;
+                live = page.next_uri()?;
+                let value = page.json()?;
+                ensure!(
+                    page.status == 200
+                        && value["id"] == id
+                        && value.get("data").is_none()
+                        && value.get("updateType").is_none()
+                        && value.get("updateCount").is_none(),
+                    "expected an unread query with the original identity, got {value}"
+                );
+                if let Some(error) = value.get("error") {
                     ensure!(
-                        value["stats"]["state"] == "FINISHED"
-                            && value.get("data").is_none()
-                            && value.get("updateType").is_none()
-                            && value.get("updateCount").is_none(),
-                        "recovered read did not reach a successful query terminal"
+                        live.is_none() && value["stats"]["state"] == "FAILED",
+                        "worker exit did not terminate the original request: {value}"
                     );
+                    break serde_json::from_value(error.clone())?;
                 }
-            }
-            ensure!(
-                rows == 2,
-                "recovered read returned {rows} rows instead of two"
-            );
+            };
             let terminal = context
                 .handle()
-                .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
-            std::fs::write(
-                context
-                    .scenario_root()
-                    .join("no-effect-recovery-terminal.txt"),
-                format!("{terminal:#?}\n"),
-            )?;
-            Ok((target, terminal))
+                .await_query_lifecycle_statement_observation(&armed, false, deadline)?;
+            single_attempt::check_failure(context, &binding, &terminal, &error)?;
+            single_attempt::check_details(context, &details, &terminal)?;
+            Ok((id.to_owned(), binding, terminal))
         })();
         let cancelled = cancel_live_trino_query(&actor, live.as_deref());
-        let drained = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&observation, deadline);
-        let (target, terminal) = combine(recovery, combine(cancelled, drained))?;
-        ensure!(
-            terminal.attempt_id == 2,
-            "no-effect read after BE exit must complete on replacement attempt 2, got attempt {}",
-            terminal.attempt_id
-        );
-        let participants = task_evidence::assert_query_completed_across_boundary(
-            context,
-            &terminal,
-            "no-effect read after BE exit",
-        )?;
-        ensure!(
-            !participants.contains(&target),
-            "replacement attempt unexpectedly completed through exited BE[{target}]: {participants:?}"
-        );
-        context.action(format!(
-            "verified unread no-effect read completed as attempt=2 on remaining task participants {participants:?}"
-        ));
-
-        await_resource_convergence(context, &baseline)?;
-        let deadline = context.deadline();
-        context
-            .handle()
-            .restart_be_until(target, deadline)
-            .with_context(|| format!("restore BE[{target}] after no-restart recovery assertion"))?;
-        context.action(format!(
-            "restored BE[{target}] only after the no-restart recovery assertion completed"
-        ));
-        Ok(())
+        let drained = observation.as_ref().map_or(Ok(()), |observation| {
+            context
+                .handle()
+                .drain_query_lifecycle_statement_binding(observation, deadline)
+        });
+        let result = (|| -> Result<()> {
+            let (id, binding, terminal) = combine(original, combine(cancelled, drained))?;
+            single_attempt::await_survivors(context, &binding)?;
+            let (result, next) = single_attempt::resubmit_read(
+                context,
+                &self.intent.take(1)?,
+                NID2_FENCE_QUERY,
+                &id,
+                &terminal,
+            )?;
+            ensure!(
+                result.is_result_set()
+                    && result.columns.len() == 1
+                    && result.columns[0].name == "v"
+                    && result.columns[0].type_signature.raw_type == "boolean"
+                    && result.columns[0].type_signature.arguments.is_empty()
+                    && result.rows
+                        == [
+                            vec![TrinoValue::Boolean(true)],
+                            vec![TrinoValue::Boolean(true)]
+                        ],
+                "independent read returned unexpected result: {result:?}"
+            );
+            let participants = task_evidence::assert_query_completed_across_boundary(
+                context,
+                &next,
+                "independent read",
+            )?;
+            ensure!(
+                !participants.contains(&binding.backend_index),
+                "exited worker participated in the new read: {participants:?}"
+            );
+            context.action(format!(
+                "independent read returned two true rows through {participants:?}"
+            ));
+            Ok(())
+        })();
+        let settled = await_resource_convergence(context, &baseline);
+        let restored = restore.map_or(Ok(()), |target| {
+            context
+                .handle()
+                .restart_be_until(target, deadline)
+                .with_context(|| format!("restore original read target BE[{target}]"))
+        });
+        combine(result, combine(settled, restored))
     }
 }
 
@@ -1438,9 +1413,6 @@ pub(super) fn await_backend_exit(context: &mut ScenarioContext, target: usize) -
     }
 }
 
-/// The delayed read returns two `sleep(10)` values. We intentionally begin
-/// reading only after the BE exit above, so this validates both result delivery
-/// and that no result became visible before recovery was required.
 fn require_three_backends(context: &mut ScenarioContext) -> Result<()> {
     let actual = context.handle().be_count();
     ensure!(

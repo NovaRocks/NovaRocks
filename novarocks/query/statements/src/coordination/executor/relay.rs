@@ -29,7 +29,6 @@ use crate::{
     },
 };
 use novarocks_coordination_types::AttemptActivationIdentity;
-use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::{
     ResultPacketSequence,
     failure::FailureProjection,
@@ -42,17 +41,13 @@ use novarocks_logical_execution::{
 };
 use novarocks_workload_control::{ResultWindowClass, WorkScope};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     num::NonZeroU64,
     sync::{Arc, Mutex, MutexGuard},
     task::Poll,
 };
 use tokio::sync::{oneshot, watch};
 
-type Key = (u64, QueryExecutionId, u64);
-fn key(a: AttemptActivationIdentity) -> Key {
-    (a.actor().get(), a.execution(), a.generation())
-}
 struct Attempt {
     source: Option<Box<dyn LogicalFactSource>>,
     stop: watch::Sender<bool>,
@@ -68,9 +63,9 @@ struct Pending {
 }
 struct State {
     next: u64,
-    attempts: BTreeMap<Key, Attempt>,
+    attempt: Option<Attempt>,
     pending: BTreeMap<LogicalRequestToken, Pending>,
-    stopped: BTreeSet<Key>,
+    stopped: bool,
     supervision: Option<QueryExecutionError>,
 }
 pub struct RelayExecutor {
@@ -91,9 +86,9 @@ impl RelayExecutor {
             consumer,
             state: Mutex::new(State {
                 next: 1,
-                attempts: BTreeMap::new(),
+                attempt: None,
                 pending: BTreeMap::new(),
-                stopped: BTreeSet::new(),
+                stopped: false,
                 supervision: None,
             }),
         }
@@ -117,22 +112,18 @@ impl RelayExecutor {
         source: Box<dyn LogicalFactSource>,
     ) -> Result<(), QueryExecutionError> {
         let mut state = self.lock();
-        if state.attempts.contains_key(&key(activation)) {
+        if activation != self.consumer.activation || state.attempt.is_some() {
             return Err(protocol("original relay source was already attached"));
         }
-        let (stop, _) =
-            watch::channel(state.supervision.is_some() || state.stopped.contains(&key(activation)));
-        state.attempts.insert(
-            key(activation),
-            Attempt {
-                source: Some(source),
-                stop,
-                started: false,
-                cut: None,
-                rejected_ack: None,
-                rejected_consumer: None,
-            },
-        );
+        let (stop, _) = watch::channel(state.supervision.is_some() || state.stopped);
+        state.attempt = Some(Attempt {
+            source: Some(source),
+            stop,
+            started: false,
+            cut: None,
+            rejected_ack: None,
+            rejected_consumer: None,
+        });
         Ok(())
     }
     /// Only the carrier that observed this original Start's actual join may
@@ -141,10 +132,10 @@ impl RelayExecutor {
         &self,
         activation: AttemptActivationIdentity,
     ) -> Option<StreamedRowsComputedCut> {
-        self.lock()
-            .attempts
-            .get_mut(&key(activation))
-            .and_then(|a| a.cut.take())
+        if activation != self.consumer.activation {
+            return None;
+        }
+        self.lock().attempt.as_mut().and_then(|a| a.cut.take())
     }
     pub fn execute(&self, effect: RelayEffect) -> LogicalFuture<'_, RelayFact> {
         Box::pin(async move {
@@ -163,11 +154,18 @@ impl RelayExecutor {
                     },
                 },
                 RelayEffect::Stop { activation } => {
+                    if activation != self.consumer.activation {
+                        return RelayFact::Failed {
+                            activation,
+                            all_deliveries_settled: false,
+                            failure: report(protocol("relay stop has another activation")),
+                        };
+                    }
                     self.consumer.retire_pending_end(activation);
                     {
                         let mut state = self.lock();
-                        state.stopped.insert(key(activation));
-                        if let Some(a) = state.attempts.get(&key(activation)) {
+                        state.stopped = true;
+                        if let Some(a) = &state.attempt {
                             a.stop.send_replace(true);
                         }
                     }
@@ -226,11 +224,14 @@ impl RelayExecutor {
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<Option<RootResultEnd>, novarocks_logical_execution::input::FailureReport> {
+        if activation != self.consumer.activation {
+            return Err(report(protocol("relay start has another activation")));
+        }
         let (mut source, mut stop) = {
             let mut state = self.lock();
             let a = state
-                .attempts
-                .get_mut(&key(activation))
+                .attempt
+                .as_mut()
                 .ok_or_else(|| report(protocol("relay Start has no original source")))?;
             if a.started {
                 return Err(report(protocol("original relay was started twice")));
@@ -275,8 +276,8 @@ impl RelayExecutor {
                 .await
             {
                 self.lock()
-                    .attempts
-                    .get_mut(&key(activation))
+                    .attempt
+                    .as_mut()
                     .expect("original relay retained")
                     .rejected_consumer = incoming;
                 return Err(report(error));
@@ -329,7 +330,7 @@ impl RelayExecutor {
             };
             let transfer = {
                 let state = self.lock();
-                if state.stopped.contains(&key(activation)) {
+                if state.stopped {
                     return Ok(None);
                 }
                 self.consumer.deliver_internal_end_in(activation, end, slot)
@@ -353,8 +354,8 @@ impl RelayExecutor {
                 .stage_root_ack_in(activation, root, &mut original)
             {
                 self.lock()
-                    .attempts
-                    .get_mut(&key(activation))
+                    .attempt
+                    .as_mut()
                     .expect("original relay retained")
                     .rejected_ack = original;
                 return Err(report(error));
@@ -363,8 +364,8 @@ impl RelayExecutor {
         if let Some(original) = computation {
             let cut = StreamedRowsComputedCut::new(original, activation, root);
             self.lock()
-                .attempts
-                .get_mut(&key(activation))
+                .attempt
+                .as_mut()
                 .expect("original relay record retained")
                 .cut = Some(cut);
         }
@@ -443,7 +444,7 @@ impl RelayExecutor {
                 let delivery = delivery.with_resident_window(resident_for_delivery);
                 let receipt_wait = {
                     let state = lock_state(state);
-                    if state.stopped.contains(&key(activation)) {
+                    if state.stopped {
                         resident.freeze();
                         return Ok(None);
                     }
@@ -650,13 +651,9 @@ fn begin_supervised_failure(state: &Mutex<State>, error: QueryExecutionError) {
     let stops = {
         let mut state = lock_state(state);
         state.supervision.get_or_insert(error);
-        state
-            .attempts
-            .values()
-            .map(|original| original.stop.clone())
-            .collect::<Vec<_>>()
+        state.attempt.as_ref().map(|original| original.stop.clone())
     };
-    for stop in stops {
+    if let Some(stop) = stops {
         stop.send_replace(true);
     }
 }

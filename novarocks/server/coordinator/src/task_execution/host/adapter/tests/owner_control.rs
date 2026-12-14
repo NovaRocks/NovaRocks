@@ -26,11 +26,8 @@ use novarocks_attempt::effect::EffectBody;
 use novarocks_control_runtime::actor_turn::{EffectTicket, InputPhase};
 use novarocks_control_runtime_core::effect::EffectState;
 use novarocks_coordination_types::{
-    AttemptInheritedAdmission, AttemptRequestToken, AttemptStopReason, ExecutionFailure,
+    AttemptRequestToken, AttemptStopReason, ExecutionFailure,
     logical_port::{LogicalToAttempt as OwnerMessage, LogicalToAttemptBody as OwnerBody},
-};
-use novarocks_execution_types::{
-    AdmissionTicketId, LeaseValidFor, ParticipationAdmissionTicketReceipt,
 };
 use std::sync::Mutex;
 
@@ -111,7 +108,7 @@ fn failure() -> ExecutionFailure {
     ExecutionFailure::from_input(novarocks_attempt::port_projection::owner_failure())
 }
 impl Fixture {
-    fn new(inherited: bool) -> Self {
+    fn new(admit_original: bool) -> Self {
         let layout =
             RpcTransportCapacity::from_transport(novarocks_rpc_codec::TransportBudget::DEFAULT)
                 .unwrap();
@@ -154,22 +151,6 @@ impl Fixture {
         work.start().unwrap();
         start.sources.owner = AttemptSourceId(positive(11));
         start.sources.qa = start.sources.owner;
-        if inherited {
-            start.activation.inherited_admissions = start
-                .plan
-                .establish_material
-                .keys()
-                .map(|&participation| AttemptInheritedAdmission {
-                    participation,
-                    receipt: ParticipationAdmissionTicketReceipt::new(
-                        AdmissionTicketId::try_from_bytes([0x71; 16]).unwrap(),
-                        participation,
-                        LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
-                    ),
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice();
-        }
         let sources = start.sources;
         let activation = start.activation.identity;
         let root = start.plan.graph.root;
@@ -184,7 +165,7 @@ impl Fixture {
                 observation: None,
             })
             .collect();
-        let mut registered = AttemptActor::register(
+        let mut registered = AttemptActor::register_with_core(
             &runtime,
             start,
             &members,
@@ -199,6 +180,14 @@ impl Fixture {
                 max_step_work,
             },
             &failure,
+            |start| {
+                let mut core = Core::new(start)?;
+                if admit_original {
+                    assert_eq!(members.len(), 1);
+                    core.admit_original_for_test(members[0].participation);
+                }
+                Ok(core)
+            },
         )
         .unwrap();
         let registration = registered.original.clone();

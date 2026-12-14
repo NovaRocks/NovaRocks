@@ -2793,7 +2793,6 @@ async fn run_actor_send(
                 [None, None, None, None, release_source, None, None],
                 None,
                 transport::AttemptSendSource {
-                    closed: crate::task_execution::host::port::abort::ClosedParticipations::new(),
                     requests,
                     contexts,
                     report_author,

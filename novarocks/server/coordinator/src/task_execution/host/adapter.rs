@@ -1588,6 +1588,29 @@ impl AttemptActor {
         config: ActorConfig,
         failure_work: &WorkObligation,
     ) -> Result<AttemptActorRegistration, AttemptRegistrationError> {
+        Self::register_with_core(
+            runtime,
+            start,
+            members,
+            scope,
+            capacity,
+            config,
+            failure_work,
+            Core::new,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_with_core(
+        runtime: &ActorRuntime<CoordinatorActor>,
+        start: AttemptStart,
+        members: &Arc<[FrozenMember]>,
+        scope: ScopeHandle,
+        capacity: RpcTransportCapacity,
+        config: ActorConfig,
+        failure_work: &WorkObligation,
+        create_core: impl FnOnce(AttemptStart) -> Result<Core, AttemptFailure>,
+    ) -> Result<AttemptActorRegistration, AttemptRegistrationError> {
         config
             .validate()
             .map_err(AttemptRegistrationError::InvalidConfig)?;
@@ -1644,7 +1667,7 @@ impl AttemptActor {
             .iter()
             .find_map(|(id, kind)| (*kind == PumpKind::SplitAssignment).then_some(*id));
         let read_final_task_info = start.activation.policy.reads_final_task_info();
-        let core = Core::new(start).map_err(AttemptRegistrationError::Core)?;
+        let core = create_core(start).map_err(AttemptRegistrationError::Core)?;
         let adapter = Self {
             actor,
             owner,

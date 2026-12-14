@@ -32,7 +32,7 @@ use novarocks_query::api::{
     WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
 use novarocks_rpc_codec::TransportBudget;
-use std::{collections::BTreeMap, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 
 struct ScriptTopology;
 impl WorkerProcessObservationPort for ScriptTopology {
@@ -107,7 +107,6 @@ impl Process {
                 clock: host_clock,
                 observation,
                 host_observation,
-                unresolved_replacements: Mutex::new(BTreeMap::new()),
             }),
             clock,
             history,

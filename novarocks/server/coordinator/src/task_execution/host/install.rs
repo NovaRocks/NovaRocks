@@ -67,7 +67,6 @@ use novarocks_coordination_types::{
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
     api::{AttemptPreparationFailure, StatementBackendHealthFailure},
-    coordination::ReplacementWorkerAdmissionEvidence,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
 use novarocks_workload_control::joint_admission::RpcAsyncActionAuthority;
@@ -125,7 +124,6 @@ pub(crate) struct InstallAttemptHost<'a> {
     pub(crate) original_exit: &'a mut Option<crate::control_runtime::host::HostExit>,
     pub(crate) prepared: PreparedManifestAttempt,
     pub(crate) establish: &'a mut EstablishMaterialPreparation,
-    pub(crate) replacements: Option<&'a [ReplacementWorkerAdmissionEvidence]>,
     pub(crate) subscriptions: StagedSubscriptionEndpoints,
     pub(crate) authority: RpcAsyncActionAuthority,
     pub(crate) results: Arc<dyn TaskResultTransport>,
@@ -164,7 +162,6 @@ impl InstallAttemptHost<'_> {
             original_exit,
             prepared,
             establish,
-            replacements,
             subscriptions,
             authority,
             results,
@@ -239,7 +236,6 @@ impl InstallAttemptHost<'_> {
             AttemptActivationInputs {
                 identity: activation,
                 authorization_limits,
-                replacement_admissions: replacements,
                 ids,
                 initial_now,
                 lifecycle,
@@ -475,7 +471,6 @@ impl InstallAttemptHost<'_> {
             )
             .expect("prepaid original send routes");
         let send = AttemptSendSource {
-            closed: logical.closed.clone(),
             requests,
             contexts,
             report_author,

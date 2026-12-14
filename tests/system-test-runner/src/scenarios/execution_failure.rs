@@ -23,7 +23,9 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunc
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use crate::scenarios::{
-    query_lifecycle::{await_resource_convergence, resource_snapshot},
+    query_lifecycle::{
+        await_resource_convergence, observed_statement, resource_snapshot, single_attempt,
+    },
     sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec},
 };
 use anyhow::{Context, Result, ensure};
@@ -90,41 +92,13 @@ impl Scenario for ResourceRecoveryPolicy {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let resource = StatementSpec {
-            sql: RESOURCE_SQL.into(),
-            faults: vec![],
-            observations: (0..BACKENDS)
-                .flat_map(|index| {
-                    [1, 2].map(move |attempt| {
-                        (
-                            index,
-                            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                            Some(attempt),
-                        )
-                    })
-                })
-                .collect(),
-        };
-        let healthy = |sql: &str| StatementSpec {
-            sql: sql.into(),
-            faults: vec![],
-            observations: (0..BACKENDS)
-                .map(|index| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    )
-                })
-                .collect(),
-        };
         Ok(Some(self.intent.freeze(
             vec![
-                resource,
-                healthy(NEXT_SQL),
-                healthy(INDEPENDENT_SQL),
-                healthy(&multi_task_sql(HIGH_JOIN_LIMIT)),
-                healthy(&multi_task_sql(LOW_JOIN_LIMIT)),
+                observed_statement(RESOURCE_SQL),
+                observed_statement(NEXT_SQL),
+                observed_statement(INDEPENDENT_SQL),
+                observed_statement(&multi_task_sql(HIGH_JOIN_LIMIT)),
+                observed_statement(&multi_task_sql(LOW_JOIN_LIMIT)),
             ],
             &[],
             cluster_size,
@@ -437,6 +411,7 @@ fn run_rejection_body(
     let (pending, observation) = resource.arm_pending(context, pending, &resource.sql)?;
     observations.push(observation.clone());
     let query_id = pending.query_id.clone();
+    let detail = pending.submission_observation().detail.cloned();
     let first_uri = pending
         .initial_next_uri
         .clone()
@@ -490,38 +465,28 @@ fn run_rejection_body(
             .is_some_and(|fact| fact.class() == expected_class),
         "public rejection class differs from the authoritative original failure"
     );
-    let mut execution_observations = Vec::new();
-    let mut replacement_observed = false;
-    for index in 0..BACKENDS {
-        let first = context.handle().selected_execution_observation_binding(
-            index,
-            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-            &resource.token,
-            Some(1),
-        )?;
-        let replacement = context.handle().selected_execution_observation_binding(
-            index,
-            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-            &resource.token,
-            Some(2),
-        )?;
-        replacement_observed |= replacement.is_some();
-        let binding_json =
-            |binding: novarocks_dev_controls::target_binding::StatementExecutionBinding| {
-                json!({"backend_index":binding.backend_index,"worker_process_id":binding.worker_process_id,
-                "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,"attempt_id":binding.attempt_id})
-            };
-        execution_observations.push(json!({"backend_index":index,
-            "original_attempt":first.map(binding_json),"replacement_attempt":replacement.map(binding_json)}));
-    }
-    write_artifact(
+    single_attempt::check_pending_details(
         context,
-        "rejection-attempts.json",
-        &json!(execution_observations),
+        &detail.context("rejected POST omitted infoUri")?,
+        &terminal,
     )?;
+    let mut executions = Vec::new();
+    for index in 0..BACKENDS {
+        if let Some(binding) = context.handle().selected_execution_observation_binding(
+            index,
+            novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+            &resource.token,
+            None,
+        )? {
+            single_attempt::check_binding(&binding, &terminal)?;
+            executions.push(json!({"backend_index":index,"worker_process_id":binding.worker_process_id,
+                "query_id_hi":binding.query_id_hi,"query_id_lo":binding.query_id_lo,"attempt_id":binding.attempt_id}));
+        }
+    }
+    write_artifact(context, "rejection-attempts.json", &json!(executions))?;
     ensure!(
-        !replacement_observed,
-        "deterministic execution rejection created replacement-attempt work"
+        !executions.is_empty(),
+        "original rejection lacks any worker execution binding"
     );
     context.action("observed zero public rows, exact typed rejection, authoritative original failure, attempt 1 and actual Worker convergence");
     context
@@ -530,6 +495,7 @@ fn run_rejection_body(
     observations.remove(0);
     // The same explicit session is reused; socket identity is not a Trino contract.
     let pending = session.submit(&next.sql)?;
+    let next_detail = pending.submission_observation().detail.cloned();
     let (pending, next_observation) = next.arm_pending(context, pending, &next.sql)?;
     observations.push(next_observation.clone());
     let next_result = run_original_pending(&mut session, pending, deadline)?;
@@ -546,6 +512,18 @@ fn run_rejection_body(
         .handle()
         .await_query_lifecycle_statement_observation(&next_observation, true, deadline)?;
     assert_healthy_terminal(&next_terminal)?;
+    single_attempt::check_resubmission(
+        context,
+        &query_id,
+        &terminal,
+        &next_result.query_id,
+        &next_terminal,
+    )?;
+    single_attempt::check_pending_details(
+        context,
+        &next_detail.context("continuity POST omitted infoUri")?,
+        &next_terminal,
+    )?;
     write_artifact(
         context,
         "rejection-next-terminal.json",
@@ -553,6 +531,7 @@ fn run_rejection_body(
     )?;
     let mut other = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     let pending = other.submit(&independent.sql)?;
+    let other_detail = pending.submission_observation().detail.cloned();
     let (pending, other_observation) =
         independent.arm_pending(context, pending, &independent.sql)?;
     observations.push(other_observation.clone());
@@ -562,9 +541,21 @@ fn run_rejection_body(
         .handle()
         .await_query_lifecycle_statement_observation(&other_observation, true, deadline)?;
     assert_healthy_terminal(&other_terminal)?;
+    single_attempt::check_resubmission(
+        context,
+        &query_id,
+        &terminal,
+        &other_result.query_id,
+        &other_terminal,
+    )?;
+    single_attempt::check_pending_details(
+        context,
+        &other_detail.context("independent POST omitted infoUri")?,
+        &other_terminal,
+    )?;
     ensure!(
         other_terminal.execution_id != next_terminal.execution_id
-            && next_terminal.execution_id != terminal.execution_id,
+            && other_result.query_id != next_result.query_id,
         "continuity statements reused the failed or peer logical execution"
     );
     write_artifact(

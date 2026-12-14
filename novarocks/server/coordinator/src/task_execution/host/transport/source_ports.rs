@@ -54,12 +54,18 @@ pub(crate) enum BodyOutcome {
     /// future/captures exited. An LP reply may already fill its result position.
     CallNotStarted(novarocks_control_runtime::exit_custody::ExitCustodyError),
     Pump(crate::task_execution::host::pumps::PumpOutcome),
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "The unresolved original result retains the raw payload until disposal."
+        )
+    )]
     RawFailure(Box<dyn Any + Send>),
 }
 
 /// Original per-job result obligation, supplied by the same admitted Source.
-/// Actor adapters move their same CausalInput here; replacement adapters move
-/// the QA original return leg. No constructor accepts a WorkId or mints Work.
+/// The adapter moves the original return leg here without minting new Work.
 /// Completing it reports body outcome only; Source independently retains its
 /// actual Join, report/custody, physical-return and cleanup responsibilities.
 pub(crate) trait TransportCompletionObligation: Send {

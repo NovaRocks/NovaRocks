@@ -22,19 +22,14 @@ use crate::{
     cancel::LogicalCancellationReason,
     start::{LogicalPlanIdentity, RootCarrier},
 };
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionFailure, ExecutionFailureInput, LogicalExecutionActorId,
-    QueryExecutionError, logical_port::AttemptToLogical,
+    AttemptActivationIdentity, ExecutionFailure, ExecutionFailureInput, QueryExecutionError,
+    logical_port::AttemptToLogical,
 };
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, ParticipationAdmissionTicketReceipt, ParticipationRef,
-    TaskIdentity, root_result::RootResultEnd,
-};
+use novarocks_execution_types::{ParticipationRef, TaskIdentity, root_result::RootResultEnd};
 
 /// Logical failure and the failed attempt's accepted original cause are distinct.
-/// A successor preparation failure must not overwrite an earlier attempt cause.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FailureReport {
     pub error: QueryExecutionError,
@@ -50,43 +45,6 @@ impl FailureReport {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SuccessorTopology {
-    LiveSnapshot,
-    ExcludeProcess(WorkerProcessId),
-}
-
-/// Identity of one qualification round, never a reservation capability.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct QualificationIdentity {
-    pub actor: LogicalExecutionActorId,
-    pub failed: QueryExecutionId,
-    pub replacement: QueryExecutionId,
-    pub generation: u64,
-}
-
-/// Original immutable admission request and Worker grant, without its owner.
-#[derive(Clone, Copy, Debug)]
-pub struct QualifiedAdmission {
-    pub request: AcquireParticipationAdmissionTicket,
-    pub receipt: ParticipationAdmissionTicketReceipt,
-}
-
-#[derive(Clone, Debug)]
-pub struct QualifiedReplacementFacts {
-    pub identity: QualificationIdentity,
-    pub operation_id: novarocks_execution_types::TaskOperationId,
-    pub topology_revision: u64,
-    pub admissions: Box<[QualifiedAdmission]>,
-}
-
-#[derive(Clone, Debug)]
-pub enum QualificationSettlement {
-    Qualified(QualifiedReplacementFacts),
-    Rejected(QueryExecutionError),
-    OutcomeUnknown,
-}
-
 #[derive(Clone, Debug)]
 pub enum BackendFact {
     AttemptActivated {
@@ -97,27 +55,11 @@ pub enum BackendFact {
     RunCompleted {
         activation: AttemptActivationIdentity,
     },
-    SuccessorPrepared {
-        execution: QueryExecutionId,
-        participations: std::sync::Arc<[ParticipationRef]>,
-    },
-    QualificationSettled {
-        identity: QualificationIdentity,
-        operation_id: novarocks_execution_types::TaskOperationId,
-        /// The original handoff time, reported with this action's one result.
-        /// Qualified/unknown outcomes require Some; an unissued rejection does not.
-        dispatched_at: Option<novarocks_coordination_types::MonotonicInstant>,
-        settlement: QualificationSettlement,
-    },
-    ReservationActivated {
-        identity: QualificationIdentity,
-        operation_id: novarocks_execution_types::TaskOperationId,
-    },
     Failed {
         execution: QueryExecutionId,
         failure: FailureReport,
     },
-    /// Independent recovery veto, not an attempt's ordinary terminal failure.
+    /// The original backend run failed independently of the protocol terminal.
     RunFailed {
         activation: AttemptActivationIdentity,
         failure: FailureReport,
@@ -220,25 +162,16 @@ pub enum RelayFact {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ObligationKind {
-    RunningWork,
-    RetiredAttempt,
-}
-
 #[derive(Clone, Debug)]
 pub enum GovernanceFact {
     ObligationRegistered {
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     },
     ObligationResolved {
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     },
     RemoteTrackingEnded {
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     },
     StageReleased,
     CancellationRequested,

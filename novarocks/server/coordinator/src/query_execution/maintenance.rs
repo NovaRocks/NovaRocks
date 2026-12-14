@@ -599,7 +599,6 @@ fn freeze_rewrite_cohort_recipe(
             .collect(),
         novarocks_query::preparation::OutputContract::CompletionOnly,
         novarocks_coordination_types::ExecutionEffect::External,
-        novarocks_coordination_types::RecoveryMode::NoRecovery,
         Vec::new(),
         novarocks_query::preparation::FrozenCostEstimate::unknown(
             novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,

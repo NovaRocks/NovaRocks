@@ -60,34 +60,30 @@ fn open_rejects_conclusion_frozen_foreign_and_carrier_before_any_schema() {
     state
         .open_delivery(activation(1), root(1), carrier(), true, false)
         .unwrap();
-    assert_eq!(
-        state.failure(activation(1), true, false),
-        Ok(FailureDisposition::Freeze)
-    );
+    state.freeze(activation(1));
+    assert!(state.frozen(activation(1)));
     assert_eq!(
         state.open_delivery(activation(1), root(1), carrier(), true, false),
         Err(ResultPathRefusal::Frozen)
     );
 }
 #[test]
-fn original_schema_receipt_survives_replacement_and_is_never_reissued() {
+fn schema_receipt_does_not_reopen_a_frozen_stream() {
     let mut state = stream();
     state
         .open_delivery(activation(1), root(1), carrier(), true, false)
         .unwrap();
-    state.failure(activation(1), true, false).unwrap();
+    state.freeze(activation(1));
+    state.schema_written().unwrap();
+    assert_eq!(state.schema(), SchemaState::Done);
     assert_eq!(
         state.open_delivery(activation(2), root(2), carrier(), true, false),
-        Ok(OpenDecision::Opened)
+        Err(ResultPathRefusal::ForeignActivation)
     );
     assert_eq!(
-        state.grant_visibility(activation(2), true, false),
-        Err(ResultPathRefusal::SchemaPending)
+        state.grant_visibility(activation(1), true, false),
+        Err(ResultPathRefusal::Frozen)
     );
-    state.schema_written().unwrap();
-    state.grant_visibility(activation(2), true, false).unwrap();
-    assert_eq!(state.schema(), SchemaState::Done);
-    assert_eq!(state.visible_to(), Some(activation(2)));
 }
 #[test]
 fn internal_delivery_is_granted_without_client_visibility() {
@@ -97,28 +93,22 @@ fn internal_delivery_is_granted_without_client_visibility() {
         Ok(OpenDecision::DeliveryGranted)
     );
     assert_eq!(state.visible_to(), None);
-    assert_eq!(
-        state.failure(activation(1), true, false),
-        Ok(FailureDisposition::Freeze)
-    );
+    state.freeze(activation(1));
+    assert!(state.frozen(activation(1)));
 }
 #[test]
-fn reserved_position_visibility_closes_recovery_before_enqueue() {
+fn frozen_position_prevents_visibility_before_enqueue() {
     let mut state = opened();
-    assert_eq!(
-        state.failure(activation(1), true, false),
-        Ok(FailureDisposition::Freeze)
-    );
+    state.freeze(activation(1));
+    assert!(state.frozen(activation(1)));
     assert_eq!(
         state.grant_visibility(activation(1), true, false),
         Err(ResultPathRefusal::Frozen)
     );
     let mut state = opened();
     state.grant_visibility(activation(1), true, false).unwrap();
-    assert_eq!(
-        state.failure(activation(1), true, false),
-        Ok(FailureDisposition::Conclude)
-    );
+    state.freeze(activation(1));
+    assert!(state.frozen(activation(1)));
 }
 #[test]
 fn exact_empty_and_nonempty_end_frontiers_are_independently_checked() {
@@ -209,10 +199,8 @@ fn success_is_committed_before_end_enqueue_and_late_transport_cannot_revoke_it()
         .unwrap();
     state.commit_end_slot(activation(1)).unwrap();
     assert!(state.committed());
-    assert_eq!(
-        state.failure(activation(1), true, false),
-        Ok(FailureDisposition::Residual)
-    );
+    state.freeze(activation(1));
+    assert!(!state.frozen(activation(1)));
 }
 #[test]
 fn duplicate_open_and_foreign_root_do_not_replace_the_registered_root() {
@@ -231,16 +219,10 @@ fn duplicate_open_and_foreign_root_do_not_replace_the_registered_root() {
 #[test]
 fn failure_before_delivery_opens_freezes_the_same_activation_only() {
     let mut state = stream();
-    assert_eq!(
-        state.failure(activation(1), true, false),
-        Ok(FailureDisposition::Freeze)
-    );
+    state.freeze(activation(1));
+    assert!(state.frozen(activation(1)));
     assert_eq!(
         state.open_delivery(activation(1), root(1), carrier(), true, false),
         Err(ResultPathRefusal::Frozen)
-    );
-    assert_eq!(
-        state.open_delivery(activation(2), root(2), carrier(), true, false),
-        Ok(OpenDecision::WriteSchema)
     );
 }

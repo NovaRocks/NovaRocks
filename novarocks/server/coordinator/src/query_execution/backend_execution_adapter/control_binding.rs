@@ -480,7 +480,7 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[test]
-    fn successor_b_actual_origins_wait_for_original_positive_binding_and_exclude_eligible_c() {
+    fn independent_executions_bind_only_actual_origins_and_exclude_unused_eligible_targets() {
         use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
         let (control, mut driver, capacity) = fixture();
         let root = control
@@ -498,15 +498,15 @@ mod tests {
         ];
         let first =
             QueryExecutionId::new(QueryId::new(0x77, 0x11), AttemptId::new(1).unwrap()).unwrap();
-        let successor =
-            QueryExecutionId::new(first.query_id(), AttemptId::new(2).unwrap()).unwrap();
+        let other =
+            QueryExecutionId::new(QueryId::new(0x77, 0x12), AttemptId::new(1).unwrap()).unwrap();
         let (a, _) =
-            crate::query_execution::artifact::TaskManifestBinding::qualification_fixture_for_test(
+            crate::query_execution::artifact::TaskManifestBinding::control_binding_fixture_for_test(
                 first, &processes, 0,
             );
         let (b, schedule) =
-            crate::query_execution::artifact::TaskManifestBinding::qualification_fixture_for_test(
-                successor, &processes, 1,
+            crate::query_execution::artifact::TaskManifestBinding::control_binding_fixture_for_test(
+                other, &processes, 1,
             );
         let transport = novarocks_native_adapter::CoordinatorRpcTransport::plaintext();
         let origins = |manifest: &crate::query_execution::artifact::TaskManifestBinding| {
@@ -563,10 +563,10 @@ mod tests {
             scope.begin_control_binding().unwrap(),
             scope.begin_control_binding().unwrap(),
         ];
-        let mut replacement = WorkerControlBinding::default();
+        let mut second = WorkerControlBinding::default();
         assert!(
             poll_manifest(
-                &mut replacement,
+                &mut second,
                 &window,
                 &scope,
                 &b,
@@ -574,12 +574,12 @@ mod tests {
             )
             .is_pending()
         );
-        assert!(replacement.wait.is_none() && replacement.admission.is_some());
-        assert!(!matches!(replacement.phase, Phase::Bound));
+        assert!(second.wait.is_none() && second.admission.is_some());
+        assert!(!matches!(second.phase, Phase::Bound));
         assert_eq!(capacity.snapshot(), before);
         assert!(
             poll_manifest(
-                &mut replacement,
+                &mut second,
                 &window,
                 &scope,
                 &b,
@@ -587,11 +587,11 @@ mod tests {
             )
             .is_pending()
         );
-        assert!(replacement.admission.is_some());
+        assert!(second.admission.is_some());
         drive(&mut driver);
         assert!(matches!(
             poll_manifest(
-                &mut replacement,
+                &mut second,
                 &window,
                 &scope,
                 &b,
@@ -599,11 +599,11 @@ mod tests {
             ),
             Poll::Ready(Ok(()))
         ));
-        assert!(matches!(replacement.phase, Phase::Bound));
+        assert!(matches!(second.phase, Phase::Bound));
         drop(unsubmitted);
         // Original Client position/bytes were never replaced during A -> B.
         assert_eq!(capacity.snapshot(), before);
-        replacement.close();
+        second.close();
         initial.close();
         drop((window, original_grant));
         root.business.release();

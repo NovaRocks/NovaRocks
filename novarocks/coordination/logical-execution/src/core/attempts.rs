@@ -166,7 +166,7 @@ impl LogicalExecutionCore {
                         // cause. It must not turn a derived placeholder into final failure.
                         let current = self.state.require_running(activation).is_ok();
                         if current && !self.business_closed() {
-                            let _frozen = self.visibility.failure(activation, true, false);
+                            self.visibility.freeze(activation);
                             self.stop_relay(activation);
                         }
                     }
@@ -279,5 +279,65 @@ impl LogicalExecutionCore {
                 novarocks_coordination_types::ExecutionFailureSite::Coordinator,
             ),
         )
+    }
+}
+
+impl LogicalExecutionCore {
+    pub(super) fn accept_attempt_failure(
+        &mut self,
+        activation: AttemptActivationIdentity,
+        report: FailureReport,
+    ) -> Result<(), CoreFault> {
+        self.attempt_mut(activation)?;
+        if report
+            .original_attempt_failure
+            .as_deref()
+            .or(report.error.execution_failure())
+            .is_some_and(|input| {
+                input.fact().evidence() == novarocks_failure_types::FailureEvidence::StopObservation
+            })
+        {
+            // A control observer is not the original failure author, even if
+            // its receiver wakes after the real failure.
+            return Ok(());
+        }
+        // Only an originating report authorizes local terminated read close.
+        // Pending-root/withdrawal Stop and StopObservation never reach here.
+        self.attempt_mut(activation)?.read_termination_authorized = true;
+        if self.state.conclusion().is_some() || self.state.current_activation() != Some(activation)
+        {
+            return Ok(());
+        }
+        if let Some(input) = report
+            .original_attempt_failure
+            .as_deref()
+            .or(report.error.execution_failure())
+        {
+            self.state
+                .record_original_attempt_failure(activation, input.clone())
+                .map_err(|_| CoreFault::ForeignActivation)?;
+        }
+        if self
+            .ready
+            .as_ref()
+            .is_some_and(|r| r.has_activation(activation))
+        {
+            self.queue(LogicalEffectBody::Consumer(
+                ConsumerEffect::PublishAttemptFailure {
+                    activation,
+                    error: report.error.clone(),
+                },
+            ));
+        }
+        self.freeze_terminal_cut(activation);
+        self.visibility.freeze(activation);
+        self.reject_visibility_waiter(LogicalRequestFailure::RootAttemptTerminal.error());
+        self.stop_relay(activation);
+        if report.original_attempt_failure.is_none() && report.error.execution_failure().is_none()
+            || !self.scope_cancellation_requested
+        {
+            self.conclude_failure(report.error);
+        }
+        Ok(())
     }
 }

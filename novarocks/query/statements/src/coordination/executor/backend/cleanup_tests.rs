@@ -20,16 +20,16 @@ use super::*;
 use crate::api::{
     AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
     AttemptPreparationFuture, AttemptPreparationPort, AttemptPreparationWork,
-    AttemptTopologyRequirement, BackendExecutionContractError, BackendLogicalExecutionSeed,
-    DormantAttemptOwner, ExecutionSchedulingFacts, FragmentSchedulingFacts,
-    LogicalBackendOpenRequest, QueryExecutionKind, StatementBackendHealthFailure,
+    BackendLogicalExecutionSeed, DormantAttemptOwner, ExecutionSchedulingFacts,
+    FragmentSchedulingFacts, LogicalBackendOpenRequest, QueryExecutionKind,
+    StatementBackendHealthFailure,
 };
 use crate::preparation::{
     ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
     FrozenExecutionDescription, OutputContract,
 };
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
@@ -51,7 +51,6 @@ enum CleanupScript {
     ReportedFailure,
     PollAndFutureDropPanic,
     ReportedFailureAndFutureDropPanic,
-    BindingPollPanic,
     ConvergenceDropPanic,
     OwnerDropPanic,
 }
@@ -62,7 +61,6 @@ struct Counts {
     preparation_future_drops: AtomicUsize,
     preparation_port_drops: AtomicUsize,
     preparation_raw_drops: AtomicUsize,
-    bind_calls: AtomicUsize,
     activate_calls: AtomicUsize,
     activation_future_drops: AtomicUsize,
     convergence_factories: AtomicUsize,
@@ -85,9 +83,7 @@ impl Drop for RawOriginal {
             self.counts
                 .preparation_raw_drops
                 .fetch_add(1, Ordering::SeqCst);
-        } else if self.label == "original dormant convergence poll"
-            || self.label == "original qualification binding poll"
-        {
+        } else if self.label == "original dormant convergence poll" {
             self.counts.poll_raw_drops.fetch_add(1, Ordering::SeqCst);
         } else {
             self.counts.cleanup_raw_drops.fetch_add(1, Ordering::SeqCst);
@@ -120,26 +116,10 @@ impl DormantAttemptOwner for OriginalDormant {
     fn eligible_backends(&self) -> &[WorkerProcessId] {
         &self.backends
     }
-    fn poll_bind_qualification(
-        &mut self,
-        _: &AttemptSchedule,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), AttemptActivationFailure>> {
-        self.counts.bind_calls.fetch_add(1, Ordering::SeqCst);
-        if self.script == CleanupScript::BindingPollPanic {
-            std::panic::panic_any(RawOriginal {
-                execution: self.execution,
-                label: "original qualification binding poll",
-                counts: self.counts.clone(),
-            });
-        }
-        panic!("cleanup must not bind a new qualification");
-    }
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         _: &'a AttemptSchedule,
-        _: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
         _: CancellationView,
     ) -> AttemptActivationFuture<'a> {
         self.counts.activate_calls.fetch_add(1, Ordering::SeqCst);
@@ -387,7 +367,6 @@ impl Fixture {
                 vec![],
                 OutputContract::CompletionOnly,
                 ExecutionEffect::None,
-                RecoveryMode::NoRecovery,
                 vec![],
                 FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
                 ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -410,7 +389,6 @@ impl Fixture {
         );
         let seed = BackendLogicalExecutionSeed::issue(
             description.plan_identity(),
-            None,
             OriginalPreparation {
                 owner: Some(Box::new(OriginalDormant {
                     execution,
@@ -449,7 +427,6 @@ impl Fixture {
             ..OriginalBackendPreparation::default()
         }));
         let backend = BackendExecutor::new(
-            None,
             Arc::new(super::UnboundInstalledAttemptPort),
             body.clone(),
             Weak::new(),
@@ -457,7 +434,6 @@ impl Fixture {
             registration,
             activation,
             schedule,
-            coordinator_process,
             Arc::new(Clock),
             scope.cancellation().unwrap(),
         );
@@ -479,21 +455,33 @@ impl Fixture {
         {
             let mut body = fixture.body.lock().await;
             let session = body.session.as_mut().unwrap();
-            session
-                .begin_preparation(execution, AttemptTopologyRequirement::LiveSnapshot)
-                .unwrap();
+            session.begin_preparation(execution).unwrap();
             let mut result = None;
-            let outcome =
-                poll_original(session.prepare_pending(), &causes, None, None, |original| {
-                    result = Some(original)
-                })
-                .await;
+            let outcome = poll_original(session.prepare_pending(), &causes, |original| {
+                result = Some(original)
+            })
+            .await;
             assert!(outcome.is_ok());
             assert!(matches!(result, Some(Ok(()))));
+            let OriginalBackendPreparation {
+                session, dormant, ..
+            } = &mut *body;
+            let session = session.as_mut().unwrap();
+            let pending = session
+                .pending_prepared_owner_address_for_cleanup()
+                .unwrap();
+            let foreign =
+                QueryExecutionId::new(execution.query_id(), AttemptId::new(5).unwrap()).unwrap();
+            assert_ne!(foreign, execution);
+            assert!(session.begin_preparation(foreign).is_err());
+            assert!(session.begin_preparation(execution).is_err());
             assert_eq!(
-                session.pending_prepared_execution_for_cleanup().unwrap(),
-                Some(execution)
+                session.pending_prepared_owner_address_for_cleanup(),
+                Some(pending)
             );
+            session.accept_pending_in(dormant).unwrap();
+            assert_eq!(dormant.owner_address_for_cleanup(), Some(pending));
+            assert!(session.begin_preparation(execution).is_err());
         }
         assert_eq!(
             fixture.counts.preparation_factories.load(Ordering::SeqCst),
@@ -524,14 +512,12 @@ impl Fixture {
         assert!(self.backend().has_unhandled_failure());
         assert!(self.backend().failure_source().is_some());
     }
-    async fn pending_address(&self) -> usize {
+    async fn dormant_address(&self) -> usize {
         self.body
             .lock()
             .await
-            .session
-            .as_ref()
-            .unwrap()
-            .pending_prepared_owner_address_for_cleanup()
+            .dormant
+            .owner_address_for_cleanup()
             .unwrap()
     }
     fn retain_unknown(mut self) {
@@ -616,78 +602,21 @@ impl Drop for Fixture {
 }
 
 #[tokio::test]
-async fn exact_session_cleanup_rejects_foreign_full_execution_before_moving_original_pending_owner()
-{
+async fn cleanup_rejects_another_full_execution_without_consuming_the_dormant_owner() {
     let f = Fixture::new(CleanupScript::Healthy).await;
-    let address = f.pending_address().await;
-    let same_attempt_other_query =
-        QueryExecutionId::new(QueryId::new(811, 813), f.execution.attempt_id()).unwrap();
-    let same_query_other_attempt =
-        QueryExecutionId::new(f.execution.query_id(), AttemptId::new(5).unwrap()).unwrap();
-    assert_eq!(
-        same_attempt_other_query.attempt_id(),
-        f.execution.attempt_id()
-    );
-    for foreign in [same_attempt_other_query, same_query_other_attempt] {
-        let mut body = f.body.lock().await;
-        let OriginalBackendPreparation {
-            session, dormant, ..
-        } = &mut *body;
-        assert!(matches!(
-            session
-                .as_mut()
-                .unwrap()
-                .accept_pending_for_cleanup(foreign, dormant),
-            Err(BackendExecutionContractError::ForeignAttemptTicket)
-        ));
-        assert_eq!(
-            session
-                .as_ref()
-                .unwrap()
-                .pending_prepared_owner_address_for_cleanup(),
-            Some(address)
-        );
-        assert!(!dormant.has_owner_for_cleanup());
-    }
-    assert!(
-        f.backend()
-            .adopt_pending_preparation_for_cleanup(f.execution)
-            .await
-            .unwrap()
-    );
-    assert_eq!(
-        f.body.lock().await.dormant.owner_address_for_cleanup(),
-        Some(address)
-    );
-    f.backend()
-        .converge_dormant_for_owner_failure(f.execution)
-        .await
-        .unwrap();
-    f.finish().await;
-}
-#[tokio::test]
-async fn backend_adoption_rejects_another_full_execution_without_consuming_or_recreating_preparation()
- {
-    let f = Fixture::new(CleanupScript::Healthy).await;
-    let address = f.pending_address().await;
+    let address = f.dormant_address().await;
     let foreign = QueryExecutionId::new(QueryId::new(811, 813), f.execution.attempt_id()).unwrap();
     assert!(
         f.backend()
-            .adopt_pending_preparation_for_cleanup(foreign)
+            .converge_dormant_for_owner_failure(foreign)
             .await
             .is_err()
     );
-    assert_eq!(f.pending_address().await, address);
+    assert_eq!(f.dormant_address().await, address);
     assert_eq!(f.counts.preparation_factories.load(Ordering::SeqCst), 1);
     assert_eq!(
         f.backend().cleanup_inventory().unwrap().initial_activation,
         f.activation
-    );
-    assert!(
-        f.backend()
-            .adopt_pending_preparation_for_cleanup(f.execution)
-            .await
-            .unwrap()
     );
     f.backend()
         .converge_dormant_for_owner_failure(f.execution)
@@ -699,13 +628,7 @@ async fn backend_adoption_rejects_another_full_execution_without_consuming_or_re
 async fn pending_success_after_preparation_future_drop_panic_converges_same_owner_once_and_retains_old_cause()
  {
     let f = Fixture::new(CleanupScript::Healthy).await;
-    let address = f.pending_address().await;
-    assert!(
-        f.backend()
-            .adopt_pending_preparation_for_cleanup(f.execution)
-            .await
-            .unwrap()
-    );
+    let address = f.dormant_address().await;
     assert_eq!(
         f.body.lock().await.dormant.owner_address_for_cleanup(),
         Some(address)
@@ -724,7 +647,6 @@ async fn pending_success_after_preparation_future_drop_panic_converges_same_owne
     assert_eq!(f.counts.owner_drops.load(Ordering::SeqCst), 1);
     assert_eq!(f.counts.preparation_factories.load(Ordering::SeqCst), 1);
     assert_eq!(f.counts.activate_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(f.counts.bind_calls.load(Ordering::SeqCst), 0);
     assert!(f.body.lock().await.dormant.owner_retired_for_cleanup());
     assert_eq!(
         f.backend().lock().cleaned_dormant_execution,
@@ -749,7 +671,7 @@ async fn pending_success_after_preparation_future_drop_panic_converges_same_owne
 async fn original_reported_dormant_cleanup_failure_retains_typed_cause_same_box_and_does_not_retry()
 {
     let f = Fixture::new(CleanupScript::ReportedFailure).await;
-    let address = f.pending_address().await;
+    let address = f.dormant_address().await;
     for _ in 0..2 {
         assert!(
             f.backend()
@@ -777,7 +699,7 @@ async fn original_reported_dormant_cleanup_failure_retains_typed_cause_same_box_
 async fn original_convergence_future_drop_panic_retains_raw_cleanup_cause_and_unknown_owner_without_retry()
  {
     let f = Fixture::new(CleanupScript::ConvergenceDropPanic).await;
-    let address = f.pending_address().await;
+    let address = f.dormant_address().await;
     assert!(
         f.backend()
             .converge_dormant_for_owner_failure(f.execution)
@@ -869,17 +791,10 @@ async fn actual_dormant_owner_drop_panic_stays_unknown_and_is_not_repeated_or_re
 
 async fn assert_normal_dormant_dual_failure(script: CleanupScript) {
     let f = Fixture::new(script).await;
-    let address = f.pending_address().await;
+    let address = f.dormant_address().await;
     let counts = f.counts.clone();
-    assert!(
-        f.backend()
-            .adopt_pending_preparation_for_cleanup(f.execution)
-            .await
-            .unwrap()
-    );
-    let effect = BackendEffect::ConvergeDormant {
-        execution: f.execution,
-        remote_deadline: MonotonicInstant::from_origin(std::time::Duration::from_secs(5)),
+    let effect = BackendEffect::AbandonResources {
+        activation: f.activation,
     };
     let BackendFact::Failed { failure, .. } = f.backend().execute(effect.clone()).await else {
         panic!("the same failed original cannot report DormantConverged");
@@ -992,93 +907,6 @@ async fn normal_dormant_poll_and_same_future_drop_failure_keep_both_originals_wi
 async fn normal_dormant_reported_and_same_future_drop_failure_keep_original_typed_cause_without_retry()
  {
     assert_normal_dormant_dual_failure(CleanupScript::ReportedFailureAndFutureDropPanic).await;
-}
-
-#[tokio::test]
-async fn original_binding_poll_panic_survives_same_owner_normal_convergence_and_refuses_retirement()
-{
-    let f = Fixture::new(CleanupScript::BindingPollPanic).await;
-    let address = f.pending_address().await;
-    let counts = f.counts.clone();
-    assert!(
-        f.backend()
-            .adopt_pending_preparation_for_cleanup(f.execution)
-            .await
-            .unwrap()
-    );
-    let schedule = f.backend().lock().prepared[&f.execution].schedule.clone();
-    let cancellation = f
-        .root
-        .as_ref()
-        .unwrap()
-        .owner
-        .scope()
-        .cancellation()
-        .unwrap();
-    let binding_causes = f.backend().causes(f.execution, 3);
-    let raw_address = {
-        let mut body = f.body.lock().await;
-        for _ in 0..2 {
-            assert!(
-                bind_original_schedule(
-                    &mut body.dormant,
-                    &schedule,
-                    &cancellation,
-                    tokio::time::Instant::now() + std::time::Duration::from_secs(1),
-                    &binding_causes,
-                )
-                .await
-                .is_err()
-            );
-        }
-        let raw = body
-            .dormant
-            .activation_panic()
-            .unwrap()
-            .downcast_ref::<RawOriginal>()
-            .unwrap();
-        assert_eq!(raw.execution, f.execution);
-        assert_eq!(raw.label, "original qualification binding poll");
-        raw as *const RawOriginal as usize
-    };
-    assert!(!binding_causes.failed());
-    assert_eq!(counts.bind_calls.load(Ordering::SeqCst), 1);
-    for _ in 0..2 {
-        assert!(matches!(
-            f.backend()
-                .execute(BackendEffect::ConvergeDormant {
-                    execution: f.execution,
-                    remote_deadline: MonotonicInstant::ORIGIN,
-                })
-                .await,
-            BackendFact::Failed { .. }
-        ));
-    }
-    {
-        let mut body = f.body.lock().await;
-        assert_eq!(body.dormant.owner_address_for_cleanup(), Some(address));
-        assert_eq!(
-            body.dormant
-                .activation_panic()
-                .unwrap()
-                .downcast_ref::<RawOriginal>()
-                .unwrap() as *const RawOriginal as usize,
-            raw_address
-        );
-        assert!(body.dormant.convergence_completed());
-        assert!(body.dormant.retire().is_err());
-    }
-    assert_eq!(counts.convergence_factories.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.convergence_polls.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.convergence_future_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.activate_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(counts.owner_drops.load(Ordering::SeqCst), 0);
-    assert_eq!(counts.poll_raw_drops.load(Ordering::SeqCst), 0);
-    drop(binding_causes);
-    drop(cancellation);
-    f.dispose_probe().await;
-    assert_eq!(counts.owner_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.poll_raw_drops.load(Ordering::SeqCst), 1);
 }
 
 mod activation_refusal;

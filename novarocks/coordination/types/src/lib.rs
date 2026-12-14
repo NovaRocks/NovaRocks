@@ -23,14 +23,19 @@
 mod clock;
 mod conclusion;
 mod identity;
-mod recovery;
+
 mod result;
 mod status;
 
 pub use clock::*;
 pub use conclusion::*;
 pub use identity::*;
-pub use recovery::*;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionEffect {
+    None,
+    External,
+}
 pub use result::*;
 pub use status::*;
 

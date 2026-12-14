@@ -42,7 +42,7 @@ use novarocks_query::{
 };
 use std::{
     future::Future,
-    num::{NonZeroU16, NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU16, NonZeroU64, NonZeroUsize},
     task::Poll,
     time::{Duration, Instant},
 };
@@ -1749,11 +1749,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 LogicalExecutionSupervisorConfig::new(
                     NonZeroUsize::MIN,
                     NonZeroUsize::MIN,
-                    LogicalExecutionRowsConfig::new(
-                        NonZeroUsize::MIN,
-                        NonZeroU32::MIN,
-                        Duration::from_secs(1),
-                    ),
+                    LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
                 ),
             );
         let fixture = fixture_with_outcome(

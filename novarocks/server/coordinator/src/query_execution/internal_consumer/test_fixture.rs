@@ -30,7 +30,7 @@ use novarocks_connector_types::{
     CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
     CredentialConsumerRole, StorageCredentialScopePrefix,
 };
-use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_query::api::QueryExecutionKind;
 use novarocks_query::preparation::{
@@ -39,10 +39,8 @@ use novarocks_query::preparation::{
 };
 use novarocks_secret::SecretValue;
 use std::sync::Arc;
-/// Profile is an effect-free read that can replace its attempt only before
-/// the original actor accepts computation readiness. Statistics/Write fixtures
-/// keep their independently frozen NoRecovery contracts below.
-pub(crate) async fn internal_profile_recovery_description(
+/// Profile freezes an effect-free internal read.
+pub(crate) async fn internal_profile_description(
     scope: &novarocks_workload_control::WorkScope,
 ) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
     let completed = original_profile_completed_plan(scope).await;
@@ -53,7 +51,7 @@ pub(crate) async fn internal_profile_recovery_description(
 
 /// The encoder and logical description share the SAME completed candidate and
 /// original access sidecar. No task graph, Root or distributed acceptance is rebuilt.
-pub(crate) async fn internal_profile_recovery_encoded_description(
+pub(crate) async fn internal_profile_encoded_description(
     scope: &novarocks_workload_control::WorkScope,
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -162,7 +160,6 @@ fn original_profile_description(
         Vec::new(),
         output,
         ExecutionEffect::None,
-        RecoveryMode::NoRecovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -182,13 +179,12 @@ pub(crate) fn internal_statistics_description_with_candidate() -> (
     novarocks_query::api::PlanSeal,
     CompletedPhysicalPlanCandidate,
 ) {
-    internal_description_with_recovery_and_candidate(
+    internal_description_with_candidate(
         novarocks_result_types::FrozenRootOutput::InternalFacts(
             novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
         ),
         QueryExecutionKind::Statistics,
         ExecutionEffect::None,
-        RecoveryMode::NoRecovery,
     )
 }
 
@@ -212,7 +208,7 @@ pub(crate) fn internal_statistics_encoded_description(
     )
 }
 
-/// The original PreparedWriteCommitV1 component remains External/NoRecovery.
+/// The original PreparedWriteCommitV1 component remains External.
 /// Its declared protocol writer roles are not a real TableWriter/M5 claim.
 pub(crate) fn internal_write_encoded_description(
     carrier: &crate::query_execution::package_freeze::CompiledPackageCarrier,
@@ -225,13 +221,12 @@ pub(crate) fn internal_write_encoded_description(
     ),
     crate::query_execution::package_freeze::PackageFreezeError,
 > {
-    let original = internal_description_with_recovery_and_candidate(
+    let original = internal_description_with_candidate(
         novarocks_result_types::FrozenRootOutput::InternalFacts(
             novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
         ),
         QueryExecutionKind::Write,
         ExecutionEffect::External,
-        RecoveryMode::NoRecovery,
     );
     freeze_internal_fixture_description(original, carrier, control)
 }
@@ -281,25 +276,15 @@ fn internal_description_with_policy(
     kind: QueryExecutionKind,
     effect: ExecutionEffect,
 ) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
-    internal_description_with_recovery(root_output, kind, effect, RecoveryMode::NoRecovery)
-}
-
-fn internal_description_with_recovery(
-    root_output: novarocks_result_types::FrozenRootOutput,
-    kind: QueryExecutionKind,
-    effect: ExecutionEffect,
-    recovery: RecoveryMode,
-) -> (FrozenExecutionDescription, novarocks_query::api::PlanSeal) {
     let (description, plan, _candidate) =
-        internal_description_with_recovery_and_candidate(root_output, kind, effect, recovery);
+        internal_description_with_candidate(root_output, kind, effect);
     (description, plan)
 }
 
-fn internal_description_with_recovery_and_candidate(
+fn internal_description_with_candidate(
     root_output: novarocks_result_types::FrozenRootOutput,
     kind: QueryExecutionKind,
     effect: ExecutionEffect,
-    recovery: RecoveryMode,
 ) -> (
     FrozenExecutionDescription,
     novarocks_query::api::PlanSeal,
@@ -356,7 +341,6 @@ fn internal_description_with_recovery_and_candidate(
         Vec::new(),
         output,
         effect,
-        recovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),

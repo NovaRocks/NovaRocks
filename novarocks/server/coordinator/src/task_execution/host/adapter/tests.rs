@@ -64,7 +64,6 @@ pub(crate) fn start() -> AttemptStart {
                 retain_diagnostics: false,
                 observe_task_summaries: false,
             },
-            inherited_admissions: Box::new([]),
         },
         plan: FrozenAttemptPlan {
             graph: FrozenTaskGraph {

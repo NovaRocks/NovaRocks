@@ -23,7 +23,6 @@ use futures::{FutureExt, future::Shared};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryFailureReason,
 };
-use novarocks_execution_types::{QueryExecutionId, QueryId};
 use novarocks_execution_types::{
     ResultPacketSequence, SafeDetail, TaskIdentity, failure::FailureProjection,
     root_result::RootResultEnd,
@@ -36,16 +35,12 @@ use novarocks_logical_execution::{
 };
 use novarocks_workload_control::WorkCancellationRequester;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     num::{NonZeroU64, NonZeroUsize},
     sync::{Arc, Mutex, MutexGuard, Weak},
 };
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
 
-type Key = (u64, QueryExecutionId, u64);
-fn key(a: AttemptActivationIdentity) -> Key {
-    (a.actor().get(), a.execution(), a.generation())
-}
 type Exit = Shared<LogicalFuture<'static, Option<Result<(), QueryExecutionError>>>>;
 type Liveness = Shared<LogicalFuture<'static, ()>>;
 type SegmentReceipt = Shared<LogicalFuture<'static, Option<ResultDeliveryDisposition>>>;
@@ -221,17 +216,17 @@ struct State {
     next: u64,
     source_id: Option<LogicalSourceId>,
     pending: BTreeMap<LogicalRequestToken, Pending>,
-    internal: BTreeMap<Key, Internal>,
+    internal: Option<Internal>,
     client: Option<Transport>,
     schema: Option<ResultDeliveryReceipt>,
     failure: Option<watch::Sender<Option<QueryExecutionError>>>,
     client_failure_issued: Option<QueryExecutionError>,
     output: Option<QueryResultStream>,
     exposed: bool,
-    end: BTreeMap<Key, RootResultEnd>,
-    end_slots: BTreeMap<Key, ConsumerSlot>,
-    retired_end: BTreeSet<Key>,
-    segments: BTreeMap<Key, SegmentState>,
+    end: Option<RootResultEnd>,
+    end_slot: Option<ConsumerSlot>,
+    retired_end: bool,
+    segments: SegmentState,
     start_reply: Option<StartReply>,
     supervision: Option<QueryExecutionError>,
     client_end_publication: ClientEndPublication,
@@ -253,6 +248,7 @@ fn reserve_client_failure(
 }
 
 pub struct ConsumerExecutor {
+    pub(super) activation: AttemptActivationIdentity,
     carrier: Option<RootCarrier>,
     plan: Option<PlanSeal>,
     capacity: Option<NonZeroUsize>,
@@ -263,7 +259,7 @@ pub struct ConsumerExecutor {
 }
 impl ConsumerExecutor {
     pub fn new_client(
-        query: QueryId,
+        activation: AttemptActivationIdentity,
         schema: ResultSchema,
         carrier: RootCarrier,
         plan: PlanSeal,
@@ -271,9 +267,14 @@ impl ConsumerExecutor {
         observations: Option<Arc<dyn ConsumerObservationPort>>,
     ) -> Result<Self, QueryExecutionError> {
         let row = ResultRowCarrier::relayed(carrier.kind, carrier.client_rows)?;
-        let (transport, receipt, failure, output) =
-            QueryResultStream::try_channel(query, schema, row, capacity.get())?;
+        let (transport, receipt, failure, output) = QueryResultStream::try_channel(
+            activation.execution().query_id(),
+            schema,
+            row,
+            capacity.get(),
+        )?;
         Ok(Self::new(
+            activation,
             Some(carrier),
             Some(plan),
             Some(capacity),
@@ -286,6 +287,7 @@ impl ConsumerExecutor {
         ))
     }
     pub fn new_internal(
+        activation: AttemptActivationIdentity,
         carrier: RootCarrier,
         plan: PlanSeal,
         capacity: NonZeroUsize,
@@ -293,6 +295,7 @@ impl ConsumerExecutor {
     ) -> Result<Self, QueryExecutionError> {
         ResultRowCarrier::relayed(carrier.kind, carrier.client_rows)?;
         Ok(Self::new(
+            activation,
             Some(carrier),
             Some(plan),
             Some(capacity),
@@ -307,10 +310,13 @@ impl ConsumerExecutor {
     /// Consumes the original Query Application reply, whose receiver already
     /// belongs to the statement start. Completion owns no row/schema channel.
     pub fn new_completion(
+        activation: AttemptActivationIdentity,
         requester: WorkCancellationRequester,
         original_reply: oneshot::Sender<Result<ExecutionOutputObligation, QueryExecutionError>>,
     ) -> Self {
-        let owner = Self::new(None, None, None, false, None, None, None, None, None);
+        let owner = Self::new(
+            activation, None, None, None, false, None, None, None, None, None,
+        );
         owner.lock().start_reply = Some(StartReply {
             requester,
             reply: Some(original_reply),
@@ -341,6 +347,7 @@ impl ConsumerExecutor {
     }
     #[allow(clippy::too_many_arguments)]
     fn new(
+        activation: AttemptActivationIdentity,
         carrier: Option<RootCarrier>,
         plan: Option<PlanSeal>,
         capacity: Option<NonZeroUsize>,
@@ -352,6 +359,7 @@ impl ConsumerExecutor {
         observations: Option<Arc<dyn ConsumerObservationPort>>,
     ) -> Self {
         Self {
+            activation,
             carrier,
             plan,
             capacity,
@@ -360,17 +368,17 @@ impl ConsumerExecutor {
                 next: 1,
                 source_id: None,
                 pending: BTreeMap::new(),
-                internal: BTreeMap::new(),
+                internal: None,
                 client: client.map(Transport::Client),
                 schema,
                 failure,
                 client_failure_issued: None,
                 output,
                 exposed: false,
-                end: BTreeMap::new(),
-                end_slots: BTreeMap::new(),
-                retired_end: BTreeSet::new(),
-                segments: BTreeMap::new(),
+                end: None,
+                end_slot: None,
+                retired_end: false,
+                segments: SegmentState::default(),
                 start_reply: None,
                 supervision: None,
                 client_end_publication: ClientEndPublication::Owed,
@@ -392,7 +400,8 @@ impl ConsumerExecutor {
         let original = self
             .lock()
             .internal
-            .get(&key(activation))
+            .as_ref()
+            .filter(|i| i.seal.activation == activation)
             .and_then(|row| row.ready_issued);
         if original.is_some_and(|cut| cut.activation() != activation) {
             return Err(protocol("original Ready promise has a foreign activation"));
@@ -409,10 +418,9 @@ impl ConsumerExecutor {
             let failure = reserve_client_failure(&mut state, error.clone());
             let internal = state
                 .internal
-                .values_mut()
+                .as_mut()
                 .filter(|original| original.ready_issued.is_none())
-                .map(|original| InternalFailureNotice::reserve(original, error.clone()))
-                .collect::<Vec<_>>();
+                .map(|original| InternalFailureNotice::reserve(original, error.clone()));
             let completion = state.start_reply.as_mut().and_then(|original| {
                 if original.published.is_none() {
                     original.published = Some(Err(error.clone()));
@@ -428,7 +436,7 @@ impl ConsumerExecutor {
         if let Some((failure, original)) = failure {
             notify_original_failure(&failure, original);
         }
-        for original in internal {
+        if let Some(original) = internal {
             original.notify();
         }
         if let Some(reply) = completion {
@@ -511,14 +519,17 @@ impl ConsumerExecutor {
         activation: AttemptActivationIdentity,
         root: TaskIdentity,
     ) -> Result<InternalConsumerActivation, QueryExecutionError> {
-        if !self.internal_mode || root.query_execution_id() != activation.execution() {
+        if activation != self.activation
+            || !self.internal_mode
+            || root.query_execution_id() != activation.execution()
+        {
             return Err(protocol("internal consumer activation has another root"));
         }
         let mut state = self.lock();
         if let Some(error) = &state.supervision {
             return Err(error.clone());
         }
-        if state.internal.contains_key(&key(activation)) {
+        if state.internal.is_some() {
             return Err(protocol("internal consumer was already bound"));
         }
         let (Some(carrier), Some(plan), Some(capacity)) = (self.carrier, self.plan, self.capacity)
@@ -547,21 +558,18 @@ impl ConsumerExecutor {
         }) as LogicalFuture<'static, ()>)
             .shared();
         let (ready, _) = watch::channel(None);
-        state.internal.insert(
-            key(activation),
-            Internal {
-                seal,
-                transport: Transport::Internal(transport),
-                failure,
-                ready,
-                ready_issued: None,
-                failure_issued: None,
-                liveness,
-                exit: None,
-                decoded: None,
-                end_delivery: None,
-            },
-        );
+        state.internal = Some(Internal {
+            seal,
+            transport: Transport::Internal(transport),
+            failure,
+            ready,
+            ready_issued: None,
+            failure_issued: None,
+            liveness,
+            exit: None,
+            decoded: None,
+            end_delivery: None,
+        });
         Ok(InternalConsumerActivation { stream, source })
     }
     pub(crate) async fn register_internal(
@@ -592,11 +600,17 @@ impl ConsumerExecutor {
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<Transport, QueryExecutionError> {
+        if activation != self.activation {
+            return Err(protocol(
+                "consumer transport belongs to a different activation",
+            ));
+        }
         let state = self.lock();
         if self.internal_mode {
             state
                 .internal
-                .get(&key(activation))
+                .as_ref()
+                .filter(|i| i.seal.activation == activation)
                 .map(|i| i.transport.clone())
         } else {
             state.client.clone()
@@ -629,7 +643,7 @@ impl ConsumerExecutor {
         let staged = (|| {
             let transport = self.transport(activation)?;
             let mut state = self.lock();
-            let original = state.segments.entry(key(activation)).or_default();
+            let original = &mut state.segments;
             if delivery.execution_id() != activation.execution()
                 || delivery.sequence().get() != original.accepted
                 || original.flight.is_some()
@@ -664,10 +678,7 @@ impl ConsumerExecutor {
     ) -> Result<(), QueryExecutionError> {
         let (sequence, receipt) = {
             let state = self.lock();
-            let original = state
-                .segments
-                .get(&key(activation))
-                .ok_or_else(|| protocol("segment settlement has no original position"))?;
+            let original = &state.segments;
             match &original.flight {
                 Some((sequence, receipt)) => (*sequence, receipt.clone()),
                 None => return Ok(()),
@@ -680,10 +691,7 @@ impl ConsumerExecutor {
             _ => Err(novarocks_logical_execution::failure::result_delivery_failed()),
         };
         let mut state = self.lock();
-        let original = state
-            .segments
-            .get_mut(&key(activation))
-            .expect("original segment position retained");
+        let original = &mut state.segments;
         if original
             .flight
             .as_ref()
@@ -698,32 +706,32 @@ impl ConsumerExecutor {
     }
     #[cfg(test)]
     pub(crate) fn delivered_through(&self, activation: AttemptActivationIdentity) -> Option<u64> {
-        self.lock()
-            .segments
-            .get(&key(activation))
-            .and_then(|s| s.delivered_through)
+        (activation == self.activation)
+            .then(|| self.lock().segments.delivered_through)
+            .flatten()
     }
     /// Revokes only this attempt's unused EOF position. A reserve that was
     /// already waiting rechecks the same tombstone before publishing its slot.
     pub(crate) fn retire_pending_end(&self, activation: AttemptActivationIdentity) {
-        let mut state = self.lock();
-        state.retired_end.insert(key(activation));
-        state.end_slots.remove(&key(activation));
+        if activation == self.activation {
+            let mut state = self.lock();
+            state.retired_end = true;
+            state.end_slot.take();
+        }
     }
     pub(crate) fn record_end(
         &self,
         activation: AttemptActivationIdentity,
         end: RootResultEnd,
     ) -> Result<(), QueryExecutionError> {
+        if activation != self.activation {
+            return Err(protocol("End belongs to a different activation"));
+        }
         let mut state = self.lock();
-        if state
-            .end
-            .get(&key(activation))
-            .is_some_and(|previous| *previous != end)
-        {
+        if state.end.is_some_and(|previous| previous != end) {
             return Err(protocol("original End changed within one activation"));
         }
-        state.end.insert(key(activation), end);
+        state.end = Some(end);
         Ok(())
     }
     /// Provisional Internal End crosses the real domain channel before Ready.
@@ -747,7 +755,8 @@ impl ConsumerExecutor {
             let mut state = self.lock();
             let original = state
                 .internal
-                .get_mut(&key(activation))
+                .as_mut()
+                .filter(|i| i.seal.activation == activation)
                 .ok_or_else(|| protocol("internal End has no original source"))?;
             if original.end_delivery.is_some() {
                 return Err(protocol("internal End was handed off twice"));
@@ -788,7 +797,8 @@ impl ConsumerExecutor {
             let state = self.lock();
             let Some(end) = state
                 .internal
-                .get(&key(activation))
+                .as_ref()
+                .filter(|i| i.seal.activation == activation)
                 .and_then(|i| i.end_delivery.as_ref())
             else {
                 return Ok(());
@@ -800,7 +810,8 @@ impl ConsumerExecutor {
             let state = self.lock();
             let original = state
                 .internal
-                .get(&key(activation))
+                .as_ref()
+                .filter(|i| i.seal.activation == activation)
                 .ok_or_else(|| protocol("original internal source disappeared"))?;
             let delivery = original
                 .end_delivery
@@ -820,7 +831,8 @@ impl ConsumerExecutor {
             let answer = self.consumer_dropped(activation).await;
             self.lock()
                 .internal
-                .get_mut(&key(activation))
+                .as_mut()
+                .filter(|i| i.seal.activation == activation)
                 .and_then(|i| i.end_delivery.as_mut())
                 .expect("original End retained")
                 .outcome = Some(answer.clone());
@@ -830,7 +842,11 @@ impl ConsumerExecutor {
             Some(ResultDeliveryDisposition::Completed) => {
                 let id = {
                     let mut state = self.lock();
-                    let existing = state.internal.get(&key(activation)).and_then(|i| i.decoded);
+                    let existing = state
+                        .internal
+                        .as_ref()
+                        .filter(|i| i.seal.activation == activation)
+                        .and_then(|i| i.decoded);
                     if let Some((id, held)) = existing {
                         if held != end {
                             return Err(protocol(
@@ -842,7 +858,8 @@ impl ConsumerExecutor {
                         let id = InternalEndReceiptId(next(&mut state)?);
                         state
                             .internal
-                            .get_mut(&key(activation))
+                            .as_mut()
+                            .filter(|i| i.seal.activation == activation)
                             .expect("original source retained")
                             .decoded = Some((id, end));
                         id
@@ -870,7 +887,8 @@ impl ConsumerExecutor {
             let mut state = self.lock();
             let delivery = state
                 .internal
-                .get_mut(&key(activation))
+                .as_mut()
+                .filter(|i| i.seal.activation == activation)
                 .and_then(|i| i.end_delivery.as_mut())
                 .expect("original End retained");
             (delivery.checked.take(), result.is_ok())
@@ -881,7 +899,8 @@ impl ConsumerExecutor {
         {
             self.lock()
                 .internal
-                .get_mut(&key(activation))
+                .as_mut()
+                .filter(|i| i.seal.activation == activation)
                 .and_then(|i| i.end_delivery.as_mut())
                 .expect("original End retained")
                 .acknowledgement_lost = true;
@@ -889,7 +908,8 @@ impl ConsumerExecutor {
         }
         self.lock()
             .internal
-            .get_mut(&key(activation))
+            .as_mut()
+            .filter(|i| i.seal.activation == activation)
             .and_then(|i| i.end_delivery.as_mut())
             .expect("original End retained")
             .outcome = Some(answer.clone());
@@ -901,11 +921,10 @@ impl ConsumerExecutor {
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<(), QueryExecutionError> {
-        let segment = self
-            .lock()
-            .segments
-            .get(&key(activation))
-            .is_some_and(|s| s.flight.is_some());
+        if activation != self.activation {
+            return Err(protocol("delivery belongs to a different activation"));
+        }
+        let segment = self.lock().segments.flight.is_some();
         let first = if segment {
             self.settle_segment(activation).await.err()
         } else {
@@ -916,13 +935,12 @@ impl ConsumerExecutor {
     }
     pub(crate) fn deliveries_settled(&self, activation: AttemptActivationIdentity) -> bool {
         let state = self.lock();
-        state
-            .segments
-            .get(&key(activation))
-            .is_none_or(|s| s.flight.is_none())
+        activation == self.activation
+            && state.segments.flight.is_none()
             && state
                 .internal
-                .get(&key(activation))
+                .as_ref()
+                .filter(|i| i.seal.activation == activation)
                 .and_then(|i| i.end_delivery.as_ref())
                 .is_none_or(|e| e.outcome.is_some())
     }
@@ -933,7 +951,8 @@ impl ConsumerExecutor {
         let exit = self
             .lock()
             .internal
-            .get(&key(activation))
+            .as_ref()
+            .filter(|i| i.seal.activation == activation)
             .and_then(|i| i.exit.clone())
             .ok_or_else(|| {
                 protocol("internal delivery dropped without its reserved exit verdict")
@@ -955,7 +974,8 @@ impl ConsumerExecutor {
         let liveness = self
             .lock()
             .internal
-            .get(&key(activation))
+            .as_ref()
+            .filter(|i| i.seal.activation == activation)
             .map(|i| i.liveness.clone())
             .ok_or_else(|| protocol("source observation has no original consumer"))?;
         liveness.await;
@@ -971,7 +991,8 @@ impl ConsumerExecutor {
             let state = self.lock();
             let i = state
                 .internal
-                .get(&key(activation))
+                .as_ref()
+                .filter(|i| i.seal.activation == activation)
                 .ok_or_else(|| protocol("ready wait has no original source"))?;
             (i.ready.subscribe(), i.liveness.clone())
         };
@@ -1117,7 +1138,8 @@ impl ConsumerExecutor {
         }
         let i = state
             .internal
-            .get_mut(&key(cut.activation))
+            .as_mut()
+            .filter(|i| i.seal.activation == cut.activation)
             .ok_or_else(|| protocol("Ready cut has no original source"))?;
         if i.seal.root != cut.root || i.decoded.map(|(_, e)| e) != Some(cut.end) {
             return Err(protocol("Ready cut differs from the original decoded End"));
@@ -1134,7 +1156,8 @@ impl ConsumerExecutor {
             .flatten();
         let i = state
             .internal
-            .get_mut(&key(cut.activation))
+            .as_mut()
+            .filter(|i| i.seal.activation == cut.activation)
             .expect("validated original internal source");
         i.ready_issued = Some(accepted);
         let ready = i.ready.clone();
@@ -1183,18 +1206,21 @@ impl ConsumerExecutor {
                         if let Some(error) = &state.supervision {
                             return Err(error.clone());
                         }
-                        if state.retired_end.contains(&key(activation)) {
+                        if state.retired_end {
                             return Err(protocol(
                                 "original End position was revoked before reservation completed",
                             ));
                         }
-                        if state.end_slots.contains_key(&key(activation)) {
+                        if state.end_slot.is_some() {
                             return Err(protocol("original End position was reserved twice"));
                         }
-                        state.end_slots.insert(key(activation), slot);
+                        state.end_slot = Some(slot);
                         Ok(ConsumerFact::EndSlotReady)
                     }
                     ConsumerEffect::EnqueueEnd { activation } => {
+                        if activation != self.activation {
+                            return Err(protocol("client EOF has a foreign activation"));
+                        }
                         let (transport, slot, end) = {
                             let mut state = self.lock();
                             if let Some(error) = &state.supervision {
@@ -1208,15 +1234,12 @@ impl ConsumerExecutor {
                                     "original successful End handoff already started",
                                 ));
                             }
-                            if !matches!(
-                                state.end_slots.get(&key(activation)),
-                                Some(ConsumerSlot::Client(_))
-                            ) {
+                            if !matches!(state.end_slot.as_ref(), Some(ConsumerSlot::Client(_))) {
                                 return Err(protocol(
                                     "successful client EOF has no original client position",
                                 ));
                             }
-                            let end = *state.end.get(&key(activation)).ok_or_else(|| {
+                            let end = state.end.ok_or_else(|| {
                                 protocol("successful client EOF has no original End")
                             })?;
                             let transport = state.client.clone().ok_or_else(|| {
@@ -1225,7 +1248,7 @@ impl ConsumerExecutor {
                             state.client_end_publication = ClientEndPublication::Publishing;
                             (
                                 transport,
-                                state.end_slots.remove(&key(activation)).ok_or_else(|| {
+                                state.end_slot.take().ok_or_else(|| {
                                     protocol("successful client EOF has no reserved position")
                                 })?,
                                 end,
@@ -1327,8 +1350,11 @@ impl ConsumerExecutor {
                             if let Some(error) = &state.supervision {
                                 return Err(error.clone());
                             }
-                            let original =
-                                state.internal.get_mut(&key(activation)).ok_or_else(|| {
+                            let original = state
+                                .internal
+                                .as_mut()
+                                .filter(|i| i.seal.activation == activation)
+                                .ok_or_else(|| {
                                     protocol("attempt failure has no original internal source")
                                 })?;
                             original
@@ -1358,12 +1384,11 @@ impl ConsumerExecutor {
                             let failure = reserve_client_failure(&mut state, error.clone());
                             let internal = state
                                 .internal
-                                .values_mut()
+                                .as_mut()
                                 .filter(|original| original.ready_issued.is_none())
                                 .map(|original| {
                                     InternalFailureNotice::reserve(original, error.clone())
-                                })
-                                .collect::<Vec<_>>();
+                                });
                             (completion, failure, internal)
                         };
                         if let Some(reply) = completion {
@@ -1372,7 +1397,7 @@ impl ConsumerExecutor {
                         if let Some((failure, original)) = failure {
                             notify_original_failure(&failure, original);
                         }
-                        for original in internal {
+                        if let Some(original) = internal {
                             original.notify();
                         }
                         Ok(ConsumerFact::Applied)
@@ -1486,7 +1511,8 @@ impl RuntimeReadyPort {
         let (id, end) = owner
             .lock()
             .internal
-            .get(&key(self.seal.activation))
+            .as_ref()
+            .filter(|i| i.seal.activation == self.seal.activation)
             .and_then(|i| i.decoded)
             .ok_or_else(|| protocol("Ready proposal has no original decoded receipt"))?;
         if !decoded.matches(&self.seal, end) {
@@ -1535,7 +1561,8 @@ impl RuntimeReadyPort {
         let mut state = owner.lock();
         let i = state
             .internal
-            .get_mut(&key(self.seal.activation))
+            .as_mut()
+            .filter(|i| i.seal.activation == self.seal.activation)
             .ok_or_else(|| {
                 ConsumerExitRegistrationRefusal::OriginalActivationMissing.into_error()
             })?;

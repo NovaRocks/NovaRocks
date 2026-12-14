@@ -120,15 +120,6 @@ pub(crate) struct SingleSendResult<R> {
     pub(crate) cleanup_panic: Option<PanicPayload>,
 }
 
-impl<R> SingleSendResult<R> {
-    pub(crate) fn preparation_failure(&self) -> Option<&super::PreparationFailure> {
-        match self.body.as_ref()? {
-            BodyOutcome::RawFailure(original) => original.downcast_ref(),
-            _ => None,
-        }
-    }
-}
-
 #[must_use = "retain the original refusal or unresolved transport ownership"]
 #[allow(
     dead_code,
@@ -343,8 +334,7 @@ impl BackendAbortSender<'_> {
     }
 }
 
-/// The same transport capabilities are borrowed by a non-actor qualification
-/// or by the failure supervisor. Neither needs a Core mailbox registration.
+/// Transport borrowed by the failure supervisor outside the actor mailbox.
 pub(crate) struct SingleSendContext<'a> {
     pub(crate) ledger: &'a RuntimeLedger,
     pub(crate) scope: &'a ScopeHandle,

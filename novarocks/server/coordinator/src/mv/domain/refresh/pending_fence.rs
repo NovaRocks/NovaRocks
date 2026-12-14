@@ -131,6 +131,14 @@ impl PendingFence {
             .map_err(|error| error.to_string())?,
             verification_requirement: requirement,
         };
+        Self::from_window(original, publication, evidence)
+    }
+
+    fn from_window(
+        original: &MvKeyedObservedCurrentDocuments,
+        publication: &PublicationIdentity,
+        evidence: PendingEvidence,
+    ) -> Result<Self, String> {
         let (key, value) = (Marker::Pending {
             publication: publication.clone(),
             evidence: evidence.clone(),
@@ -219,8 +227,15 @@ impl PendingFence {
         }
     }
 
-    pub(crate) fn is_present(&self, view: &KeyedDocumentView) -> bool {
-        view.object_id == self.before.object_id && view.markers.get(&self.key) == Some(&self.value)
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) fn marked_for_test(
+        original: &MvKeyedObservedCurrentDocuments,
+        evidence: PendingEvidence,
+    ) -> Self {
+        let ApplicablePublication::Bound(publication) = original.applicable_publication() else {
+            panic!("missing baseline publication")
+        };
+        Self::from_window(original, publication, evidence).unwrap()
     }
 
     pub(crate) fn key(&self) -> &ConnectorMarkerKey {

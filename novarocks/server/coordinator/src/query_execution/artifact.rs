@@ -293,8 +293,7 @@ impl SnapshotBoundDormantAttemptInputs {
         request: &novarocks_query::api::AttemptPreparationRequest,
         snapshot: WorkerTopologySnapshot,
     ) -> Result<Self, DistributedQueryError> {
-        let topology =
-            FrozenAttemptTopology::capture_for_candidate(snapshot, request.topology_requirement())?;
+        let topology = FrozenAttemptTopology::capture(snapshot)?;
         let bound = template.bind_attempt(request)?;
         let (distributed_template, access) = bound.into_and_access();
         Ok(Self {
@@ -550,8 +549,7 @@ impl PreparedDistributedAttemptTemplate {
         project_static_attempt(&self.distributed_template, &self.access.attempt_access)
     }
 
-    /// Mint one fresh pair of request-bound attempt owners while retaining the
-    /// logical template for later recovery attempts.
+    /// Bind both owners to the same original request and template affinity.
     pub(crate) fn bind_attempt(
         &self,
         request: &novarocks_query::api::AttemptPreparationRequest,

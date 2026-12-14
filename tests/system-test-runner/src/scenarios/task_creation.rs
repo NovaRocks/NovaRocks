@@ -49,11 +49,10 @@ use novarocks_test_trino_client::{
 };
 
 use crate::actors::sql::SqlSession;
-use crate::actors::trino_protocol::{HeldHttpResponse, TrinoClient as RawTrinoClient};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
 use super::query_lifecycle::{
-    NID2_FENCE_QUERY, await_backend_exit, await_fresh_task_create, await_resource_convergence,
+    NID2_FENCE_QUERY, await_fresh_task_create, await_resource_convergence,
     await_token_scoped_marker, resource_snapshot,
 };
 use super::rpc::{
@@ -69,8 +68,6 @@ pub(super) mod constant_capacity;
 
 #[path = "raw_creation_controls.rs"]
 mod raw_creation_controls;
-
-mod replacement_memory;
 
 const REQUIRED_BACKENDS: usize = 3;
 const BASELINE_QUERY: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v";
@@ -93,14 +90,12 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     let mut scenarios: Vec<Box<dyn Scenario>> = vec![
         Box::new(FrozenReplayAndMembership::default()),
         Box::new(CreationPayloadLifetime::default()),
-        Box::new(FixedPlanRecovery::default()),
         Box::new(NormalCloseRetainedAdmission),
         Box::new(AcceptedPreparationControlRaces),
         Box::new(CumulativeTaskCreation { explicit: false }),
         Box::new(CumulativeTaskCreation { explicit: true }),
     ];
     scenarios.extend(constant_capacity::scenarios());
-    scenarios.extend(replacement_memory::scenarios());
     scenarios
 }
 
@@ -2301,21 +2296,19 @@ struct CreationPayloadLifetime {
     intent: SqlIntentOwner,
 }
 
-fn creation_statement(sql: &str, attempts: &[u64], fault: Option<&'static str>) -> StatementSpec {
+fn creation_statement(sql: &str, fault: Option<&'static str>) -> StatementSpec {
     StatementSpec {
         sql: sql.into(),
         faults: fault.map_or_else(Vec::new, |kind| {
             (0..REQUIRED_BACKENDS).map(|index| (index, kind)).collect()
         }),
         observations: (0..REQUIRED_BACKENDS)
-            .flat_map(|index| {
-                attempts.iter().map(move |&attempt| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        Some(attempt),
-                    )
-                })
+            .map(|index| {
+                (
+                    index,
+                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
+                    Some(1),
+                )
             })
             .collect(),
     }
@@ -2347,9 +2340,9 @@ impl Scenario for CreationPayloadLifetime {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![
-                creation_statement(NID2_FENCE_QUERY, &[1], None),
-                creation_statement(BASELINE_QUERY, &[1], Some("create-task-ack-drop")),
-                creation_statement(NID2_FENCE_QUERY, &[1], None),
+                creation_statement(NID2_FENCE_QUERY, None),
+                creation_statement(BASELINE_QUERY, Some("create-task-ack-drop")),
+                creation_statement(NID2_FENCE_QUERY, None),
             ],
             &[],
             cluster_size,
@@ -2371,7 +2364,8 @@ impl Scenario for CreationPayloadLifetime {
             loop {
                 let now = CoordinatorCreationGauges::scrape(context)?;
                 peak_payloads = peak_payloads.max(now.create_payloads_retained);
-                if now.creates_frozen > idle.creates_frozen
+                if now.static_fragments_frozen > idle.static_fragments_frozen
+                    && now.creates_frozen > idle.creates_frozen
                     && now.create_payloads_retained == idle.create_payloads_retained
                     && now.static_fragments_retained > idle.static_fragments_retained
                 {
@@ -2918,230 +2912,6 @@ impl Drop for PendingRead {
                 eprintln!("Original delayed read actor cleanup failed: {error:#}");
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// task-creation/fixed-plan-recovery
-// ---------------------------------------------------------------------------
-
-/// A recovered statement runs the plan it was activated with.
-///
-/// The same delayed read runs once cleanly and once with the backend that
-/// admitted its first task killed before any result was read. The second
-/// completes on replacement attempt 2 through the real actor authorization
-/// and recovery path, and the coordinator freezes exactly as many static plans
-/// for it as for the clean run: the recovery attempt encoded none of its own.
-#[derive(Default)]
-struct FixedPlanRecovery {
-    intent: SqlIntentOwner,
-}
-
-impl Scenario for FixedPlanRecovery {
-    fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("query.recovery")
-    }
-
-    fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
-            .with_workers(REQUIRED_BACKENDS)
-            .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and direct Task controls for fixed-plan recovery",
-            ))
-    }
-
-    fn name(&self) -> &'static str {
-        "task-creation/fixed-plan-recovery"
-    }
-
-    fn test_session_plan(
-        &self,
-        _launch: &ScenarioLaunchConfig,
-        _root: &std::path::Path,
-        cluster_size: usize,
-        deadline: std::time::Instant,
-    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        Ok(Some(self.intent.freeze(
-            vec![
-                creation_statement(NID2_FENCE_QUERY, &[1], None),
-                creation_statement(NID2_FENCE_QUERY, &[1, 2], None),
-            ],
-            &[0, 1, 2],
-            cluster_size,
-            deadline,
-        )?))
-    }
-
-    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
-        require_three_backends(context)?;
-        let baseline = resource_snapshot(context)?;
-        let idle = CoordinatorCreationGauges::scrape(context)?;
-
-        // The reference: how many static plans one clean run freezes.
-        let pending = PendingRead::start(context, self.intent.take(0)?)?;
-        let clean_observation = pending.observation.clone();
-        let phase = (|| {
-            let rows = pending.finish(context)??;
-            ensure!(rows.len() == 2, "the clean read returned {rows:?}");
-            let deadline = context.deadline();
-            context
-                .handle()
-                .await_query_lifecycle_statement_observation(&clean_observation, true, deadline)
-        })();
-        let deadline = context.deadline();
-        let drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&clean_observation, deadline);
-        let clean_terminal = creation_merge(phase, drain)?;
-        ensure!(
-            clean_terminal.attempt_id == 1,
-            "the clean read unexpectedly ran attempt {}",
-            clean_terminal.attempt_id
-        );
-        let after_clean = CoordinatorCreationGauges::scrape(context)?;
-        let clean_static = after_clean.static_fragments_frozen - idle.static_fragments_frozen;
-        ensure!(
-            clean_static > 0,
-            "the clean read froze no static plan: {idle:?} -> {after_clean:?}"
-        );
-        await_idle_gauges(context, &idle, "the clean read")?;
-        context.action(format!(
-            "a clean run froze {clean_static} static plan(s) on attempt 1"
-        ));
-
-        // The recovery: kill the backend that admitted a task before any row
-        // is read, so the statement must complete on a replacement attempt.
-        let frozen_before = CoordinatorCreationGauges::scrape(context)?;
-        let created_before = (0..context.handle().be_count())
-            .map(|index| context.handle().be_log_count(index, CREATE_APPLIED))
-            .collect::<Result<Vec<_>>>()?;
-        let selected = self.intent.take(1)?;
-        let mut session = creation_session(context)?;
-        let (pending, recovery_observation) = creation_arm(context, &session, &selected)?;
-        let cancel = pending.cancel_handle();
-        let deadline = context.deadline();
-        let mut pending = Some(pending);
-        let mut held: Option<HeldHttpResponse> = None;
-        let phase = (|| {
-            let uri = pending
-                .as_ref()
-                .context("recovery Pending missing")?
-                .initial_next_uri
-                .as_deref()
-                .context("recovery POST has no actual continuation")?;
-            let raw = RawTrinoClient::new(
-                context.trino_port(),
-                context.sql_user(),
-                deadline,
-                &context
-                    .scenario_root()
-                    .join("task-creation-unread-recovery"),
-            )?;
-            held = Some(raw.open_get(uri)?);
-            let original = held.as_mut().context("original first GET body missing")?;
-            ensure!(
-                original.status() == 200,
-                "recovery first GET returned HTTP {}",
-                original.status()
-            );
-            let unread = original.observe_held()?;
-            ensure!(
-                !unread.first_byte_observed
-                    && !unread.eof_observed
-                    && unread.read_bytes == 0
-                    && unread.read_calls == 0,
-                "recovery read consumed original body before backend fault: {unread:?}"
-            );
-            let target = await_fresh_task_create(context, &created_before)?;
-            context
-                .handle()
-                .kill_be(target)
-                .with_context(|| format!("kill admitted BE[{target}]"))?;
-            await_backend_exit(context, target)?;
-            let unread = held
-                .as_mut()
-                .context("original body owner missing after backend exit")?
-                .observe_held()?;
-            ensure!(
-                !unread.first_byte_observed
-                    && !unread.eof_observed
-                    && unread.read_bytes == 0
-                    && unread.read_calls == 0,
-                "recovery read became visible before actual backend exit: {unread:?}"
-            );
-            let joined = held
-                .take()
-                .context("original body owner already settled")?
-                .interrupt();
-            joined.require_clean()?;
-            ensure!(
-                joined.observation.read_bytes == 0 && !joined.observation.first_byte_observed,
-                "original recovery response was drained before actual Drop/Join: {joined:?}"
-            );
-            // Read the same token's replay only after the original unread body
-            // actually drops/joins. The shared client owns all continuation/data decoding.
-            let rows = creation_run_pending(
-                &mut session,
-                pending
-                    .take()
-                    .context("recovery Pending already consumed")?,
-                deadline,
-            )
-            .and_then(creation_sleep_rows)?;
-            ensure!(
-                rows == [true, true],
-                "recovered read expected two original SLEEP true values: {rows:?}"
-            );
-            let terminal = context
-                .handle()
-                .await_query_lifecycle_statement_observation(
-                    &recovery_observation,
-                    true,
-                    deadline,
-                )?;
-            ensure!(
-                terminal.attempt_id == 2,
-                "the read must complete on replacement attempt 2, got attempt {}",
-                terminal.attempt_id
-            );
-            Ok(target)
-        })();
-        let original_body = held
-            .take()
-            .map_or(Ok(()), |body| body.interrupt().require_clean());
-        let cancellation = if pending.is_some() {
-            cancel.delete(deadline).map_err(Into::into)
-        } else {
-            Ok(())
-        };
-        let drain = context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&recovery_observation, deadline);
-        let target = creation_merge(
-            phase,
-            creation_merge(original_body, creation_merge(cancellation, drain)),
-        )?;
-        let recovered = CoordinatorCreationGauges::scrape(context)?;
-        let recovered_static =
-            recovered.static_fragments_frozen - frozen_before.static_fragments_frozen;
-        ensure!(
-            recovered_static == clean_static,
-            "a recovered statement froze {recovered_static} static plan(s) where a clean run \
-             freezes {clean_static}: the recovery attempt encoded its own"
-        );
-        await_idle_gauges(context, &idle, "the recovered read")?;
-        await_resource_convergence(context, &baseline)?;
-        context.action(format!(
-            "the read recovered on attempt 2 after BE[{target}] exited and froze {recovered_static} \
-             static plan(s), exactly as the clean run did"
-        ));
-
-        let deadline = context.deadline();
-        context
-            .handle()
-            .restart_be_until(target, deadline)
-            .with_context(|| format!("restore BE[{target}]"))?;
-        Ok(())
     }
 }
 
@@ -3976,40 +3746,6 @@ mod finite_sql_authorization_tests {
         assert_eq!(first.deadline, deadline);
         assert!(scenario.intent.take(1).is_err());
         assert!(scenario.intent.take(3).is_err());
-    }
-
-    #[test]
-    fn fixed_plan_recovery_keeps_explicit_attempts_without_reusing_a_submission() {
-        let scenario = FixedPlanRecovery::default();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let plan = scenario
-            .test_session_plan(
-                &ScenarioLaunchConfig::default(),
-                std::path::Path::new("/unused"),
-                3,
-                deadline,
-            )
-            .unwrap()
-            .unwrap();
-        plan.validate_selected_intents(3).unwrap();
-        let first = scenario.intent.take(0).unwrap();
-        let recovery = scenario.intent.take(1).unwrap();
-        assert_eq!(first.sql, NID2_FENCE_QUERY);
-        assert_eq!(first.sql, recovery.sql);
-        assert_ne!(first.token, recovery.token);
-        assert!(first.faults.is_empty() && recovery.faults.is_empty());
-        assert!(scenario.intent.take(1).is_err());
-        let spec = creation_statement(NID2_FENCE_QUERY, &[1, 2], None);
-        assert_eq!(
-            spec.observations,
-            (0..3)
-                .flat_map(|index| [1, 2].map(move |attempt| (
-                    index,
-                    novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                    Some(attempt)
-                )))
-                .collect::<Vec<_>>()
-        );
     }
 }
 

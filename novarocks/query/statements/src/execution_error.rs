@@ -20,7 +20,7 @@
 //! instruction. Transport loss must be authored where it was actually observed;
 //! capacity, a local timeout and an answered remote refusal cannot manufacture it.
 
-use crate::api::AttemptTopologyRequirement;
+#[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_execution_types::{
@@ -114,22 +114,12 @@ pub fn data_mutation_publication_effect(
 }
 
 pub trait ExecutionFailurePresentation {
-    fn topology_requirement(&self) -> AttemptTopologyRequirement;
     fn descriptor(&self) -> SqlExecutionErrorDescriptor;
     fn user_error(&self) -> UserError;
     fn row_match_violation_message(&self) -> Option<&'static str>;
 }
 
 impl ExecutionFailurePresentation for ExecutionFailureInput {
-    fn topology_requirement(&self) -> AttemptTopologyRequirement {
-        match (self.attempt_class(), self.site()) {
-            (
-                AttemptFailureClass::RecoverableInfrastructure,
-                ExecutionFailureSite::Backend { process },
-            ) => AttemptTopologyRequirement::ExcludeProcess(process),
-            _ => AttemptTopologyRequirement::LiveSnapshot,
-        }
-    }
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
         use SqlExecutionErrorKind as K;
         let kind = if self.fact().evidence()
@@ -866,10 +856,6 @@ mod boundary_tests {
             input.attempt_class(),
             AttemptFailureClass::ResourceGovernance
         );
-        assert_eq!(
-            input.topology_requirement(),
-            AttemptTopologyRequirement::LiveSnapshot
-        );
         let sql = input.descriptor();
         assert_eq!((sql.errno, sql.sqlstate), (1041, "HY000"));
         let user = input.user_error();
@@ -877,7 +863,7 @@ mod boundary_tests {
         assert_eq!(user.location(), None);
     }
     #[test]
-    fn only_actual_backend_loss_can_request_a_replacement_process() {
+    fn backend_loss_and_transport_failures_keep_their_original_site_and_reason() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         for reason in [
             QueryFailureReason::TransportDeadline,
@@ -891,23 +877,17 @@ mod boundary_tests {
                 ExecutionFailureSite::Backend { process: backend },
             );
             assert_eq!(input.attempt_class(), AttemptFailureClass::ExecutionFailure);
-            assert_eq!(
-                input.topology_requirement(),
-                AttemptTopologyRequirement::LiveSnapshot
-            );
+            assert_eq!(input.fact(), reason.failure_fact());
         }
         let input = ExecutionFailureInput::new(
             QueryFailureReason::BackendLost.failure_fact(),
             SafeDetail::truncating("original connection lost"),
             ExecutionFailureSite::Backend { process: backend },
         );
+        assert_eq!(input.attempt_class(), AttemptFailureClass::ExecutionFailure);
         assert_eq!(
-            input.attempt_class(),
-            AttemptFailureClass::RecoverableInfrastructure
-        );
-        assert_eq!(
-            input.topology_requirement(),
-            AttemptTopologyRequirement::ExcludeProcess(backend)
+            input.site(),
+            ExecutionFailureSite::Backend { process: backend }
         );
     }
     #[test]

@@ -553,7 +553,7 @@ struct PortOwner {
 impl PortOwner {
     async fn new(start: &mut AttemptStart) -> Self {
         use crate::fixtures::{AttemptScript, CoordinatorFixture, LogicalScript};
-        let mut initial = LogicalScript::start(700, 0, 1);
+        let mut initial = LogicalScript::start(700, 0);
         initial.identity = start.activation.identity.execution().query_id();
         initial.actor_instance = start.activation.identity.actor();
         initial.first_attempt.activation = start.activation.identity;
@@ -622,11 +622,19 @@ impl PortOwner {
             e,
             LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishFailure(_) | ConsumerEffect::PublishCompletion
-            ) | LogicalEffectBody::Backend(
-                BackendEffect::PrepareSuccessor { .. }
-                    | BackendEffect::DispatchQualification { .. }
             )
         )));
+        assert_eq!(
+            actual
+                .effects
+                .iter()
+                .filter(|e| matches!(
+                    e,
+                    LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+                ))
+                .count(),
+            1
+        );
     }
     async fn exchange(
         &mut self,

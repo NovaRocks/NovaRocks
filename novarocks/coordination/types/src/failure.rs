@@ -16,7 +16,16 @@
 // under the License.
 //! Passive execution failures shared by the logical execution and attempt owners.
 
-use crate::AttemptFailureClass;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AttemptFailureClass {
+    ExecutionFailure,
+    Unsupported,
+    ResourceGovernance,
+    ContractViolation,
+    Cancelled,
+    DeadlineExceeded,
+    CommitUnknown,
+}
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
     ParticipationRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
@@ -115,14 +124,6 @@ impl ExecutionFailureInput {
             && self.fact == QueryFailureReason::NoNodesAvailable.failure_fact()
     }
     pub fn attempt_class(&self) -> AttemptFailureClass {
-        if self.fact.class() == FailureClass::Dependency
-            && self.fact.evidence()
-                == novarocks_execution_types::failure::FailureEvidence::Originating
-            && self.fact.reason() == QueryFailureReason::BackendLost.failure_fact().reason()
-            && matches!(self.site, ExecutionFailureSite::Backend { .. })
-        {
-            return AttemptFailureClass::RecoverableInfrastructure;
-        }
         if self.fact.evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site, ExecutionFailureSite::Coordinator)
             && self.fact.class() == QueryFailureReason::Cancelled.failure_fact().class()
@@ -206,7 +207,6 @@ pub enum QueryFailureReason {
     InternalConsumerPanicked,
     SplitAssignmentFailed,
     PreparationFailed,
-    RecoveryPreparationBudgetExceeded,
     LogicalFailureUnspecified,
     LogicalOwnerStopped,
     ExecutorWorkerPanicked,
@@ -236,7 +236,6 @@ impl FailureProjection for QueryFailureReason {
             Self::InternalConsumerPanicked => (FailureClass::Unexpected, 175),
             Self::SplitAssignmentFailed => (FailureClass::Unexpected, 176),
             Self::PreparationFailed => (FailureClass::Unexpected, 34),
-            Self::RecoveryPreparationBudgetExceeded => (FailureClass::Dependency, 151),
             Self::LogicalFailureUnspecified => (FailureClass::Unexpected, 172),
             Self::LogicalOwnerStopped => (FailureClass::Control, 174),
             Self::ExecutorWorkerPanicked => (FailureClass::Unexpected, 177),
@@ -319,9 +318,6 @@ impl fmt::Display for QueryExecutionError {
 impl Error for QueryExecutionError {}
 
 /// Runtime failure while preparing one physical attempt.
-///
-/// Coordination consumes the attempt failure class for recovery policy and
-/// retains the query error for the caller-visible terminal result.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionFailure {
     error: QueryExecutionError,

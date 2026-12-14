@@ -144,7 +144,7 @@ impl InternalReady {
         supervised_exit: bool,
         current: bool,
         concluded: bool,
-    ) -> Result<Option<ReadyProposal>, ReadyRefusal> {
+    ) -> Result<(), ReadyRefusal> {
         if concluded || self.accepted.is_some() {
             return Err(ReadyRefusal::Concluded);
         }
@@ -157,14 +157,9 @@ impl InternalReady {
         if plan != self.plan {
             return Err(ReadyRefusal::ForeignPlan);
         }
-        if self
-            .source
-            .as_ref()
-            .is_some_and(|s| s.activation == activation)
-        {
+        if self.source.is_some() {
             return Err(ReadyRefusal::DuplicateSource);
         }
-        let retired = self.source.as_mut().and_then(|old| old.proposal.take());
         self.source = Some(ConsumerSource {
             source,
             activation,
@@ -175,25 +170,7 @@ impl InternalReady {
             decoded: None,
             proposal: None,
         });
-        Ok(retired)
-    }
-
-    /// The core replies to every retired proposal before releasing its source.
-    pub(crate) fn retire_source(
-        &mut self,
-        activation: AttemptActivationIdentity,
-    ) -> Result<Option<ReadyProposal>, ReadyRefusal> {
-        if !self
-            .source
-            .as_ref()
-            .is_some_and(|s| s.activation == activation)
-        {
-            return Err(ReadyRefusal::ForeignActivation);
-        }
-        Ok(self
-            .source
-            .take()
-            .and_then(|mut source| source.proposal.take()))
+        Ok(())
     }
 
     pub(crate) fn take_pending_proposal(&mut self) -> Option<ReadyProposal> {

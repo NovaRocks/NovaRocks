@@ -508,20 +508,19 @@ fn source_failure_fences_the_current_ticket_without_filling_a_control_input() {
     f.close();
 }
 #[test]
-fn only_original_closing_worker_receipts_write_the_same_isolation_table_and_epoch() {
-    let (rows, epoch) = (Arc::new(Mutex::new(BTreeSet::new())), watch::channel(0).0);
-    let closed = ClosedParticipations::from_original(rows.clone(), epoch.clone());
-    let mut watch = epoch.subscribe();
+fn original_worker_receipts_are_retained_and_unknown_is_not_a_receipt() {
     for (outcome, state) in [
         (OperationOutcome::Accepted, ParticipationState::Active),
         (OperationOutcome::OwnerFailed, ParticipationState::Aborting),
     ] {
-        let slot = AbortReceiptSlot::new(key(5), part(11), closed.clone());
+        let slot = AbortReceiptSlot::new(key(5), part(11));
         slot.record(&acknowledgement(outcome, state)).unwrap();
-        assert!(!closed.contains(part(11)));
-        assert!(!watch.has_changed().unwrap());
+        assert_eq!(
+            slot.original_for_test(),
+            Some(&acknowledgement(outcome, state))
+        );
     }
-    let unknown = AbortReceiptSlot::new(key(6), part(11), closed.clone());
+    let unknown = AbortReceiptSlot::new(key(6), part(11));
     unknown
         .record(&OperationAcknowledgement::from_dispatch_result(
             key(6).operation,
@@ -530,27 +529,24 @@ fn only_original_closing_worker_receipts_write_the_same_isolation_table_and_epoc
             AckPayload::None,
         ))
         .unwrap();
-    assert!(!closed.contains(part(11)));
-    assert!(!watch.has_changed().unwrap());
-    let original = AbortReceiptSlot::new(key(7), part(11), closed.clone());
+    assert!(unknown.original_for_test().is_none());
+    let original = AbortReceiptSlot::new(key(7), part(11));
     original
         .record(&acknowledgement(
             OperationOutcome::Accepted,
             ParticipationState::TerminalRetained,
         ))
         .unwrap();
-    assert!(rows.lock().unwrap().contains(&part(11)));
-    assert!(watch.has_changed().unwrap());
-    assert_eq!(*watch.borrow_and_update(), 1);
-    assert!(Arc::ptr_eq(&rows, &closed.rows()));
-    assert_eq!(*closed.epoch().borrow(), 1);
+    assert_eq!(
+        original.passive_fact().unwrap().outcome,
+        OperationOutcome::Accepted
+    );
 }
 #[test]
 fn exact_physical_generation_can_project_old_worker_closure_without_losing_newer_unknown() {
-    let closed = ClosedParticipations::new();
     let table = AbortReceiptTable::new(activation());
-    let older = Arc::new(AbortReceiptSlot::new(key(5), part(11), closed.clone()));
-    let newer = Arc::new(AbortReceiptSlot::new(key(6), part(11), closed.clone()));
+    let older = Arc::new(AbortReceiptSlot::new(key(5), part(11)));
+    let newer = Arc::new(AbortReceiptSlot::new(key(6), part(11)));
     table.register(&older).unwrap();
     table.register(&newer).unwrap();
     newer

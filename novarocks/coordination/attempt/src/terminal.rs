@@ -1376,7 +1376,7 @@ mod tests {
         let original = HostProjectedFailure {
             original: HostFailureRef(NonZeroU64::new(25).unwrap()),
             kind: HostFailureKind::EstablishAuthorization,
-            class: AttemptFailureClass::RecoverableInfrastructure,
+            class: AttemptFailureClass::ExecutionFailure,
             site: AttemptFailureSite::Attempt,
         };
         controller

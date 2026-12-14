@@ -18,10 +18,8 @@
 //! Coordinator implementation of the process-wide Query Application backend-open
 //! boundary.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 mod control_binding;
@@ -33,19 +31,11 @@ use source_cohort::BackendSourceCohortAdmission;
 pub(crate) use source_cohort::source_count as backend_source_count;
 
 use novarocks_attempt::config::CoordinationBudgets;
-use novarocks_attempt::input::SendGeneration;
-use novarocks_control_runtime_core::identity::ConsumerId;
-use novarocks_coordination_types::AttemptActionId;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, LeaseValidFor, OperationOutcome, ParticipationRef,
-    TaskOperationId,
-};
+use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-#[cfg(test)]
-use novarocks_query::api::QueryExecutionErrorKind;
 use novarocks_query::api::{
     ActivatedAttempt, AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
     AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationFuture,
@@ -53,24 +43,14 @@ use novarocks_query::api::{
     DormantAttemptOwner, LogicalBackendOpenRequest, LogicalExecutionBackendPort,
     QueryExecutionClient, QueryExecutionError, QueryExecutionRequest,
 };
-use novarocks_query::coordination::{
-    ActiveAttemptIsolationOwner, AttemptIsolationActivationFailure, AttemptIsolationReservation,
-    AttemptSchedule, QualifiedReplacementReservation, QualifiedWorkerAdmission,
-    ReplacementQualificationEffectAdmission, ReplacementQualificationEffectPort,
-    ReplacementQualificationEffectReservation, ReplacementQualificationEffectSubmission,
-    ReplacementQualificationFailure, ReplacementQualificationIdentity,
-    ReplacementQualificationRequest, ReplacementWorkerAdmissionEvidence, RootRelayBinding,
-    RootRelayFrontier,
-};
+use novarocks_query::coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier};
 use novarocks_query::execution_error::{
     ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_rpc_codec::TransportBudget;
 use novarocks_rpc_codec::lifecycle::QueryOptions as ProtocolQueryOptions;
 use novarocks_workload_control::WorkOwner;
-use tokio::sync::watch;
 
-use crate::control_runtime::{ReplacementQualificationScope, ReplacementQualificationScopeError};
 use crate::query_execution::artifact::{
     ManifestBoundAttemptInputs, PreparedDistributedAttemptTemplate, PreparedDistributedQuery,
     SnapshotBoundDormantAttemptInputs, TaskExecutionPreparedQuery, TaskManifestBinding,
@@ -95,7 +75,6 @@ use crate::rpc::fragment_encoder::submission::encode_rpc_submission;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
-use crate::rpc::transport::Client;
 use crate::runtime_filter::compiler::{
     CoordinatorRuntimeFilterDeploymentCompilerConfig, compile_scheduled_runtime_filter_deployment,
 };
@@ -103,12 +82,8 @@ use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::host::{
     install::{InstallAttemptHost, InstalledAttemptHost},
     pumps::DynamicFilterRecords,
-    replacement_client::{
-        ReplacementSendError, ReplacementSendStop, send_replacement_admission, wait_for_stop,
-    },
     transport::{
-        FrozenSubscriptionStageInputs, PreparationFailure, SendKey, SingleSendContext,
-        SingleSendError, StagedSubscriptionEndpoints, stage_subscription_endpoints,
+        FrozenSubscriptionStageInputs, StagedSubscriptionEndpoints, stage_subscription_endpoints,
     },
 };
 use crate::task_execution::manifest_projection::{
@@ -118,701 +93,7 @@ use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
 use crate::task_execution::sources::{AttemptEstablishFacts, SubmissionTaskPlans};
 use crate::wake::NotifyWake;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_query::api::{
-    WorkerProcessObservationBinding, WorkerProcessObservationService, WorkerTopologyService,
-};
-
-#[derive(Clone, Debug)]
-struct ReplacementCandidate {
-    topology_revision: u64,
-    targets:
-        BTreeMap<novarocks_cluster_types::WorkerProcessId, novarocks_query::api::LiveWorkerTarget>,
-    observations: BTreeMap<
-        novarocks_cluster_types::WorkerProcessId,
-        Arc<dyn WorkerProcessObservationBinding>,
-    >,
-}
-
-#[derive(Clone)]
-struct LogicalReplacementQualificationPort {
-    inner: Arc<LogicalReplacementQualificationState>,
-}
-
-struct LogicalReplacementQualificationState {
-    runtime: CoordinatorBackendLogicalExecutionRuntime,
-    candidates: Mutex<BTreeMap<novarocks_execution_types::QueryExecutionId, ReplacementCandidate>>,
-    busy: AtomicBool,
-    capacity_epoch: watch::Sender<u64>,
-    worker_closed_participations: Arc<Mutex<BTreeSet<ParticipationRef>>>,
-    closure_epoch: watch::Sender<u64>,
-}
-
-impl std::fmt::Debug for LogicalReplacementQualificationPort {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("LogicalReplacementQualificationPort")
-            .field("busy", &self.inner.busy.load(Ordering::Acquire))
-            .finish_non_exhaustive()
-    }
-}
-
-impl LogicalReplacementQualificationPort {
-    fn new(
-        runtime: CoordinatorBackendLogicalExecutionRuntime,
-        worker_closed_participations: Arc<Mutex<BTreeSet<ParticipationRef>>>,
-        closure_epoch: watch::Sender<u64>,
-    ) -> Self {
-        let (capacity_epoch, _) = watch::channel(0);
-        Self {
-            inner: Arc::new(LogicalReplacementQualificationState {
-                runtime,
-                candidates: Mutex::new(BTreeMap::new()),
-                busy: AtomicBool::new(false),
-                capacity_epoch,
-                worker_closed_participations,
-                closure_epoch,
-            }),
-        }
-    }
-
-    fn register_candidate(
-        &self,
-        execution: novarocks_execution_types::QueryExecutionId,
-        snapshot: &novarocks_query::api::WorkerTopologySnapshot,
-    ) -> Result<(), AttemptPreparationError> {
-        let mut targets = BTreeMap::new();
-        let mut observations = BTreeMap::new();
-        for target in snapshot.targets() {
-            let process = target.process_id().map_err(|error| {
-                attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
-            })?;
-            if let Some(observation) = self
-                .inner
-                .runtime
-                .process_observation
-                .bind_process_at_endpoint(process, target.descriptor().endpoint())
-            {
-                observations.insert(process, observation);
-            }
-            if targets.insert(process, target.clone()).is_some() {
-                return Err(attempt_failure(
-                    QueryFailureReason::PreparationProtocol,
-                    "replacement candidate topology repeats a Worker process",
-                ));
-            }
-        }
-        self.inner
-            .candidates
-            .lock()
-            .expect("replacement candidate registry")
-            .insert(
-                execution,
-                ReplacementCandidate {
-                    topology_revision: snapshot.revision(),
-                    targets,
-                    observations,
-                },
-            );
-        Ok(())
-    }
-
-    async fn qualify(self, submission: ReplacementQualificationEffectSubmission) {
-        let request = submission.request().clone();
-        let mut cancellation = submission.subscribe_cancellation();
-        let expiry = tokio::time::Instant::from_std(request.absolute_expiry());
-        let qualification = self.qualify_request(&request, cancellation.clone());
-        tokio::pin!(qualification);
-        tokio::select! {
-            biased;
-            result = &mut qualification => match result {
-                Ok(reservation) => match QualifiedReplacementReservation::try_new(
-                    submission.request(),
-                    Box::new(reservation),
-                ) {
-                    Ok(reservation) => {
-                        let _ = submission.qualified(reservation);
-                    }
-                    Err(error) => submission.refused(error),
-                },
-                Err(error) => submission.refused(error),
-            },
-            stop = wait_for_stop(&mut cancellation, expiry) => {
-                // The original QA result may settle before transport exits.
-                // Keep driving the same qualification and its physical Join.
-                submission.refused(replacement_send_stopped(stop));
-                if let Ok(reservation) = qualification.await {
-                    Box::new(reservation).abandon();
-                }
-            }
-        }
-        self.inner.busy.store(false, Ordering::Release);
-        self.inner
-            .capacity_epoch
-            .send_modify(|epoch| *epoch = epoch.saturating_add(1));
-    }
-
-    async fn qualify_request(
-        &self,
-        request: &ReplacementQualificationRequest,
-        mut cancellation: watch::Receiver<bool>,
-    ) -> Result<CoordinatorAttemptIsolationReservation, ReplacementQualificationFailure> {
-        #[cfg(all(test, novarocks_dev_controls))]
-        if let Some(probe) = &self.inner.runtime.original_install_probe {
-            probe.observe_qualification(request);
-        }
-        if *cancellation.borrow() {
-            return Err(ReplacementQualificationFailure::Rejected);
-        }
-        let (failed, replacement) = {
-            let candidates = self
-                .inner
-                .candidates
-                .lock()
-                .expect("replacement candidate registry");
-            (
-                candidates
-                    .get(&request.identity().failed())
-                    .cloned()
-                    .ok_or(ReplacementQualificationFailure::Rejected)?,
-                candidates
-                    .get(&request.identity().replacement())
-                    .cloned()
-                    .ok_or(ReplacementQualificationFailure::Rejected)?,
-            )
-        };
-        let mut closure_epoch = self.inner.closure_epoch.subscribe();
-        let mut process_epoch = self
-            .inner
-            .runtime
-            .process_observation
-            .subscribe_process_changes();
-        for participation in request.failed_participations() {
-            let target = failed
-                .targets
-                .get(&participation.worker_process_id())
-                .ok_or(ReplacementQualificationFailure::InvalidReservation)?;
-            let endpoint = target
-                .endpoint()
-                .map_err(|_| ReplacementQualificationFailure::InvalidReservation)?;
-            wait_for_failed_participation_isolation(
-                &self.inner.runtime.process_observation,
-                failed
-                    .observations
-                    .get(&participation.worker_process_id())
-                    .map(Arc::as_ref),
-                *participation,
-                &endpoint,
-                &self.inner.worker_closed_participations,
-                &mut closure_epoch,
-                &mut process_epoch,
-                &mut cancellation,
-                request.absolute_expiry(),
-            )
-            .await?;
-        }
-        let admissions = acquire_replacement_admissions(
-            &self.inner.runtime,
-            request,
-            &replacement,
-            cancellation,
-        )
-        .await?;
-        Ok(CoordinatorAttemptIsolationReservation {
-            #[cfg(all(test, novarocks_dev_controls))]
-            original_probe: self
-                .inner
-                .runtime
-                .original_install_probe
-                .as_ref()
-                .map(Arc::downgrade),
-            identity: request.identity(),
-            topology_revision: replacement.topology_revision,
-            failed_participations: request.failed_participations().iter().copied().collect(),
-            admissions,
-            runtime: self.inner.runtime.data_runtime.clone(),
-        })
-    }
-}
-
-async fn wait_for_failed_participation_isolation(
-    process_observation: &WorkerProcessObservationService,
-    binding: Option<&dyn WorkerProcessObservationBinding>,
-    participation: ParticipationRef,
-    endpoint: &novarocks_execution::runtime::endpoint::RuntimeEndpoint,
-    worker_closed_participations: &Arc<Mutex<BTreeSet<ParticipationRef>>>,
-    closure_epoch: &mut watch::Receiver<u64>,
-    process_epoch: &mut watch::Receiver<u64>,
-    cancellation: &mut watch::Receiver<bool>,
-    absolute_expiry: Instant,
-) -> Result<(), ReplacementQualificationFailure> {
-    loop {
-        if *cancellation.borrow() {
-            return Err(ReplacementQualificationFailure::Rejected);
-        }
-        let observation = match binding {
-            Some(binding) => binding.observe(),
-            None => process_observation
-                .observe_process_at_endpoint(participation.worker_process_id(), endpoint),
-        };
-        let closed = worker_closed_participations
-            .lock()
-            .expect("logical Abort closed-participation facts")
-            .contains(&participation);
-        if failed_participation_allows_successor(&observation, closed) {
-            return Ok(());
-        }
-        tokio::select! {
-            _ = closure_epoch.changed() => {},
-            _ = process_epoch.changed() => {},
-            _ = cancellation.changed() => {},
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(absolute_expiry)) => {
-                tracing::warn!(?participation, "replacement failed-participation isolation expired");
-                return Err(ReplacementQualificationFailure::Expired);
-            }
-        }
-    }
-}
-
-fn failed_participation_allows_successor(
-    observation: &Result<
-        novarocks_query::api::WorkerProcessObservation,
-        novarocks_query::api::WorkerTopologyError,
-    >,
-    worker_closed: bool,
-) -> bool {
-    match observation {
-        Ok(novarocks_query::api::WorkerProcessObservation::Current) => worker_closed,
-        Ok(
-            novarocks_query::api::WorkerProcessObservation::Unobservable
-            | novarocks_query::api::WorkerProcessObservation::Replaced { .. },
-        )
-        | Err(_) => true,
-    }
-}
-
-struct LogicalReplacementReservation {
-    port: LogicalReplacementQualificationPort,
-    submitted: bool,
-}
-
-impl std::fmt::Debug for LogicalReplacementReservation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("LogicalReplacementReservation")
-    }
-}
-
-impl ReplacementQualificationEffectReservation for LogicalReplacementReservation {
-    fn submit(mut self: Box<Self>, submission: ReplacementQualificationEffectSubmission) {
-        self.submitted = true;
-        let port = self.port.clone();
-        let runtime = port.inner.runtime.data_runtime.clone();
-        runtime.spawn(async move { port.qualify(submission).await });
-    }
-}
-
-impl Drop for LogicalReplacementReservation {
-    fn drop(&mut self) {
-        if !self.submitted {
-            self.port.inner.busy.store(false, Ordering::Release);
-            self.port
-                .inner
-                .capacity_epoch
-                .send_modify(|epoch| *epoch = epoch.saturating_add(1));
-        }
-    }
-}
-
-impl ReplacementQualificationEffectPort for LogicalReplacementQualificationPort {
-    fn subscribe_capacity(&self) -> watch::Receiver<u64> {
-        self.inner.capacity_epoch.subscribe()
-    }
-
-    fn try_reserve(
-        &self,
-        _request: &ReplacementQualificationRequest,
-    ) -> ReplacementQualificationEffectAdmission {
-        if self
-            .inner
-            .busy
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            ReplacementQualificationEffectAdmission::Backpressured
-        } else {
-            ReplacementQualificationEffectAdmission::Admitted(Box::new(
-                LogicalReplacementReservation {
-                    port: self.clone(),
-                    submitted: false,
-                },
-            ))
-        }
-    }
-}
-
-struct CoordinatorAttemptIsolationReservation {
-    #[cfg(all(test, novarocks_dev_controls))]
-    original_probe: Option<Weak<original_install_fixture::OriginalInstallProbe>>,
-    identity: ReplacementQualificationIdentity,
-    topology_revision: u64,
-    failed_participations: BTreeSet<ParticipationRef>,
-    admissions: Box<[QualifiedWorkerAdmission]>,
-    runtime: CoordinatorDataRuntime,
-}
-
-impl std::fmt::Debug for CoordinatorAttemptIsolationReservation {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CoordinatorAttemptIsolationReservation")
-            .field("identity", &self.identity)
-            .field("topology_revision", &self.topology_revision)
-            .field("admissions", &self.admissions.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl AttemptIsolationReservation for CoordinatorAttemptIsolationReservation {
-    fn identity(&self) -> ReplacementQualificationIdentity {
-        self.identity
-    }
-
-    fn topology_revision(&self) -> u64 {
-        self.topology_revision
-    }
-
-    fn admissions(&self) -> &[QualifiedWorkerAdmission] {
-        &self.admissions
-    }
-
-    fn validate_binding(
-        &self,
-        failed_participations: &[ParticipationRef],
-    ) -> Result<(), ReplacementQualificationFailure> {
-        let expected = failed_participations
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        (expected == self.failed_participations)
-            .then_some(())
-            .ok_or(ReplacementQualificationFailure::InvalidReservation)
-    }
-
-    fn activate(
-        self: Box<Self>,
-    ) -> Result<Box<dyn ActiveAttemptIsolationOwner>, AttemptIsolationActivationFailure> {
-        Ok(Box::new(CoordinatorActiveIsolationOwner {
-            #[cfg(all(test, novarocks_dev_controls))]
-            original_probe: self.original_probe,
-            execution: self.identity.replacement(),
-            runtime: self.runtime.clone(),
-            admissions: Some(self.admissions),
-        }))
-    }
-
-    fn abandon(self: Box<Self>) {
-        retain_admissions_until_expiry(self.runtime.clone(), self.admissions);
-    }
-}
-
-struct CoordinatorActiveIsolationOwner {
-    #[cfg(all(test, novarocks_dev_controls))]
-    original_probe: Option<Weak<original_install_fixture::OriginalInstallProbe>>,
-    execution: novarocks_execution_types::QueryExecutionId,
-    runtime: CoordinatorDataRuntime,
-    admissions: Option<Box<[QualifiedWorkerAdmission]>>,
-}
-
-impl std::fmt::Debug for CoordinatorActiveIsolationOwner {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("CoordinatorActiveIsolationOwner")
-            .field("execution", &self.execution)
-            .field(
-                "admissions",
-                &self.admissions.as_ref().map(|value| value.len()),
-            )
-            .finish_non_exhaustive()
-    }
-}
-
-impl ActiveAttemptIsolationOwner for CoordinatorActiveIsolationOwner {
-    fn execution(&self) -> novarocks_execution_types::QueryExecutionId {
-        self.execution
-    }
-
-    fn finish(mut self: Box<Self>) {
-        self.admissions.take();
-        #[cfg(all(test, novarocks_dev_controls))]
-        if let Some(probe) = self.original_probe.as_ref().and_then(Weak::upgrade) {
-            probe.observe_isolation_finish(self.execution);
-        }
-    }
-
-    fn abandon(mut self: Box<Self>) {
-        if let Some(admissions) = self.admissions.take() {
-            retain_admissions_until_expiry(self.runtime.clone(), admissions);
-        }
-    }
-}
-
-fn retain_admissions_until_expiry(
-    runtime: CoordinatorDataRuntime,
-    admissions: Box<[QualifiedWorkerAdmission]>,
-) {
-    let duration = admissions
-        .iter()
-        .map(|admission| admission.receipt().valid_for().get())
-        .max()
-        .unwrap_or_default();
-    runtime.spawn(async move {
-        tokio::time::sleep(duration).await;
-        drop(admissions);
-    });
-}
-
-async fn acquire_replacement_admissions(
-    runtime: &CoordinatorBackendLogicalExecutionRuntime,
-    qualification: &ReplacementQualificationRequest,
-    candidate: &ReplacementCandidate,
-    mut cancellation: watch::Receiver<bool>,
-) -> Result<Box<[QualifiedWorkerAdmission]>, ReplacementQualificationFailure> {
-    let mut backends = Vec::with_capacity(qualification.replacement_participations().len());
-    for participation in qualification.replacement_participations() {
-        let target = candidate
-            .targets
-            .get(&participation.worker_process_id())
-            .ok_or(ReplacementQualificationFailure::InvalidReservation)?;
-        if target.descriptor().process_id() != participation.worker_process_id() {
-            return Err(ReplacementQualificationFailure::InvalidReservation);
-        }
-        backends.push(target.descriptor().clone());
-    }
-    let backends: Arc<[_]> = backends.into();
-    let authority = qualification
-        .backend_action_authority()
-        .map_err(|_| ReplacementQualificationFailure::InvalidReservation)?;
-    let valid_for = LeaseValidFor::new(crate::task_execution::sources::ADMISSION_TICKET_VALID_FOR)
-        .map_err(|_| ReplacementQualificationFailure::InvalidReservation)?;
-    let attempt_runtime = runtime
-        .attempt_runtime
-        .upgrade()
-        .ok_or(ReplacementQualificationFailure::EffectOwnerClosed)?;
-    let scope = attempt_runtime
-        .open_replacement_qualification()
-        .map_err(|error| match error {
-            ReplacementQualificationScopeError::Closed => {
-                ReplacementQualificationFailure::EffectOwnerClosed
-            }
-            ReplacementQualificationScopeError::Runtime(error) => {
-                tracing::warn!(?error, "replacement qualification scope admission failed");
-                ReplacementQualificationFailure::InvalidReservation
-            }
-        })?;
-    let parent = scope.parent();
-    let layout = attempt_runtime.transport_capacity();
-    let executor = runtime.data_runtime.handle();
-    let expiry = tokio::time::Instant::from_std(qualification.absolute_expiry());
-    let mut admissions = PendingReplacementAdmissions::new(runtime.data_runtime.clone());
-    let mut unresolved = None;
-    let acquire = async {
-        for (index, participation) in qualification
-            .replacement_participations()
-            .iter()
-            .enumerate()
-        {
-            if *cancellation.borrow() {
-                return Err(ReplacementQualificationFailure::Rejected);
-            }
-            let request = AcquireParticipationAdmissionTicket::new(
-                TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
-                    .expect("fresh UUIDv7 is a valid TaskOperationId"),
-                *participation,
-                valid_for,
-                candidate
-                    .targets
-                    .get(&participation.worker_process_id())
-                    .expect("replacement participation target checked above")
-                    .admission_epoch_capability(),
-            );
-            let client =
-                Client::for_backend_in(backends.clone(), index, runtime.data_runtime.clone());
-            let mut retry_delay = runtime.task_update_retry_policy.initial_backoff();
-            let mut send_generation = NonZeroU64::MIN;
-            loop {
-                let key = SendKey {
-                    operation: request.envelope().operation_id(),
-                    generation: SendGeneration::new(AttemptActionId::new(send_generation)),
-                };
-                let context = SingleSendContext {
-                    ledger: attempt_runtime.ledger(),
-                    scope: parent.scope(),
-                    layout,
-                    transport: layout.transport_budget(),
-                    authority,
-                    client: &client,
-                    apply: runtime.data_runtime.apply_send_port(),
-                    clock: &runtime.clock,
-                    observer: ConsumerId::new(1).unwrap(),
-                    executor,
-                };
-                let sent = match send_replacement_admission(
-                    context,
-                    parent,
-                    ReplacementQualificationScope::GENERATION,
-                    request,
-                    key,
-                    &mut cancellation,
-                    expiry,
-                )
-                .await
-                {
-                    Ok(sent) => sent,
-                    Err(ReplacementSendError::StoppedBeforeHandoff(stop)) => {
-                        return Err(replacement_send_stopped(stop));
-                    }
-                    Err(ReplacementSendError::Send(SingleSendError::Governance(error))) => {
-                        return Err(ReplacementQualificationFailure::DomainRefused(
-                            error.failure_fact(),
-                        ));
-                    }
-                    Err(error) => {
-                        tracing::warn!(?error, "replacement admission transport failed");
-                        if matches!(&error, ReplacementSendError::Send(original) if original.exit_unproven())
-                        {
-                            unresolved = Some(error);
-                            return Err(ReplacementQualificationFailure::OutcomeUnknown);
-                        }
-                        return Err(ReplacementQualificationFailure::InvalidReservation);
-                    }
-                };
-                let receipt = sent.original.receipt.as_ref();
-                if let Some((OperationOutcome::Accepted | OperationOutcome::Idempotent, receipt)) =
-                    receipt.and_then(|ack| ack.worker_outcome.zip(ack.ticket))
-                {
-                    admissions.push(QualifiedWorkerAdmission::try_new(
-                        qualification.identity().replacement(),
-                        request,
-                        receipt,
-                    )?);
-                    if let Some(stop) = sent.stopped {
-                        return Err(replacement_send_stopped(stop));
-                    }
-                    break;
-                }
-                if let Some(stop) = sent.stopped {
-                    return Err(replacement_send_stopped(stop));
-                }
-                if receipt.is_some_and(|ack| ack.worker_outcome.is_some())
-                    || sent.original.rejected_attachment.is_some()
-                {
-                    return Err(ReplacementQualificationFailure::Rejected);
-                }
-                match sent.original.preparation_failure() {
-                    Some(
-                        PreparationFailure::WorkloadAdmission(error)
-                        | PreparationFailure::Governance(error),
-                    ) => {
-                        return Err(ReplacementQualificationFailure::DomainRefused(
-                            error.failure_fact(),
-                        ));
-                    }
-                    Some(PreparationFailure::Runtime(_) | PreparationFailure::Layout(_)) => {
-                        return Err(ReplacementQualificationFailure::InvalidReservation);
-                    }
-                    Some(_) => return Err(ReplacementQualificationFailure::Rejected),
-                    None => {}
-                }
-                if let Some(receipt) = receipt {
-                    tracing::debug!(
-                        dispatch = ?receipt.dispatch,
-                        governance = ?receipt.governance,
-                        "replacement dispatch completed without a Worker verdict"
-                    );
-                }
-                // Replay the immutable request with a fresh original WC input
-                // and a new send generation. Backpressure within one send never
-                // reissues a ticket or advances this logical replay counter.
-                tokio::select! {
-                    biased;
-                    _ = cancellation.changed() => return Err(ReplacementQualificationFailure::Rejected),
-                    _ = tokio::time::sleep_until(expiry) => return Err(ReplacementQualificationFailure::Expired),
-                    _ = tokio::time::sleep(retry_delay) => {},
-                }
-                retry_delay = retry_delay
-                    .saturating_mul(2)
-                    .min(runtime.task_update_retry_policy.max_backoff());
-                send_generation = send_generation
-                    .checked_add(1)
-                    .ok_or(ReplacementQualificationFailure::InvalidReservation)?;
-            }
-        }
-        Ok(())
-    };
-    let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(acquire)).await;
-    let result = match result {
-        Ok(result) => result,
-        Err(panic) => {
-            attempt_runtime.retain_replacement_failure(scope, panic);
-            return Err(ReplacementQualificationFailure::OutcomeUnknown);
-        }
-    };
-    if let Some(failure) = unresolved {
-        attempt_runtime.retain_replacement_failure(scope, failure);
-    } else if let Err(error) = attempt_runtime.finish_replacement_qualification(scope) {
-        tracing::warn!(?error, "replacement qualification scope exit is unresolved");
-        return Err(ReplacementQualificationFailure::OutcomeUnknown);
-    }
-    if result == Err(ReplacementQualificationFailure::Expired) {
-        tracing::warn!(identity = ?qualification.identity(), "replacement admission acquisition expired");
-    }
-    result?;
-    Ok(admissions.finish())
-}
-
-fn replacement_send_stopped(stop: ReplacementSendStop) -> ReplacementQualificationFailure {
-    match stop {
-        ReplacementSendStop::Cancelled => ReplacementQualificationFailure::Rejected,
-        ReplacementSendStop::Expired => ReplacementQualificationFailure::Expired,
-    }
-}
-
-struct PendingReplacementAdmissions {
-    runtime: CoordinatorDataRuntime,
-    admissions: Option<Vec<QualifiedWorkerAdmission>>,
-}
-
-impl PendingReplacementAdmissions {
-    fn new(runtime: CoordinatorDataRuntime) -> Self {
-        Self {
-            runtime,
-            admissions: Some(Vec::new()),
-        }
-    }
-
-    fn push(&mut self, admission: QualifiedWorkerAdmission) {
-        self.admissions
-            .as_mut()
-            .expect("pending replacement admissions remain armed")
-            .push(admission);
-    }
-
-    fn finish(mut self) -> Box<[QualifiedWorkerAdmission]> {
-        self.admissions
-            .take()
-            .expect("pending replacement admissions finish once")
-            .into_boxed_slice()
-    }
-}
-
-impl Drop for PendingReplacementAdmissions {
-    fn drop(&mut self) {
-        let Some(admissions) = self.admissions.take() else {
-            return;
-        };
-        if !admissions.is_empty() {
-            retain_admissions_until_expiry(self.runtime.clone(), admissions.into_boxed_slice());
-        }
-    }
-}
+use novarocks_query::api::{WorkerProcessObservationService, WorkerTopologyService};
 
 /// Stateless process adapter which consumes the exact Backend seed already
 /// sealed into an executable Query Application request.
@@ -1059,12 +340,6 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             )?);
             let (logical_binding, composition) = self.runtime.logical_composition(false)?;
             let (description, template, options) = read.take().unwrap().into_parts();
-            let closed = logical_binding.closed_participations();
-            let replacements = LogicalReplacementQualificationPort::new(
-                self.runtime.clone(),
-                closed.rows(),
-                closed.epoch(),
-            );
             let factory = ProductionDormantAttemptFactory {
                 logical_binding,
                 statement: original.statement_execution(),
@@ -1073,7 +348,6 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 options,
                 diagnostics: ComputationDiagnostics::None,
                 initial_credentials: None,
-                replacements: replacements.clone(),
                 handoffs: None,
                 pending_projection: None,
                 pending_handoff: None,
@@ -1092,7 +366,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 self.runtime.observations.clone(),
             );
             original.request = Some(
-                QueryExecutionRequest::bind(description, None, attempts)
+                QueryExecutionRequest::bind(description, attempts)
                     .with_logical_runtime(composition)
                     .with_result_capacity(capacity.clone())?,
             );
@@ -1207,12 +481,6 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 diagnostics,
                 initial_credentials,
             } = computation.take().unwrap();
-            let closed = logical_binding.closed_participations();
-            let replacements = LogicalReplacementQualificationPort::new(
-                self.runtime.clone(),
-                closed.rows(),
-                closed.epoch(),
-            );
             let factory = ProductionDormantAttemptFactory {
                 logical_binding,
                 statement: original.statement_execution(),
@@ -1221,7 +489,6 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 options,
                 diagnostics,
                 initial_credentials: initial_credentials.map(|c| Arc::downgrade(&c)),
-                replacements: replacements.clone(),
                 handoffs: Some(handoffs.reserve_view()),
                 pending_projection: None,
                 pending_handoff: None,
@@ -1241,7 +508,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             );
             // All fallible carrier checks ran while the original computation
             // and unique owner still occupied the caller's stable fields.
-            let request = QueryExecutionRequest::bind(description, None, attempts)
+            let request = QueryExecutionRequest::bind(description, attempts)
                 .with_logical_runtime(composition)
                 .with_result_capacity(capacity.clone())?
                 .with_internal_consumer(consumer)?;
@@ -1387,19 +654,10 @@ pub(crate) type CoordinatorRootRowsRuntime = RootRelayBinding;
 pub(crate) trait CoordinatorDormantAttemptBehavior<M = ManifestBoundAttemptInputs>:
     std::fmt::Debug + Send + 'static
 {
-    fn poll_bind_qualification(
-        &mut self,
-        inputs: &mut M,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>>;
-
     fn activate<'a>(
         &'a mut self,
         _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         inputs: &'a mut M,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> AttemptActivationFuture<'a>;
 
@@ -1415,14 +673,6 @@ pub(crate) trait CoordinatorDormantAttemptFactory: std::fmt::Debug + Send + 'sta
         &mut self,
         request: &AttemptPreparationRequest,
     ) -> Result<Self::Behavior, AttemptPreparationError>;
-
-    fn register_candidate(
-        &mut self,
-        _execution: novarocks_execution_types::QueryExecutionId,
-        _snapshot: &novarocks_query::api::WorkerTopologySnapshot,
-    ) -> Result<(), AttemptPreparationError> {
-        Ok(())
-    }
 }
 
 /// C3's exact-manifest runtime projection consumed by the concrete Task
@@ -1437,7 +687,7 @@ pub(crate) trait CoordinatorDormantAttemptFactory: std::fmt::Debug + Send + 'sta
 pub(crate) trait CoordinatorManifestAttemptProjection:
     std::fmt::Debug + Send + 'static
 {
-    fn poll_bind_qualification(
+    fn poll_bind_controls(
         &mut self,
         manifest: &TaskManifestBinding,
         cx: &mut std::task::Context<'_>,
@@ -1448,9 +698,6 @@ pub(crate) trait CoordinatorManifestAttemptProjection:
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
         manifest: &'a TaskManifestBinding,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> std::pin::Pin<
         Box<
@@ -1667,7 +914,6 @@ struct DormantManifestHost {
     ready: Option<AttemptReady>,
     establish: AttemptEstablishFacts,
     establish_preparation: crate::task_execution::host::transport::EstablishMaterialPreparation,
-    replacements: Option<Box<[ReplacementWorkerAdmissionEvidence]>>,
     participations: Box<[ParticipationRef]>,
     subscriptions: Option<StagedSubscriptionEndpoints>,
     authority: novarocks_workload_control::joint_admission::RpcAsyncActionAuthority,
@@ -1741,13 +987,6 @@ impl ProjectedManifestAttempt {
                         .expect("same original credentials"),
                 ),
                 self.original_root_port.clone(),
-                host.replacements.as_deref().unwrap_or(&[]),
-                &host
-                    .logical_binding
-                    .closed_participations()
-                    .rows()
-                    .lock()
-                    .unwrap(),
             );
             row.wait_for_release().await;
             Some(row)
@@ -1838,7 +1077,6 @@ impl ProjectedManifestAttempt {
             original_exit: &mut host.original_exit,
             prepared,
             establish: &mut host.establish_preparation,
-            replacements: host.replacements.as_deref(),
             subscriptions: host
                 .subscriptions
                 .take()
@@ -1964,7 +1202,6 @@ struct ProductionDormantAttemptFactory {
     options: Arc<ResolvedQueryOptions>,
     diagnostics: ComputationDiagnostics,
     initial_credentials: Option<Weak<InitialComputationCredentials>>,
-    replacements: LogicalReplacementQualificationPort,
     handoffs: Option<AttemptHandoffReserveView>,
     pending_projection: Option<ProductionManifestAttemptProjection>,
     pending_handoff: Option<AttemptHandoffProducer>,
@@ -2048,18 +1285,9 @@ impl CoordinatorDormantAttemptFactory for ProductionDormantAttemptFactory {
             },
         ))
     }
-
-    fn register_candidate(
-        &mut self,
-        execution: novarocks_execution_types::QueryExecutionId,
-        snapshot: &novarocks_query::api::WorkerTopologySnapshot,
-    ) -> Result<(), AttemptPreparationError> {
-        self.replacements.register_candidate(execution, snapshot)
-    }
 }
 
-/// The fixed factory reserves this attempt's independent handoff cell before
-/// projection. Borrowed initialization never owns a replacement's resource cell.
+/// Reserve the original resource cell before projection.
 struct RegisteredManifestAttemptProjection {
     base: ProductionManifestAttemptProjection,
     handoff: Option<AttemptHandoffProducer>,
@@ -2074,12 +1302,12 @@ impl std::fmt::Debug for RegisteredManifestAttemptProjection {
     }
 }
 impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjection {
-    fn poll_bind_qualification(
+    fn poll_bind_controls(
         &mut self,
         manifest: &TaskManifestBinding,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-        self.base.poll_bind_qualification(manifest, cx)
+        self.base.poll_bind_controls(manifest, cx)
     }
 
     fn project<'a>(
@@ -2087,7 +1315,6 @@ impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjectio
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
         manifest: &'a TaskManifestBinding,
-        replacement_admissions: Option<Box<[ReplacementWorkerAdmissionEvidence]>>,
         cancellation: CancellationView,
     ) -> std::pin::Pin<
         Box<
@@ -2107,13 +1334,7 @@ impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjectio
         Box::pin(async move {
             self.pending_projected = Some(
                 self.base
-                    .project(
-                        activation_identity,
-                        prepared,
-                        manifest,
-                        replacement_admissions,
-                        cancellation,
-                    )
+                    .project(activation_identity, prepared, manifest, cancellation)
                     .await?,
             );
             let projected = self.pending_projected.as_mut().unwrap();
@@ -2158,7 +1379,7 @@ impl CoordinatorManifestAttemptProjection for RegisteredManifestAttemptProjectio
 }
 
 impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjection {
-    fn poll_bind_qualification(
+    fn poll_bind_controls(
         &mut self,
         manifest: &TaskManifestBinding,
         cx: &mut std::task::Context<'_>,
@@ -2201,9 +1422,6 @@ impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjectio
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
         manifest: &'a TaskManifestBinding,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> std::pin::Pin<
         Box<
@@ -2214,14 +1432,8 @@ impl CoordinatorManifestAttemptProjection for ProductionManifestAttemptProjectio
         >,
     > {
         Box::pin(async move {
-            self.project_attempt(
-                activation_identity,
-                prepared,
-                manifest,
-                replacement_admissions,
-                cancellation,
-            )
-            .await
+            self.project_attempt(activation_identity, prepared, manifest, cancellation)
+                .await
         })
     }
 
@@ -2258,9 +1470,6 @@ impl ProductionManifestAttemptProjection {
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         prepared: PreparedDistributedQuery,
         manifest: &TaskManifestBinding,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> Result<ProjectedManifestAttempt, AttemptActivationFailure> {
         if activation_identity.execution() != manifest.execution() {
@@ -2278,12 +1487,9 @@ impl ProductionManifestAttemptProjection {
                 "the original Backend initializer still owns its source disposition",
             ));
         }
-        // Recovery has already driven this SAME original field before its
-        // qualification RPC. Initial activation drives it for the first time.
-        std::future::poll_fn(|cx| self.poll_bind_qualification(manifest, cx)).await?;
+        std::future::poll_fn(|cx| self.poll_bind_controls(manifest, cx)).await?;
         // Full parent D was bound by the original exact manifest above. One
         // positive cohort must precede writers, initializer, watch and every round RPC.
-        // Qualification has its own paid Action source after the same full-D gate.
         let source_count = backend_source_count(
             prepared.typed_scans().count(),
             manifest.participations().len(),
@@ -2371,7 +1577,7 @@ impl ProductionManifestAttemptProjection {
         )
         .map_err(projection_message)?;
         // The original action strongly owns and drives this source until all
-        // active/retired initializers actually exit. A scope cannot replace it.
+        // original initializers actually exit. A scope cannot replace it.
         let unavailable = || {
             projection_message("original metadata I/O source exited before Backend initialization")
         };
@@ -2637,13 +1843,6 @@ impl ProductionManifestAttemptProjection {
             inputs.statement_detail = statement_detail_nodes
                 .and_then(|plan_nodes| inputs.graph.statement_detail_plan(&plan_nodes));
         }
-        if let Some(admissions) = replacement_admissions.as_deref() {
-            crate::task_execution::manifest_projection::validate_replacement_admissions(
-                inputs.graph.participations().copied(),
-                admissions,
-            )
-            .map_err(|error| projection_message(error.to_string()))?;
-        }
         let root = inputs.graph.root_identity();
         let participations = inputs.graph.participations().copied().collect::<Box<[_]>>();
         let cohort = self
@@ -2744,7 +1943,6 @@ impl ProductionManifestAttemptProjection {
                 establish,
                 establish_preparation:
                     crate::task_execution::host::transport::EstablishMaterialPreparation::new(),
-                replacements: replacement_admissions,
                 participations,
                 subscriptions: Some(subscriptions),
                 authority: self.backend_actions.clone(),
@@ -2840,24 +2038,10 @@ impl<P> CoordinatorDormantAttemptBehavior for CoordinatorTaskProtocolDormantBeha
 where
     P: CoordinatorManifestAttemptProjection,
 {
-    fn poll_bind_qualification(
-        &mut self,
-        inputs: &mut ManifestBoundAttemptInputs,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-        // Binding needs only the exact retained manifest; it must not invoke
-        // access.instantiate, a writer, initializer, watch or network request.
-        self.projection
-            .poll_bind_qualification(inputs.manifest(), cx)
-    }
-
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         inputs: &'a mut ManifestBoundAttemptInputs,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> AttemptActivationFuture<'a> {
         Box::pin(async move {
@@ -2883,7 +2067,6 @@ where
                         activation_identity,
                         prepared,
                         manifest,
-                        replacement_admissions,
                         cancellation.clone(),
                     )
                     .await?
@@ -3107,9 +2290,6 @@ where
     fn activate_retained<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> AttemptActivationFuture<'a> {
         self.behavior.activate(
@@ -3117,7 +2297,6 @@ where
             self.manifest_inputs
                 .as_mut()
                 .expect("activation retains its original manifest inputs"),
-            replacement_admissions,
             cancellation,
         )
     }
@@ -3168,29 +2347,10 @@ where
             .and_then(SnapshotBoundDormantAttemptInputs::catalog_placement)
     }
 
-    fn poll_bind_qualification(
-        &mut self,
-        schedule: &AttemptSchedule,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-        if let Err(error) = self.bind_manifest(schedule) {
-            return std::task::Poll::Ready(Err(error));
-        }
-        self.behavior.poll_bind_qualification(
-            self.manifest_inputs
-                .as_mut()
-                .expect("same original bound successor manifest"),
-            cx,
-        )
-    }
-
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         schedule: &'a AttemptSchedule,
-        replacement_admissions: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> AttemptActivationFuture<'a> {
         if activation_identity.execution() != schedule.execution() {
@@ -3203,7 +2363,7 @@ where
         if let Err(error) = self.bind_manifest(schedule) {
             return Box::pin(async move { Err(error) });
         }
-        self.activate_retained(activation_identity, replacement_admissions, cancellation)
+        self.activate_retained(activation_identity, cancellation)
     }
 
     fn converge<'a>(&'a mut self, cancellation: CancellationView) -> AttemptConvergenceFuture<'a> {
@@ -3215,14 +2375,12 @@ where
 ///
 /// Each call captures membership once, derives the Query Application placement
 /// inputs from the owner that retains that capture, and returns a dormant owner
-/// which must consume the same capture at activation. Recovery calls reuse the
-/// immutable template while capturing a new snapshot for the new attempt.
+/// which must consume the same capture at activation.
 pub(crate) struct CoordinatorAttemptPreparationPort<F: CoordinatorDormantAttemptFactory> {
     state: CoordinatorAttemptPreparationState<F>,
 }
 
 struct CoordinatorAttemptPreparationState<F: CoordinatorDormantAttemptFactory> {
-    pending_changes: Option<watch::Receiver<u64>>,
     pending_snapshot: Option<novarocks_query::api::WorkerTopologySnapshot>,
     pending_inputs: Option<SnapshotBoundDormantAttemptInputs>,
     pending_behavior: Option<F::Behavior>,
@@ -3271,7 +2429,6 @@ where
     ) -> Self {
         Self {
             state: CoordinatorAttemptPreparationState {
-                pending_changes: None,
                 pending_snapshot: None,
                 pending_inputs: None,
                 pending_behavior: None,
@@ -3301,26 +2458,11 @@ where
     ) -> AttemptPreparationFuture<'a> {
         let state = &mut self.state;
         Box::pin(async move {
-            let cancellation = request.cancellation();
             #[cfg(novarocks_dev_controls)]
             if let Some(observation) = &state.observation {
                 observation.bind_attempt(request.execution());
             }
-            // A failed attempt can be replaced on the same live processes once
-            // its exact participations are fenced. Qualification, not a topology
-            // revision change, enforces that isolation before activation. A typed
-            // failed process additionally constrains successor placement.
-            if state.pending_changes.is_none() {
-                state.pending_changes = Some(state.topology.subscribe_changes());
-            }
-            wait_for_attempt_topology_in(
-                &state.topology,
-                state.pending_changes.as_mut().unwrap(),
-                &mut state.pending_snapshot,
-                request.topology_requirement(),
-                &cancellation,
-            )
-            .await?;
+            state.pending_snapshot = Some(capture_attempt_topology(&state.topology)?);
             let snapshot = state.pending_snapshot.as_ref().unwrap();
             #[cfg(novarocks_dev_controls)]
             let nominated_execution = state
@@ -3367,9 +2509,6 @@ where
                     })?;
                 }
             }
-            state
-                .dormant_factory
-                .register_candidate(request.execution(), snapshot)?;
             state.pending_scheduling =
                 Some(state.template.attempt_scheduling_facts().map_err(|error| {
                     attempt_failure(QueryFailureReason::PreparationProtocol, error)
@@ -3403,73 +2542,6 @@ where
     }
 }
 
-#[cfg(test)]
-async fn wait_for_attempt_topology(
-    topology: &WorkerTopologyService,
-    requirement: novarocks_query::api::AttemptTopologyRequirement,
-    cancellation: &CancellationView,
-) -> Result<novarocks_query::api::WorkerTopologySnapshot, AttemptPreparationError> {
-    let mut changes = topology.subscribe_changes();
-    let mut snapshot = None;
-    wait_for_attempt_topology_in(
-        topology,
-        &mut changes,
-        &mut snapshot,
-        requirement,
-        cancellation,
-    )
-    .await?;
-    Ok(snapshot.unwrap())
-}
-
-async fn wait_for_attempt_topology_in(
-    topology: &WorkerTopologyService,
-    changes: &mut watch::Receiver<u64>,
-    retained_snapshot: &mut Option<novarocks_query::api::WorkerTopologySnapshot>,
-    requirement: novarocks_query::api::AttemptTopologyRequirement,
-    cancellation: &CancellationView,
-) -> Result<(), AttemptPreparationError> {
-    loop {
-        *retained_snapshot = Some(capture_attempt_topology(topology)?);
-        if topology_satisfies_requirement(retained_snapshot.as_ref().unwrap(), requirement) {
-            return Ok(());
-        }
-        tokio::select! {
-            reason = cancellation.cancelled() => {
-                let reason_fact = query_cancellation_reason(&reason);
-                return Err(attempt_failure(
-                    reason_fact,
-                    format!("Replacement topology wait was cancelled: {reason:?}"),
-                ));
-            }
-            changed = changes.changed() => {
-                if changed.is_err() {
-                    return Err(attempt_failure(
-                        QueryFailureReason::ObservationLost,
-                        "Replacement topology owner closed",
-                    ));
-                }
-            }
-        }
-    }
-}
-
-fn topology_satisfies_requirement(
-    snapshot: &novarocks_query::api::WorkerTopologySnapshot,
-    requirement: novarocks_query::api::AttemptTopologyRequirement,
-) -> bool {
-    match requirement {
-        novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot => true,
-        novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(process) => {
-            snapshot.targets().iter().any(|target| {
-                target
-                    .process_id()
-                    .is_ok_and(|candidate| candidate != process)
-            })
-        }
-    }
-}
-
 fn capture_attempt_topology(
     topology: &WorkerTopologyService,
 ) -> Result<novarocks_query::api::WorkerTopologySnapshot, AttemptPreparationError> {
@@ -3492,6 +2564,7 @@ fn query_cancellation_reason(
         _ => QueryFailureReason::Cancelled,
     }
 }
+
 fn attempt_failure(
     reason: QueryFailureReason,
     diagnostic: impl std::fmt::Display,
@@ -3536,15 +2609,13 @@ mod tests {
     }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use futures::FutureExt;
     use novarocks_cluster_types::WorkerProcessId;
-    use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_query::api::{
         AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
-        AttemptPreparationError, CancellationView,
+        CancellationView,
     };
     use novarocks_query::coordination::AttemptSchedule;
     use novarocks_workload_control::{
@@ -3553,451 +2624,12 @@ mod tests {
     };
 
     use super::{
-        AttemptFailureClass, CoordinatorDormantAttemptBehavior, QueryExecutionErrorKind,
-        RetainedAttemptInputs, SnapshotBoundDormantAttemptOwner, attempt_runtime_failure,
-        failed_participation_allows_successor, wait_for_failed_participation_isolation,
+        CoordinatorDormantAttemptBehavior, RetainedAttemptInputs, SnapshotBoundDormantAttemptOwner,
+        attempt_runtime_failure,
     };
-    use novarocks_execution::task_execution::AdmissionEpochCapability;
-    use novarocks_execution_types::WorkerProcessDescriptor;
-    use novarocks_query::api::{
-        LiveWorkerTarget, WorkerProcessObservation, WorkerProcessObservationPort,
-        WorkerProcessObservationService, WorkerTopologyError, WorkerTopologyPort,
-        WorkerTopologyService, WorkerTopologySnapshot, WorkerTopologyValidationError,
-    };
-
-    #[derive(Debug)]
-    struct FixedLiveTopology {
-        snapshot: std::sync::Mutex<WorkerTopologySnapshot>,
-        changes: tokio::sync::watch::Sender<u64>,
-    }
-
-    impl WorkerTopologyPort for FixedLiveTopology {
-        fn snapshot(&self) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
-            Ok(self.snapshot.lock().unwrap().clone())
-        }
-
-        fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
-            self.changes.subscribe()
-        }
-
-        fn validate_snapshot(
-            &self,
-            expected: &WorkerTopologySnapshot,
-        ) -> Result<(), WorkerTopologyValidationError> {
-            assert_eq!(expected, &*self.snapshot.lock().unwrap());
-            Ok(())
-        }
-
-        fn wait_for_eligible_after(
-            &self,
-            _revision: u64,
-            _deadline: Instant,
-        ) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
-            unreachable!("attempt preparation captures a live snapshot directly")
-        }
-
-        fn record_successful_stage(&self, _backend_idx: usize, _fragment_count: usize) {}
-    }
-
-    #[tokio::test]
-    async fn replacement_waits_for_other_capacity_without_rewriting_membership() {
-        use novarocks_query::api::AttemptTopologyRequirement;
-        let failed = novarocks_cluster_types::testkit::worker_process_id();
-        let remaining = novarocks_cluster_types::testkit::worker_process_id();
-        let target = |index, process| {
-            LiveWorkerTarget::new(
-                index,
-                WorkerProcessDescriptor::try_new(
-                    process,
-                    RuntimeEndpoint::new("127.0.0.1", 19100 + index as i32).unwrap(),
-                    RuntimeEndpoint::new(format!("control-{index}.test.invalid"), 19061).unwrap(),
-                    "test-deployment",
-                    "test-build",
-                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    8,
-                    Some(
-                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                            .unwrap(),
-                    ),
-                )
-                .unwrap(),
-                AdmissionEpochCapability::try_from_bytes([index as u8 + 1; 16]).unwrap(),
-            )
-        };
-        let (changes, _) = tokio::sync::watch::channel(7);
-        let mutable = Arc::new(FixedLiveTopology {
-            snapshot: std::sync::Mutex::new(
-                WorkerTopologySnapshot::try_new(7, vec![target(0, failed)]).unwrap(),
-            ),
-            changes,
-        });
-        let topology: WorkerTopologyService = mutable.clone();
-        let (_control, root, cancellation) = governed_cancellation();
-        {
-            let wait = super::wait_for_attempt_topology(
-                &topology,
-                AttemptTopologyRequirement::ExcludeProcess(failed),
-                &cancellation,
-            );
-            tokio::pin!(wait);
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut wait)
-                    .await
-                    .is_err()
-            );
-            // Losing all eligible targets cannot produce a schedulable replacement.
-            *mutable.snapshot.lock().unwrap() = WorkerTopologySnapshot::empty(8);
-            mutable.changes.send_replace(8);
-            assert!(
-                tokio::time::timeout(Duration::from_millis(20), &mut wait)
-                    .await
-                    .is_err()
-            );
-            // No restart is required: remaining live capacity can admit the successor.
-            *mutable.snapshot.lock().unwrap() =
-                WorkerTopologySnapshot::try_new(9, vec![target(0, failed), target(1, remaining)])
-                    .unwrap();
-            mutable.changes.send_replace(9);
-            let snapshot = tokio::time::timeout(Duration::from_secs(1), &mut wait)
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                snapshot
-                    .targets()
-                    .iter()
-                    .any(|target| target.process_id() == Ok(failed)),
-                "membership remains the owner's complete snapshot"
-            );
-            assert!(
-                snapshot
-                    .targets()
-                    .iter()
-                    .any(|target| target.process_id() == Ok(remaining))
-            );
-        }
-        *mutable.snapshot.lock().unwrap() =
-            WorkerTopologySnapshot::try_new(10, vec![target(1, remaining)]).unwrap();
-        mutable.changes.send_replace(10);
-        root.owner.cancel(CancellationReason::ClientDisconnected);
-        let cancelled = tokio::time::timeout(
-            Duration::from_secs(1),
-            super::wait_for_attempt_topology(
-                &topology,
-                AttemptTopologyRequirement::ExcludeProcess(remaining),
-                &cancellation,
-            ),
-        )
-        .await
-        .unwrap();
-        assert!(cancelled.is_err());
-    }
-
-    #[tokio::test]
-    async fn replacement_topology_wait_preserves_deadline_failure() {
-        let (changes, _) = tokio::sync::watch::channel(1);
-        let topology: WorkerTopologyService = Arc::new(FixedLiveTopology {
-            snapshot: std::sync::Mutex::new(WorkerTopologySnapshot::empty(1)),
-            changes,
-        });
-        let (_control, root, cancellation) = governed_cancellation();
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
-        let error = super::wait_for_attempt_topology(
-            &topology,
-            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(
-                novarocks_cluster_types::testkit::worker_process_id(),
-            ),
-            &cancellation,
-        )
-        .await
-        .unwrap_err();
-        let AttemptPreparationError::Runtime(failure) = error else {
-            panic!("runtime deadline failure expected")
-        };
-        assert_eq!(failure.class(), AttemptFailureClass::DeadlineExceeded);
-        assert_eq!(
-            failure.error().kind(),
-            QueryExecutionErrorKind::DeadlineExceeded
-        );
-    }
-
-    #[tokio::test]
-    async fn catalog_establish_failure_can_prepare_on_the_same_three_live_processes() {
-        let processes: Vec<_> = (0..3)
-            .map(|_| novarocks_cluster_types::testkit::worker_process_id())
-            .collect();
-        let targets = processes
-            .iter()
-            .enumerate()
-            .map(|(index, process)| {
-                let descriptor = WorkerProcessDescriptor::try_new(
-                    *process,
-                    RuntimeEndpoint::new("127.0.0.1", 19050 + index as i32).expect("test endpoint"),
-                    RuntimeEndpoint::new(format!("control-{index}.test.invalid"), 19061)
-                        .expect("test control endpoint"),
-                    "test-deployment",
-                    "test-build",
-                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    8,
-                    Some(
-                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                            .unwrap(),
-                    ),
-                )
-                .expect("test descriptor");
-                LiveWorkerTarget::new(
-                    index,
-                    descriptor,
-                    AdmissionEpochCapability::try_from_bytes([index as u8 + 1; 16])
-                        .expect("test admission epoch"),
-                )
-            })
-            .collect();
-        let snapshot = WorkerTopologySnapshot::try_new(7, targets).expect("live topology");
-        let (changes, _) = tokio::sync::watch::channel(snapshot.revision());
-        let topology: WorkerTopologyService = Arc::new(FixedLiveTopology {
-            snapshot: std::sync::Mutex::new(snapshot),
-            changes,
-        });
-
-        let first = super::capture_attempt_topology(&topology).expect("first attempt topology");
-        // A catalog Establish rejection changes no process identity or revision.
-        let (_control, _root, cancellation) = governed_cancellation();
-        let replacement = tokio::time::timeout(
-            Duration::from_millis(100),
-            super::wait_for_attempt_topology(
-                &topology,
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot,
-                &cancellation,
-            ),
-        )
-        .await
-        .expect("replacement preparation must not wait for membership")
-        .expect("replacement attempt topology");
-        assert_eq!(replacement.revision(), first.revision());
-        assert_eq!(replacement.targets().len(), 3);
-        assert_eq!(
-            replacement
-                .targets()
-                .iter()
-                .map(|target| target.process_id().expect("test process identity"))
-                .collect::<Vec<_>>(),
-            processes,
-        );
-
-        let old_participation = novarocks_execution_types::ParticipationRef::new(
-            QueryExecutionId::new(
-                QueryId::new(0x4567, 0x89ab),
-                AttemptId::new(1).expect("attempt one"),
-            )
-            .expect("test execution identity"),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            processes[0],
-        );
-        let endpoint = first.targets()[0].endpoint().expect("frozen endpoint");
-        let (process_epoch, _) = tokio::sync::watch::channel(0);
-        let observation: WorkerProcessObservationService = Arc::new(TestProcessObservation {
-            observation: std::sync::Mutex::new(WorkerProcessObservation::Current),
-            epoch: process_epoch,
-        });
-        let closed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-        let (closure_epoch, _) = tokio::sync::watch::channel(0);
-        let mut closure_changes = closure_epoch.subscribe();
-        let mut process_changes = observation.subscribe_process_changes();
-        let (_cancel, mut cancellation) = tokio::sync::watch::channel(false);
-        let qualification = wait_for_failed_participation_isolation(
-            &observation,
-            None,
-            old_participation,
-            &endpoint,
-            &closed,
-            &mut closure_changes,
-            &mut process_changes,
-            &mut cancellation,
-            Instant::now() + Duration::from_secs(1),
-        );
-        tokio::pin!(qualification);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(5), &mut qualification)
-                .await
-                .is_err(),
-            "the same live process must fence the old participation before replacement"
-        );
-        closed
-            .lock()
-            .expect("closed participations")
-            .insert(old_participation);
-        closure_epoch.send_modify(|epoch| *epoch += 1);
-        tokio::time::timeout(Duration::from_millis(100), &mut qualification)
-            .await
-            .expect("exact closure wakes qualification")
-            .expect("closed old participation permits replacement on unchanged topology");
-    }
-
     #[derive(Debug)]
     struct CapturedInputs {
         eligible_backends: Vec<WorkerProcessId>,
-    }
-
-    #[test]
-    fn readonly_replacement_waits_only_for_a_reachable_current_worker_to_close() {
-        let replacement = novarocks_cluster_types::testkit::worker_process_id();
-        assert!(!failed_participation_allows_successor(
-            &Ok(WorkerProcessObservation::Current),
-            false,
-        ));
-        assert!(failed_participation_allows_successor(
-            &Ok(WorkerProcessObservation::Current),
-            true,
-        ));
-        assert!(failed_participation_allows_successor(
-            &Ok(WorkerProcessObservation::Unobservable),
-            false,
-        ));
-        assert!(failed_participation_allows_successor(
-            &Ok(WorkerProcessObservation::Replaced {
-                current_process: replacement,
-            }),
-            false,
-        ));
-        assert!(failed_participation_allows_successor(
-            &Err(WorkerTopologyError::Unavailable {
-                message: "transient observation failure".to_string(),
-            }),
-            false,
-        ));
-    }
-
-    #[derive(Debug)]
-    struct TestProcessObservation {
-        observation: std::sync::Mutex<WorkerProcessObservation>,
-        epoch: tokio::sync::watch::Sender<u64>,
-    }
-
-    impl WorkerProcessObservationPort for TestProcessObservation {
-        fn subscribe_process_changes(&self) -> tokio::sync::watch::Receiver<u64> {
-            self.epoch.subscribe()
-        }
-
-        fn observe_process_at_endpoint(
-            &self,
-            _expected_process: WorkerProcessId,
-            _expected_endpoint: &RuntimeEndpoint,
-        ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-            Ok(*self.observation.lock().expect("test observation"))
-        }
-    }
-
-    #[tokio::test]
-    async fn current_worker_waits_for_abort_closure_under_the_same_deadline() {
-        let process = novarocks_cluster_types::testkit::worker_process_id();
-        let participation = novarocks_execution_types::ParticipationRef::new(
-            QueryExecutionId::new(
-                QueryId::new(0x1234, 0x5678),
-                AttemptId::new(1).expect("attempt one"),
-            )
-            .expect("test execution identity"),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            process,
-        );
-        let endpoint = RuntimeEndpoint::new("127.0.0.1", 19040).unwrap();
-        let (process_epoch, _) = tokio::sync::watch::channel(0);
-        let observation: WorkerProcessObservationService = Arc::new(TestProcessObservation {
-            observation: std::sync::Mutex::new(WorkerProcessObservation::Current),
-            epoch: process_epoch,
-        });
-        let closed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-        let (closure_epoch, _) = tokio::sync::watch::channel(0);
-        let mut closure_changes = closure_epoch.subscribe();
-        let mut process_changes = observation.subscribe_process_changes();
-        let (_cancel, mut cancellation) = tokio::sync::watch::channel(false);
-        let wait = wait_for_failed_participation_isolation(
-            &observation,
-            None,
-            participation,
-            &endpoint,
-            &closed,
-            &mut closure_changes,
-            &mut process_changes,
-            &mut cancellation,
-            Instant::now() + Duration::from_secs(1),
-        );
-        tokio::pin!(wait);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(5), &mut wait)
-                .await
-                .is_err()
-        );
-
-        closed
-            .lock()
-            .expect("closed participations")
-            .insert(participation);
-        closure_epoch.send_modify(|epoch| *epoch += 1);
-        tokio::time::timeout(Duration::from_millis(100), &mut wait)
-            .await
-            .expect("Abort closure wakes replacement qualification")
-            .expect("closed current Worker permits the successor");
-    }
-
-    #[tokio::test]
-    async fn current_worker_wait_honors_cancellation_and_absolute_expiry() {
-        let process = novarocks_cluster_types::testkit::worker_process_id();
-        let participation = novarocks_execution_types::ParticipationRef::new(
-            QueryExecutionId::new(
-                QueryId::new(0x2345, 0x6789),
-                AttemptId::new(1).expect("attempt one"),
-            )
-            .expect("test execution identity"),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            process,
-        );
-        let endpoint = RuntimeEndpoint::new("127.0.0.1", 19041).unwrap();
-        let (process_epoch, _) = tokio::sync::watch::channel(0);
-        let observation: WorkerProcessObservationService = Arc::new(TestProcessObservation {
-            observation: std::sync::Mutex::new(WorkerProcessObservation::Current),
-            epoch: process_epoch,
-        });
-        let closed = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
-        let (closure_epoch, _) = tokio::sync::watch::channel(0);
-
-        let mut closure_changes = closure_epoch.subscribe();
-        let mut process_changes = observation.subscribe_process_changes();
-        let (_cancel_owner, mut cancelled) = tokio::sync::watch::channel(true);
-        assert!(matches!(
-            wait_for_failed_participation_isolation(
-                &observation,
-                None,
-                participation,
-                &endpoint,
-                &closed,
-                &mut closure_changes,
-                &mut process_changes,
-                &mut cancelled,
-                Instant::now() + Duration::from_secs(1),
-            )
-            .await,
-            Err(novarocks_query::coordination::ReplacementQualificationFailure::Rejected)
-        ));
-
-        let mut closure_changes = closure_epoch.subscribe();
-        let mut process_changes = observation.subscribe_process_changes();
-        let (_cancel_owner, mut active) = tokio::sync::watch::channel(false);
-        assert!(matches!(
-            wait_for_failed_participation_isolation(
-                &observation,
-                None,
-                participation,
-                &endpoint,
-                &closed,
-                &mut closure_changes,
-                &mut process_changes,
-                &mut active,
-                Instant::now() + Duration::from_millis(1),
-            )
-            .await,
-            Err(novarocks_query::coordination::ReplacementQualificationFailure::Expired)
-        ));
     }
 
     impl RetainedAttemptInputs for CapturedInputs {
@@ -4048,21 +2680,10 @@ mod tests {
     impl<M: std::fmt::Debug + Send + 'static> CoordinatorDormantAttemptBehavior<M>
         for AdversarialBehavior
     {
-        fn poll_bind_qualification(
-            &mut self,
-            _inputs: &mut M,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-            panic!("the adversarial eligibility fixture never qualifies")
-        }
-
         fn activate<'a>(
             &'a mut self,
             _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
             _inputs: &'a mut M,
-            _replacement_admissions: Option<
-                Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-            >,
             _cancellation: CancellationView,
         ) -> AttemptActivationFuture<'a> {
             Box::pin(async { panic!("adversarial eligibility test must not activate") })
@@ -4136,21 +2757,10 @@ mod tests {
     }
 
     impl CoordinatorDormantAttemptBehavior<TestManifest> for LifecycleBehavior {
-        fn poll_bind_qualification(
-            &mut self,
-            _inputs: &mut TestManifest,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-            // This lifecycle fixture owns no external dependency.
-            std::task::Poll::Ready(Ok(()))
-        }
         fn activate<'a>(
             &'a mut self,
             activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
             inputs: &'a mut TestManifest,
-            _replacement_admissions: Option<
-                Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-            >,
             _cancellation: CancellationView,
         ) -> AttemptActivationFuture<'a> {
             Box::pin(async move {
@@ -4314,7 +2924,7 @@ mod tests {
         let (_control, root, cancellation) = governed_cancellation();
         let (mut owner, convergence_observed) = lifecycle_owner(ActivationMode::Pending);
         let mut activation =
-            owner.activate_retained(unit_activation_identity(), None, cancellation.clone());
+            owner.activate_retained(unit_activation_identity(), cancellation.clone());
         assert!(
             tokio::time::timeout(Duration::from_millis(1), &mut activation)
                 .await
@@ -4332,7 +2942,7 @@ mod tests {
         let (mut owner, convergence_observed) = lifecycle_owner(ActivationMode::Error);
         assert!(
             owner
-                .activate_retained(unit_activation_identity(), None, cancellation.clone())
+                .activate_retained(unit_activation_identity(), cancellation.clone())
                 .await
                 .is_err()
         );
@@ -4344,11 +2954,9 @@ mod tests {
     async fn activation_poll_panic_retains_manifest_for_convergence() {
         let (_control, _root, cancellation) = governed_cancellation();
         let (mut owner, convergence_observed) = lifecycle_owner(ActivationMode::Panic);
-        let outcome = std::panic::AssertUnwindSafe(owner.activate_retained(
-            unit_activation_identity(),
-            None,
-            cancellation.clone(),
-        ))
+        let outcome = std::panic::AssertUnwindSafe(
+            owner.activate_retained(unit_activation_identity(), cancellation.clone()),
+        )
         .catch_unwind()
         .await;
         assert!(outcome.is_err());
@@ -4364,7 +2972,7 @@ mod tests {
         let identity_address =
             dormant.manifest_inputs.as_ref().unwrap().identity.as_ref() as *const u8 as usize;
         let _activated = dormant
-            .activate_retained(unit_activation_identity(), None, cancellation.clone())
+            .activate_retained(unit_activation_identity(), cancellation.clone())
             .await
             .expect("activation succeeds");
 
@@ -4410,21 +3018,10 @@ mod tests {
         }
     }
     impl CoordinatorDormantAttemptBehavior<TestManifest> for BindingPanicDormant {
-        fn poll_bind_qualification(
-            &mut self,
-            _inputs: &mut TestManifest,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), AttemptActivationFailure>> {
-            // This generic retention fixture has no external dependency.
-            std::task::Poll::Ready(Ok(()))
-        }
         fn activate<'a>(
             &'a mut self,
             activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
             inputs: &'a mut TestManifest,
-            _admissions: Option<
-                Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-            >,
             _cancellation: CancellationView,
         ) -> AttemptActivationFuture<'a> {
             Box::pin(async move {
@@ -4489,11 +3086,9 @@ mod tests {
         );
         let original_identity =
             owner.manifest_inputs.as_ref().unwrap().identity.as_ref() as *const u8 as usize;
-        let outcome = std::panic::AssertUnwindSafe(owner.activate_retained(
-            unit_activation_identity(),
-            None,
-            cancellation.clone(),
-        ))
+        let outcome = std::panic::AssertUnwindSafe(
+            owner.activate_retained(unit_activation_identity(), cancellation.clone()),
+        )
         .catch_unwind()
         .await;
         let original_cause = match outcome {
@@ -4562,7 +3157,6 @@ mod tests {
 #[cfg(test)]
 mod production_failure_projection_tests {
     use super::*;
-    use novarocks_query::api::ExecutionFailurePresentation;
 
     #[test]
     fn original_production_capacity_refusal_preserves_resource_fact_and_safe_client_detail() {
@@ -4589,10 +3183,6 @@ mod production_failure_projection_tests {
         assert_eq!(
             input.detail(),
             &SafeDetail::truncating("backend write production responsibility was refused")
-        );
-        assert_eq!(
-            input.topology_requirement(),
-            novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
         );
     }
 }

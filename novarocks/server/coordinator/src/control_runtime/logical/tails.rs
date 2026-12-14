@@ -88,7 +88,6 @@ impl LogicalTailSource {
     pub(super) fn reserve(
         backend: Option<Arc<BackendExecutor>>,
         funding: &LogicalFundingObligation,
-        attempts: usize,
         runtime: ActorRuntime<CoordinatorActor>,
         actor: ActorRegistration,
         handle: Handle,
@@ -102,7 +101,7 @@ impl LogicalTailSource {
                 .reserve_reported(WorkKind::Cleanup, 0)
                 .expect("original prepaid tail custody work")
         };
-        let rows = (0..attempts * 2)
+        let rows = (0..2)
             .map(|_| TailRow {
                 run: Some(reserve()),
                 settle: Some(reserve()),
@@ -116,14 +115,12 @@ impl LogicalTailSource {
                 complete: false,
             })
             .collect();
-        let cuts = (0..attempts)
-            .map(|_| CutRow {
-                original: Some(reserve()),
-                job: None,
-                claimed: false,
-                complete: false,
-            })
-            .collect();
+        let cuts = vec![CutRow {
+            original: Some(reserve()),
+            job: None,
+            claimed: false,
+            complete: false,
+        }];
         Self {
             backend,
             rows,
@@ -132,7 +129,7 @@ impl LogicalTailSource {
             remaining: 0,
             queue_done: false,
             closed: false,
-            live_rows: attempts * 3,
+            live_rows: 3,
             runtime,
             actor,
             handle,

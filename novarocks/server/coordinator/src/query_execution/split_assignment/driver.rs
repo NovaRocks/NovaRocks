@@ -1031,8 +1031,7 @@ impl SplitAssignmentDriver {
 
     /// Close the round.
     ///
-    /// Idempotent, and after it no assignment may be produced or sent. A
-    /// replacement round builds a new driver rather than reviving this one.
+    /// Idempotent. No assignment may be produced or sent after close.
     pub(crate) fn close(&mut self) {
         self.closed = true;
         self.stop.stop();

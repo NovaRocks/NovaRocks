@@ -43,7 +43,7 @@ fn failure(n: u64) -> AttemptFailure {
     AttemptFailure::Host(crate::failure::HostProjectedFailure {
         original: crate::failure::HostFailureRef(NonZeroU64::new(n).unwrap()),
         kind: crate::failure::HostFailureKind::EstablishAuthorization,
-        class: novarocks_coordination_types::AttemptFailureClass::RecoverableInfrastructure,
+        class: novarocks_coordination_types::AttemptFailureClass::ExecutionFailure,
         site: crate::failure::AttemptFailureSite::Attempt,
     })
 }

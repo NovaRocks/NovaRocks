@@ -35,7 +35,6 @@ use novarocks_control_runtime_core::{
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_query::api::LogicalFuture;
 use std::{
-    collections::BTreeMap,
     sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll, Waker},
 };
@@ -70,8 +69,7 @@ struct Slot {
     changes: Arc<Notify>,
 }
 pub(crate) struct LogicalAttemptLinks {
-    slots: Vec<Arc<Slot>>,
-    routes: Mutex<BTreeMap<(u64, novarocks_execution_types::QueryExecutionId, u64), usize>>,
+    slots: [Arc<Slot>; 1],
     changes: Arc<Notify>,
     observations: OnceLock<Arc<super::observation::LogicalObservations>>,
 }
@@ -108,35 +106,30 @@ impl LogicalAttemptLinks {
             activation_exited: state.activation_exited,
         }
     }
-    pub(crate) fn new(count: usize, wake: Waker, failure: FailureReporter) -> Arc<Self> {
+    pub(crate) fn new(wake: Waker, failure: FailureReporter) -> Arc<Self> {
         let changes = Arc::new(Notify::new());
         Arc::new(Self {
             observations: OnceLock::new(),
-            routes: Mutex::new(BTreeMap::new()),
             changes: changes.clone(),
-            slots: (0..count)
-                .map(|_| {
-                    Arc::new(Slot {
-                        state: Mutex::new(State {
-                            activation: None,
-                            original: None,
-                            borrowed: false,
-                            activation_exited: false,
-                            child: None,
-                            child_exit: None,
-                            child_exit_observer: None,
-                            child_exited: false,
-                            endpoints: None,
-                            input_author_closed: false,
-                            storage_issued: false,
-                            retired: false,
-                        }),
-                        wake: wake.clone(),
-                        failure: failure.clone(),
-                        changes: changes.clone(),
-                    })
-                })
-                .collect(),
+            slots: [Arc::new(Slot {
+                state: Mutex::new(State {
+                    activation: None,
+                    original: None,
+                    borrowed: false,
+                    activation_exited: false,
+                    child: None,
+                    child_exit: None,
+                    child_exit_observer: None,
+                    child_exited: false,
+                    endpoints: None,
+                    input_author_closed: false,
+                    storage_issued: false,
+                    retired: false,
+                }),
+                wake: wake.clone(),
+                failure: failure.clone(),
+                changes: changes.clone(),
+            })],
         })
     }
     /// The same neutral diagnostic header as this installed LogicalActor.
@@ -167,16 +160,7 @@ impl LogicalAttemptLinks {
     /// next progress turn. Missing routing or a disconnected false watch is
     /// not exit, and this says nothing about any remote participation.
     pub(super) fn actual_child_exited(&self, activation: AttemptActivationIdentity) -> bool {
-        let Some(index) = self
-            .routes
-            .lock()
-            .unwrap()
-            .get(&Self::key(activation))
-            .copied()
-        else {
-            return false;
-        };
-        let state = self.slots[index].state.lock().unwrap();
+        let state = self.slots[0].state.lock().unwrap();
         state.activation == Some(activation)
             && (state.child_exited
                 || state
@@ -225,12 +209,6 @@ impl LogicalAttemptLinks {
             state.activation_exited = true;
         }
         drop(state);
-        let prior = self
-            .routes
-            .lock()
-            .unwrap()
-            .insert(Self::key(activation), index);
-        assert!(prior.is_none(), "one original activation routing row");
         self.changes.notify_waiters();
         started
     }
@@ -240,10 +218,15 @@ impl LogicalAttemptLinks {
         &self,
         activation: AttemptActivationIdentity,
     ) -> Option<AttemptActivationLinkLoan> {
-        let index = *self.routes.lock().unwrap().get(&Self::key(activation))?;
+        let index = 0;
         let slot = &self.slots[index];
         let mut state = slot.state.lock().unwrap();
-        if state.borrowed || state.activation_exited || state.child.is_some() || state.retired {
+        if state.activation != Some(activation)
+            || state.borrowed
+            || state.activation_exited
+            || state.child.is_some()
+            || state.retired
+        {
             return None;
         }
         let original = state.original.take()?;
@@ -254,18 +237,12 @@ impl LogicalAttemptLinks {
             original: Some(original),
         })
     }
-    fn key(
-        a: AttemptActivationIdentity,
-    ) -> (u64, novarocks_execution_types::QueryExecutionId, u64) {
-        (a.actor().get(), a.execution(), a.generation())
-    }
     pub(crate) fn endpoint(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Option<Arc<AttemptPortEndpoints>> {
-        let index = *self.routes.lock().unwrap().get(&Self::key(activation))?;
-        let state = self.slots[index].state.lock().unwrap();
-        if state.retired {
+        let state = self.slots[0].state.lock().unwrap();
+        if state.activation != Some(activation) || state.retired {
             None
         } else {
             state.endpoints.clone()

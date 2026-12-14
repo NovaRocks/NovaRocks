@@ -31,8 +31,6 @@ pub mod failure;
 pub mod input;
 
 pub mod ready;
-pub mod recovery;
-pub mod replacement;
 pub mod root_control;
 pub mod stand_down;
 pub mod start;

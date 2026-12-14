@@ -246,40 +246,6 @@ impl ParticipationOwner {
         }
     }
 
-    /// Adopts the exact Worker grant already acquired by the logical
-    /// replacement owner. The Task protocol must consume this receipt before
-    /// its first turn so it cannot issue a second admission request for the
-    /// same successor participation.
-    pub(crate) fn adopt_replacement_admission(
-        &mut self,
-        receipt: ParticipationAdmissionTicketReceipt,
-        now: MonotonicInstant,
-    ) -> Result<(), TaskExecutionError> {
-        if receipt.participation() != self.participation
-            || self.admission.is_some()
-            || self.admission_ticket.is_some()
-            || self.establish.is_some()
-            || self.establish_acknowledged
-            || !matches!(self.state, ParticipationState::Absent)
-        {
-            return Err(TaskExecutionError::Schedule(format!(
-                "replacement admission does not belong to pristine participation {}",
-                self.participation
-            )));
-        }
-        self.admission_ticket = Some(GrantedAdmission {
-            receipt,
-            conservative_expiry: now.saturating_add(receipt.valid_for().get()),
-            observation_expiry: None,
-            reissue_not_before: now.saturating_add(receipt.valid_for().get()),
-        });
-        // The replacement remains authorized. Holding a ticket already makes
-        // `needs_admission_ticket` false; preserving qualification lets an
-        // unconsumed expired ticket be replaced instead of failing the query.
-        self.admission_qualified = true;
-        Ok(())
-    }
-
     #[cfg(test)]
     pub const fn state(&self) -> ParticipationState {
         self.state

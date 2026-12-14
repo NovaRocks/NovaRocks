@@ -119,38 +119,15 @@ impl ProfileReceivingHolder {
         }
     }
 
-    /// One pending receiving slot, with monotonic fences rather than an
-    /// activation registry. Superseded diagnostics have no publication or
-    /// deletion authority; their original owner still supervises I/O.
+    /// Only the consumer that claimed the original startup resources may stage a proof.
     fn reserve(&self, binding: ProfileBinding) -> Result<(), QueryExecutionError> {
-        let retired = {
-            let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
-            let prior = match &*state {
-                ReceivingState::Vacant => None,
-                ReceivingState::Reserved(prior) => Some(*prior),
-                ReceivingState::Staged(prior) => Some(prior.binding),
-                ReceivingState::Taken(_) => {
-                    return Err(profile_error(
-                        "Profile receiving custody was already transferred",
-                    ));
-                }
-            };
-            if let Some(prior) = prior
-                && (prior.activation.actor() != binding.activation.actor()
-                    || prior.activation.execution().query_id()
-                        != binding.activation.execution().query_id()
-                    || prior.plan != binding.plan
-                    || prior.activation.generation() >= binding.activation.generation())
-            {
-                return Err(profile_error(
-                    "Profile receiving custody cannot admit a stale or foreign activation",
-                ));
-            }
-            std::mem::replace(&mut *state, ReceivingState::Reserved(binding))
-        };
-        // Dropping a final credential Arc may revoke its original route.
-        // Resource destructors never run under the receiving lock.
-        drop(retired);
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        if !matches!(*state, ReceivingState::Vacant) {
+            return Err(profile_error(
+                "Profile already reserved its original receiving slot",
+            ));
+        }
+        *state = ReceivingState::Reserved(binding);
         Ok(())
     }
 
@@ -486,9 +463,7 @@ impl InternalComputationConsumer for ProfileComputationConsumer {
             {
                 return Err(profile_error("Profile handoff has a foreign source"));
             }
-            // A rejected foreign claim must not poison the logical holder's
-            // first actor fence. A delayed old authorized claim is still
-            // refused by the monotonic receiving generation below.
+            // Check the complete source before consuming the sole receiving slot.
             receiving.reserve(binding)?;
             let (mut protocol, credentials, observer) = original.into_parts();
             let initial = protocol
@@ -529,7 +504,7 @@ impl InternalComputationConsumer for ProfileComputationConsumer {
                 _credentials: credentials,
             })?;
             // Receiving custody is now stable outside this future. The actor
-            // remains the sole selected-outcome author, across replacement.
+            // remains the sole selected-outcome author.
             let ready = source.accept(decoded).await?;
             debug_assert!(binding.verify_ready(ready, original_end).is_ok());
             Ok(())

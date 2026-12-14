@@ -1781,8 +1781,7 @@ async fn wait_for_initial_query_topology(
     }
 }
 
-/// Waits for the replacement round's exact eligibility condition through the
-/// topology watch stream. This owns no blocking thread while topology is empty.
+/// Wait for initial placement using the topology watch and the original deadline.
 async fn wait_for_eligible_query_topology_after(
     topology: &WorkerTopologyService,
     cancellation: &QueryCancellationView,
@@ -1816,7 +1815,7 @@ async fn wait_for_eligible_query_topology_after(
             changed = changes.changed() => {
                 changed.map_err(|_| QueryServiceError::new(
                     QueryServiceErrorKind::Unavailable,
-                    "backend topology change stream closed while waiting for an eligible replacement",
+                    "backend topology change stream closed while waiting for initial placement",
                 ))?;
             }
         }
@@ -2120,14 +2119,6 @@ mod tests {
                     revision: expected.revision(),
                 })
             }
-        }
-
-        fn wait_for_eligible_after(
-            &self,
-            _revision: u64,
-            _deadline: Instant,
-        ) -> Result<WorkerTopologySnapshot, novarocks_query::api::WorkerTopologyError> {
-            unreachable!("governed planning uses the event-driven subscription")
         }
 
         fn record_successful_stage(&self, _backend_idx: usize, _fragment_count: usize) {}
@@ -2971,7 +2962,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacement_topology_wait_requires_a_new_eligible_revision() {
+    async fn initial_topology_wait_requires_a_new_eligible_revision() {
         let topology = Arc::new(ChangingTopology::empty());
         topology.publish(eligible_topology(1));
         let service: WorkerTopologyService = topology.clone();
@@ -2992,7 +2983,7 @@ mod tests {
         );
         assert_eq!(
             observed
-                .expect("replacement topology becomes eligible")
+                .expect("initial placement becomes eligible")
                 .revision(),
             2
         );

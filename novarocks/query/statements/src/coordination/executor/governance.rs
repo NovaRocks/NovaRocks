@@ -22,22 +22,17 @@ use crate::{
     api::{QueryExecutionError, logical_runtime::LogicalFuture},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite},
 };
-use novarocks_coordination_types::{AttemptActivationIdentity, LogicalExecutionActorId};
-use novarocks_execution_types::QueryId;
+use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{
     SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
-use novarocks_logical_execution::{
-    effect::GovernanceEffect,
-    input::{GovernanceFact, ObligationKind},
-};
+use novarocks_logical_execution::{effect::GovernanceEffect, input::GovernanceFact};
 use novarocks_workload_control::{
     CancellationReason, Obligation, ObligationKey, Stage, StagePermit, WorkCancellationRequester,
     WorkError, WorkOwner, WorkScope,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::{Mutex, MutexGuard},
 };
@@ -82,28 +77,24 @@ pub enum GovernanceOwnerState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GovernanceObligationSnapshot {
     pub activation: AttemptActivationIdentity,
-    pub kind: ObligationKind,
     pub state: GovernanceObligationState,
 }
 struct OriginalObligation {
-    activation: AttemptActivationIdentity,
-    kind: ObligationKind,
     original: Option<Obligation>,
     ended: Option<End>,
 }
 struct State {
     owner: Option<WorkOwner>,
     stage: Option<StagePermit>,
-    obligations: BTreeMap<ObligationKey, OriginalObligation>,
+    obligation: Option<OriginalObligation>,
     completed: bool,
     completion_in_flight: bool,
-    registering: BTreeMap<ObligationKey, (AttemptActivationIdentity, ObligationKind)>,
-    settling: BTreeSet<ObligationKey>,
+    registering: bool,
+    settling: bool,
 }
 
 pub struct GovernanceExecutor {
-    identity: QueryId,
-    actor: LogicalExecutionActorId,
+    activation: AttemptActivationIdentity,
     scope: WorkScope,
     cancellation: WorkCancellationRequester,
     state: Mutex<State>,
@@ -118,9 +109,9 @@ impl GovernanceExecutor {
             let mut state = self.lock();
             if state.completed
                 || state.completion_in_flight
-                || !state.obligations.is_empty()
-                || !state.registering.is_empty()
-                || !state.settling.is_empty()
+                || state.obligation.is_some()
+                || state.registering
+                || state.settling
                 || state.owner.is_none()
                 || state.stage.is_none()
             {
@@ -137,8 +128,7 @@ impl GovernanceExecutor {
     }
 
     pub fn new(
-        identity: QueryId,
-        actor: LogicalExecutionActorId,
+        activation: AttemptActivationIdentity,
         owner: WorkOwner,
         stage: StagePermit,
     ) -> Result<Self, GovernanceInstallRefusal> {
@@ -152,18 +142,17 @@ impl GovernanceExecutor {
         }
         let cancellation = owner.cancellation_requester();
         Ok(Self {
-            identity,
-            actor,
+            activation,
             scope,
             cancellation,
             state: Mutex::new(State {
                 owner: Some(owner),
                 stage: Some(stage),
-                obligations: BTreeMap::new(),
+                obligation: None,
                 completed: false,
                 completion_in_flight: false,
-                registering: BTreeMap::new(),
-                settling: BTreeSet::new(),
+                registering: false,
+                settling: false,
             }),
         })
     }
@@ -171,19 +160,13 @@ impl GovernanceExecutor {
     pub fn scope(&self) -> WorkScope {
         self.scope.clone()
     }
-    pub fn obligation_state(
-        &self,
-        activation: AttemptActivationIdentity,
-        kind: ObligationKind,
-    ) -> Result<GovernanceObligationState, QueryExecutionError> {
-        let key = self.key(activation, kind)?;
-        let state = self.lock();
-        Ok(if state.registering.contains_key(&key) {
+    fn status(state: &State) -> GovernanceObligationState {
+        if state.registering {
             GovernanceObligationState::Registering
-        } else if state.settling.contains(&key) {
+        } else if state.settling {
             GovernanceObligationState::Settling
         } else {
-            match state.obligations.get(&key).map(|original| original.ended) {
+            match state.obligation.as_ref().map(|original| original.ended) {
                 None => GovernanceObligationState::Absent,
                 Some(None) => GovernanceObligationState::Held,
                 Some(Some(End::Resolved)) => GovernanceObligationState::Resolved,
@@ -191,39 +174,14 @@ impl GovernanceExecutor {
                     GovernanceObligationState::RemoteTrackingEnded
                 }
             }
-        })
+        }
     }
-    /// Linear read of SAME original registration arguments and actual phases.
-    /// No identity is reconstructed from encoded keys, and an in-flight
-    /// operation remains UNKNOWN rather than a successful settlement.
-    pub fn cleanup_inventory(&self) -> Vec<GovernanceObligationSnapshot> {
-        let state = self.lock();
-        let mut rows = Vec::with_capacity(state.obligations.len() + state.registering.len());
-        for (key, original) in &state.obligations {
-            rows.push(GovernanceObligationSnapshot {
-                activation: original.activation,
-                kind: original.kind,
-                state: if state.settling.contains(key) {
-                    GovernanceObligationState::Settling
-                } else {
-                    match original.ended {
-                        None => GovernanceObligationState::Held,
-                        Some(End::Resolved) => GovernanceObligationState::Resolved,
-                        Some(End::RemoteTrackingEnded) => {
-                            GovernanceObligationState::RemoteTrackingEnded
-                        }
-                    }
-                },
-            });
-        }
-        for (activation, kind) in state.registering.values() {
-            rows.push(GovernanceObligationSnapshot {
-                activation: *activation,
-                kind: *kind,
-                state: GovernanceObligationState::Registering,
-            });
-        }
-        rows
+    pub fn cleanup_inventory(&self) -> Option<GovernanceObligationSnapshot> {
+        let state = Self::status(&self.lock());
+        (state != GovernanceObligationState::Absent).then_some(GovernanceObligationSnapshot {
+            activation: self.activation,
+            state,
+        })
     }
     pub fn owner_state(&self) -> GovernanceOwnerState {
         let state = self.lock();
@@ -245,17 +203,17 @@ impl GovernanceExecutor {
 
     fn apply(&self, effect: GovernanceEffect) -> Result<GovernanceFact, QueryExecutionError> {
         match effect {
-            GovernanceEffect::RegisterObligation { activation, kind } => {
-                let key = self.key(activation, kind)?;
+            GovernanceEffect::RegisterObligation { activation } => {
+                let key = self.key(activation)?;
                 {
                     let mut state = self.lock();
                     if state.completed {
                         return Err(protocol_failure("work owner already completed"));
                     }
-                    if state.obligations.contains_key(&key) {
-                        return Ok(GovernanceFact::ObligationRegistered { activation, kind });
+                    if state.obligation.is_some() {
+                        return Ok(GovernanceFact::ObligationRegistered { activation });
                     }
-                    if state.registering.insert(key, (activation, kind)).is_some() {
+                    if std::mem::replace(&mut state.registering, true) {
                         return Err(protocol_failure(
                             "original obligation registration is already in flight",
                         ));
@@ -264,28 +222,26 @@ impl GovernanceExecutor {
                 // Workload operations may wake callers; never invoke them under
                 // this executor's lock. A panic leaves the in-flight marker
                 // retained rather than authoring a fabricated completion.
-                let result = self.scope.register_obligation(key, wc_kind(kind));
-                let mut state = self.lock();
-                state.registering.remove(&key);
-                let original = result.map_err(work_failure)?;
-                state.obligations.insert(
+                let result = self.scope.register_obligation(
                     key,
-                    OriginalObligation {
-                        activation,
-                        kind,
-                        original: Some(original),
-                        ended: None,
-                    },
+                    novarocks_workload_control::ObligationKind::RunningWork,
                 );
-                Ok(GovernanceFact::ObligationRegistered { activation, kind })
+                let mut state = self.lock();
+                state.registering = false;
+                let original = result.map_err(work_failure)?;
+                state.obligation = Some(OriginalObligation {
+                    original: Some(original),
+                    ended: None,
+                });
+                Ok(GovernanceFact::ObligationRegistered { activation })
             }
-            GovernanceEffect::ResolveObligation { activation, kind } => {
-                self.settle(activation, kind, End::Resolved)?;
-                Ok(GovernanceFact::ObligationResolved { activation, kind })
+            GovernanceEffect::ResolveObligation { activation } => {
+                self.settle(activation, End::Resolved)?;
+                Ok(GovernanceFact::ObligationResolved { activation })
             }
-            GovernanceEffect::EndRemoteTracking { activation, kind } => {
-                self.settle(activation, kind, End::RemoteTrackingEnded)?;
-                Ok(GovernanceFact::RemoteTrackingEnded { activation, kind })
+            GovernanceEffect::EndRemoteTracking { activation } => {
+                self.settle(activation, End::RemoteTrackingEnded)?;
+                Ok(GovernanceFact::RemoteTrackingEnded { activation })
             }
             GovernanceEffect::ReleaseExecutionStage => {
                 let stage = self.lock().stage.take();
@@ -313,9 +269,9 @@ impl GovernanceExecutor {
                         ));
                     }
                     if state.stage.is_some()
-                        || !state.registering.is_empty()
-                        || !state.settling.is_empty()
-                        || state.obligations.values().any(|o| o.ended.is_none())
+                        || state.registering
+                        || state.settling
+                        || state.obligation.as_ref().is_some_and(|o| o.ended.is_none())
                     {
                         return Err(protocol_failure(
                             "work completion still owns an execution stage or unsettled obligation",
@@ -337,13 +293,12 @@ impl GovernanceExecutor {
     fn settle(
         &self,
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
         end: End,
     ) -> Result<(), QueryExecutionError> {
-        let key = self.key(activation, kind)?;
+        self.key(activation)?;
         let original = {
             let mut state = self.lock();
-            let record = state.obligations.get(&key).ok_or_else(|| {
+            let record = state.obligation.as_ref().ok_or_else(|| {
                 protocol_failure("governance names an unregistered original obligation")
             })?;
             if let Some(old) = record.ended {
@@ -360,7 +315,7 @@ impl GovernanceExecutor {
                 .as_ref()
                 .ok_or_else(|| protocol_failure("original obligation is absent before settlement"))?
                 .clone();
-            if !state.settling.insert(key) {
+            if std::mem::replace(&mut state.settling, true) {
                 return Err(protocol_failure(
                     "original obligation settlement is already in flight",
                 ));
@@ -372,13 +327,13 @@ impl GovernanceExecutor {
             End::RemoteTrackingEnded => original.end_remote_tracking_unknown(),
         };
         let mut state = self.lock();
-        state.settling.remove(&key);
+        state.settling = false;
         if !applied {
             return Err(responsibility_failure());
         }
         let record = state
-            .obligations
-            .get_mut(&key)
+            .obligation
+            .as_mut()
             .expect("original settlement retains its record");
         record.ended = Some(end);
         let retained = record.original.take();
@@ -391,20 +346,18 @@ impl GovernanceExecutor {
     fn key(
         &self,
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     ) -> Result<ObligationKey, QueryExecutionError> {
-        if activation.actor() != self.actor || activation.execution().query_id() != self.identity {
+        if activation != self.activation {
             return Err(protocol_failure(
                 "governance activation belongs to another logical execution",
             ));
         }
-        // Scope-qualified exact encoding: kind cannot alias its sibling. This
-        // is process-local data, not a wire identity or a second ID issuer.
+        // Preserve the process-local running-work key in this scope.
         let mut bytes = [0; 32];
-        bytes[..8].copy_from_slice(&self.actor.get().to_le_bytes());
+        bytes[..8].copy_from_slice(&activation.actor().get().to_le_bytes());
         bytes[8..16].copy_from_slice(&activation.execution().attempt_id().get().to_le_bytes());
         bytes[16..24].copy_from_slice(&activation.generation().to_le_bytes());
-        bytes[24..].copy_from_slice(&kind_tag(kind).to_le_bytes());
+        bytes[24..].copy_from_slice(&1_u64.to_le_bytes());
         Ok(ObligationKey(bytes))
     }
 
@@ -415,20 +368,6 @@ impl GovernanceExecutor {
     }
 }
 
-const fn kind_tag(kind: ObligationKind) -> u64 {
-    match kind {
-        ObligationKind::RunningWork => 1,
-        ObligationKind::RetiredAttempt => 2,
-    }
-}
-const fn wc_kind(kind: ObligationKind) -> novarocks_workload_control::ObligationKind {
-    match kind {
-        ObligationKind::RunningWork => novarocks_workload_control::ObligationKind::RunningWork,
-        ObligationKind::RetiredAttempt => {
-            novarocks_workload_control::ObligationKind::RetiredAttempt
-        }
-    }
-}
 fn work_failure(error: WorkError) -> QueryExecutionError {
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         error.failure_fact(),

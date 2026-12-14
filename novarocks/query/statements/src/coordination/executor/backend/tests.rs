@@ -16,14 +16,11 @@
 // under the License.
 
 use super::*;
-use crate::coordination::replacement::{
-    ActiveAttemptIsolationOwner, AttemptIsolationActivationFailure, AttemptIsolationReservation,
-    QualifiedWorkerAdmission,
-};
 use novarocks_cluster_types::WorkerProcessId;
-use novarocks_coordination_types::{IdSeed, LogicalExecutionActorId, OperationIds};
+use novarocks_coordination_types::{IdSeed, OperationIds};
+use novarocks_execution_types::failure::FailureClass;
 use novarocks_execution_types::{AttemptId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{ParticipationRef, failure::FailureClass};
+use novarocks_workload_control::CancellationReason;
 use std::{
     future::Future,
     pin::Pin,
@@ -47,14 +44,6 @@ fn root() -> TaskIdentity {
         TaskId::new(1).unwrap(),
         process,
     )
-}
-fn identity() -> QualificationIdentity {
-    QualificationIdentity {
-        actor: LogicalExecutionActorId::from_raw(19),
-        failed: execution(1),
-        replacement: execution(2),
-        generation: 24,
-    }
 }
 
 struct TestFuture {
@@ -117,7 +106,7 @@ async fn original_ready_output_is_stable_before_future_drop_panics() {
     let causes = FutureCauses::default();
     let mut stable = None;
     assert_eq!(
-        poll_original(future, &causes, None, None, |value| {
+        poll_original(future, &causes, |value| {
             stable = Some(value);
             received.store(true, Ordering::SeqCst);
         })
@@ -134,10 +123,7 @@ async fn poll_and_future_drop_panics_retain_both_original_causes() {
     let (future, _, drops) = test_future(None, true, true);
     let causes = FutureCauses::default();
     assert_eq!(
-        poll_original(future, &causes, None, None, |_| panic!(
-            "no invented result"
-        ))
-        .await,
+        poll_original(future, &causes, |_| panic!("no invented result")).await,
         Err(WaitFailure::Panicked)
     );
     assert_eq!(drops.load(Ordering::SeqCst), 1);
@@ -151,24 +137,6 @@ async fn poll_and_future_drop_panics_retain_both_original_causes() {
         cleanup.as_ref().unwrap().downcast_ref::<&str>(),
         Some(&"original future destruction cause")
     );
-}
-#[tokio::test]
-async fn expired_preparation_never_polls_and_actually_drops_original_future() {
-    let (future, _, drops) = test_future(None, true, false);
-    let causes = FutureCauses::default();
-    assert_eq!(
-        poll_original(
-            future,
-            &causes,
-            None,
-            Some(tokio::time::Instant::now()),
-            |_| panic!("no result")
-        )
-        .await,
-        Err(WaitFailure::Deadline)
-    );
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(!causes.failed());
 }
 #[tokio::test]
 async fn secondary_drop_panic_does_not_replace_returned_domain_error() {
@@ -194,7 +162,7 @@ async fn secondary_drop_panic_does_not_replace_returned_domain_error() {
         received: Arc::clone(&received),
     });
     assert_eq!(
-        poll_original(future, &causes, None, None, |result| {
+        poll_original(future, &causes, |result| {
             original = Some(result);
             received.store(true, Ordering::SeqCst);
         })
@@ -235,148 +203,6 @@ fn already_expired_work_receives_no_fresh_window() {
         MonotonicInstant::from_origin(Duration::from_secs(100)),
     );
     assert!(absolute <= Instant::now());
-}
-fn request() -> ReplacementQualificationRequest {
-    let identity = identity();
-    ReplacementQualificationRequest::from_logical(
-        OperationIds::new(IdSeed::new(91, 100)).issue(),
-        ReplacementQualificationIdentity::new(
-            identity.actor,
-            identity.failed,
-            identity.replacement,
-            identity.generation,
-        ),
-        Arc::from([]),
-        Arc::from([]),
-        MonotonicInstant::from_origin(Duration::from_secs(20)),
-        MonotonicInstant::from_origin(Duration::from_secs(25)),
-        Instant::now() + Duration::from_secs(2),
-        None,
-    )
-}
-#[test]
-fn qualification_request_preserves_core_operation_and_absolute_expiry() {
-    let operation = OperationIds::new(IdSeed::new(91, 100)).issue();
-    let request = request();
-    assert_eq!(request.operation_id(), operation);
-    assert_eq!(
-        request.issued_at(),
-        MonotonicInstant::from_origin(Duration::from_secs(20))
-    );
-    assert_eq!(
-        request.conservative_expiry(),
-        MonotonicInstant::from_origin(Duration::from_secs(25))
-    );
-    assert!(request.absolute_expiry() <= Instant::now() + Duration::from_secs(2));
-}
-#[derive(Debug)]
-struct Reservation {
-    identity: ReplacementQualificationIdentity,
-    reject: bool,
-    finishes: Arc<AtomicUsize>,
-    abandons: Arc<AtomicUsize>,
-}
-impl AttemptIsolationReservation for Reservation {
-    fn identity(&self) -> ReplacementQualificationIdentity {
-        self.identity
-    }
-    fn topology_revision(&self) -> u64 {
-        7
-    }
-    fn admissions(&self) -> &[QualifiedWorkerAdmission] {
-        &[]
-    }
-    fn validate_binding(
-        &self,
-        _: &[ParticipationRef],
-    ) -> Result<(), ReplacementQualificationFailure> {
-        Ok(())
-    }
-    fn activate(
-        self: Box<Self>,
-    ) -> Result<Box<dyn ActiveAttemptIsolationOwner>, AttemptIsolationActivationFailure> {
-        if self.reject {
-            return Err(AttemptIsolationActivationFailure::new(
-                ReplacementQualificationFailure::Rejected,
-                self,
-            ));
-        }
-        Ok(Box::new(Isolation {
-            execution: self.identity.replacement(),
-            finishes: Arc::clone(&self.finishes),
-            abandons: Arc::clone(&self.abandons),
-        }))
-    }
-    fn abandon(self: Box<Self>) {
-        self.abandons.fetch_add(1, Ordering::SeqCst);
-    }
-}
-#[derive(Debug)]
-struct Isolation {
-    execution: QueryExecutionId,
-    finishes: Arc<AtomicUsize>,
-    abandons: Arc<AtomicUsize>,
-}
-impl ActiveAttemptIsolationOwner for Isolation {
-    fn execution(&self) -> QueryExecutionId {
-        self.execution
-    }
-    fn finish(self: Box<Self>) {
-        self.finishes.fetch_add(1, Ordering::SeqCst);
-    }
-    fn abandon(self: Box<Self>) {
-        self.abandons.fetch_add(1, Ordering::SeqCst);
-    }
-}
-fn reservation(
-    reject: bool,
-) -> (
-    QualifiedReplacementReservation,
-    Arc<AtomicUsize>,
-    Arc<AtomicUsize>,
-) {
-    let request = request();
-    let finishes = Arc::new(AtomicUsize::new(0));
-    let abandons = Arc::new(AtomicUsize::new(0));
-    let qualified = QualifiedReplacementReservation::try_new(
-        &request,
-        Box::new(Reservation {
-            identity: request.identity(),
-            reject,
-            finishes: Arc::clone(&finishes),
-            abandons: Arc::clone(&abandons),
-        }),
-    )
-    .unwrap();
-    (qualified, finishes, abandons)
-}
-#[test]
-fn rejected_isolation_activation_preserves_original_until_explicit_abandon() {
-    let (mut original, finishes, abandons) = reservation(true);
-    assert_eq!(
-        original.activate_retained().err().unwrap(),
-        ReplacementQualificationFailure::Rejected
-    );
-    assert_eq!(abandons.load(Ordering::SeqCst), 0);
-    assert_eq!(original.topology_revision(), 7);
-    drop(original);
-    assert_eq!(abandons.load(Ordering::SeqCst), 1);
-    assert_eq!(finishes.load(Ordering::SeqCst), 0);
-}
-#[test]
-fn active_isolation_finish_and_abandon_have_distinct_original_effects() {
-    for finish in [true, false] {
-        let (mut original, finishes, abandons) = reservation(false);
-        let active = ActiveReplacementResources::replacement(original.activate_retained().unwrap());
-        drop(original);
-        if finish {
-            active.finish();
-        } else {
-            drop(active);
-        }
-        assert_eq!(finishes.load(Ordering::SeqCst), usize::from(finish));
-        assert_eq!(abandons.load(Ordering::SeqCst), usize::from(!finish));
-    }
 }
 fn ack_failure() -> crate::coordination::RootResultFetchFailure {
     crate::coordination::RootResultFetchFailure::from_input(ExecutionFailureInput::new(
@@ -503,27 +329,6 @@ async fn one_tail_join_failure_keeps_pending_peer_and_primary_cause() {
     assert!(peer.lock().input.is_some());
 }
 #[test]
-fn preparation_and_binding_deadlines_keep_exact_reason_and_detail() {
-    for detail in [
-        "Replacement preparation exceeded its recovery budget",
-        "Replacement dependency binding exceeded its recovery budget",
-    ] {
-        let error = wait_error(
-            WaitFailure::Deadline,
-            "unused cancel",
-            detail,
-            "unused panic",
-        );
-        let input = error.execution_failure().unwrap();
-        assert_eq!(
-            input.fact(),
-            QueryFailureReason::RecoveryPreparationBudgetExceeded.failure_fact()
-        );
-        assert_eq!(input.fact().class(), FailureClass::Dependency);
-        assert_eq!(error.message(), detail);
-    }
-}
-#[test]
 fn backend_and_consumer_panic_projections_keep_distinct_original_reasons() {
     assert_eq!(
         panic_error("backend").execution_failure().unwrap().fact(),
@@ -632,18 +437,11 @@ impl crate::api::DormantAttemptOwner for DormantFixture {
     fn eligible_backends(&self) -> &[WorkerProcessId] {
         &[]
     }
-    fn poll_bind_qualification(
-        &mut self,
-        _: &AttemptSchedule,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::AttemptActivationFailure>> {
-        Poll::Ready(Ok(()))
-    }
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         _: &'a AttemptSchedule,
-        _: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
+
         _: CancellationView,
     ) -> crate::api::AttemptActivationFuture<'a> {
         if let Some(observed) = &self.observed_activation {
@@ -721,8 +519,6 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         original: Option<crate::api::StatementBackendHealthFailure>,
         received: Arc<AtomicBool>,
         factories: Arc<AtomicUsize>,
-        bindings: Arc<AtomicUsize>,
-        binding: bool,
         convergences: Arc<AtomicUsize>,
         drop_panic: bool,
     }
@@ -730,30 +526,13 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
-        fn poll_bind_qualification(
-            &mut self,
-            _: &AttemptSchedule,
-            _: &mut Context<'_>,
-        ) -> Poll<Result<(), crate::api::AttemptActivationFailure>> {
-            assert!(self.binding, "activation fixture never binds qualification");
-            self.bindings.fetch_add(1, Ordering::SeqCst);
-            Poll::Ready(Err(
-                crate::api::AttemptActivationFailure::local_exit_unproven(
-                    self.original.take().unwrap(),
-                ),
-            ))
-        }
         fn activate<'a>(
             &'a mut self,
             identity: AttemptActivationIdentity,
             _: &'a AttemptSchedule,
-            _: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
+
             _: CancellationView,
         ) -> crate::api::AttemptActivationFuture<'a> {
-            assert!(
-                !self.binding,
-                "qualification fixture never starts activation"
-            );
             assert_eq!(identity, activation());
             self.factories.fetch_add(1, Ordering::SeqCst);
             Box::pin(HealthFuture {
@@ -770,7 +549,7 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
             Box::pin(async { Ok(()) })
         }
     }
-    for (binding, drop_panic) in [(false, false), (false, true), (true, false)] {
+    for drop_panic in [false, true] {
         let (_control, work) = cancellation_work();
         let schedule = schedule();
         let drops = Arc::new(AtomicUsize::new(0));
@@ -781,52 +560,43 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         );
         let received = Arc::new(AtomicBool::new(false));
         let factories = Arc::new(AtomicUsize::new(0));
-        let bindings = Arc::new(AtomicUsize::new(0));
         let convergences = Arc::new(AtomicUsize::new(0));
         let mut custody = crate::api::BackendDormantCustody::test_owner(HealthDormant {
             original: Some(original),
             received: received.clone(),
             factories: factories.clone(),
-            bindings: bindings.clone(),
-            binding,
             convergences: convergences.clone(),
             drop_panic,
         });
         let causes = FutureCauses::default();
         let mut safe = None;
-        if binding {
-            safe = Some(
-                bind_original_schedule(
-                    &mut custody,
-                    &schedule,
-                    &work.owner.scope().cancellation().unwrap(),
-                    tokio::time::Instant::now() + Duration::from_secs(1),
-                    &causes,
-                )
-                .await
-                .expect_err("same original binding reports local health"),
-            );
-        } else {
-            let (owner, panic, reported) = custody.activation_parts().unwrap();
-            let future = start_activation(
-                owner,
-                activation(),
-                &schedule,
-                None,
-                work.owner.scope().cancellation().unwrap(),
-                panic,
-            )
-            .unwrap();
-            assert_eq!(
-                poll_original(future, &causes, None, None, |result| {
-                    let failure = result.unwrap_err();
-                    safe = Some(failure.into_query_error(reported));
-                    received.store(true, Ordering::SeqCst);
-                })
-                .await,
-                Ok(())
-            );
-        }
+        let (owner, panic, reported) = custody.activation_parts().unwrap();
+        let future = start_activation(
+            owner,
+            activation(),
+            &schedule,
+            work.owner.scope().cancellation().unwrap(),
+            panic,
+        )
+        .unwrap();
+        assert_eq!(
+            poll_original(future, &causes, |result| {
+                let failure = result.unwrap_err();
+                let health = failure.into_result().unwrap_err();
+                safe = Some(QueryExecutionError::new(
+                    QueryExecutionErrorKind::Failed,
+                    health.detail(),
+                ));
+                assert!(
+                    reported
+                        .replace(crate::api::DormantConvergenceFailure::Reported(health))
+                        .is_none()
+                );
+                received.store(true, Ordering::SeqCst);
+            })
+            .await,
+            Ok(())
+        );
         let original = custody
             .convergence_failure()
             .expect("same fixed original Reported slot");
@@ -844,8 +614,7 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         assert_eq!(safe.kind(), QueryExecutionErrorKind::Failed);
         assert!(safe.execution_failure().is_none());
         assert!(report(safe).original_attempt_failure.is_none());
-        assert_eq!(factories.load(Ordering::SeqCst), usize::from(!binding));
-        assert_eq!(bindings.load(Ordering::SeqCst), usize::from(binding));
+        assert_eq!(factories.load(Ordering::SeqCst), 1);
         assert!(custody.activation_parts().is_none());
         assert!(custody.convergence_parts().is_none());
         assert!(custody.retire().is_err());
@@ -879,7 +648,6 @@ async fn exact_issued_activation_reaches_the_original_dormant_factory() {
         owner,
         activation(),
         &schedule,
-        None,
         work.owner.scope().cancellation().unwrap(),
         original,
     )
@@ -887,9 +655,7 @@ async fn exact_issued_activation_reaches_the_original_dormant_factory() {
     let causes = FutureCauses::default();
     let mut output = None;
     assert_eq!(
-        poll_original(future, &causes, None, None, |result| output =
-            Some(result.unwrap()))
-        .await,
+        poll_original(future, &causes, |result| output = Some(result.unwrap())).await,
         Ok(())
     );
     assert_eq!(*observed.lock().unwrap(), Some(activation()));
@@ -921,7 +687,6 @@ async fn dormant_factory_panic_stays_in_original_custody_before_passive_fact() {
         owner,
         activation(),
         &schedule,
-        None,
         work.owner.scope().cancellation().unwrap(),
         original,
     ) {
@@ -972,7 +737,6 @@ async fn successful_backend_output_survives_original_activation_future_drop_pani
         owner,
         original_activation,
         &schedule,
-        None,
         work.owner.scope().cancellation().unwrap(),
         original,
     )
@@ -980,7 +744,7 @@ async fn successful_backend_output_survives_original_activation_future_drop_pani
     let causes = FutureCauses::default();
     let mut pending = None;
     assert_eq!(
-        poll_original(future, &causes, None, None, |result| {
+        poll_original(future, &causes, |result| {
             reservation.receive_activated_in(&mut pending, result.unwrap());
             received.store(true, Ordering::SeqCst);
         })
@@ -1008,27 +772,6 @@ async fn successful_backend_output_survives_original_activation_future_drop_pani
     drop(scripted_exit);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
-#[tokio::test]
-async fn original_cancellation_is_observed_before_polling_preparation() {
-    let (_control, work) = cancellation_work();
-    let cancellation = work.owner.scope().cancellation().unwrap();
-    work.owner
-        .cancellation_requester()
-        .request(CancellationReason::DeadlineExceeded)
-        .unwrap();
-    let (future, _, drops) = test_future(None, true, false);
-    let causes = FutureCauses::default();
-    assert_eq!(
-        poll_original(future, &causes, Some(&cancellation), None, |_| panic!(
-            "no invented result"
-        ))
-        .await,
-        Err(WaitFailure::Cancelled(CancellationReason::DeadlineExceeded))
-    );
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(!causes.failed());
-}
-
 #[tokio::test]
 async fn reported_cleanup_failure_keeps_typed_cause_before_secondary_future_drop_panic() {
     #[derive(Debug)]
@@ -1064,15 +807,9 @@ async fn reported_cleanup_failure_keeps_typed_cause_before_secondary_future_drop
     let reported = Arc::new(CleanupFailure::default());
     let causes = FutureCauses::default();
     assert_eq!(
-        poll_original(
-            Box::pin(ReportedFuture(Some(failure))),
-            &causes,
-            None,
-            None,
-            |result| {
-                *reported.reported.lock().unwrap() = Some(result.unwrap_err());
-            }
-        )
+        poll_original(Box::pin(ReportedFuture(Some(failure))), &causes, |result| {
+            *reported.reported.lock().unwrap() = Some(result.unwrap_err());
+        })
         .await,
         Ok(())
     );
@@ -1091,18 +828,19 @@ async fn reported_cleanup_failure_keeps_typed_cause_before_secondary_future_drop
 }
 
 fn pending_storage() -> Storage {
-    let mut storage = Storage::default();
-    storage.prepared.insert(
-        execution(1),
-        PreparedAttempt {
+    Storage {
+        prepared: PreparedAttempt {
             schedule: Arc::new(schedule()),
-            preparation_deadline: None,
             terminal_cut: None,
-            binding_complete: true,
             activation_started: None,
         },
-    );
-    storage
+        active: None,
+        dormant_execution: Some(execution(1)),
+        cleaned_dormant_execution: None,
+        causes: BTreeMap::new(),
+        tails: BTreeMap::new(),
+        ready_tails: VecDeque::new(),
+    }
 }
 #[tokio::test]
 async fn cancellation_cut_survives_pending_activation_and_is_inherited_on_late_return() {
@@ -1120,11 +858,10 @@ async fn cancellation_cut_survives_pending_activation_and_is_inherited_on_late_r
         gate: Some(gate),
     });
     let (owner, original, _original_health) = custody.activation_parts().unwrap();
-    let future =
-        start_activation(owner, activation(), &schedule, None, view.clone(), original).unwrap();
+    let future = start_activation(owner, activation(), &schedule, view.clone(), original).unwrap();
     let causes = FutureCauses::default();
     let mut pending = None;
-    let mut activating = Box::pin(poll_original(future, &causes, None, None, |value| {
+    let mut activating = Box::pin(poll_original(future, &causes, |value| {
         pending = Some(value.unwrap());
     }));
     let mut context = Context::from_waker(futures::task::noop_waker_ref());
@@ -1140,7 +877,7 @@ async fn cancellation_cut_survives_pending_activation_and_is_inherited_on_late_r
         .record_terminal_cut(activation(), activation(), cut, deadline)
         .unwrap();
     assert!(
-        storage.active.is_empty(),
+        storage.active.is_none(),
         "recording the original cut never invents an active owner"
     );
     release.send(()).unwrap();
@@ -1150,7 +887,7 @@ async fn cancellation_cut_survives_pending_activation_and_is_inherited_on_late_r
     // This is the SAME read used while publishing the late active owner. It
     // never reads current time or opens a fresh observation window.
     assert_eq!(
-        storage.inherited_terminal_cut(activation()),
+        storage.original_terminal_cut(activation()),
         Some((cut, deadline))
     );
     assert_eq!(pending.as_ref().unwrap().activation(), activation());
@@ -1175,7 +912,7 @@ fn pending_terminal_cut_requires_original_activation_and_never_renews() {
             .record_terminal_cut(original, wrong, cut, deadline)
             .is_err()
     );
-    assert!(storage.inherited_terminal_cut(original).is_none());
+    assert!(storage.original_terminal_cut(original).is_none());
     storage
         .record_terminal_cut(original, original, cut, deadline)
         .unwrap();
@@ -1188,7 +925,7 @@ fn pending_terminal_cut_requires_original_activation_and_never_renews() {
         )
         .unwrap();
     assert_eq!(
-        storage.inherited_terminal_cut(original),
+        storage.original_terminal_cut(original),
         Some((cut, deadline))
     );
     let shorter = deadline.saturating_add(Duration::from_secs(1));
@@ -1197,81 +934,10 @@ fn pending_terminal_cut_requires_original_activation_and_never_renews() {
         .record_terminal_cut(original, original, cut, shorter)
         .unwrap();
     assert_eq!(
-        storage.inherited_terminal_cut(original),
+        storage.original_terminal_cut(original),
         Some((cut, deadline))
     );
 }
-#[test]
-fn successor_pending_cut_matches_original_qualification_generation() {
-    let mut storage = pending_storage();
-    let identity = identity();
-    let initial = activation();
-    storage.prepared.insert(
-        identity.replacement,
-        PreparedAttempt {
-            schedule: Arc::new(schedule_for(identity.replacement)),
-            preparation_deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(99))),
-            terminal_cut: None,
-            binding_complete: true,
-            activation_started: None,
-        },
-    );
-    let (cancellation, _) = watch::channel(false);
-    storage.qualifications.insert(
-        identity.replacement,
-        QualificationOriginal {
-            identity,
-            operation: Some(OperationIds::new(IdSeed::new(71, 100)).issue()),
-            dispatch_started: false,
-            cancellation_issued: false,
-            activation_in_flight: false,
-            resources_retiring: false,
-            dispatch_settled: false,
-            cancellation,
-            qualified: None,
-            active: None,
-            activation: None,
-            abandoned: false,
-        },
-    );
-    let successor = AttemptActivationIdentity::from_parts(
-        identity.actor.get(),
-        identity.replacement,
-        identity.generation,
-    );
-    let stale = AttemptActivationIdentity::from_parts(
-        identity.actor.get(),
-        identity.replacement,
-        identity.generation - 1,
-    );
-    assert!(
-        storage
-            .record_terminal_cut(
-                initial,
-                stale,
-                MonotonicInstant::ORIGIN,
-                MonotonicInstant::ORIGIN
-            )
-            .is_err()
-    );
-    storage
-        .record_terminal_cut(
-            initial,
-            successor,
-            MonotonicInstant::ORIGIN,
-            MonotonicInstant::from_origin(Duration::from_secs(1)),
-        )
-        .unwrap();
-    assert_eq!(
-        storage.inherited_terminal_cut(successor),
-        Some((
-            MonotonicInstant::ORIGIN,
-            MonotonicInstant::from_origin(Duration::from_secs(1))
-        ))
-    );
-    assert!(storage.inherited_terminal_cut(stale).is_none());
-}
-
 fn backend_failure() -> novarocks_coordination_types::ExecutionFailure {
     novarocks_coordination_types::ExecutionFailure::from_input(ExecutionFailureInput::new(
         QueryFailureReason::BackendLost.failure_fact(),
@@ -1305,7 +971,7 @@ async fn actual_backend_run_poll_panic_is_an_independent_veto() {
     ));
     let causes = FutureCauses::default();
     let mut returned = None;
-    let result = poll_original(future, &causes, None, None, |value| returned = Some(value)).await;
+    let result = poll_original(future, &causes, |value| returned = Some(value)).await;
     assert_eq!(result, Err(WaitFailure::Panicked));
     match project_start_result(activation(), returned, result.is_err() || causes.failed()) {
         BackendFact::RunFailed {
@@ -1337,7 +1003,7 @@ fn secondary_backend_run_drop_panic_veto_keeps_returned_original_error() {
 }
 
 #[tokio::test]
-async fn protocol_closed_startup_callback_keeps_the_separate_ap_backend_loss_recoverable() {
+async fn protocol_closed_startup_callback_keeps_the_separate_ap_backend_loss() {
     for backend_first in [false, true] {
         let original = backend_failure();
         let mut ap_failure = backend_first.then(|| FailureReport::from_attempt(&original));
@@ -1347,9 +1013,7 @@ async fn protocol_closed_startup_callback_keeps_the_separate_ap_backend_loss_rec
             AttemptStartupOutcome::ClosedByProtocol,
         )));
         assert_eq!(
-            poll_original(actual_callback, &causes, None, None, |value| returned =
-                Some(value))
-            .await,
+            poll_original(actual_callback, &causes, |value| returned = Some(value)).await,
             Ok(())
         );
         assert!(!causes.failed());
@@ -1375,7 +1039,7 @@ async fn protocol_closed_startup_callback_keeps_the_separate_ap_backend_loss_rec
         );
         assert_eq!(
             original.class(),
-            novarocks_coordination_types::AttemptFailureClass::RecoverableInfrastructure
+            novarocks_coordination_types::AttemptFailureClass::ExecutionFailure
         );
     }
 }
@@ -1465,7 +1129,7 @@ async fn protocol_closed_startup_keeps_an_independent_original_future_drop_panic
     });
     let causes = FutureCauses::default();
     let mut returned = None;
-    let polled = poll_original(future, &causes, None, None, |value| {
+    let polled = poll_original(future, &causes, |value| {
         returned = Some(value);
         received.store(true, Ordering::SeqCst);
     })
@@ -1488,248 +1152,6 @@ async fn protocol_closed_startup_keeps_an_independent_original_future_drop_panic
         BackendFact::RunFailed { activation: actual, failure }
             if actual == activation() && failure.error.execution_failure().unwrap().fact() == QueryFailureReason::BackendFuturePanicked.failure_fact()
     ));
-}
-
-#[derive(Debug)]
-struct BindingFixture {
-    released: Arc<AtomicBool>,
-    polls: Arc<AtomicUsize>,
-    late_settlement: Arc<AtomicUsize>,
-    observed: Arc<AtomicUsize>,
-}
-impl crate::api::DormantAttemptOwner for BindingFixture {
-    fn eligible_backends(&self) -> &[WorkerProcessId] {
-        &[]
-    }
-    fn poll_bind_qualification(
-        &mut self,
-        _: &AttemptSchedule,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), crate::api::AttemptActivationFailure>> {
-        self.polls.fetch_add(1, Ordering::SeqCst);
-        if !self.released.load(Ordering::SeqCst) {
-            return Poll::Pending;
-        }
-        self.observed.store(
-            self.late_settlement.load(Ordering::SeqCst),
-            Ordering::SeqCst,
-        );
-        Poll::Ready(Ok(()))
-    }
-    fn activate<'a>(
-        &'a mut self,
-        _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
-        _: &'a AttemptSchedule,
-        _: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
-        _: CancellationView,
-    ) -> crate::api::AttemptActivationFuture<'a> {
-        panic!("binding must finish before any replacement activation")
-    }
-    fn converge<'a>(&'a mut self, _: CancellationView) -> crate::api::AttemptConvergenceFuture<'a> {
-        Box::pin(async { Ok(()) })
-    }
-}
-#[tokio::test]
-async fn delayed_dependency_binding_observes_late_settlement_before_prepared_boundary() {
-    let (_control, work) = cancellation_work();
-    let schedule = schedule();
-    let view = work.owner.scope().cancellation().unwrap();
-    let released = Arc::new(AtomicBool::new(false));
-    let polls = Arc::new(AtomicUsize::new(0));
-    let late = Arc::new(AtomicUsize::new(1));
-    let observed = Arc::new(AtomicUsize::new(0));
-    let mut custody = crate::api::BackendDormantCustody::test_owner(BindingFixture {
-        released: Arc::clone(&released),
-        polls: Arc::clone(&polls),
-        late_settlement: Arc::clone(&late),
-        observed: Arc::clone(&observed),
-    });
-    let causes = FutureCauses::default();
-    let mut binding = Box::pin(bind_original_schedule(
-        &mut custody,
-        &schedule,
-        &view,
-        tokio::time::Instant::now() + Duration::from_secs(60),
-        &causes,
-    ));
-    let mut context = Context::from_waker(futures::task::noop_waker_ref());
-    assert!(binding.as_mut().poll(&mut context).is_pending());
-    assert_eq!(observed.load(Ordering::SeqCst), 0);
-    // A real binding wait can overlap the old attempt's late settlement. Its
-    // completion must precede SuccessorPrepared and the core's witness recheck.
-    late.store(2, Ordering::SeqCst);
-    released.store(true, Ordering::SeqCst);
-    assert_eq!(binding.await, Ok(()));
-    assert_eq!(observed.load(Ordering::SeqCst), 2);
-    assert!(polls.load(Ordering::SeqCst) >= 2);
-    assert!(!causes.failed());
-}
-#[tokio::test]
-async fn dependency_binding_expiry_uses_original_preparation_budget_and_never_polls_after_it() {
-    let (_control, work) = cancellation_work();
-    let schedule = schedule();
-    let view = work.owner.scope().cancellation().unwrap();
-    let polls = Arc::new(AtomicUsize::new(0));
-    let mut custody = crate::api::BackendDormantCustody::test_owner(BindingFixture {
-        released: Arc::new(AtomicBool::new(false)),
-        polls: Arc::clone(&polls),
-        late_settlement: Arc::new(AtomicUsize::new(1)),
-        observed: Arc::new(AtomicUsize::new(0)),
-    });
-    let causes = FutureCauses::default();
-    let error = bind_original_schedule(
-        &mut custody,
-        &schedule,
-        &view,
-        tokio::time::Instant::now(),
-        &causes,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        error.message(),
-        "Replacement dependency binding exceeded its recovery budget"
-    );
-    assert_eq!(
-        error.execution_failure().unwrap().fact(),
-        QueryFailureReason::RecoveryPreparationBudgetExceeded.failure_fact()
-    );
-    assert_eq!(polls.load(Ordering::SeqCst), 0);
-    assert!(!causes.failed());
-}
-
-fn prepared_qualification_storage() -> Storage {
-    let mut storage = pending_storage();
-    storage.prepared.insert(
-        execution(2),
-        PreparedAttempt {
-            schedule: Arc::new(schedule_for(execution(2))),
-            preparation_deadline: Some(MonotonicInstant::from_origin(Duration::from_secs(50))),
-            binding_complete: true,
-            activation_started: None,
-            terminal_cut: None,
-        },
-    );
-    storage
-}
-#[test]
-fn qualification_cancel_before_first_dispatch_poll_prevents_any_dispatch() {
-    let mut storage = prepared_qualification_storage();
-    let identity = identity();
-    let operation = OperationIds::new(IdSeed::new(81, 50)).issue();
-    let retired = storage
-        .close_qualification(activation(), identity, Some(operation), false)
-        .unwrap();
-    retired.2.send_replace(true);
-    assert!(retired.0.is_none() && retired.1.is_none());
-    assert!(
-        storage
-            .begin_qualification_dispatch(activation(), identity, operation)
-            .is_err()
-    );
-    let original = storage.qualifications.get(&identity.replacement).unwrap();
-    assert!(!original.dispatch_started);
-    assert!(*original.cancellation.borrow());
-    assert_eq!(original.operation, Some(operation));
-}
-#[test]
-fn qualification_abandon_before_dispatch_keeps_closed_tombstone_without_minting_operation() {
-    let mut storage = prepared_qualification_storage();
-    let identity = identity();
-    let retired = storage
-        .close_qualification(activation(), identity, None, true)
-        .unwrap();
-    retired.2.send_replace(true);
-    assert!(retired.0.is_none() && retired.1.is_none());
-    assert!(
-        storage
-            .qualifications
-            .get(&identity.replacement)
-            .unwrap()
-            .operation
-            .is_none()
-    );
-    let operation = OperationIds::new(IdSeed::new(82, 50)).issue();
-    assert!(
-        storage
-            .begin_qualification_dispatch(activation(), identity, operation)
-            .is_err()
-    );
-    let original = storage.qualifications.get(&identity.replacement).unwrap();
-    assert!(original.abandoned);
-    assert!(!original.dispatch_started);
-    assert_eq!(original.operation, Some(operation));
-    assert!(
-        *original.cancellation.borrow(),
-        "late Dispatch never reopens the original closed state"
-    );
-}
-#[test]
-fn early_qualification_tombstone_rejects_different_operation_and_unknown_prepared_identity() {
-    let mut storage = prepared_qualification_storage();
-    let identity = identity();
-    let mut ids = OperationIds::new(IdSeed::new(83, 50));
-    let operation = ids.issue();
-    let foreign = ids.issue();
-    storage
-        .close_qualification(activation(), identity, Some(operation), false)
-        .unwrap()
-        .2
-        .send_replace(true);
-    let error = storage
-        .begin_qualification_dispatch(activation(), identity, foreign)
-        .err()
-        .unwrap();
-    assert_eq!(
-        error.execution_failure().unwrap().fact(),
-        ReplacementQualificationFailure::MismatchedReceipt.failure_fact()
-    );
-    assert_eq!(
-        storage
-            .qualifications
-            .get(&identity.replacement)
-            .unwrap()
-            .operation,
-        Some(operation)
-    );
-    let mut empty = Storage::default();
-    assert!(
-        empty
-            .close_qualification(activation(), identity, None, true)
-            .is_err()
-    );
-    assert!(
-        empty.qualifications.is_empty(),
-        "cleanup cannot invent an unrelated prepared slot"
-    );
-}
-#[test]
-fn qualification_dispatch_starts_once_and_late_cancellation_closes_its_same_cell() {
-    let mut storage = prepared_qualification_storage();
-    let identity = identity();
-    let operation = OperationIds::new(IdSeed::new(84, 50)).issue();
-    let receiver = storage
-        .begin_qualification_dispatch(activation(), identity, operation)
-        .unwrap();
-    assert!(!*receiver.borrow());
-    assert!(
-        storage
-            .begin_qualification_dispatch(activation(), identity, operation)
-            .is_err()
-    );
-    storage
-        .close_qualification(activation(), identity, Some(operation), false)
-        .unwrap()
-        .2
-        .send_replace(true);
-    assert!(*receiver.borrow());
-    assert!(
-        storage
-            .qualifications
-            .get(&identity.replacement)
-            .unwrap()
-            .dispatch_started
-    );
 }
 
 fn drive_paid_backend_fixture(
@@ -2040,6 +1462,7 @@ async fn original_consumer_tail_for_join_fixture(
 fn consumer_owner_for_join_fixture() -> Arc<super::super::consumer::ConsumerExecutor> {
     Arc::new(
         super::super::consumer::ConsumerExecutor::new_internal(
+            activation(),
             novarocks_logical_execution::start::RootCarrier {
                 kind: novarocks_result_types::RootOutputKind::CountOnly,
                 client_rows: None,
@@ -2095,108 +1518,70 @@ impl crate::api::InternalComputationConsumer for HeldAttemptConsumerForJoin {
     }
 }
 #[tokio::test]
-async fn original_old_and_successor_consumer_causes_stay_separate_through_their_actual_joins() {
+async fn consumer_cause_remains_owned_through_actual_join() {
     let (control, mut driver, work, stage, payload, binding) = owned_consumer_computation();
     let capacity = work.owner.scope().result_capacity().unwrap();
     let cut = binding.streamed_computation_cut_handle().unwrap();
     let source = OriginalLogicalExit::new();
     let owner = consumer_owner_for_join_fixture();
-    let mut originals = Vec::new();
-    for offset in 0..2 {
-        let identity = AttemptActivationIdentity::from_parts(
-            activation().actor().get(),
-            execution(offset + 1),
-            activation().generation() + offset,
-        );
-        let task = TaskIdentity::new(
-            identity.execution(),
-            root().stage_id(),
-            root().task_id(),
-            root().worker_process_id(),
-        );
-        let (entered, entry) = tokio::sync::oneshot::channel();
-        let (release, gate) = tokio::sync::oneshot::channel();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let slot = original_consumer_tail_for_join_fixture(
-            &owner,
-            &source,
-            identity,
-            task,
-            cut.begin_consumer_activity().unwrap(),
-            Arc::new(HeldAttemptConsumerForJoin {
-                activation: identity,
-                entered: Mutex::new(Some(entered)),
-                gate: Mutex::new(Some(gate)),
-                drops: drops.clone(),
-            }),
-        )
-        .await;
-        let (future, joined) = OriginalTailWorkObligation { slot: slot.clone() }.into_future();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "This component test retains and joins the original backend future or thread to observe its real body and capture exit."
-        )]
-        let task = tokio::spawn(future);
-        entry.await.unwrap();
-        originals.push((slot, Some(joined), task, Some(release), drops));
-    }
-    // This component owns no Backend producer; both actual consumer activities
-    // still independently retain the same paid computation until their Joins.
+    let identity = activation();
+    let task = root();
+    let (entered, entry) = tokio::sync::oneshot::channel();
+    let (release, gate) = tokio::sync::oneshot::channel();
+    let drops = Arc::new(AtomicUsize::new(0));
+    let slot = original_consumer_tail_for_join_fixture(
+        &owner,
+        &source,
+        identity,
+        task,
+        cut.begin_consumer_activity().unwrap(),
+        Arc::new(HeldAttemptConsumerForJoin {
+            activation: identity,
+            entered: Mutex::new(Some(entered)),
+            gate: Mutex::new(Some(gate)),
+            drops: drops.clone(),
+        }),
+    )
+    .await;
+    let (future, joined) = OriginalTailWorkObligation { slot: slot.clone() }.into_future();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "This component test retains and joins the original backend future or thread to observe its real body and capture exit."
+    )]
+    let task = tokio::spawn(future);
+    entry.await.unwrap();
     cut.body_exited().unwrap();
     drive_paid_backend_fixture(&mut driver);
-    let mut positions = Vec::new();
-    let mut exact_causes = Vec::new();
-    for index in 0..2 {
-        originals[index].3.take().unwrap().send(()).unwrap();
-        let result = (&mut originals[index].2).await;
-        let joined = originals[index].1.take().unwrap();
-        receive_tail_join(
-            &joined.slot,
-            result.map_err(|original| Arc::new(original) as OriginalJoinFailure),
-        )
-        .unwrap();
-        drop(joined);
-        drive_paid_backend_fixture(&mut driver);
-        positions.push(capacity.snapshot().held_positions[2]);
-        let slot = &originals[index].0;
-        exact_causes.push(
-            slot.causes
-                .primary
-                .lock()
-                .unwrap()
-                .as_ref()
-                .and_then(|cause| cause.downcast_ref::<AttemptConsumerJoinCause>())
-                .is_some_and(|cause| {
-                    cause.activation == slot.activation
-                        && Arc::ptr_eq(&cause.drops, &originals[index].4)
-                }),
-        );
-        if index == 0 {
-            assert!(originals[1].0.causes.primary.lock().unwrap().is_none());
-            assert_eq!(originals[1].0.lock().phase, TailPhase::Running);
-        }
-    }
-    let drops = [originals[0].4.clone(), originals[1].4.clone()];
-    let retained = [
-        drops[0].load(Ordering::SeqCst),
-        drops[1].load(Ordering::SeqCst),
-    ];
-    drop(originals); // Explicit disposition of the same original raw causes.
+    assert_eq!(capacity.snapshot().held_positions[2], 1);
+    release.send(()).unwrap();
+    let result = task.await;
+    receive_tail_join(
+        &joined.slot,
+        result.map_err(|original| Arc::new(original) as OriginalJoinFailure),
+    )
+    .unwrap();
+    drop(joined);
+    drive_paid_backend_fixture(&mut driver);
+    assert_eq!(capacity.snapshot().held_positions[2], 0);
+    assert!(
+        slot.causes
+            .primary
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|cause| cause.downcast_ref::<AttemptConsumerJoinCause>())
+            .is_some_and(|cause| {
+                cause.activation == slot.activation && Arc::ptr_eq(&cause.drops, &drops)
+            }),
+    );
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(slot);
     drop((owner, source, cut, binding, payload));
     stage.complete();
     work.business.release();
     work.owner.complete();
     drive_paid_backend_fixture(&mut driver);
-    assert_eq!(positions, [1, 0]);
-    assert_eq!(exact_causes, [true, true]);
-    assert_eq!(retained, [0, 0]);
-    assert_eq!(
-        [
-            drops[0].load(Ordering::SeqCst),
-            drops[1].load(Ordering::SeqCst)
-        ],
-        [1, 1]
-    );
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(control.snapshot().result_windows.held_positions[2], 0);
 }
 
@@ -2357,6 +1742,7 @@ async fn assert_original_consumer_script(mode: ConsumerScript) {
     let source = OriginalLogicalExit::new();
     let owner = Arc::new(
         ConsumerExecutor::new_internal(
+            activation(),
             RootCarrier {
                 kind: novarocks_result_types::RootOutputKind::CountOnly,
                 client_rows: None,
@@ -2658,7 +2044,7 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
         FrozenExecutionDescription, OutputContract,
     };
-    use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+    use novarocks_coordination_types::ExecutionEffect;
     use novarocks_execution_types::root_result::{
         RootReadOutcome, RootReadResponse, RootResultData, RootResultReply,
     };
@@ -2696,7 +2082,6 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
             Vec::new(),
             OutputContract::CompletionOnly,
             ExecutionEffect::None,
-            RecoveryMode::NoRecovery,
             Vec::new(),
             FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -2705,7 +2090,6 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
     );
     let seed = BackendLogicalExecutionSeed::issue(
         description.plan_identity(),
-        None,
         RetiringOriginalPreparation {
             drops: Arc::clone(&drops),
             _window: window.retain_alias(),
@@ -2773,7 +2157,6 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         ..OriginalBackendPreparation::default()
     }));
     let original = BackendExecutor::new(
-        None,
         Arc::new(super::UnboundInstalledAttemptPort),
         Arc::clone(&body),
         Weak::new(),
@@ -2781,10 +2164,6 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         registration,
         initial,
         Arc::new(schedule()),
-        CoordinatorProcessId::try_from_bytes(
-            OperationIds::new(IdSeed::new(93, 100)).issue().to_bytes(),
-        )
-        .unwrap(),
         Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
         scope.cancellation().unwrap(),
     );
@@ -2799,15 +2178,15 @@ async fn retire_preparation_keeps_real_reply_transport_and_consumer_aliases_unti
         BackendFact::Applied
     ));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert!(matches!(
+    assert!(
         body.lock()
             .await
             .session
-            .as_ref()
+            .as_mut()
             .unwrap()
-            .issue_attempt(execution(2)),
-        Err(crate::api::BackendExecutionContractError::AttemptPreparationRetired)
-    ));
+            .begin_preparation(execution(1))
+            .is_err()
+    );
     assert_eq!(capacity.snapshot().held_positions[0], 1);
     drop(reply);
     assert_eq!(
@@ -2856,22 +2235,15 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             self.inner.eligible_backends()
         }
-        fn poll_bind_qualification(
-            &mut self,
-            schedule: &AttemptSchedule,
-            cx: &mut Context<'_>,
-        ) -> Poll<Result<(), crate::api::AttemptActivationFailure>> {
-            self.inner.poll_bind_qualification(schedule, cx)
-        }
         fn activate<'a>(
             &'a mut self,
             _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
             schedule: &'a AttemptSchedule,
-            admissions: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
+
             cancellation: CancellationView,
         ) -> crate::api::AttemptActivationFuture<'a> {
             self.inner
-                .activate(_activation_identity, schedule, admissions, cancellation)
+                .activate(_activation_identity, schedule, cancellation)
         }
         fn converge<'a>(
             &'a mut self,
@@ -2912,7 +2284,6 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         let initial_activation =
             AttemptActivationIdentity::from_parts(issued.actor().get(), execution(1), 23);
         let backend = BackendExecutor::new(
-            None,
             Arc::new(super::UnboundInstalledAttemptPort),
             source.backend.clone(),
             Arc::downgrade(&source),
@@ -2920,10 +2291,6 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
             registration.clone(),
             initial_activation,
             schedule,
-            CoordinatorProcessId::try_from_bytes(
-                OperationIds::new(IdSeed::new(100, 3)).issue().to_bytes(),
-            )
-            .unwrap(),
             Arc::new(FixedClock(MonotonicInstant::ORIGIN)),
             cancellation.clone(),
         );
@@ -2931,7 +2298,6 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
             backend
                 .execute(BackendEffect::ActivateAttempt {
                     activation: initial_activation,
-                    inherited_admissions: Vec::new()
                 })
                 .await,
             BackendFact::Failed { .. }
@@ -2950,16 +2316,18 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         let pending_inventory = backend.cleanup_inventory().unwrap();
         assert_eq!(pending_inventory.initial_activation, initial_activation);
         assert!(
-            pending_inventory.active.is_empty(),
+            pending_inventory.active.is_none(),
             "a staged pending owner is not an activated-map row"
         );
-        assert_eq!(pending_inventory.preparations.len(), 1);
         assert_eq!(
-            pending_inventory.preparations[0].activation_started,
+            pending_inventory
+                .preparation
+                .as_ref()
+                .unwrap()
+                .activation_started,
             Some(initial_activation)
         );
-        assert!(pending_inventory.preparations[0].schedule.is_some());
-        assert!(pending_inventory.preparations[0].dormant);
+        assert!(pending_inventory.preparation.as_ref().unwrap().dormant);
         assert_eq!(
             backend
                 .adopt_pending_activation_for_cleanup()
@@ -2973,14 +2341,16 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
             "activation identity is not custody registration generation"
         );
         let adopted_inventory = backend.cleanup_inventory().unwrap();
-        assert_eq!(adopted_inventory.active.len(), 1);
-        assert_eq!(adopted_inventory.active[0].activation, initial_activation);
-        assert!(adopted_inventory.active[0].adopted);
-        assert!(!adopted_inventory.active[0].resources_exited);
+        assert_eq!(usize::from(adopted_inventory.active.is_some()), 1);
+        assert_eq!(
+            adopted_inventory.active.unwrap().activation,
+            initial_activation
+        );
+        assert!(adopted_inventory.active.unwrap().adopted);
+        assert!(!adopted_inventory.active.unwrap().resources_exited);
         let active = backend
             .lock()
-            .active
-            .get(&activation_key(initial_activation))
+            .active(initial_activation)
             .unwrap()
             .owner
             .clone();
@@ -2999,14 +2369,14 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         assert_eq!(dormant.is_err(), dormant_drop_panic);
         let retired_inventory = backend.cleanup_inventory().unwrap();
         assert_eq!(
-            retired_inventory.active[0].dormant_retired,
+            retired_inventory.active.unwrap().dormant_retired,
             !dormant_drop_panic
         );
         assert_eq!(
-            retired_inventory.preparations[0].dormant,
+            retired_inventory.preparation.as_ref().unwrap().dormant,
             dormant_drop_panic
         );
-        assert!(!retired_inventory.active[0].resources_exited);
+        assert!(!retired_inventory.active.unwrap().resources_exited);
         assert_eq!(
             source.backend.lock().await.dormant.drop_unproven(),
             dormant_drop_panic
@@ -3028,7 +2398,14 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         );
         assert_eq!(registry.active_backend_custody_count(), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(!backend.cleanup_inventory().unwrap().active[0].resources_exited);
+        assert!(
+            !backend
+                .cleanup_inventory()
+                .unwrap()
+                .active
+                .unwrap()
+                .resources_exited
+        );
         assert!(backend.has_unhandled_failure());
         assert_eq!(
             source.backend.lock().await.dormant.drop_unproven(),
@@ -3049,395 +2426,13 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
     }
 }
 
-struct ReadOriginalQualificationOnWake {
-    storage: Weak<Mutex<Storage>>,
-    identity: QualificationIdentity,
-    operation: TaskOperationId,
-    abandoned: bool,
-    originals_owned: bool,
-    calls: AtomicUsize,
-}
-impl std::task::Wake for ReadOriginalQualificationOnWake {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        let storage = self.storage.upgrade().unwrap();
-        let mut storage = storage.try_lock().unwrap_or_else(|_| {
-            panic!("original qualification cancellation must notify outside Storage custody");
-        });
-        let original = storage
-            .qualifications
-            .get(&self.identity.replacement)
-            .unwrap();
-        assert_eq!(original.identity, self.identity);
-        assert_eq!(original.operation, Some(self.operation));
-        assert!(original.cancellation_issued);
-        assert!(*original.cancellation.borrow());
-        assert_eq!(original.abandoned, self.abandoned);
-        assert_eq!(original.qualified.is_some(), self.originals_owned);
-        assert_eq!(original.active.is_some(), self.originals_owned);
-        assert!(
-            storage
-                .prepared
-                .get(&self.identity.replacement)
-                .unwrap()
-                .binding_complete
-        );
-        let error = storage
-            .begin_qualification_dispatch(activation(), self.identity, self.operation)
-            .err()
-            .unwrap();
-        assert_eq!(
-            error.execution_failure().unwrap().fact(),
-            ReplacementQualificationFailure::Rejected.failure_fact()
-        );
-        self.calls.fetch_add(1, Ordering::SeqCst);
-    }
-}
-#[test]
-fn qualification_cancel_is_committed_before_notification_and_original_waker_reads_storage() {
-    let storage = Arc::new(Mutex::new(prepared_qualification_storage()));
-    let identity = identity();
-    let operation = OperationIds::new(IdSeed::new(187, 50)).issue();
-    let mut receiver = storage
-        .lock()
-        .unwrap()
-        .ensure_qualification(activation(), identity, Some(operation))
-        .unwrap()
-        .cancellation
-        .subscribe();
-    let observer = Arc::new(ReadOriginalQualificationOnWake {
-        storage: Arc::downgrade(&storage),
-        identity,
-        operation,
-        abandoned: false,
-        originals_owned: false,
-        calls: AtomicUsize::new(0),
-    });
-    let waker = std::task::Waker::from(observer.clone());
-    let mut changed = Box::pin(receiver.changed());
-    assert!(
-        changed
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
-    let retired = {
-        let mut original = storage.lock().unwrap();
-        original
-            .close_qualification(activation(), identity, Some(operation), false)
-            .unwrap()
-    };
-    assert_eq!(observer.calls.load(Ordering::SeqCst), 0);
-    assert!(
-        !*retired.2.borrow(),
-        "no notification was sent under the custody lock"
-    );
-    {
-        let mut original = storage.lock().unwrap();
-        let row = original.qualifications.get(&identity.replacement).unwrap();
-        assert!(row.cancellation_issued);
-        assert!(!row.dispatch_started);
-        assert!(!row.abandoned);
-        assert_eq!(row.operation, Some(operation));
-        assert!(
-            original
-                .begin_qualification_dispatch(activation(), identity, operation)
-                .is_err(),
-            "a first dispatch cannot pass between cancellation promise and notification"
-        );
-    }
-    retired.2.send_replace(true);
-    assert_eq!(observer.calls.load(Ordering::SeqCst), 1);
-    assert!(matches!(
-        changed
-            .as_mut()
-            .poll(&mut Context::from_waker(futures::task::noop_waker_ref())),
-        Poll::Ready(Ok(()))
-    ));
-}
-#[test]
-fn qualification_cancel_keeps_original_resources_and_abandon_transfers_them_before_waking() {
-    for abandon in [false, true] {
-        let storage = Arc::new(Mutex::new(prepared_qualification_storage()));
-        let identity = identity();
-        let operation = OperationIds::new(IdSeed::new(188, 50)).issue();
-        let (mut qualified, finishes, abandons) = reservation(false);
-        let active =
-            ActiveReplacementResources::replacement(qualified.activate_retained().unwrap());
-        let mut receiver = {
-            let mut original = storage.lock().unwrap();
-            let row = original
-                .ensure_qualification(activation(), identity, Some(operation))
-                .unwrap();
-            row.qualified = Some(qualified);
-            row.active = Some(active);
-            row.cancellation.subscribe()
-        };
-        let observer = Arc::new(ReadOriginalQualificationOnWake {
-            storage: Arc::downgrade(&storage),
-            identity,
-            operation,
-            abandoned: abandon,
-            originals_owned: !abandon,
-            calls: AtomicUsize::new(0),
-        });
-        let waker = std::task::Waker::from(observer.clone());
-        let mut changed = Box::pin(receiver.changed());
-        assert!(
-            changed
-                .as_mut()
-                .poll(&mut Context::from_waker(&waker))
-                .is_pending()
-        );
-        let (qualified, active, cancellation) = {
-            let mut original = storage.lock().unwrap();
-            original
-                .close_qualification(activation(), identity, Some(operation), abandon)
-                .unwrap()
-        };
-        assert_eq!(qualified.is_some(), abandon);
-        assert_eq!(active.is_some(), abandon);
-        assert_eq!(finishes.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            abandons.load(Ordering::SeqCst),
-            0,
-            "moving original resources is not their destruction"
-        );
-        cancellation.send_replace(true);
-        assert_eq!(observer.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            abandons.load(Ordering::SeqCst),
-            0,
-            "the notification callback cannot drop the original resource transfer"
-        );
-        drop((qualified, active));
-        assert_eq!(abandons.load(Ordering::SeqCst), usize::from(abandon));
-        assert!(matches!(
-            changed
-                .as_mut()
-                .poll(&mut Context::from_waker(futures::task::noop_waker_ref())),
-            Poll::Ready(Ok(()))
-        ));
-        drop(changed);
-        drop(receiver);
-        drop(storage);
-        assert_eq!(abandons.load(Ordering::SeqCst), 1);
-        assert_eq!(finishes.load(Ordering::SeqCst), 0);
-    }
-}
-
 #[path = "tests/read_seal.rs"]
 mod read_seal;
-
-// Same production wait used by BackendExecutor::prepare; no Backend/AP exit or
-// replacement admission is authored by this physical wait component.
-#[tokio::test(start_paused = true)]
-async fn already_polled_original_preparation_keeps_its_first_deadline_cancel_reason_and_actual_drop()
- {
-    #[derive(Clone, Copy, Debug)]
-    enum Finish {
-        RepeatedDeadline,
-        Requested,
-        DeadlineReason,
-        Released,
-    }
-    struct OriginalPending {
-        release: Arc<AtomicBool>,
-        polls: Arc<AtomicUsize>,
-        drops: Arc<AtomicUsize>,
-        received: Arc<AtomicBool>,
-    }
-    impl Future for OriginalPending {
-        type Output = u64;
-        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<u64> {
-            self.polls.fetch_add(1, Ordering::SeqCst);
-            if self.release.load(Ordering::SeqCst) {
-                Poll::Ready(41)
-            } else {
-                Poll::Pending
-            }
-        }
-    }
-    impl Drop for OriginalPending {
-        fn drop(&mut self) {
-            if self.release.load(Ordering::SeqCst) {
-                assert!(
-                    self.received.load(Ordering::SeqCst),
-                    "same output is captured before original F Drop"
-                );
-            }
-            self.drops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    struct OriginalOwners {
-        control: Option<novarocks_workload_control::WorkloadControl>,
-        work: Option<novarocks_workload_control::RootWork>,
-    }
-    struct KeepWhole(Option<Box<OriginalOwners>>);
-    impl Drop for KeepWhole {
-        fn drop(&mut self) {
-            if std::thread::panicking() {
-                static ORIGINALS: std::sync::OnceLock<Mutex<Vec<Box<dyn std::any::Any + Send>>>> =
-                    std::sync::OnceLock::new();
-                if let Some(original) = self.0.take() {
-                    ORIGINALS
-                        .get_or_init(Default::default)
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(original);
-                }
-            }
-        }
-    }
-    for finish in [
-        Finish::RepeatedDeadline,
-        Finish::Requested,
-        Finish::DeadlineReason,
-        Finish::Released,
-    ] {
-        let (control, work) = cancellation_work();
-        let mut keep = KeepWhole(Some(Box::new(OriginalOwners {
-            control: Some(control),
-            work: Some(work),
-        })));
-        let original = keep.0.as_deref_mut().unwrap();
-        let scope = original.work.as_ref().unwrap().owner.scope();
-        let cancellation = scope.cancellation().unwrap();
-        let first_deadline = tokio::time::Instant::now() + Duration::from_secs(50);
-        let drops = Arc::new(AtomicUsize::new(0));
-        let causes = FutureCauses::default();
-        let mut returns = Vec::new();
-        for ordinal in 0..if matches!(finish, Finish::RepeatedDeadline) {
-            2
-        } else {
-            1
-        } {
-            let release = Arc::new(AtomicBool::new(false));
-            let polls = Arc::new(AtomicUsize::new(0));
-            let received = Arc::new(AtomicBool::new(false));
-            let future = Box::pin(OriginalPending {
-                release: release.clone(),
-                polls: polls.clone(),
-                drops: drops.clone(),
-                received: received.clone(),
-            });
-            let mut actual_wait = Box::pin(poll_original(
-                future,
-                &causes,
-                Some(&cancellation),
-                Some(first_deadline),
-                |value| {
-                    received.store(true, Ordering::SeqCst);
-                    returns.push(value);
-                },
-            ));
-            assert!(
-                futures::poll!(actual_wait.as_mut()).is_pending(),
-                "{finish:?} ordinal {ordinal}"
-            );
-            assert_eq!(polls.load(Ordering::SeqCst), 1);
-            assert_eq!(drops.load(Ordering::SeqCst), ordinal);
-            let expected = match finish {
-                Finish::RepeatedDeadline if ordinal == 0 => {
-                    tokio::time::advance(Duration::from_secs(20)).await;
-                    release.store(true, Ordering::SeqCst);
-                    Ok(())
-                }
-                Finish::RepeatedDeadline => {
-                    assert_eq!(
-                        first_deadline.duration_since(tokio::time::Instant::now()),
-                        Duration::from_secs(30)
-                    );
-                    tokio::time::advance(Duration::from_secs(30)).await;
-                    Err(WaitFailure::Deadline)
-                }
-                Finish::Requested | Finish::DeadlineReason => {
-                    let reason = if matches!(finish, Finish::Requested) {
-                        CancellationReason::Requested
-                    } else {
-                        CancellationReason::DeadlineExceeded
-                    };
-                    original
-                        .work
-                        .as_ref()
-                        .unwrap()
-                        .owner
-                        .cancellation_requester()
-                        .request(reason.clone())
-                        .unwrap();
-                    original
-                        .work
-                        .as_ref()
-                        .unwrap()
-                        .owner
-                        .cancellation_requester()
-                        .request(CancellationReason::Requested)
-                        .unwrap();
-                    assert_eq!(cancellation.reason(), Some(reason.clone()));
-                    Err(WaitFailure::Cancelled(reason))
-                }
-                Finish::Released => {
-                    tokio::time::advance(Duration::from_secs(20)).await;
-                    assert!(tokio::time::Instant::now() < first_deadline);
-                    release.store(true, Ordering::SeqCst);
-                    Ok(())
-                }
-            };
-            let succeeded = expected.is_ok();
-            assert_eq!(actual_wait.await, expected, "{finish:?} ordinal {ordinal}");
-            assert_eq!(
-                received.load(Ordering::SeqCst),
-                succeeded,
-                "only an actual Ready output is transferred"
-            );
-            assert_eq!(drops.load(Ordering::SeqCst), ordinal + 1);
-            assert_eq!(received.load(Ordering::SeqCst), succeeded);
-            assert_eq!(polls.load(Ordering::SeqCst), if succeeded { 2 } else { 1 });
-        }
-        assert_eq!(
-            returns,
-            if matches!(finish, Finish::RepeatedDeadline | Finish::Released) {
-                vec![41]
-            } else {
-                Vec::new()
-            }
-        );
-        assert!(
-            !causes.failed(),
-            "ordinary expiry/cancel is not raw panic health"
-        );
-        drop(cancellation);
-        let work = original.work.take().unwrap();
-        work.business.release();
-        while let Some(control) = original.control.as_ref().unwrap().next_control() {
-            control.acknowledge();
-        }
-        work.owner.complete_after_terminal_cancel_settled();
-        scope.wait_released().await;
-        assert_eq!(
-            original
-                .control
-                .as_ref()
-                .unwrap()
-                .snapshot()
-                .root_responsibilities,
-            0
-        );
-        original.control.as_ref().unwrap().close_admission();
-        if let Err(failure) = original.control.take().unwrap().shutdown() {
-            let (error, control) = failure.into_parts();
-            original.control = Some(control);
-            panic!("same original wait component refused actual shutdown: {error}");
-        }
-    }
-}
 
 #[test]
 fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_task_location() {
     use crate::execution_error::ExecutionFailurePresentation;
-    // The same pure author is invoked by the public Core's initial/successor
+    // The same pure author is invoked by the public Core's initial
     // activation-result sequences. Presentation remains QA-owned.
     let error = novarocks_logical_execution::failure::missing_rows_runtime();
     assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
@@ -3458,11 +2453,8 @@ fn missing_rows_runtime_keeps_original_query_6_execution_presentation_without_ta
     );
 }
 
-// Original passive-return custody tier. Both exact execution ordinals use the
-// SAME production activation/receive/stage/retire methods. This component does
-// not issue qualification permission or manufacture an AP/Backend exit receipt.
 #[tokio::test]
-async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dormant_drop_panics() {
+async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_panics() {
     use novarocks_workload_control::{ResultCapacityConfig, ResultWindowClass};
     struct OriginalReadPort {
         drops: Arc<AtomicUsize>,
@@ -3526,18 +2518,11 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
-        fn poll_bind_qualification(
-            &mut self,
-            _: &AttemptSchedule,
-            _: &mut Context<'_>,
-        ) -> Poll<Result<(), crate::api::AttemptActivationFailure>> {
-            panic!("physical return test never claims qualification");
-        }
         fn activate<'a>(
             &'a mut self,
             activation: AttemptActivationIdentity,
             _: &'a AttemptSchedule,
-            _: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
+
             _: CancellationView,
         ) -> crate::api::AttemptActivationFuture<'a> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -3582,279 +2567,274 @@ async fn initial_and_successor_rows_stay_in_same_original_return_slot_after_dorm
             }
         }
     }
-    for ordinal in [1, 2] {
-        let control = novarocks_workload_control::WorkloadControl::try_new(
-            novarocks_workload_control::WorkloadConfig::default(),
-            novarocks_workload_control::ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1 << 12,
-                per_scope_bytes: 1 << 18,
-            },
-        )
+    let ordinal = 1;
+    let control = novarocks_workload_control::WorkloadControl::try_new(
+        novarocks_workload_control::WorkloadConfig::default(),
+        novarocks_workload_control::ResourceConfig {
+            total_bytes: 1 << 20,
+            control_bytes: 1 << 12,
+            per_scope_bytes: 1 << 18,
+        },
+    )
+    .unwrap();
+    let capacity = control
+        .configure_result_capacity(ResultCapacityConfig::V1)
         .unwrap();
-        let capacity = control
-            .configure_result_capacity(ResultCapacityConfig::V1)
-            .unwrap();
-        control.mark_ready().unwrap();
-        let work = control
-            .try_begin_root(novarocks_workload_control::WorkRequest::new(
-                novarocks_workload_control::WorkClass::Query,
-            ))
-            .unwrap();
-        let scope = work.owner.scope();
-        let window = capacity
-            .try_acquire(&scope, ResultWindowClass::Client)
-            .unwrap();
-        let registry = crate::coordination::LogicalExecutionRuntimeRegistry::new();
-        let source = OriginalLogicalExit::new();
-        let initial_schedule = schedule();
-        let (registration, issued, scripted_exit) = crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original(
+    control.mark_ready().unwrap();
+    let work = control
+        .try_begin_root(novarocks_workload_control::WorkRequest::new(
+            novarocks_workload_control::WorkClass::Query,
+        ))
+        .unwrap();
+    let scope = work.owner.scope();
+    let window = capacity
+        .try_acquire(&scope, ResultWindowClass::Client)
+        .unwrap();
+    let registry = crate::coordination::LogicalExecutionRuntimeRegistry::new();
+    let source = OriginalLogicalExit::new();
+    let initial_schedule = schedule();
+    let (registration, issued, scripted_exit) = crate::coordination::runtime_registry::runtime_tests::install_backend_component_runtime_for_original(
             &registry.handle(), execution(1), initial_schedule.participations().to_vec(), Some(source.clone()),
         );
-        // One initial Registry registration; the second return has the SAME
-        // logical actor/query and its distinct original attempt/generation.
-        let original_facts = crate::api::ExecutionSchedulingFacts {
-            topological_fragment_order: vec![1],
-            execution_anchor_fragment_id: 1,
-            fragments: vec![crate::api::FragmentSchedulingFacts {
-                required_catalogs: Default::default(),
-                fragment_id: 1,
-                placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
-                scans: vec![],
-            }],
-            edges: vec![],
-        };
-        let exact_schedule = build_attempt_schedule(
-            execution(ordinal),
-            initial_schedule.participations()[0].coordinator_process_id(),
-            &[initial_schedule.root().worker_process_id()],
-            &original_facts,
-            #[cfg(novarocks_dev_controls)]
-            Ok(None),
+    // One initial Registry registration; the second return has the SAME
+    // logical actor/query and its distinct original attempt/generation.
+    let original_facts = crate::api::ExecutionSchedulingFacts {
+        topological_fragment_order: vec![1],
+        execution_anchor_fragment_id: 1,
+        fragments: vec![crate::api::FragmentSchedulingFacts {
+            required_catalogs: Default::default(),
+            fragment_id: 1,
+            placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
+            scans: vec![],
+        }],
+        edges: vec![],
+    };
+    let exact_schedule = build_attempt_schedule(
+        execution(ordinal),
+        initial_schedule.participations()[0].coordinator_process_id(),
+        &[initial_schedule.root().worker_process_id()],
+        &original_facts,
+        #[cfg(novarocks_dev_controls)]
+        Ok(None),
+    )
+    .unwrap();
+    assert_eq!(
+        exact_schedule.participations()[0].coordinator_process_id(),
+        initial_schedule.participations()[0].coordinator_process_id()
+    );
+    let expected = AttemptActivationIdentity::from_parts(
+        issued.actor().get(),
+        execution(ordinal),
+        22 + ordinal,
+    );
+    let reservation = registry
+        .handle()
+        .reserve_active_backend_owner(
+            &registration,
+            expected.execution(),
+            exact_schedule.participations(),
+        )
+        .unwrap();
+    let port_drops = Arc::new(AtomicUsize::new(0));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let port = Arc::new(OriginalReadPort {
+        drops: port_drops.clone(),
+        reads: reads.clone(),
+    });
+    let exact_port = Arc::downgrade(&port);
+    let address = Arc::as_ptr(&port) as usize;
+    let binding = crate::coordination::RootRelayBinding {
+        port,
+        frontier: crate::coordination::RootRelayFrontier::new(
+            exact_schedule.root(),
+            novarocks_result_types::RootProfileId::V1,
+            novarocks_result_types::RootOutputKind::ClientRows,
+            Some(
+                novarocks_result_types::ClientRowProfile::try_new(
+                    novarocks_result_types::RootProfileV1::SEGMENT_BYTES,
+                    1 << 20,
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap(),
+        window: window.retain_alias(),
+        max_wait: Duration::from_millis(1),
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let owner_drops = Arc::new(AtomicUsize::new(0));
+    let raw_drops = Arc::new(AtomicUsize::new(0));
+    source.backend.lock().await.dormant =
+        crate::api::BackendDormantCustody::test_owner(OriginalRowsDormant {
+            binding: Some(binding),
+            calls: calls.clone(),
+            owner_drops: owner_drops.clone(),
+            raw_drops: raw_drops.clone(),
+            ordinal,
+        });
+    let mut keep = KeepWhole(Some(Box::new(Originals {
+        control: Some(control),
+        work: Some(work),
+        window: Some(window),
+        registry: Some(registry),
+        source: Some(source.clone()),
+        reservation: Some(reservation),
+        scripted_exit: Some(Box::new(scripted_exit)),
+        causes: FutureCauses::default(),
+    })));
+    let original = keep.0.as_deref_mut().unwrap();
+    {
+        let mut body = source.backend.lock().await;
+        let OriginalBackendPreparation {
+            dormant,
+            pending_activated,
+            ..
+        } = &mut *body;
+        let (owner, raw_activation, _) = dormant.activation_parts().unwrap();
+        let future = start_activation(
+            owner,
+            expected,
+            &exact_schedule,
+            scope.cancellation().unwrap(),
+            raw_activation,
         )
         .unwrap();
         assert_eq!(
-            exact_schedule.participations()[0].coordinator_process_id(),
-            initial_schedule.participations()[0].coordinator_process_id()
-        );
-        let expected = AttemptActivationIdentity::from_parts(
-            issued.actor().get(),
-            execution(ordinal),
-            22 + ordinal,
-        );
-        let reservation = registry
-            .handle()
-            .reserve_active_backend_owner(
-                &registration,
-                expected.execution(),
-                exact_schedule.participations(),
-            )
-            .unwrap();
-        let port_drops = Arc::new(AtomicUsize::new(0));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let port = Arc::new(OriginalReadPort {
-            drops: port_drops.clone(),
-            reads: reads.clone(),
-        });
-        let exact_port = Arc::downgrade(&port);
-        let address = Arc::as_ptr(&port) as usize;
-        let binding = crate::coordination::RootRelayBinding {
-            port,
-            frontier: crate::coordination::RootRelayFrontier::new(
-                exact_schedule.root(),
-                novarocks_result_types::RootProfileId::V1,
-                novarocks_result_types::RootOutputKind::ClientRows,
-                Some(
-                    novarocks_result_types::ClientRowProfile::try_new(
-                        novarocks_result_types::RootProfileV1::SEGMENT_BYTES,
-                        1 << 20,
-                    )
-                    .unwrap(),
-                ),
-            )
-            .unwrap(),
-            window: window.retain_alias(),
-            max_wait: Duration::from_millis(1),
-        };
-        let calls = Arc::new(AtomicUsize::new(0));
-        let owner_drops = Arc::new(AtomicUsize::new(0));
-        let raw_drops = Arc::new(AtomicUsize::new(0));
-        source.backend.lock().await.dormant =
-            crate::api::BackendDormantCustody::test_owner(OriginalRowsDormant {
-                binding: Some(binding),
-                calls: calls.clone(),
-                owner_drops: owner_drops.clone(),
-                raw_drops: raw_drops.clone(),
-                ordinal,
-            });
-        let mut keep = KeepWhole(Some(Box::new(Originals {
-            control: Some(control),
-            work: Some(work),
-            window: Some(window),
-            registry: Some(registry),
-            source: Some(source.clone()),
-            reservation: Some(reservation),
-            scripted_exit: Some(Box::new(scripted_exit)),
-            causes: FutureCauses::default(),
-        })));
-        let original = keep.0.as_deref_mut().unwrap();
-        {
-            let mut body = source.backend.lock().await;
-            let OriginalBackendPreparation {
-                dormant,
-                pending_activated,
-                ..
-            } = &mut *body;
-            let (owner, raw_activation, _) = dormant.activation_parts().unwrap();
-            let future = start_activation(
-                owner,
-                expected,
-                &exact_schedule,
-                None,
-                scope.cancellation().unwrap(),
-                raw_activation,
-            )
-            .unwrap();
-            assert_eq!(
-                poll_original(future, &original.causes, None, None, |result| {
-                    original
-                        .reservation
-                        .as_ref()
-                        .unwrap()
-                        .receive_activated_in(pending_activated, result.unwrap());
-                })
-                .await,
-                Ok(())
-            );
-            original
-                .reservation
-                .as_ref()
-                .unwrap()
-                .stage_activated_in(expected, exact_schedule.root(), pending_activated)
-                .unwrap();
-            assert_eq!(
-                pending_activated.as_ref().unwrap().staged_execution(),
-                Some(expected.execution())
-            );
-            assert!(
-                pending_activated
+            poll_original(future, &original.causes, |result| {
+                original
+                    .reservation
                     .as_ref()
                     .unwrap()
-                    .staged_slot_address()
-                    .is_some()
-            );
-            let raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dormant.retire()))
-                .expect_err("actual original dormant destructor panics");
-            original.causes.retain(raw, false);
-            assert!(dormant.drop_unproven());
-            assert!(dormant.activation_parts().is_none());
-            assert_eq!(
-                dormant.retire(),
-                Err(()),
-                "the same unproven destructor cannot be retried"
-            );
-            assert_eq!(owner_drops.load(Ordering::SeqCst), 1);
-        }
-        drop(original.window.take());
-        drop(original.reservation.take());
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(owner_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(port_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(reads.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            exact_port.upgrade().map(|p| Arc::as_ptr(&p) as usize),
-            Some(address)
+                    .receive_activated_in(pending_activated, result.unwrap());
+            })
+            .await,
+            Ok(())
         );
-        assert_eq!(capacity.snapshot().held_positions[0], 1);
+        original
+            .reservation
+            .as_ref()
+            .unwrap()
+            .stage_activated_in(expected, exact_schedule.root(), pending_activated)
+            .unwrap();
         assert_eq!(
-            original
-                .causes
-                .primary
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<OriginalDormantDrop>()
-                .unwrap()
-                .ordinal,
-            ordinal
-        );
-        assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            original
-                .registry
-                .as_ref()
-                .unwrap()
-                .active_backend_custody_count(),
-            1
-        );
-        assert!(
-            original
-                .registry
-                .as_mut()
-                .unwrap()
-                .shutdown_until(Instant::now())
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            source
-                .backend
-                .lock()
-                .await
-                .pending_activated
-                .as_ref()
-                .unwrap()
-                .staged_execution(),
+            pending_activated.as_ref().unwrap().staged_execution(),
             Some(expected.execution())
         );
-        assert_eq!(
-            port_drops.load(Ordering::SeqCst),
-            0,
-            "failed shutdown is not the original rows disposition"
+        assert!(
+            pending_activated
+                .as_ref()
+                .unwrap()
+                .staged_slot_address()
+                .is_some()
         );
+        let raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dormant.retire()))
+            .expect_err("actual original dormant destructor panics");
+        original.causes.retain(raw, false);
+        assert!(dormant.drop_unproven());
+        assert!(dormant.activation_parts().is_none());
         assert_eq!(
-            owner_drops.load(Ordering::SeqCst),
-            1,
-            "unproven original destructor is never retried"
+            dormant.retire(),
+            Err(()),
+            "the same unproven destructor cannot be retried"
         );
-        // Task-free component process disposition only. No scripted Runtime
-        // exit closure is called and no Backend/AP Scope exit is asserted.
+        assert_eq!(owner_drops.load(Ordering::SeqCst), 1);
+    }
+    drop(original.window.take());
+    drop(original.reservation.take());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(owner_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(port_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        exact_port.upgrade().map(|p| Arc::as_ptr(&p) as usize),
+        Some(address)
+    );
+    assert_eq!(capacity.snapshot().held_positions[0], 1);
+    assert_eq!(
+        original
+            .causes
+            .primary
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .downcast_ref::<OriginalDormantDrop>()
+            .unwrap()
+            .ordinal,
+        ordinal
+    );
+    assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        original
+            .registry
+            .as_ref()
+            .unwrap()
+            .active_backend_custody_count(),
+        1
+    );
+    assert!(
         original
             .registry
             .as_mut()
             .unwrap()
-            .abandon_for_process_exit();
-        drop(source.backend.lock().await.pending_activated.take());
-        assert_eq!(
-            port_drops.load(Ordering::SeqCst),
-            1,
-            "same original Source rows are destroyed exactly once"
-        );
-        assert!(exact_port.upgrade().is_none());
-        assert_eq!(capacity.snapshot().held_positions[0], 0);
-        assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
-        drop(original.causes.primary.lock().unwrap().take());
-        assert_eq!(raw_drops.load(Ordering::SeqCst), 1);
-        drop(original.scripted_exit.take());
-        drop(original.source.take());
-        drop(source);
-        drop(original.registry.take());
-        let work = original.work.take().unwrap();
-        work.business.release();
-        work.owner.complete();
-        scope.wait_released().await;
-        original.control.as_ref().unwrap().close_admission();
-        if let Err(failure) = original.control.take().unwrap().shutdown() {
-            let (error, control) = failure.into_parts();
-            original.control = Some(control);
-            panic!("original return-custody component refused physical shutdown: {error}");
-        }
+            .shutdown_until(Instant::now())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        source
+            .backend
+            .lock()
+            .await
+            .pending_activated
+            .as_ref()
+            .unwrap()
+            .staged_execution(),
+        Some(expected.execution())
+    );
+    assert_eq!(
+        port_drops.load(Ordering::SeqCst),
+        0,
+        "failed shutdown is not the original rows disposition"
+    );
+    assert_eq!(
+        owner_drops.load(Ordering::SeqCst),
+        1,
+        "unproven original destructor is never retried"
+    );
+    // Task-free component process disposition only. No scripted Runtime
+    // exit closure is called and no Backend/AP Scope exit is asserted.
+    original
+        .registry
+        .as_mut()
+        .unwrap()
+        .abandon_for_process_exit();
+    drop(source.backend.lock().await.pending_activated.take());
+    assert_eq!(
+        port_drops.load(Ordering::SeqCst),
+        1,
+        "same original Source rows are destroyed exactly once"
+    );
+    assert!(exact_port.upgrade().is_none());
+    assert_eq!(capacity.snapshot().held_positions[0], 0);
+    assert_eq!(raw_drops.load(Ordering::SeqCst), 0);
+    drop(original.causes.primary.lock().unwrap().take());
+    assert_eq!(raw_drops.load(Ordering::SeqCst), 1);
+    drop(original.scripted_exit.take());
+    drop(original.source.take());
+    drop(source);
+    drop(original.registry.take());
+    let work = original.work.take().unwrap();
+    work.business.release();
+    work.owner.complete();
+    scope.wait_released().await;
+    original.control.as_ref().unwrap().close_admission();
+    if let Err(failure) = original.control.take().unwrap().shutdown() {
+        let (error, control) = failure.into_parts();
+        original.control = Some(control);
+        panic!("original return-custody component refused physical shutdown: {error}");
     }
 }
-
-#[path = "tests/qualification_windows.rs"]
-mod qualification_windows;
 
 #[path = "tests/streamed_preparation.rs"]
 mod streamed_preparation;

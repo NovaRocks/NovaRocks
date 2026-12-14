@@ -96,7 +96,7 @@ impl LaunchGate {
             && runtime.input_retirement_status(actor, input) == Err(ActorTurnError::EffectsRemain)
         {
             // Real Source progress precedes the Host's handoff in this turn.
-            // The prior fully quiet pass completed all three original roles.
+            // The prior fully quiet pass completed both original fact roles.
             state.link_before_handoff = true;
         }
         if state.accepted != 0 && !state.released {
@@ -208,7 +208,7 @@ async fn actual_handoff_completion_returns_same_fact_credit_before_any_job_resul
     }));
     let mut fixture = CoordinatorFixture::new();
     let script = LogicalScript::default();
-    let start = LogicalScript::start(9361, 0, 3);
+    let start = LogicalScript::start(9361, 0);
     gate.state.lock().unwrap().activation = Some(start.first_attempt.activation);
     NEXT.with(|next| *next.borrow_mut() = Some(observation.clone()));
     let logical = fixture.install_logical(start, script.clone());

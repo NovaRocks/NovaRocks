@@ -192,7 +192,7 @@ impl LogicalActor {
         if self.core.facts().conclusion().is_some() {
             let facts = self.core.facts();
             eprintln!(
-                "original LP completion facts: query={:?}, input={original_input_kind}, phase={:?}, conclusion={:?}, consumer_exited={}, outstanding={}, join_ready={}, ingress_closed={}, attempts={:?}, outputs={:?}",
+                "original LP completion facts: query={:?}, input={original_input_kind}, phase={:?}, conclusion={:?}, consumer_exited={}, outstanding={}, join_ready={}, ingress_closed={}, attempt={:?}, outputs={:?}",
                 facts.identity(),
                 facts.phase(),
                 facts.conclusion(),
@@ -200,17 +200,17 @@ impl LogicalActor {
                 facts.outstanding_actions(),
                 facts.protocol_join_ready(),
                 facts.ingress_closed(),
-                facts
-                    .attempts()
-                    .map(|attempt| (
+                {
+                    let attempt = facts.attempt();
+                    (
                         attempt.activation,
                         attempt.all_participations_closed,
                         attempt.remote_tracking_ended,
                         attempt.cleanup_complete,
                         attempt.cleanup_path,
-                        attempt.remote_deadline
-                    ))
-                    .collect::<Vec<_>>(),
+                        attempt.remote_deadline,
+                    )
+                },
                 out.0
                     .iter()
                     .map(|effect| (effect.action, std::mem::discriminant(&effect.body)))

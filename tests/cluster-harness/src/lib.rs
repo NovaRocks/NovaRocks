@@ -6159,7 +6159,13 @@ impl TestClusterOwner for CrossProcessCluster {
             .map_or(deadline, |scenario_deadline| {
                 deadline.min(scenario_deadline)
             });
-        let old_process_id = self.worker_process_id(index);
+        // The FE can expire a dead worker while the test exercises the
+        // surviving cluster. Its original verified READY stays with this child.
+        let old_process_id = launched_worker_process(
+            &self.be_launch_identities[index],
+            index,
+            self.be_processes[index].pid(),
+        );
         let prior_log = self.be_processes[index]
             .log_contents()
             .with_context(|| format!("preserve cross-process BE[{index}] log before restart"));
@@ -6281,15 +6287,12 @@ impl TestClusterOwner for CrossProcessCluster {
                 .ready
                 .as_ref()
                 .context("Replacement worker omitted READY")?;
-            if observed.as_ref().is_some_and(|row| {
-                verify_worker_ready_identity(successor, row).is_ok()
-                    && row.process_id.as_deref() != Some(old_process_id.to_string().as_str())
-            }) {
+            if let Some(row) = observed.as_ref()
+                && verify_restarted_worker(old_process_id, successor, row).is_ok()
+            {
                 println!(
                     "cross-process BE[{index}] process-identity barrier PASS: old_process_id={old_process_id} new_process_id={}",
-                    observed
-                        .expect("observed row checked")
-                        .verified_process_id()?
+                    row.verified_process_id()?
                 );
                 break;
             }
@@ -6734,6 +6737,36 @@ fn parse_ready_fields(
         native_control_port,
         control_endpoint,
     })
+}
+
+fn launched_worker_process(
+    launch: &process_resources::ProcessLaunchIdentity,
+    index: usize,
+    pid: u32,
+) -> Result<novarocks_cluster_types::WorkerProcessId> {
+    ensure!(
+        launch.role == format!("worker-{index}") && launch.pid == pid,
+        "original READY does not belong to BE[{index}] pid={pid}"
+    );
+    let ready = launch
+        .ready
+        .as_ref()
+        .context("original worker omitted READY")?;
+    Ok(ready.process_id.parse()?)
+}
+
+fn verify_restarted_worker(
+    previous: novarocks_cluster_types::WorkerProcessId,
+    ready: &process_resources::RoleDirectoryLaunch,
+    row: &WorkerTopologyRow,
+) -> Result<()> {
+    verify_worker_ready_identity(ready, row)?;
+    ensure!(row.is_eligible_live(), "restarted worker is not eligible");
+    ensure!(
+        row.verified_process_id()? != previous,
+        "restarted worker reused the previous process identity {previous}"
+    );
+    Ok(())
 }
 
 fn verify_worker_ready_identity(
@@ -8317,6 +8350,29 @@ mod tests {
         row.identity_verified = true;
         row.process_id = Some("01900000-0000-7000-8000-000000000002".to_owned());
         assert!(verify_worker_ready_identity(&ready, &row).is_err());
+
+        // Only the replacement has a registration. Losing the prior row
+        // must neither prevent restart nor weaken the generation check.
+        let mut launch = process_resources::ProcessLaunchIdentity {
+            role: "worker-0".into(),
+            pid: 42,
+            process_start_token: "original".into(),
+            ready: Some(ready.clone()),
+        };
+        let previous = launched_worker_process(&launch, 0, 42).unwrap();
+        assert!(launched_worker_process(&launch, 0, 43).is_err());
+        assert!(launched_worker_process(&launch, 1, 42).is_err());
+        launch.ready = None;
+        assert!(launched_worker_process(&launch, 0, 42).is_err());
+        assert!(verify_restarted_worker(previous, &ready, &row).is_err());
+        let mut successor = ready;
+        successor.process_id = row.process_id.clone().unwrap();
+        verify_restarted_worker(previous, &successor, &row).unwrap();
+        assert!(
+            verify_restarted_worker(row.verified_process_id().unwrap(), &successor, &row).is_err()
+        );
+        row.alive = false;
+        assert!(verify_restarted_worker(previous, &successor, &row).is_err());
     }
 
     #[test]

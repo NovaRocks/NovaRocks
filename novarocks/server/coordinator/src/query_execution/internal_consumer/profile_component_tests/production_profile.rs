@@ -62,7 +62,7 @@ use novarocks_query::{
 };
 use novarocks_workload_control::{ResultCapacityConfig, RootWork, WorkClass, WorkRequest};
 use std::{
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroUsize,
     sync::OnceLock,
     task::{Context, Waker},
 };
@@ -159,23 +159,6 @@ impl WorkerTopologyPort for OriginalPeers {
             Err(WorkerTopologyValidationError::RevisionChanged {
                 captured_revision: expected.revision(),
                 current_revision: current.revision(),
-            })
-        }
-    }
-    fn wait_for_eligible_after(
-        &self,
-        revision: u64,
-        deadline: std::time::Instant,
-    ) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
-        let current = self.snapshot.lock().unwrap();
-        if current.revision() > revision
-            && !current.targets().is_empty()
-            && std::time::Instant::now() < deadline
-        {
-            Ok(current.clone())
-        } else {
-            Err(WorkerTopologyError::Unavailable {
-                message: "the explicit peer topology has no newer eligible cut".into(),
             })
         }
     }
@@ -344,15 +327,13 @@ async fn drive<F: Future>(
             for ordinal in 0..2 {
                 if let Some(row) = probe.row(ordinal) {
                     eprintln!(
-                        "original production Profile installed row: ordinal={ordinal}, activation={:?}, root={:?}, tasks={:?}, participations={:?}, actual_exit={}, original_read_failure={:?}, admissions={:?}, closed={:?}",
+                        "original production Profile installed row: ordinal={ordinal}, activation={:?}, root={:?}, tasks={:?}, participations={:?}, actual_exit={}, original_read_failure={:?}",
                         row.activation,
                         row.root,
                         row.tasks,
                         row.participations,
                         row.actual_exit_observed(),
                         row.read_observation.failure(),
-                        row.admissions,
-                        row.closed,
                     );
                     // This identity comes from the SAME successful AP install,
                     // never from actor numbering or the requested activation.
@@ -391,21 +372,6 @@ async fn drive<F: Future>(
                         "original production Profile installed row: ordinal={ordinal}, not_captured=true"
                     );
                 }
-            }
-            eprintln!(
-                "original production Profile actual isolation finishes: {:?}",
-                probe.isolation_finished(),
-            );
-            for qualification in probe.qualifications() {
-                eprintln!(
-                    "original production Profile qualification: identity={:?}, operation={:?}, failed={:?}, replacement={:?}, issued_at={:?}, expiry={:?}",
-                    qualification.identity,
-                    qualification.operation,
-                    qualification.failed,
-                    qualification.replacement,
-                    qualification.issued_at,
-                    qualification.conservative_expiry,
-                );
             }
             if let Some(candidate) = probe.candidate(0) {
                 eprintln!(
@@ -461,11 +427,7 @@ async fn run_original(scenario: Scenario) {
     let config = LogicalExecutionSupervisorConfig::new(
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,
-        LogicalExecutionRowsConfig::new(
-            NonZeroUsize::MIN,
-            NonZeroU32::new(2).unwrap(),
-            Duration::from_secs(30),
-        ),
+        LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     )
     .with_diagnostic_timeout(Duration::from_secs(1))
     .with_remote_cleanup_timeout(Duration::from_secs(5));
@@ -536,7 +498,7 @@ async fn run_original(scenario: Scenario) {
     let (description, plan, encoded) = if distributed {
         distributed::description(&carrier)
     } else {
-        crate::query_execution::internal_consumer::test_fixture::internal_profile_recovery_encoded_description(
+        crate::query_execution::internal_consumer::test_fixture::internal_profile_encoded_description(
             &root.owner.scope(), &carrier, &novarocks_sql::compiler::SqlCompileControl::unbounded()).await.unwrap()
     };
     assert_eq!(
@@ -548,10 +510,6 @@ async fn run_original(scenario: Scenario) {
         novarocks_coordination_types::ExecutionEffect::None
     );
     assert!(description.matches_plan_seal(plan));
-    assert_eq!(
-        description.recovery(),
-        novarocks_coordination_types::RecoveryMode::NoRecovery
-    );
     let novarocks_query::api::PlanSeal::Version(version) = plan;
     let template = encoded.into_attempt_template(version);
     original.stage = Some(StatementStageAdmission::new(root.owner.scope(), 0));
@@ -778,7 +736,7 @@ async fn run_original(scenario: Scenario) {
     );
     assert_eq!(
         actual_failure.attempt_class(),
-        AttemptFailureClass::RecoverableInfrastructure
+        AttemptFailureClass::ExecutionFailure
     );
     assert!(!first.actual_exit_observed());
     assert!(probe.candidate(1).is_none());

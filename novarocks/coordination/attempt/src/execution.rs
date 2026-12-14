@@ -57,7 +57,6 @@ use crate::input::{
 };
 use crate::intent::TaskOperationQueueRequest;
 use crate::lease::RequestedLeaseDurations;
-use novarocks_coordination_types::AttemptInheritedAdmission as ReplacementWorkerAdmissionEvidence;
 use novarocks_coordination_types::{MonotonicInstant, StatusObservation};
 use novarocks_execution_types::{
     AdmissionEpochCapability, CancelReason, OperationKind, ParticipationRef, TaskIdentity,
@@ -566,34 +565,6 @@ impl QueryTaskExecution {
             released_outputs: BTreeSet::new(),
             released_children_of: BTreeSet::new(),
         })
-    }
-
-    /// Installs the complete admission set acquired by a qualified
-    /// replacement. Missing, duplicate, or foreign evidence is rejected
-    /// before the first Task-protocol turn.
-    pub(crate) fn adopt_replacement_admissions(
-        &mut self,
-        admissions: &[ReplacementWorkerAdmissionEvidence],
-    ) -> Result<(), TaskExecutionError> {
-        let expected = self.owners.keys().copied().collect::<BTreeSet<_>>();
-        let actual = admissions
-            .iter()
-            .map(|evidence| evidence.participation)
-            .collect::<BTreeSet<_>>();
-        if admissions.len() != actual.len() || actual != expected {
-            return Err(TaskExecutionError::Schedule(
-                "qualified replacement admission set differs from the Task manifest participations"
-                    .to_owned(),
-            ));
-        }
-        let now = self.now;
-        for admission in admissions.iter() {
-            self.owners
-                .get_mut(&admission.participation)
-                .expect("the complete replacement admission set was validated")
-                .adopt_replacement_admission(admission.receipt, now)?;
-        }
-        Ok(())
     }
 
     pub const fn graph(&self) -> &TaskGraph {

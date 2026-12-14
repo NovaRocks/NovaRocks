@@ -17,7 +17,7 @@
 
 //! The same exact Task failure before schema and after one visible row.
 
-use super::query_lifecycle;
+use super::query_lifecycle::{self, single_attempt};
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
@@ -45,7 +45,6 @@ const BEFORE_SCHEMA_ACTION: &str = "root-task-execution-failure-before-data";
 const PROPOSED: &str = novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 const ACCEPTED: &str =
     novarocks_observation_markers::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED;
-const CREATED: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
 const DETAIL: &str = "Unexpected failure (reason 13:20)";
 // The first small row is flushed while the first long row is still being
 // scanned in the renderer's Small/Count phase. Each repeated value respects
@@ -141,20 +140,10 @@ impl Scenario for ExecutionFailureScene {
     ) -> Result<Option<ClusterTestSessionPlan>> {
         let specs = vec![
             StatementSpec {
-                sql: self.stage.sql().into(),
-                faults: (0..3).map(|index| (index, self.stage.action())).collect(),
-                observations: (0..cluster_size)
-                    .flat_map(|index| {
-                        [1, 2].map(move |attempt| {
-                            (
-                                index,
-                                novarocks_observation_markers::ObservationAction::TaskProtocol
-                                    .as_str(),
-                                Some(attempt),
-                            )
-                        })
-                    })
+                faults: (0..cluster_size)
+                    .map(|index| (index, self.stage.action()))
                     .collect(),
+                ..query_lifecycle::observed_statement(self.stage.sql())
             },
             StatementSpec {
                 sql: HEALTHY.into(),
@@ -223,6 +212,7 @@ fn run_failure_trino(
             &context.scenario_root().join("execution-failure-pages"),
         )?;
         let query_id = pending.query_id.clone();
+        let detail = pending.submission_observation().detail.cloned();
         let mut uri = pending
             .initial_next_uri
             .clone()
@@ -302,7 +292,14 @@ fn run_failure_trino(
             hits.iter().filter(|(_, hit)| *hit).count() == 1 && hits[backend].1,
             "failure stage lost its one exact root action hit"
         );
-        assert_no_replacement(context, &snapshot)?;
+        let binding = single_attempt::participant(context, &selected, backend)?
+            .context("failure hit lacks the original Task creation")?;
+        single_attempt::check_binding(&binding, &snapshot)?;
+        single_attempt::check_pending_details(
+            context,
+            &detail.context("failed POST omitted infoUri")?,
+            &snapshot,
+        )?;
         evidence[if stage == Stage::AfterVisibleRow {
             "accepted_backend"
         } else {
@@ -315,6 +312,7 @@ fn run_failure_trino(
         observations.clear();
         let next = intent.take(1)?;
         let pending = session.submit(HEALTHY)?;
+        let next_detail = pending.submission_observation().detail.cloned();
         let (pending, next_observation) = next.arm_pending(context, pending, HEALTHY)?;
         observations.push(next_observation.clone());
         let result = run_original_pending(&mut session, pending, deadline)?;
@@ -325,9 +323,23 @@ fn run_failure_trino(
         );
         let next_snapshot = await_converged(context, &next_observation, true)?;
         assert_independent_success(&snapshot, &next_snapshot)?;
+        let next_id = result.query_id;
+        single_attempt::check_resubmission(
+            context,
+            &query_id,
+            &snapshot,
+            &next_id,
+            &next_snapshot,
+        )?;
+        single_attempt::check_pending_details(
+            context,
+            &next_detail.context("continuity POST omitted infoUri")?,
+            &next_snapshot,
+        )?;
         let mut independent = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
         let other = intent.take(2)?;
         let pending = independent.submit(HEALTHY)?;
+        let other_detail = pending.submission_observation().detail.cloned();
         let (pending, other_observation) = other.arm_pending(context, pending, HEALTHY)?;
         observations.push(other_observation.clone());
         let result = run_original_pending(&mut independent, pending, deadline)?;
@@ -338,13 +350,25 @@ fn run_failure_trino(
         );
         let other_snapshot = await_converged(context, &other_observation, true)?;
         assert_independent_success(&snapshot, &other_snapshot)?;
+        single_attempt::check_resubmission(
+            context,
+            &query_id,
+            &snapshot,
+            &result.query_id,
+            &other_snapshot,
+        )?;
+        single_attempt::check_pending_details(
+            context,
+            &other_detail.context("independent POST omitted infoUri")?,
+            &other_snapshot,
+        )?;
         ensure!(
-            other_snapshot.execution_id != next_snapshot.execution_id,
+            other_snapshot.execution_id != next_snapshot.execution_id && result.query_id != next_id,
             "independent and next queries share a logical execution"
         );
         evidence["next_snapshot"] = snapshot_evidence(&next_snapshot);
         evidence["independent_snapshot"] = snapshot_evidence(&other_snapshot);
-        assert_no_replacement(context, &snapshot)?;
+
         ensure!(
             launches == context.recheck_live_process_launch_identities()?,
             "execution failure changed Process identities"
@@ -682,39 +706,6 @@ fn assert_accepted_marker(
     ensure!(
         value.to_string() == consumed,
         "actual accepted Root watermark must have its canonical integer encoding"
-    );
-    Ok(())
-}
-
-fn assert_no_replacement(
-    context: &mut ScenarioContext,
-    selected: &QueryLifecycleStructuredSnapshot,
-) -> Result<()> {
-    let high = i64::from_ne_bytes(selected.process_namespace.to_ne_bytes());
-    let query_prefix = format!("{high}:{}:", selected.local_sequence);
-    let mut observed = 0;
-    for backend in 0..context.handle().be_count() {
-        let log = context.handle().be_log_contents(backend)?;
-        for line in log
-            .lines()
-            .filter(|line| line.split_whitespace().next() == Some(CREATED))
-        {
-            let identity = line
-                .split_whitespace()
-                .find_map(|field| field.strip_prefix("execution_id="))
-                .context("task create marker missing execution identity")?;
-            if let Some(attempt) = identity.strip_prefix(&query_prefix) {
-                ensure!(
-                    attempt == "1",
-                    "selected query created a replacement attempt: {identity}"
-                );
-                observed += 1;
-            }
-        }
-    }
-    ensure!(
-        observed > 0,
-        "selected statement never crossed Task creation"
     );
     Ok(())
 }

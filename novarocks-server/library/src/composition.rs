@@ -942,34 +942,15 @@ fn compose_coordinator_workload_runtime(
         NonZeroUsize::new(value)
             .ok_or_else(|| anyhow::anyhow!("runtime.coordinator_workload.{field} must be nonzero"))
     };
-    let max_attempts = input
-        .restarts_per_work
-        .checked_add(1)
-        .and_then(|value| u32::try_from(value).ok())
-        .and_then(std::num::NonZeroU32::new)
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "runtime.coordinator_workload.restarts_per_work cannot form a nonzero u32 attempt bound"
-            )
-        })?;
-    if input.logical_replacement_reservation_ms == 0 {
-        anyhow::bail!(
-            "runtime.coordinator_workload.logical_replacement_reservation_ms must be nonzero"
-        );
-    }
     if input.logical_remote_cleanup_timeout_ms == 0 {
         anyhow::bail!(
             "runtime.coordinator_workload.logical_remote_cleanup_timeout_ms must be nonzero"
         );
     }
-    let rows = LogicalExecutionRowsConfig::new(
-        nonzero(
-            "logical_rows_delivery_capacity",
-            input.logical_rows_delivery_capacity,
-        )?,
-        max_attempts,
-        Duration::from_millis(input.logical_replacement_reservation_ms),
-    );
+    let rows = LogicalExecutionRowsConfig::new(nonzero(
+        "logical_rows_delivery_capacity",
+        input.logical_rows_delivery_capacity,
+    )?);
     let supervisor = LogicalExecutionSupervisorConfig::new(
         nonzero(
             "logical_participation_admission_issue_capacity",
