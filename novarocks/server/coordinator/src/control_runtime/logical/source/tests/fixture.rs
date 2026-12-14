@@ -512,11 +512,7 @@ impl Fixture {
             |parts| {
                 let mut bank = parts.inputs.try_loan().unwrap();
                 let author = bank.ap_author(0).expect("same prepaid AP source Work");
-                for class in [
-                    InputClass::Lifecycle,
-                    InputClass::Ordinary,
-                    InputClass::Ordinary,
-                ] {
+                for class in [InputClass::Lifecycle, InputClass::Ordinary] {
                     ap.push(
                         runtime
                             .reserve_admitted_input_for(

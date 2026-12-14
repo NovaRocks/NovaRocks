@@ -2327,168 +2327,77 @@ fn failure_refinement_preserves_the_original_actual_stops() {
 }
 
 #[test]
-fn create_identity_mismatch_asks_qa_about_original_process_replacement() {
-    use crate::input::MembershipObservation;
+fn create_identity_mismatch_publishes_the_original_refusal_without_observation() {
     use crate::port_output::{AttemptTerminal, AttemptToLogicalBody};
 
-    let replacement = crate::test_support::backend(99);
-    let positive = MembershipObservation::ExactReplacement(replacement);
-    for sample in [
-        None,
-        Some((positive, false)),
-        Some((MembershipObservation::ExactOriginal, true)),
-        Some((MembershipObservation::Unobserved, true)),
-        Some((positive, true)),
-    ] {
-        let mut trace = TerminalTrace::new();
-        let task = trace.core.execution.graph().root_identity();
-        let participation = trace
-            .core
-            .execution
-            .task(task.task_id())
-            .unwrap()
-            .participation();
-        let sources = trace.core.sources;
-        let activation = trace.core.activation;
-        let now = trace.core.execution.monotonic_now();
-        // TerminalTrace starts Establish and receives a 30-second effective lease.
-        let lease = Duration::from_secs(30);
-        let (operation_id, generation) = trace.start_create(task);
-        trace.handle_input(now, sources.actor, AttemptInput::Bootstrap);
+    let mut trace = TerminalTrace::new();
+    let task = trace.core.execution.graph().root_identity();
+    let participation = trace
+        .core
+        .execution
+        .task(task.task_id())
+        .unwrap()
+        .participation();
+    let sources = trace.core.sources;
+    let activation = trace.core.activation;
+    let now = trace.core.execution.monotonic_now();
+    let (operation_id, generation) = trace.start_create(task);
+    trace.handle_input(now, sources.actor, AttemptInput::Bootstrap);
 
-        let rejection = OperationResult::Verdict {
-            outcome: OperationOutcome::IdentityMismatch,
-            detail: Some(SafeDetail::new("original Worker refusal").unwrap()),
-            acknowledgement: None,
-        };
-        let refusal = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
-            task: Some(task),
-            create_rejected_without_custody: true,
-            participation,
-            operation_id,
-            kind: OperationKind::CreateTask,
-            rejection: rejection.clone(),
-        }));
-        let step = trace.handle_input(
-            now,
-            sources.backend_source,
-            AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
-                generation,
-                reply: OperationReply {
-                    operation_id,
-                    kind: OperationKind::CreateTask,
-                    result: OperationReplyResult::Worker(rejection.map_ack(|never| match never {})),
-                },
-            })),
-        );
-        let (round, effects) = trace.finish_observation_round(now, step);
-        assert_eq!(round, Err(refusal.clone()));
-        let [
-            AttemptEffect {
-                body: EffectBody::Port(port),
-                ..
+    let rejection = OperationResult::Verdict {
+        outcome: OperationOutcome::IdentityMismatch,
+        detail: Some(SafeDetail::new("original Worker refusal").unwrap()),
+        acknowledgement: None,
+    };
+    let refusal = AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
+        task: Some(task),
+        create_rejected_without_custody: true,
+        participation,
+        operation_id,
+        kind: OperationKind::CreateTask,
+        rejection: rejection.clone(),
+    }));
+    let step = trace.handle_input(
+        now,
+        sources.backend_source,
+        AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+            generation,
+            reply: OperationReply {
+                operation_id,
+                kind: OperationKind::CreateTask,
+                result: OperationReplyResult::Worker(rejection.map_ack(|never| match never {})),
             },
-        ] = effects.as_slice()
-        else {
-            panic!("the failed backend prefix must issue the original QA replacement question");
-        };
-        let AttemptToLogicalBody::PreReadyReplacementQuery {
-            token,
-            refusal: asked,
-        } = &port.body
-        else {
-            panic!("expected the original QA replacement question");
-        };
-        assert_eq!(port.activation, activation);
-        assert_eq!(asked, &refusal);
-        assert_eq!(
-            trace.core.execution.rejected_create_observation_remaining(
-                task,
-                participation,
-                operation_id
-            ),
-            Some(lease)
-        );
-        assert!(trace.core.terminal.terminal().is_none());
-
-        let permission = trace.handle_input(
-            now,
-            sources.qa,
-            AttemptInput::Port(LogicalToAttempt {
-                activation,
-                body: LogicalToAttemptBody::PreReadyReplacementReply {
-                    token: *token,
-                    may_observe: sample.is_some(),
-                },
-            }),
-        );
-        let mut expected = refusal.clone();
-        let (mut step, at) = if let Some((observation, at_horizon)) = sample {
-            let Some(AttemptEffect {
-                body:
-                    EffectBody::ObserveProcess {
-                        request,
-                        participation: observed,
-                    },
-                ..
-            }) = permission.effect
-            else {
-                panic!("allowed replacement must ask for the exact process")
+        })),
+    );
+    let (round, effects) = trace.finish_observation_round(now, step);
+    assert_eq!(round, Err(refusal.clone()));
+    assert!(
+        effects
+            .iter()
+            .all(|e| !matches!(e.body, EffectBody::ObserveProcess { .. }))
+    );
+    let mut terminal = effects.into_iter().find_map(|e| match e.body {
+        EffectBody::Port(p) => Some(p),
+        _ => None,
+    });
+    for _ in 0..8 {
+        if terminal.is_some() {
+            break;
+        }
+        let step = trace.handle_input(now, sources.actor, AttemptInput::Timer);
+        if let Some(effect) = step.effect {
+            let EffectBody::Port(port) = effect.body else {
+                panic!("expected terminal refusal")
             };
-            assert_eq!(observed, participation);
-            assert_eq!(permission.selection, InputSelection::Only(sources.process));
-            assert!(trace.core.terminal.terminal().is_none());
-            let elapsed = if at_horizon {
-                lease
-            } else {
-                lease - Duration::from_secs(1)
-            };
-            let at = now.saturating_add(elapsed);
-            if !at_horizon {
-                expected = AttemptFailure::PreReadyReplacement {
-                    refusal: Box::new(refusal),
-                    participation,
-                    operation_id,
-                    kind: OperationKind::CreateTask,
-                    replacement,
-                };
-            }
-            let step = trace.handle_input(
-                at,
-                sources.process,
-                AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
-                    request,
-                    participation,
-                    sampled_at: at,
-                    observation,
-                }),
-            );
-            (step, at)
-        } else {
-            assert!(permission.effect.is_none());
-            (permission, now)
-        };
-
-        let terminal = (0..8)
-            .find_map(|_| {
-                if let Some(AttemptEffect {
-                    body: EffectBody::Port(port),
-                    ..
-                }) = step.effect.take()
-                {
-                    return Some(port);
-                }
-                assert_eq!(step.selection, InputSelection::Only(sources.actor));
-                step = trace.handle_input(at, sources.actor, AttemptInput::Timer);
-                None
-            })
-            .expect("the original attempt must publish its terminal refusal");
-        assert_eq!(terminal.activation, activation);
-        assert!(matches!(
-            terminal.body,
-            AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)) if failure == expected
-        ));
+            terminal = Some(port);
+        }
     }
+    let terminal = terminal.expect("the original attempt must publish its terminal refusal");
+    assert_eq!(terminal.activation, activation);
+    assert!(matches!(
+        terminal.body,
+        AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)) if failure == refusal
+    ));
 }
 
 #[test]

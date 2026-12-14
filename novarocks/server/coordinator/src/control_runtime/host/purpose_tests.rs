@@ -1614,7 +1614,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             positions: ControlPositions {
                 stop: standing(InputClass::Control),
                 convergence: standing(InputClass::Control),
-                changed: standing(InputClass::Ordinary),
             },
             storage: ReportedWork::try_new(storage_work, storage_payer, storage_report).unwrap(),
             observer: control_observer,

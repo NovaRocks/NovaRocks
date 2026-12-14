@@ -132,7 +132,6 @@ fn original_backend_run_failure_is_an_independent_recovery_veto() {
             failure: FailureReport {
                 error: later,
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             },
         }),
     );
@@ -258,7 +257,6 @@ fn backend_run_veto_covers_qualification_after_old_authority_was_revoked() {
             failure: FailureReport {
                 error,
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             },
         }),
     );

@@ -22,12 +22,9 @@ use crate::control_runtime::{
     logical::adapter::{LogicalEffectEnvelope, LogicalHostEffect},
     transport_withdrawal::AttemptEffectEnvelope,
 };
+use novarocks_attempt::effect::{AttemptEffect, EffectBody, EffectClass};
 use novarocks_attempt::port_output::{
     AttemptToLogical as ApMessage, AttemptToLogicalBody as ApBody,
-};
-use novarocks_attempt::{
-    effect::{AttemptEffect, EffectBody, EffectClass},
-    failure::AttemptFailure,
 };
 use novarocks_control_runtime::{
     actor::{ActorConfig, ActorStep},
@@ -82,20 +79,30 @@ pub(crate) fn request(n: u64) -> AttemptToLogical {
     AttemptToLogical {
         activation: activation(),
         action: action(n),
-        body: AttemptToLogicalBody::PreReadyReplacementQuery {
-            token: token(n),
-            refusal: ExecutionFailure::from_input(
-                novarocks_attempt::port_projection::owner_failure(),
-            ),
-        },
+body:AttemptToLogicalBody::AuthorizationRequest {
+ token:token(n), request:novarocks_coordination_types::logical_port::AttemptAuthorization::ReauthorizeEstablish {
+ participation:crate::fixtures::participations(activation().execution(),1)[0],
+ operation_id:novarocks_coordination_types::OperationIds::new(novarocks_coordination_types::IdSeed::new(n.into(),17)).issue(),
+ }
+ },
     }
 }
-pub(crate) fn reply(n: u64, may_observe: bool) -> LogicalToAttempt {
+pub(crate) fn reply(n: u64, granted: bool) -> LogicalToAttempt {
     LogicalToAttempt {
         activation: activation(),
-        body: LogicalToAttemptBody::PreReadyReplacementReply {
+        body: LogicalToAttemptBody::AuthorizationReply {
             token: token(n),
-            may_observe,
+            decision: if granted {
+                Ok(
+                    novarocks_coordination_types::AttemptAuthorizationDecision::EstablishAuthorized(
+                        novarocks_coordination_types::AttemptAuthorizationRef::new(
+                            NonZeroU64::new(n).unwrap(),
+                        ),
+                    ),
+                )
+            } else {
+                Err(novarocks_coordination_types::logical_port::AttemptAuthorizationFailure::Rejected(ExecutionFailure::from_input(novarocks_attempt::port_projection::owner_failure())))
+            },
         },
     }
 }
@@ -106,9 +113,17 @@ pub(crate) fn ap_effect(n: u64) -> CoordinatorEffect {
         body: EffectBody::Port(ApMessage {
             activation: activation(),
             action: action(n),
-            body: ApBody::PreReadyReplacementQuery {
+            body: ApBody::AuthorizationRequest {
                 token: token(n),
-                refusal: AttemptFailure::OwnerFailed,
+                request:
+                    novarocks_attempt::port_output::AttemptAuthorization::ReauthorizeEstablish {
+                        participation: crate::fixtures::participations(activation().execution(), 1)
+                            [0],
+                        operation_id: novarocks_coordination_types::OperationIds::new(
+                            novarocks_coordination_types::IdSeed::new(n.into(), 17),
+                        )
+                        .issue(),
+                    },
             },
         }),
     }))

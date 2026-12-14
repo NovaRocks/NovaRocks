@@ -158,7 +158,6 @@ fn original_early_retirement(terminal: OriginalTerminal) {
                         failure: FailureReport {
                             error: error.clone(),
                             original_attempt_failure: None,
-                            pre_ready_replacement: None,
                         },
                     }
                 } else {
@@ -388,7 +387,6 @@ fn failed_resource_settlement_after_success_is_supervision_failure_without_false
             failure: FailureReport {
                 error: error.clone(),
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             },
         }),
     );

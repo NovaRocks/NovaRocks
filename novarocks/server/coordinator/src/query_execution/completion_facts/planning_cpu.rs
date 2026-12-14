@@ -728,7 +728,7 @@ impl PlanningCpuOriginal {
                     .collect(),
                 output,
                 novarocks_coordination_types::ExecutionEffect::None,
-                novarocks_coordination_types::RecoveryMode::RestartAttemptBeforeVisibility,
+                novarocks_coordination_types::RecoveryMode::NoRecovery,
                 Vec::new(),
                 novarocks_query::preparation::FrozenCostEstimate::unknown(
                     novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,

@@ -25,7 +25,7 @@ use crate::{
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailure, ExecutionFailureInput, LogicalExecutionActorId,
-    PreReadyProcessReplacementWitness, QueryExecutionError, logical_port::AttemptToLogical,
+    QueryExecutionError, logical_port::AttemptToLogical,
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::{
@@ -39,7 +39,6 @@ use novarocks_execution_types::{
 pub struct FailureReport {
     pub error: QueryExecutionError,
     pub original_attempt_failure: Option<Box<ExecutionFailureInput>>,
-    pub pre_ready_replacement: Option<PreReadyProcessReplacementWitness>,
 }
 
 impl FailureReport {
@@ -47,7 +46,6 @@ impl FailureReport {
         Self {
             error: failure.error().clone(),
             original_attempt_failure: Some(Box::new(failure.input().clone())),
-            pre_ready_replacement: failure.pre_ready_replacement().cloned(),
         }
     }
 }

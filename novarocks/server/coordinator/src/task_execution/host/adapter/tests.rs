@@ -412,7 +412,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         .into_iter()
         .filter(|row| !before_owner_controls.contains(row))
         .collect();
-    assert_eq!(owner_controls_inventory.len(), 3);
+    assert_eq!(owner_controls_inventory.len(), 2);
     assert!(
         owner_controls_inventory
             .iter()
@@ -430,7 +430,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
             .iter()
             .filter(|row| row.class == InputClass::Ordinary)
             .count(),
-        1
+        0
     );
     assert!(
         registered
@@ -695,7 +695,6 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
     startup.close_after_exit().unwrap();
     owner_controls.stop.close_after_exit().unwrap();
     owner_controls.convergence.close_after_exit().unwrap();
-    owner_controls.changed.close_after_exit().unwrap();
     let after_control_exit = inventory();
     assert!(
         owner_controls_inventory

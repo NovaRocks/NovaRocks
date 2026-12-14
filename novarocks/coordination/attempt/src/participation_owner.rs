@@ -64,30 +64,6 @@ const RELEASE_RETRY_MAX: Duration = Duration::from_secs(1);
 /// and are not imported into the coordinator.
 pub(crate) const ADMISSION_TICKET_VALID_FOR: Duration = Duration::from_secs(10);
 
-/// The original finite horizon that may outlive a rejected Create.
-///
-/// Neither source grants Worker ownership or a new observation interval.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum CreateRefusalObservationHorizon {
-    AppliedLease(MonotonicInstant),
-    IssuedEstablish(MonotonicInstant),
-}
-
-impl CreateRefusalObservationHorizon {
-    pub(crate) const fn expiry(self) -> MonotonicInstant {
-        match self {
-            Self::AppliedLease(expiry) | Self::IssuedEstablish(expiry) => expiry,
-        }
-    }
-
-    pub(crate) const fn matches_parent_acknowledgement(self, acknowledged: bool) -> bool {
-        matches!(
-            (self, acknowledged),
-            (Self::AppliedLease(_), true) | (Self::IssuedEstablish(_), false)
-        )
-    }
-}
-
 /// References to original establish material, already priced by the host.
 #[derive(Clone, Copy, Debug)]
 pub struct ParticipationEstablishFacts {
@@ -188,9 +164,6 @@ pub struct ParticipationOwner {
     lease_sequence: LeaseSequence,
     renew_schedule: Option<RenewSchedule>,
     establish: Option<ReleasedEstablish>,
-    /// The original rejected Establish may only observe replacement until its
-    /// already accepted ticket horizon. It grants no replay or Worker lease.
-    rejected_establish_observation: Option<(TaskOperationId, MonotonicInstant)>,
     establish_send_started: bool,
     establish_acknowledged: bool,
     renewal: Option<InFlightRenewal>,
@@ -247,7 +220,6 @@ impl ParticipationOwner {
             lease_sequence: LeaseSequence::INITIAL,
             renew_schedule: None,
             establish: None,
-            rejected_establish_observation: None,
             establish_send_started: false,
             establish_acknowledged: false,
             renewal: None,
@@ -526,39 +498,6 @@ impl ParticipationOwner {
             .as_ref()
             .and_then(|released| released.observation_expiry)
             .map(|expiry| expiry.saturating_duration_since(now))
-    }
-
-    pub(crate) fn rejected_establish_observation_remaining(
-        &self,
-        operation_id: TaskOperationId,
-        now: MonotonicInstant,
-    ) -> Option<Duration> {
-        let (original_operation, expiry) = self.rejected_establish_observation?;
-        (original_operation == operation_id && !self.establish_acknowledged)
-            .then(|| expiry.saturating_duration_since(now))
-    }
-
-    /// Original Establish ticket or effective Worker lease at a Create refusal.
-    /// A pipelined Create does not imply that the Establish ACK arrived. Keep
-    /// those sources distinct, and snapshot once before any later ACK/renewal.
-    pub(crate) fn create_refusal_observation_horizon(
-        &self,
-    ) -> Option<CreateRefusalObservationHorizon> {
-        if self.terminal_cleanup_started || self.released || self.quiesce_receipt.is_some() {
-            return None;
-        }
-        if self.establish_acknowledged {
-            return self.renew_schedule.map(|schedule| {
-                CreateRefusalObservationHorizon::AppliedLease(schedule.conservative_expiry())
-            });
-        }
-        if !self.establish_send_started {
-            return None;
-        }
-        self.establish
-            .as_ref()?
-            .observation_expiry
-            .map(CreateRefusalObservationHorizon::IssuedEstablish)
     }
 
     /// The next renewal, if one is due.
@@ -1175,26 +1114,6 @@ impl ParticipationOwner {
             return Ok(());
         }
         if is_establish {
-            // Preserve this exact request's observation horizon before retiring
-            // the dispatched request. A local refusal or a foreign ACK cannot
-            // create this candidate; neither can another Worker verdict.
-            if self.quiesce_receipt.is_none()
-                && matches!(
-                    ack.worker_header(),
-                    Some(
-                        novarocks_execution_types::operation::OperationResult::Verdict {
-                            outcome: OperationOutcome::IdentityMismatch,
-                            ..
-                        }
-                    )
-                )
-            {
-                self.rejected_establish_observation = self
-                    .establish
-                    .as_ref()
-                    .and_then(|released| released.observation_expiry)
-                    .map(|expiry| (ack.operation_id(), expiry));
-            }
             self.establish = None;
             if self.quiesce_receipt.is_some() {
                 // The normal fence has already settled whether this Participation

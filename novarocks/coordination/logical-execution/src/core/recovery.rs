@@ -19,7 +19,6 @@ use super::*;
 use crate::{
     failure::LogicalRequestFailure,
     input::{FailureReport, SuccessorTopology},
-    pre_ready::PreReadyOpportunity,
     recovery::{RecoveryDecision, RecoveryInput, evaluate_recovery},
     replacement::{
         QualificationPhase, QualificationProgress, QualificationRequest, ReplacementPrerequisites,
@@ -91,20 +90,11 @@ impl LogicalExecutionCore {
             self.conclude_failure(report.error);
             return Ok(());
         };
-        let mut failure = ExecutionFailure::from_input(input.clone());
-        if let Some(witness) = report.pre_ready_replacement
-            && self.attempt_mut(activation)?.establish.correlates(input)
-            && witness.matches_input(input)
-        {
-            failure
-                .attach_pre_ready_replacement(witness)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-        }
+        let failure = ExecutionFailure::from_input(input.clone());
         let decision = evaluate_recovery(RecoveryInput {
             mode: self.start.policy.recovery,
             effect: self.start.policy.effect,
             failure: failure.class(),
-            pre_ready_replacement: failure.pre_ready_replacement(),
             output_visible: self.state.output_visible(),
             attempts_started: self.state.attempts_started(),
             max_attempts: self.start.budgets.max_attempts.get(),
@@ -142,18 +132,13 @@ impl LogicalExecutionCore {
             self.conclude_setup_failure(Self::preparation_expired(), failure.error().clone());
             return Ok(());
         }
-        // Originating backend loss excludes that exact process even without
-        // a pre-ready replacement witness. Other sites invent no exclusion.
-        let topology = failure.pre_ready_replacement().map_or_else(
-            || match (failure.class(), failure.input().site()) {
-                (
-                    AttemptFailureClass::RecoverableInfrastructure,
-                    ExecutionFailureSite::Backend { process },
-                ) => SuccessorTopology::ExcludeProcess(process),
-                _ => SuccessorTopology::LiveSnapshot,
-            },
-            |w| SuccessorTopology::ExcludeProcess(w.participation().worker_process_id()),
-        );
+        let topology = match (failure.class(), failure.input().site()) {
+            (
+                AttemptFailureClass::RecoverableInfrastructure,
+                ExecutionFailureSite::Backend { process },
+            ) => SuccessorTopology::ExcludeProcess(process),
+            _ => SuccessorTopology::LiveSnapshot,
+        };
         self.recovery = Some(Recovery {
             failed: activation,
             replacement,
@@ -182,52 +167,6 @@ impl LogicalExecutionCore {
                 deadline,
             },
         ));
-        Ok(())
-    }
-    pub(super) fn pre_ready_opportunity(&self) -> PreReadyOpportunity {
-        PreReadyOpportunity {
-            current_running: self
-                .state
-                .current_activation()
-                .filter(|a| self.state.require_running(*a).is_ok()),
-            cancellation_pending: self.cancellation.is_some() || self.scope_cancellation_requested,
-            concluded: self.state.conclusion().is_some(),
-            window: self.state.recovery_window(false),
-        }
-    }
-    pub(super) fn drive_pre_ready(&mut self, budget: &mut dyn StepBudget) -> Result<(), CoreFault> {
-        while self.refresh_pre_ready {
-            let Some(execution) = self.pre_ready.next_watch_after(self.pre_ready_cursor) else {
-                self.refresh_pre_ready = false;
-                self.pre_ready_cursor = None;
-                break;
-            };
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
-            let opportunity = self.pre_ready_opportunity();
-            let correlated = self.pre_ready.refusal(execution).is_some_and(|f| {
-                self.attempts
-                    .get(&execution)
-                    .is_some_and(|a| a.establish.correlates(f))
-            });
-            let _changed = self
-                .pre_ready
-                .refresh_one(execution, opportunity, correlated);
-            self.pre_ready_cursor = Some(execution);
-        }
-        while self.pre_ready.has_changes() {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
-            let change = self
-                .pre_ready
-                .take_change()
-                .expect("checked pending exact watch change");
-            self.attempt_reply(change.activation,novarocks_coordination_types::logical_port::LogicalToAttemptBody::PreReadyReplacementChanged{token:change.token});
-        }
         Ok(())
     }
     pub(super) fn drive_recovery(&mut self, budget: &mut dyn StepBudget) -> Result<(), CoreFault> {
@@ -301,12 +240,7 @@ impl LogicalExecutionCore {
                 .attempts
                 .get(&r.failed.execution())
                 .expect("recovering predecessor remains owned");
-            if failed.backend_run_failed
-                || r.failure.pre_ready_replacement().is_some_and(|w| {
-                    !failed.establish.correlates(r.failure.input())
-                        || !w.matches_input(r.failure.input())
-                })
-            {
+            if failed.backend_run_failed {
                 return Err(r.failure.error().clone());
             }
             let identity = self
@@ -491,8 +425,6 @@ impl LogicalExecutionCore {
                     activation: accepted,
                     inherited_admissions: std::mem::take(&mut r.inherited),
                 }));
-                self.refresh_pre_ready = true;
-                self.pre_ready_cursor = None;
                 return Ok(true);
             }
             QualificationPhase::Failed => {

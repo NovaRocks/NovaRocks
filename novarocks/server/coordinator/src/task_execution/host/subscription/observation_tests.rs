@@ -2579,16 +2579,6 @@ impl crate::control_runtime::actor::TestActor for ProtocolOrder {
             assert_eq!(progress.resume_revision, NonZeroU64::MIN);
             return;
         }
-        if let AttemptInput::Port(LogicalToAttempt {
-            body: LogicalToAttemptBody::PreReadyReplacementChanged { token: changed },
-            ..
-        }) = input.as_ref()
-        {
-            assert_eq!(claim.class, InputClass::Ordinary);
-            assert_eq!(claim.source.get(), self.sources.qa.0.get());
-            assert_eq!(*changed, token(2));
-            return;
-        }
         let input_id = AttemptInputId(NonZeroU64::new(claim.input.get()).unwrap());
         let terminal_control = matches!(
             input.as_ref(),
@@ -3071,11 +3061,8 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
     });
     let mailbox = sources.map_or([4; 4], |sources| sources.mailbox);
     // The actual two-participation geometry owns two read-progress roles,
-    // membership, capacity and the independent Changed notification.
-    assert_eq!(
-        mailbox[InputClass::Ordinary.index()],
-        if sources.is_some() { 5 } else { 4 }
-    );
+    // membership and capacity.
+    assert_eq!(mailbox[InputClass::Ordinary.index()], 4);
     let config = ActorConfig {
         mailbox,
         // A single committed batch lets the test inspect both sides of the
@@ -3199,8 +3186,6 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
             )
         })
         .collect::<Vec<_>>();
-    let changed_role =
-        sources.map(|sources| Mutex::new(standing(source_id(sources.qa), InputClass::Ordinary)));
     let read_progress = &progress_roles[0];
     let membership_registry = Arc::new(MembershipRegistry::new());
     let endpoints = [19091, 19092].map(|port| RuntimeEndpoint::new("127.0.0.1", port).unwrap());
@@ -3321,9 +3306,6 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
     let mut finish = || {
         for role in &progress_roles {
             role.close_after_exit().unwrap();
-        }
-        if let Some(role) = &changed_role {
-            role.lock().unwrap().close_after_exit().unwrap();
         }
 
         ingress.job_closed(key).unwrap();
@@ -3503,17 +3485,6 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         assert_eq!(ledger.capacity_waiter_count(), 1);
         drop(blocker);
         assert_eq!(ledger.capacity_waiter_count(), 0);
-        let changed = changed_role.as_ref().unwrap().lock().unwrap();
-        let changed_standing = changed.id();
-        let changed_input = changed
-            .fill(CoordinatorInput::Attempt(Box::new(AttemptInput::Port(
-                LogicalToAttempt {
-                    activation,
-                    body: LogicalToAttemptBody::PreReadyReplacementChanged { token: token(2) },
-                },
-            ))))
-            .unwrap();
-        drop(changed);
 
         let ordinary_inventory = || {
             runtime
@@ -3531,7 +3502,6 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
                 (progress_roles[1].standing_id(), subscription_source),
                 (membership_slot.unwrap(), source_id(sources.membership)),
                 (capacity_slot.unwrap(), source_id(sources.capacity)),
-                (changed_standing, source_id(sources.qa)),
             ];
             assert_eq!(roles.len(), mailbox[InputClass::Ordinary.index()]);
             for (standing, source) in expected {
@@ -3758,32 +3728,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         for _ in &ordinary {
             assert!(runtime.poll_one(Tick(1)).unwrap());
             drive();
-            // This fixture owns the neutral Changed producer directly. Its
-            // committed occurrence must actually retire before the one-batch
-            // actor can admit the next Ordinary role; a Core return is not it.
-            changed_role
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .retire_ready_after_exit()
-                .unwrap();
         }
-        assert!(
-            changed_role
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .retire_ready_after_exit()
-                .unwrap()
-        );
-        assert!(
-            runtime
-                .input_custody(actor(), changed_input)
-                .unwrap()
-                .is_none()
-        );
         assert!(progress_receipts.iter().all(|receipt| receipt.retired()));
         let idle_roles = ordinary
             .iter()

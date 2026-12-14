@@ -39,7 +39,6 @@ use crate::{
         LogicalInput, ObligationKind, QualificationIdentity, RegistryClose,
         RegistryParticipationConvergence,
     },
-    pre_ready::PreReadyObservations,
     ready::InternalReady,
     replacement::{PreparationWindow, QualificationState},
     root_control::RootControl,
@@ -262,9 +261,6 @@ pub struct LogicalExecutionCore {
     attempts: BTreeMap<QueryExecutionId, Attempt>,
     visibility: VisibilityState,
     ready: Option<InternalReady>,
-    pre_ready: PreReadyObservations,
-    pre_ready_cursor: Option<QueryExecutionId>,
-    refresh_pre_ready: bool,
     recovery: Option<Recovery>,
     preparation_window: PreparationWindow,
     qualification_history: Vec<QualificationState>,
@@ -343,9 +339,6 @@ impl LogicalExecutionCore {
             attempts: BTreeMap::from([(initial.execution(), attempt)]),
             visibility,
             ready,
-            pre_ready: PreReadyObservations::default(),
-            pre_ready_cursor: None,
-            refresh_pre_ready: false,
             recovery: None,
             preparation_window: PreparationWindow::default(),
             qualification_history: Vec::new(),
@@ -681,9 +674,6 @@ impl LogicalExecutionCore {
                     *decision = Err(AttemptAuthorizationFailure::Rejected(
                         crate::establish::EstablishIssueError::IssueAuthorityRevoked.failure(),
                     ));
-                }
-                LogicalToAttemptBody::PreReadyReplacementReply { may_observe, .. } => {
-                    *may_observe = false
                 }
                 _ => {}
             },

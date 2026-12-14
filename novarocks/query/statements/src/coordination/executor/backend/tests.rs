@@ -1377,7 +1377,6 @@ async fn protocol_closed_startup_callback_keeps_the_separate_ap_backend_loss_rec
             original.class(),
             novarocks_coordination_types::AttemptFailureClass::RecoverableInfrastructure
         );
-        assert!(report.pre_ready_replacement.is_none());
     }
 }
 

@@ -1568,7 +1568,6 @@ pub(crate) fn report(error: QueryExecutionError) -> FailureReport {
     FailureReport {
         original_attempt_failure: error.execution_failure().cloned().map(Box::new),
         error,
-        pre_ready_replacement: None,
     }
 }
 pub(crate) fn protocol(detail: &'static str) -> QueryExecutionError {

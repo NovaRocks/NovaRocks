@@ -852,12 +852,5 @@ async fn actual_foreign_old_claim_and_cut_cannot_consume_new_profile_custody() {
     next.finish(Some(next_original), Some(received)).await;
 }
 
-// One SAME production logical owner; no private QA test-driver replacement.
-#[path = "profile_component_tests/production_recovery.rs"]
-mod production_recovery;
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_logical_profile_owner_replaces_before_visibility_and_receives_only_successor_diagnostics()
- {
-    production_recovery::run().await;
-}
+#[path = "profile_component_tests/production_profile.rs"]
+mod production_profile;

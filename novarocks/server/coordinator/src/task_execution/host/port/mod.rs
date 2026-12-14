@@ -223,8 +223,7 @@ impl AttemptPortEndpoints {
         }
         match &original.body {
             LogicalToAttemptBody::AuthorizationReply { .. }
-            | LogicalToAttemptBody::EstablishSettlementReply { .. }
-            | LogicalToAttemptBody::PreReadyReplacementReply { .. } => self
+            | LogicalToAttemptBody::EstablishSettlementReply { .. } => self
                 .requests
                 .deliver_reply_now(runtime, ticket, original)
                 .map(|_| ())

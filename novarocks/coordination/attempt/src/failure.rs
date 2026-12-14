@@ -96,7 +96,7 @@ pub enum AttemptFailure {
     OwnerFailed,
     Protocol(ProtocolFailure),
     /// The logical owner already selected this complete passive failure.
-    /// Preserve its original fact, site, detail and replacement witness.
+    /// Preserve its original fact, site and detail.
     Logical(novarocks_coordination_types::ExecutionFailure),
     TaskProtocol(Box<crate::error::TaskExecutionError>),
     Host(HostProjectedFailure),
@@ -115,16 +115,6 @@ pub enum AttemptFailure {
         original: novarocks_cluster_types::WorkerProcessId,
         replacement: novarocks_cluster_types::WorkerProcessId,
     },
-    /// Independent accepted replacement evidence beside the SAME definitive
-    /// refusal. The bridge still invokes QA's existing witness validation and
-    /// attach operation; this fact grants no retry, admission or exit proof.
-    PreReadyReplacement {
-        refusal: Box<AttemptFailure>,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        kind: OperationKind,
-        replacement: novarocks_cluster_types::WorkerProcessId,
-    },
 }
 
 impl AttemptFailure {
@@ -141,7 +131,6 @@ impl AttemptFailure {
                 } => Some(*task),
                 _ => None,
             },
-            Self::PreReadyReplacement { refusal, .. } => refusal.rejected_create_without_custody(),
             _ => None,
         }
     }

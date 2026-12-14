@@ -872,18 +872,18 @@ fn owner_stop_reaches_actual_adapter_while_process_observation_has_no_reply() {
 #[test]
 fn owner_lifecycle_head_precedes_stop_across_classes_without_starving_control() {
     for first in [
-        OwnerBody::PreReadyReplacementChanged {
-            token: AttemptRequestToken::new(positive(909)),
-        },
         OwnerBody::AuthorizationReply {
             token: AttemptRequestToken::new(positive(910)),
             decision: Ok(
                 novarocks_coordination_types::AttemptAuthorizationDecision::AdmissionRetryable,
             ),
         },
-        OwnerBody::PreReadyReplacementReply {
+        OwnerBody::EstablishSettlementReply {
             token: AttemptRequestToken::new(positive(911)),
-            may_observe: false,
+            authorization: novarocks_coordination_types::AttemptAuthorizationRef::new(positive(
+                911,
+            )),
+            result: Ok(()),
         },
     ] {
         let mut f = Fixture::new(false);

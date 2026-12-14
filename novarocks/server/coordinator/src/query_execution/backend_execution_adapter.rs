@@ -35,9 +35,9 @@ pub(crate) use source_cohort::source_count as backend_source_count;
 use novarocks_attempt::config::CoordinationBudgets;
 use novarocks_attempt::input::SendGeneration;
 use novarocks_control_runtime_core::identity::ConsumerId;
+use novarocks_coordination_types::AttemptActionId;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
-use novarocks_coordination_types::{AttemptActionId, RecoveryMode};
 use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, LeaseValidFor, OperationOutcome, ParticipationRef,
     TaskOperationId,
@@ -1092,13 +1092,9 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 self.runtime.observations.clone(),
             );
             original.request = Some(
-                QueryExecutionRequest::bind(
-                    description,
-                    Some(Arc::new(replacements) as Arc<dyn ReplacementQualificationEffectPort>),
-                    attempts,
-                )
-                .with_logical_runtime(composition)
-                .with_result_capacity(capacity.clone())?,
+                QueryExecutionRequest::bind(description, None, attempts)
+                    .with_logical_runtime(composition)
+                    .with_result_capacity(capacity.clone())?,
             );
         }
         if original.input.is_none() {
@@ -1243,15 +1239,9 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 #[cfg(novarocks_dev_controls)]
                 self.runtime.observations.clone(),
             );
-            let replacement_port = match description.recovery() {
-                RecoveryMode::NoRecovery => None,
-                RecoveryMode::RestartAttemptBeforeVisibility => {
-                    Some(Arc::new(replacements) as Arc<dyn ReplacementQualificationEffectPort>)
-                }
-            };
             // All fallible carrier checks ran while the original computation
             // and unique owner still occupied the caller's stable fields.
-            let request = QueryExecutionRequest::bind(description, replacement_port, attempts)
+            let request = QueryExecutionRequest::bind(description, None, attempts)
                 .with_logical_runtime(composition)
                 .with_result_capacity(capacity.clone())?
                 .with_internal_consumer(consumer)?;

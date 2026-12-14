@@ -162,7 +162,7 @@ fn original_profile_description(
         Vec::new(),
         output,
         ExecutionEffect::None,
-        RecoveryMode::RestartAttemptBeforeVisibility,
+        RecoveryMode::NoRecovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),

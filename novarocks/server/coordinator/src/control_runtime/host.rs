@@ -3084,7 +3084,6 @@ mod tests {
         let positions = ControlPositions {
             stop: reserve(InputClass::Control),
             convergence: reserve(InputClass::Control),
-            changed: reserve(InputClass::Ordinary),
         };
         let convergence_role = positions.convergence.id();
         let stop_role = positions.stop.id();
@@ -3387,7 +3386,7 @@ mod tests {
                 .standing_input_inventory(actor, None, 4)
                 .unwrap()
                 .len(),
-            3
+            2
         );
         assert!(!ap_header.is_retired());
         assert!(!storage_header.is_retired());

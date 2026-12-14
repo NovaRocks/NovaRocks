@@ -123,8 +123,6 @@ impl LogicalExecutionCore {
                         self.state
                             .mark_output_visible(activation)
                             .expect("visibility is granted by the current running owner");
-                        self.refresh_pre_ready = true;
-                        self.pre_ready_cursor = None;
                         self.relay_reply(waiter, RelayResponse::VisibilityGranted);
                     }
                     Err(ResultPathRefusal::SchemaPending) => {
@@ -426,8 +424,6 @@ impl LogicalExecutionCore {
                         .mark_output_visible(waiter.activation)
                         .expect("pending visibility retains the original running owner");
                     self.relay_reply(waiter, RelayResponse::VisibilityGranted);
-                    self.refresh_pre_ready = true;
-                    self.pre_ready_cursor = None;
                 }
                 Err(ResultPathRefusal::SchemaPending) => {}
                 Err(error) => {

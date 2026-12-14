@@ -224,17 +224,6 @@ pub(crate) struct ReadyProfileComputation {
 }
 
 impl ReadyProfileComputation {
-    /// A passive alias of the SAME watch and snapshot budget owner. No Source,
-    /// publisher, credential table, grant or Ready author is cloned.
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) fn original_observer_for_fixture(&self) -> ProfileDiagnosticObserver {
-        self.payload
-            .observer
-            .as_ref()
-            .expect("same original profile observer")
-            .clone_for_fixture()
-    }
-
     pub(crate) const fn ready_token(&self) -> ComputationReadyToken {
         self.ready
     }

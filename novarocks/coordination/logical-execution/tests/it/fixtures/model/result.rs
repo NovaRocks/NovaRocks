@@ -454,7 +454,6 @@ impl ResultPort {
             let token = f.relay(RelayRequest::DeliveryFailed(FailureReport {
                 error,
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             }));
             self.reply(f, token, |r| matches!(r, RelayResponse::Applied));
         }
@@ -642,7 +641,6 @@ impl ResultPort {
                 failure: FailureReport {
                     error,
                     original_attempt_failure: None,
-                    pre_ready_replacement: None,
                 },
                 all_deliveries_settled: true,
             },

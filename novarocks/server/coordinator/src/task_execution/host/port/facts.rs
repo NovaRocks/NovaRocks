@@ -16,7 +16,7 @@
 // under the License.
 
 //! Three original AP-to-LP positions. Only the fact role serializes ordered
-//! lifecycle facts; authorization and pre-ready each have one ordinary role.
+//! lifecycle facts; authorization has its own ordinary role.
 //! The caller retains its exclusive source ticket until synchronous handoff.
 
 mod failed_receiver;
@@ -48,15 +48,13 @@ use tokio::sync::Notify;
 pub(crate) enum FactRole {
     Lifecycle,
     Authorization,
-    PreReady,
 }
 impl FactRole {
-    pub(crate) const ALL: [Self; 3] = [Self::Lifecycle, Self::Authorization, Self::PreReady];
+    pub(crate) const ALL: [Self; 2] = [Self::Lifecycle, Self::Authorization];
     pub(crate) fn index(self) -> usize {
         match self {
             Self::Lifecycle => 0,
             Self::Authorization => 1,
-            Self::PreReady => 2,
         }
     }
 
@@ -71,7 +69,6 @@ impl FactRole {
                 Body::AuthorizationRequest { .. } | Body::EstablishSettlement { .. } => {
                     Self::Authorization
                 }
-                Body::PreReadyReplacementQuery { .. } => Self::PreReady,
                 _ => Self::Lifecycle,
             }),
             _ => None,
@@ -271,7 +268,7 @@ struct Slot {
     failure_waiting: bool,
 }
 struct State {
-    slots: [Slot; 3],
+    slots: [Slot; FactRole::ALL.len()],
     closing: bool,
     cursor: usize,
     remaining: usize,
@@ -387,12 +384,8 @@ impl AttemptFactBank {
         attempt_wake: Waker,
         logical_wake: Waker,
     ) -> Result<Arc<Self>, FactBindRefusal> {
-        let mut positions = Vec::with_capacity(3);
-        for class in [
-            InputClass::Lifecycle,
-            InputClass::Ordinary,
-            InputClass::Ordinary,
-        ] {
+        let mut positions = Vec::with_capacity(FactRole::ALL.len());
+        for class in [InputClass::Lifecycle, InputClass::Ordinary] {
             let reserved =
                 match runtime.reserve_admitted_input_for(logical, attempt.actor(), class, author) {
                     Ok(value) => value,
@@ -680,7 +673,7 @@ impl AttemptFactBank {
                 return;
             }
             state.closing = true;
-            state.remaining = 3;
+            state.remaining = FactRole::ALL.len();
             let mut waiting = false;
             for slot in &mut state.slots {
                 waiting |= std::mem::take(&mut slot.attempt_waiting);
@@ -704,7 +697,7 @@ impl AttemptFactBank {
                 false
             } else {
                 state.producer_exited = true;
-                state.remaining = 3;
+                state.remaining = FactRole::ALL.len();
                 true
             }
         };
@@ -742,7 +735,7 @@ impl AttemptFactBank {
         let units = {
             let mut state = self.lock();
             if state.remaining == 0 && state.live != 0 {
-                state.remaining = 3;
+                state.remaining = FactRole::ALL.len();
                 state.rescan_requested = false;
             }
             budget.saturating_sub(cleanup_unit).min(state.remaining)
@@ -752,7 +745,7 @@ impl AttemptFactBank {
             let (index, mut loan) = {
                 let mut state = self.lock();
                 let index = state.cursor;
-                state.cursor = (index + 1) % 3;
+                state.cursor = (index + 1) % FactRole::ALL.len();
                 state.remaining -= 1;
                 let slot = &mut state.slots[index];
                 if slot.closed {
@@ -766,11 +759,7 @@ impl AttemptFactBank {
                     index,
                     FactPositionLoanObligation {
                         bank: Arc::clone(self),
-                        role: match index {
-                            0 => FactRole::Lifecycle,
-                            1 => FactRole::Authorization,
-                            _ => FactRole::PreReady,
-                        },
+                        role: FactRole::ALL[index],
                         position: Some(position),
                         submitted: None,
                         prepared: slot.prepared.take(),
@@ -855,7 +844,7 @@ impl AttemptFactBank {
         }
         let mut state = self.lock();
         if state.remaining == 0 && state.live != 0 && std::mem::take(&mut state.rescan_requested) {
-            state.remaining = 3;
+            state.remaining = FactRole::ALL.len();
         }
         let progress = FactProgress {
             units: units + cleanup_unit,
@@ -1206,7 +1195,6 @@ pub(crate) fn role_for(body: &AttemptToLogicalBody) -> FactRole {
     match body {
         AttemptToLogicalBody::AuthorizationRequest { .. }
         | AttemptToLogicalBody::EstablishSettlement { .. } => FactRole::Authorization,
-        AttemptToLogicalBody::PreReadyReplacementQuery { .. } => FactRole::PreReady,
         _ => FactRole::Lifecycle,
     }
 }

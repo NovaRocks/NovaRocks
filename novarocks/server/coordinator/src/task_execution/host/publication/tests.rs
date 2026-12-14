@@ -449,8 +449,8 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
                 budget.byte_window().unwrap(),
                 OwnedSlotNeed {
                     work_headers: 1,
-                    // Existing observation/read roles plus three final port roles.
-                    inputs: budget.total_positions + 3,
+                    // Existing observation/read roles plus two final port roles.
+                    inputs: budget.total_positions + 2,
                     captures: 1,
                     ..Default::default()
                 },
@@ -468,9 +468,9 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
                 Default::default(),
                 OwnedSlotNeed {
                     work_headers: 1,
-                    // Two LP command triggers, three AP fact roles, one original
+                    // Two LP command triggers, two AP fact roles, one original
                     // ordered Control input targeted at the AP.
-                    inputs: 6,
+                    inputs: 5,
                     ..Default::default()
                 },
             ),
@@ -690,7 +690,6 @@ async fn original_root_request_uses_ordered_control_author_and_shared_reply_cell
             positions: ControlPositions {
                 stop: reserve(InputClass::Control, &observations),
                 convergence: reserve(InputClass::Control, &observations),
-                changed: reserve(InputClass::Ordinary, &observations),
             },
             storage,
             observer,

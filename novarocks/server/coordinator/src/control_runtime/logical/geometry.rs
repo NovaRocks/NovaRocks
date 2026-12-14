@@ -67,10 +67,10 @@ impl LogicalGeometry {
             .and_then(|n| n.checked_add(3))
             .ok_or(OVERFLOW)?;
         mailbox[InputClass::Control.index()] = 2; // original cancel cause and coalescing close
-        // Authorization, pre-ready and data request inlets per attempt;
+        // Authorization and data request inlets per attempt;
         // consumer and snapshot inlets are shared by the original execution.
         mailbox[InputClass::Ordinary.index()] = attempts
-            .checked_mul(3)
+            .checked_mul(2)
             .and_then(|n| n.checked_add(2))
             .ok_or(OVERFLOW)?;
         mailbox[InputClass::Timer.index()] = 1;

@@ -24,7 +24,7 @@ use crate::{
 };
 use novarocks_coordination_types::{
     ExecutionFailure as ProjectedAttemptFailure, ExecutionFailureInput, ExecutionFailureSite,
-    PreReadyProcessReplacementWitness, QueryFailureReason,
+    QueryFailureReason,
 };
 use novarocks_execution_types::{
     OperationKind, OperationOutcome, ParticipationRef, SafeDetail, TaskOperationId,
@@ -107,35 +107,6 @@ pub fn project_failure(
                 "the frozen pre-ready backend process was replaced",
                 ExecutionFailureSite::Backend { process: *original },
             )
-        }
-        AttemptFailure::PreReadyReplacement {
-            refusal,
-            participation,
-            operation_id,
-            kind,
-            replacement,
-        } => {
-            let input =
-                replacement_refusal(refusal).ok_or(FailureProjectionError::InvalidReplacement)?;
-            let mut projected = ProjectedAttemptFailure::from_input(input);
-            if projected.input().site()
-                == (ExecutionFailureSite::Operation {
-                    participation: *participation,
-                    operation_id: *operation_id,
-                    kind: *kind,
-                })
-                && let Ok(witness) = PreReadyProcessReplacementWitness::try_new(
-                    projected.input(),
-                    *participation,
-                    *operation_id,
-                    *replacement,
-                )
-            {
-                projected
-                    .attach_pre_ready_replacement(witness)
-                    .expect("same original refusal");
-            }
-            return Ok(projected);
         }
     };
     Ok(ProjectedAttemptFailure::from_input(input))
@@ -305,60 +276,6 @@ pub fn owner_failure() -> ExecutionFailureInput {
         "Attempt Core failed",
         ExecutionFailureSite::Coordinator,
     )
-}
-
-pub fn replacement_refusal(refusal: &AttemptFailure) -> Option<ExecutionFailureInput> {
-    use crate::error::TaskExecutionError as ProtocolError;
-    use novarocks_execution_types::{OperationKind, OperationOutcome, operation::OperationResult};
-
-    let AttemptFailure::TaskProtocol(original) = refusal else {
-        return None;
-    };
-    let (participation, operation_id, kind, rejection) = match original.as_ref() {
-        ProtocolError::PreReadyEstablishRejected {
-            participation,
-            operation_id,
-            rejection,
-        } => (
-            *participation,
-            *operation_id,
-            OperationKind::UpdateParticipation,
-            rejection,
-        ),
-        ProtocolError::OperationFailed {
-            task: Some(task),
-            participation,
-            operation_id,
-            kind: OperationKind::CreateTask,
-            rejection,
-            ..
-        } if task.worker_process_id() == participation.worker_process_id()
-            && task.query_execution_id() == participation.query_execution_id() =>
-        {
-            (
-                *participation,
-                *operation_id,
-                OperationKind::CreateTask,
-                rejection,
-            )
-        }
-        _ => return None,
-    };
-    if !matches!(
-        rejection,
-        OperationResult::Verdict {
-            outcome: OperationOutcome::IdentityMismatch,
-            ..
-        }
-    ) {
-        return None;
-    }
-    Some(operation_failure_input(
-        participation,
-        operation_id,
-        kind,
-        rejection,
-    ))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -672,12 +589,6 @@ pub fn project_attempt_message(
             lp::AttemptToLogicalBody::AuthorizationRequest {
                 token: *token,
                 request,
-            }
-        }
-        In::PreReadyReplacementQuery { token, refusal } => {
-            lp::AttemptToLogicalBody::PreReadyReplacementQuery {
-                token: *token,
-                refusal: failure(refusal)?,
             }
         }
         In::EstablishSettlement {

@@ -38,6 +38,8 @@ mod establish_material;
 mod execute;
 mod failure_abort;
 mod granted_inputs;
+#[cfg(test)]
+mod original_refusal_tests;
 mod port_jobs;
 mod prepare;
 mod process_observation;
@@ -48,8 +50,6 @@ mod quote;
 mod receipt_input;
 mod release_wake;
 mod releases;
-#[cfg(test)]
-mod replacement_permission_tests;
 mod send;
 mod send_binding;
 mod send_reports;

@@ -31,11 +31,11 @@ use std::{
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptAuthorizationDecision, AttemptAuthorizationRef,
     AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
-    MonotonicInstant, PreReadyProcessReplacementWitness, logical_port::AttemptAuthorization,
+    MonotonicInstant, logical_port::AttemptAuthorization,
 };
 use novarocks_execution_types::{
     AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    EstablishSemanticIdentity, LeaseValidFor, OperationKind, OperationOutcome,
+    EstablishSemanticIdentity, LeaseValidFor, OperationOutcome,
     ParticipationAdmissionTicketReceipt, ParticipationRef, SafeDetail, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
@@ -133,6 +133,7 @@ pub(crate) enum EstablishIssueState {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg(test)]
 pub(crate) struct EstablishIssueSnapshot {
     pub(crate) ticket: ParticipationAdmissionTicketReceipt,
     pub(crate) conservative_expiry: MonotonicInstant,
@@ -334,6 +335,7 @@ impl EstablishIssueRecord {
         }
     }
 
+    #[cfg(test)]
     fn snapshot(self) -> EstablishIssueSnapshot {
         EstablishIssueSnapshot {
             ticket: self.ticket,
@@ -1036,6 +1038,7 @@ impl EstablishIssueLedger {
         Ok(changed)
     }
 
+    #[cfg(test)]
     pub(crate) fn snapshot(
         &self,
         participation: ParticipationRef,
@@ -1084,40 +1087,6 @@ impl EstablishIssueLedger {
         } else {
             Ok(())
         }
-    }
-
-    /// Correlation is independent of policy. Create refusal cannot borrow an
-    /// untransported parent, even though authorization already needs stand-down.
-    pub(crate) fn correlates(&self, refusal: &ExecutionFailureInput) -> bool {
-        let Some((participation, operation_id, kind)) =
-            PreReadyProcessReplacementWitness::refusal_operation(refusal)
-        else {
-            return false;
-        };
-        if participation.query_execution_id() != self.activation.execution() {
-            return false;
-        }
-        self.snapshot(participation).is_some_and(|snapshot| {
-            snapshot.identity.is_some_and(|identity| {
-                identity.activation == self.activation
-                    && identity.participation == participation
-                    && match kind {
-                        OperationKind::UpdateParticipation => identity.operation_id == operation_id,
-                        OperationKind::CreateTask => matches!(
-                            snapshot.state,
-                            EstablishIssueState::TransportOwned
-                                | EstablishIssueState::TransportUnknown
-                                | EstablishIssueState::WorkerSettled(
-                                    EstablishWorkerSettlement::Applied
-                                        | EstablishWorkerSettlement::Rejected(
-                                            OperationOutcome::IdentityMismatch
-                                        )
-                                )
-                        ),
-                        _ => false,
-                    }
-            })
-        })
     }
 
     fn add_remote_admission(&mut self, participation: ParticipationRef) {

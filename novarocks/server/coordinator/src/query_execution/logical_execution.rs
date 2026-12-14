@@ -594,11 +594,9 @@ impl PreparedLogicalComputation {
         mut self,
         initial: InitialComputationReservation,
     ) -> Result<(Self, ReservedExecutionIdentity), DistributedQueryError> {
-        if self.description.recovery() != RecoveryMode::NoRecovery
-            || self.initial_credentials.is_some()
-        {
+        if self.diagnostics != ComputationDiagnostics::None || self.initial_credentials.is_some() {
             return Err(initial_credential_error(
-                "initial computation credentials require one unbound NoRecovery computation",
+                "initial computation credentials require one unbound computation without Profile diagnostics",
             ));
         }
         let (reserved, credentials) = initial.into_start_parts();
@@ -947,10 +945,7 @@ mod initial_reservation_tests {
             .try_begin_root(WorkRequest::new(WorkClass::Query))
             .unwrap();
         let (description, _) = internal_profile_recovery_description(&root.owner.scope()).await;
-        assert_eq!(
-            description.recovery(),
-            RecoveryMode::RestartAttemptBeforeVisibility
-        );
+        assert_eq!(description.recovery(), RecoveryMode::NoRecovery);
         validate_initial_computation_start(
             &description,
             ComputationDiagnostics::Profile,
@@ -963,23 +958,17 @@ mod initial_reservation_tests {
             InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
         let (reservation, credentials) = initial.into_start_parts();
         let execution = reservation.execution();
-        // Reject recovery even if diagnostics are None; Profile is a separate
-        // refusal from the reserved NoRecovery constraint.
-        for diagnostics in [
-            ComputationDiagnostics::None,
-            ComputationDiagnostics::Profile,
-        ] {
-            assert!(
-                validate_initial_computation_start(
-                    &description,
-                    diagnostics,
-                    Some(&credentials),
-                    Some(&reservation)
-                )
-                .is_err()
-            );
-            assert_eq!(reservation.execution(), execution);
-        }
+        let diagnostics = ComputationDiagnostics::Profile;
+        assert!(
+            validate_initial_computation_start(
+                &description,
+                diagnostics,
+                Some(&credentials),
+                Some(&reservation)
+            )
+            .is_err()
+        );
+        assert_eq!(reservation.execution(), execution);
         let source = credentials.take_source(execution).unwrap();
         drop(source);
         credentials.seal_for_terminal().unwrap();

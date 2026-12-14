@@ -2425,7 +2425,6 @@ fn report(error: QueryExecutionError) -> FailureReport {
     FailureReport {
         error,
         original_attempt_failure,
-        pre_ready_replacement: None,
     }
 }
 fn failed(execution: QueryExecutionId, error: QueryExecutionError) -> BackendFact {

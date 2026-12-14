@@ -186,7 +186,8 @@ type AttemptHostPreparationRefusal = (
 pub(crate) struct AttemptTransportBinding {
     pub(crate) retirement: TransportRetirements,
     pub(crate) admission: super::transport::AdmissionSource,
-    pub(crate) ports: [super::transport::AttemptCallSource; 3],
+    pub(crate) ports:
+        [super::transport::AttemptCallSource; super::port::facts::FactRole::ALL.len()],
     pub(crate) port_binding: AttemptPortSourceBinding,
     pub(crate) process: super::transport::AttemptCallSource,
     pub(crate) publication: super::transport::AttemptCallSource,
@@ -456,7 +457,10 @@ impl AttemptActorRegistration {
         parent: &WorkObligation,
         payer: &ReservationObligation,
         observer: novarocks_control_runtime_core::identity::ConsumerId,
-    ) -> Result<[super::transport::AttemptCallSource; 3], AttemptRegistrationError> {
+    ) -> Result<
+        [super::transport::AttemptCallSource; super::port::facts::FactRole::ALL.len()],
+        AttemptRegistrationError,
+    > {
         let binding = self
             .binding
             .get()
@@ -525,12 +529,8 @@ impl AttemptActorRegistration {
                 "original controls are already bound",
             ));
         }
-        let mut positions = Vec::with_capacity(3);
-        for class in [
-            InputClass::Control,
-            InputClass::Control,
-            InputClass::Ordinary,
-        ] {
+        let mut positions = Vec::with_capacity(2);
+        for class in [InputClass::Control, InputClass::Control] {
             match self.reserve_standing(runtime, logical.actor(), class, work) {
                 Ok(position) => positions.push(position),
                 Err(error) => {
@@ -548,7 +548,6 @@ impl AttemptActorRegistration {
         Ok(super::port::control::ControlPositions {
             stop: positions.next().unwrap(),
             convergence: positions.next().unwrap(),
-            changed: positions.next().unwrap(),
         })
     }
     pub(crate) fn prepare_port_abort(
@@ -1096,7 +1095,7 @@ impl AttemptActorRegistration {
                     .take()
                     .expect("original progress roles"),
             );
-        let [lifecycle, authorization, replacement] = ports;
+        let [lifecycle, authorization] = ports;
         // No typed preflight follows this move. The same pending M/Ready and
         // rich captures now belong to the actual Source, including on a later
         // whole HostBinding registration refusal.
@@ -1110,7 +1109,6 @@ impl AttemptActorRegistration {
             [
                 Some(lifecycle),
                 Some(authorization),
-                Some(replacement),
                 Some(process),
                 Some(publication),
                 Some(release),
@@ -1888,14 +1886,6 @@ pub(crate) fn input_class(input: &AttemptInput) -> InputClass {
             | ExecutorFact::PumpTaskUpdate { .. }
             | ExecutorFact::SplitProfile { .. },
         ) => InputClass::Ordinary,
-        AttemptInput::Port(port)
-            if matches!(
-                &port.body,
-                LogicalToAttemptBody::PreReadyReplacementChanged { .. }
-            ) =>
-        {
-            InputClass::Ordinary
-        }
         AttemptInput::Port(port)
             if matches!(
                 &port.body,

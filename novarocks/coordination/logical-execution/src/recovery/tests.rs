@@ -16,23 +16,16 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
-    ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, IdSeed, OperationIds,
-    QueryFailureReason, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
+    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-use novarocks_execution_types::{
-    OperationKind, ParticipationRef, SafeDetail,
-    failure::{FailureClass, FailureFact, FailureProjection},
-};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
-fn recoverable<'a>() -> RecoveryInput<'a> {
+fn recoverable() -> RecoveryInput {
     RecoveryInput {
         mode: RecoveryMode::RestartAttemptBeforeVisibility,
         effect: ExecutionEffect::None,
         failure: AttemptFailureClass::RecoverableInfrastructure,
-        pre_ready_replacement: None,
         output_visible: false,
         attempts_started: 1,
         max_attempts: 2,
@@ -97,84 +90,6 @@ fn local_resource_governance_never_restarts_a_remote_attempt() {
         }),
         RecoveryDecision::Refuse(RecoveryRefusal::FailureClass)
     );
-}
-
-#[test]
-fn witnessed_identity_refusal_adds_a_basis_without_reclassifying_or_bypassing_policy() {
-    let mut ids = OperationIds::new(IdSeed::new(1, 100));
-    let participation = ParticipationRef::new(
-        QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap(),
-        CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-    );
-    let operation_id = ids.issue();
-    let input = ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Invariant,
-            TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-        ),
-        SafeDetail::truncating("original identity refusal"),
-        ExecutionFailureSite::Operation {
-            participation,
-            operation_id,
-            kind: OperationKind::CreateTask,
-        },
-    );
-    let witness = PreReadyProcessReplacementWitness::try_new(
-        &input,
-        participation,
-        operation_id,
-        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-    )
-    .unwrap();
-    let mut failure = ExecutionFailure::from_input(input);
-    failure.attach_pre_ready_replacement(witness).unwrap();
-    let basis = RecoveryInput {
-        failure: failure.class(),
-        pre_ready_replacement: failure.pre_ready_replacement(),
-        ..recoverable()
-    };
-    assert_eq!(failure.class(), AttemptFailureClass::ContractViolation);
-    assert_eq!(evaluate_recovery(basis), RecoveryDecision::BeginReplacement);
-    for (input, expected) in [
-        (
-            RecoveryInput {
-                pre_ready_replacement: None,
-                ..basis
-            },
-            RecoveryRefusal::FailureClass,
-        ),
-        (
-            RecoveryInput {
-                mode: RecoveryMode::NoRecovery,
-                ..basis
-            },
-            RecoveryRefusal::Mode,
-        ),
-        (
-            RecoveryInput {
-                output_visible: true,
-                ..basis
-            },
-            RecoveryRefusal::OutputVisible,
-        ),
-        (
-            RecoveryInput {
-                deadline_reached: true,
-                ..basis
-            },
-            RecoveryRefusal::Deadline,
-        ),
-        (
-            RecoveryInput {
-                attempts_started: 2,
-                ..basis
-            },
-            RecoveryRefusal::AttemptBudget,
-        ),
-    ] {
-        assert_eq!(evaluate_recovery(input), RecoveryDecision::Refuse(expected));
-    }
 }
 
 #[test]

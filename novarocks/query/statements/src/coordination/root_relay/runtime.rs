@@ -29,13 +29,11 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootResultFetchFailure {
     pub(in crate::coordination) error: QueryExecutionError,
-    pre_ready_replacement: Option<crate::api::PreReadyProcessReplacementWitness>,
 }
 impl RootResultFetchFailure {
     pub fn from_input(input: crate::execution_error::ExecutionFailureInput) -> Self {
         Self {
             error: QueryExecutionError::from_execution(input),
-            pre_ready_replacement: None,
         }
     }
     pub fn input(&self) -> &crate::execution_error::ExecutionFailureInput {
@@ -43,20 +41,8 @@ impl RootResultFetchFailure {
             .execution_failure()
             .expect("typed constructor retains its original failure input")
     }
-    pub const fn pre_ready_replacement(
-        &self,
-    ) -> Option<&crate::api::PreReadyProcessReplacementWitness> {
-        self.pre_ready_replacement.as_ref()
-    }
     pub fn topology_requirement(&self) -> AttemptTopologyRequirement {
-        self.pre_ready_replacement.as_ref().map_or_else(
-            || self.input().topology_requirement(),
-            |witness| {
-                AttemptTopologyRequirement::ExcludeProcess(
-                    witness.participation().worker_process_id(),
-                )
-            },
-        )
+        self.input().topology_requirement()
     }
     pub fn class(&self) -> AttemptFailureClass {
         self.input().attempt_class()

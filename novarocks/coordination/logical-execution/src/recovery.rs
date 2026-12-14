@@ -17,9 +17,7 @@
 
 //! Closed whole-attempt recovery policy, shared with pre-ready observation.
 
-use novarocks_coordination_types::{
-    AttemptFailureClass, ExecutionEffect, PreReadyProcessReplacementWitness, RecoveryMode,
-};
+use novarocks_coordination_types::{AttemptFailureClass, ExecutionEffect, RecoveryMode};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RecoveryRefusal {
@@ -37,15 +35,11 @@ pub(crate) enum RecoveryDecision {
     Refuse(RecoveryRefusal),
 }
 
-/// The step owner derives failure class and witness from the SAME passive
-/// failure, after checking its original Establish correlation. This module
-/// neither authors a new failure classification nor checks a live ledger.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct RecoveryInput<'a> {
+pub(crate) struct RecoveryInput {
     pub mode: RecoveryMode,
     pub effect: ExecutionEffect,
     pub failure: AttemptFailureClass,
-    pub pre_ready_replacement: Option<&'a PreReadyProcessReplacementWitness>,
     pub output_visible: bool,
     pub attempts_started: u32,
     pub max_attempts: u32,
@@ -81,7 +75,7 @@ pub(crate) const fn recovery_window_refusal(input: RecoveryWindowInput) -> Optio
     None
 }
 
-pub(crate) const fn evaluate_recovery(input: RecoveryInput<'_>) -> RecoveryDecision {
+pub(crate) const fn evaluate_recovery(input: RecoveryInput) -> RecoveryDecision {
     let window = recovery_window_refusal(RecoveryWindowInput {
         mode: input.mode,
         effect: input.effect,
@@ -98,9 +92,7 @@ pub(crate) const fn evaluate_recovery(input: RecoveryInput<'_>) -> RecoveryDecis
     if !matches!(
         input.failure,
         AttemptFailureClass::RecoverableInfrastructure
-    ) && !(matches!(input.failure, AttemptFailureClass::ContractViolation)
-        && input.pre_ready_replacement.is_some())
-    {
+    ) {
         return RecoveryDecision::Refuse(RecoveryRefusal::FailureClass);
     }
     match window {

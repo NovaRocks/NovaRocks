@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! SAME production Launcher, preparation, qualifier and AP/LP Sources.
+//! The production launcher, original RPC failure, cancellation and actual source exit.
 //! Finite RPC peers supply explicit external facts, not BE execution/M5.
-#[path = "production_recovery/authorized_establish.rs"]
+#[path = "production_profile/authorized_establish.rs"]
 mod authorized_establish;
-#[path = "production_recovery/growing.rs"]
-mod growing;
+#[path = "production_profile/distributed.rs"]
+mod distributed;
 use super::*;
 use crate::fixtures::recipe::{
     OriginalRecipeProcessPolicy, PreparedOriginalRecipeProcess, ReadCloseGate,
@@ -53,14 +53,13 @@ use novarocks_execution_types::{
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{
-        ExecutionOutputObligation, LiveWorkerTarget, WorkerProcessObservation,
-        WorkerProcessObservationPort, WorkerTopologyError, WorkerTopologyPort,
-        WorkerTopologySnapshot, WorkerTopologyValidationError,
+        LiveWorkerTarget, WorkerProcessObservation, WorkerProcessObservationPort,
+        WorkerTopologyError, WorkerTopologyPort, WorkerTopologySnapshot,
+        WorkerTopologyValidationError,
     },
     coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     execution_error::{ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_rpc_codec::operation::{DecodedOperation, DecodedUpdateParticipation};
 use novarocks_workload_control::{ResultCapacityConfig, RootWork, WorkClass, WorkRequest};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
@@ -79,12 +78,21 @@ struct OriginalPeers {
 }
 impl OriginalPeers {
     fn new(
+        distributed: bool,
         descriptors: Vec<WorkerProcessDescriptor>,
         catalog_manifest: CatalogManifest,
     ) -> Arc<Self> {
         let (changes, _) = tokio::sync::watch::channel(1);
         let (process_changes, _) = tokio::sync::watch::channel(0);
-        let snapshot = Self::snapshot_for(1, &descriptors[..1], &catalog_manifest);
+        let snapshot = Self::snapshot_for(
+            1,
+            if distributed {
+                &descriptors
+            } else {
+                &descriptors[..1]
+            },
+            &catalog_manifest,
+        );
         Arc::new(Self {
             descriptors,
             catalog_manifest,
@@ -127,7 +135,7 @@ impl OriginalPeers {
         .with_catalog_management_mode(CatalogManagementMode::Static)
         .unwrap()
     }
-    fn admit_only_successor(&self) {
+    fn admit_only_other_peer(&self) {
         *self.snapshot.lock().unwrap() =
             Self::snapshot_for(2, &self.descriptors[1..], &self.catalog_manifest);
         self.changes.send_replace(2);
@@ -198,7 +206,7 @@ impl WorkerProcessObservationPort for OriginalPeers {
     }
 }
 
-struct OriginalRecoveryRun {
+struct OriginalProfileRun {
     bootstrap: PreparedOriginalRecipeProcess,
     data: CoordinatorDataRuntime,
     peers: Vec<Loopback>,
@@ -209,13 +217,13 @@ struct OriginalRecoveryRun {
     prepared: Option<PreparedLogicalComputation>,
     start: OriginalComputationStart,
     output: Option<crate::query_execution::internal_consumer::profile::ProfileComputationOutput>,
-    receiving: Option<ExecutionOutputObligation>,
+    receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
     held_establish: Option<Arc<crate::task_execution::host::transport::OriginalSendHandoff>>,
     captured_history: Option<crate::fixtures::history::CapturedHistory>,
 }
-struct RetainOriginalRecovery(Option<Box<OriginalRecoveryRun>>);
-impl Drop for RetainOriginalRecovery {
+struct RetainOriginalProfile(Option<Box<OriginalProfileRun>>);
+impl Drop for RetainOriginalProfile {
     fn drop(&mut self) {
         if let Some(original) = self.0.take() {
             // Assertion unwind preserves SAME unresolved originals, without
@@ -224,7 +232,7 @@ impl Drop for RetainOriginalRecovery {
                 clippy::vec_box,
                 reason = "Retain the same allocated whole-run owner after unproven teardown"
             )]
-            static UNKNOWN: OnceLock<Mutex<Vec<Box<OriginalRecoveryRun>>>> = OnceLock::new();
+            static UNKNOWN: OnceLock<Mutex<Vec<Box<OriginalProfileRun>>>> = OnceLock::new();
             UNKNOWN
                 .get_or_init(Default::default)
                 .lock()
@@ -330,30 +338,7 @@ async fn drive<F: Future>(
                 start.ready.is_some(),
                 start.exit.is_some(),
             );
-            let mut acquired = 0usize;
-            let mut invalid_operations = 0usize;
-            for request in peers[1].applied_requests() {
-                for operation in request.operations {
-                    match novarocks_rpc_codec::operation::decode_operation(
-                        &operation,
-                        novarocks_rpc_codec::FieldPath::root("original_successor_timeout"),
-                        std::time::Instant::now(),
-                    ) {
-                        Ok(DecodedOperation::AcquireParticipationAdmissionTicket(_)) => {
-                            acquired += 1;
-                        }
-                        Ok(_) => {}
-                        Err(_) => invalid_operations += 1,
-                    }
-                }
-            }
-            eprintln!(
-                "original production Profile qualification boundary: a_abort={}, a_release={}, b_actual_acquire_ticket_operations={}, undecodable_b_operations={}",
-                peers[0].single_root_abort_observed(),
-                peers[0].single_root_release_observed(),
-                acquired,
-                invalid_operations,
-            );
+            assert_eq!(peers.len(), 2);
         }
         if let Some(probe) = probe {
             for ordinal in 0..2 {
@@ -430,9 +415,7 @@ async fn drive<F: Future>(
             }
         }
     }
-    result.unwrap_or_else(|_| {
-        panic!("Profile component watchdog: same production Profile recovery Source")
-    })
+    result.unwrap_or_else(|_| panic!("Profile component watchdog: same production Profile Source"))
 }
 fn configure_original_peer(peer: &Loopback, root: TaskIdentity, tasks: &[TaskIdentity]) {
     peer.enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
@@ -444,25 +427,25 @@ fn configure_original_peer(peer: &Loopback, root: TaskIdentity, tasks: &[TaskIde
     }
 }
 
-pub(super) async fn run() {
-    run_with_successor_participations(1).await;
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Scenario {
+    Cancel,
+    Disconnect,
+    Distributed,
 }
-
-async fn run_with_successor_participations(successor_participations: usize) {
-    run_original(successor_participations, false).await;
-}
-
-async fn run_original(successor_participations: usize, cancel_after_handoff: bool) {
+async fn run_original(scenario: Scenario) {
+    let distributed = scenario == Scenario::Distributed;
+    let cancel_after_handoff = scenario == Scenario::Cancel;
     const QUERY_MAX_RUN_TIME_MS: u64 = 60_000;
 
-    assert!(matches!(successor_participations, 1 | 2));
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let first_peer = Loopback::start_with_original_root_connection_control().await;
+    let first_peer = if distributed {
+        Loopback::start().await
+    } else {
+        Loopback::start_with_original_root_connection_control().await
+    };
     let next_peer = Loopback::start().await;
-    let mut peers = vec![first_peer, next_peer];
-    if successor_participations == 2 {
-        peers.push(Loopback::start().await);
-    }
+    let peers = vec![first_peer, next_peer];
     let catalog_manifest = CatalogManifest::try_from_handles([]).unwrap();
     let commitment =
         CatalogManifestCommitment::new(CatalogManagementMode::Static, catalog_manifest.root());
@@ -474,7 +457,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
                 .unwrap()
         })
         .collect::<Vec<_>>();
-    let topology = OriginalPeers::new(descriptors.clone(), catalog_manifest);
+    let topology = OriginalPeers::new(distributed, descriptors.clone(), catalog_manifest);
     let config = LogicalExecutionSupervisorConfig::new(
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,
@@ -499,7 +482,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
             process_observation: topology.clone(),
         },
     );
-    let mut retained = RetainOriginalRecovery(Some(Box::new(OriginalRecoveryRun {
+    let mut retained = RetainOriginalProfile(Some(Box::new(OriginalProfileRun {
         bootstrap,
         data,
         peers,
@@ -550,12 +533,11 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
         novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
     );
-    let (description, plan, encoded) = if successor_participations == 1 {
-        // The existing Profile scenario keeps its original SELECT 1 author.
+    let (description, plan, encoded) = if distributed {
+        distributed::description(&carrier)
+    } else {
         crate::query_execution::internal_consumer::test_fixture::internal_profile_recovery_encoded_description(
             &root.owner.scope(), &carrier, &novarocks_sql::compiler::SqlCompileControl::unbounded()).await.unwrap()
-    } else {
-        growing::description(&carrier)
     };
     assert_eq!(
         description.kind(),
@@ -568,7 +550,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     assert!(description.matches_plan_seal(plan));
     assert_eq!(
         description.recovery(),
-        novarocks_coordination_types::RecoveryMode::RestartAttemptBeforeVisibility
+        novarocks_coordination_types::RecoveryMode::NoRecovery
     );
     let novarocks_query::api::PlanSeal::Version(version) = plan;
     let template = encoded.into_attempt_template(version);
@@ -660,10 +642,12 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         first_candidate.root.query_execution_id(),
         first_candidate.execution
     );
-    assert_eq!(
-        first_candidate.root.worker_process_id(),
-        descriptors[0].process_id()
-    );
+    if !distributed {
+        assert_eq!(
+            first_candidate.root.worker_process_id(),
+            descriptors[0].process_id()
+        );
+    }
     assert!(probe.row(0).is_none());
     // This original candidate pause precedes control binding/initialization.
     // It is not the later row pause at the actual Source installation seam.
@@ -685,7 +669,6 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         },
     )
     .await;
-    assert_eq!(first.root.worker_process_id(), descriptors[0].process_id());
     assert_eq!(first.activation.execution(), first_candidate.execution);
     assert_eq!(first.root, first_candidate.root);
     assert_eq!(
@@ -697,6 +680,19 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         first_candidate.tasks.iter().copied().collect()
     );
     assert_eq!(first.participations, first_candidate.participations);
+    if distributed {
+        distributed::complete(original, &probe, &metadata, &first, &descriptors).await;
+        finish_original_run(
+            retained,
+            &probe,
+            metadata,
+            launcher,
+            first.actual_actor().unwrap(),
+            false,
+        )
+        .await;
+        return;
+    }
     configure_original_peer(&original.peers[0], first.root, &first.tasks);
     original.peers[0].defer_single_root_first_reply().unwrap();
     original.peers[0]
@@ -718,7 +714,15 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
             original, &probe, &metadata, &first,
         )
         .await;
-        finish_original_run(retained, &probe, metadata, launcher, None, true).await;
+        finish_original_run(
+            retained,
+            &probe,
+            metadata,
+            launcher,
+            first.actual_actor().unwrap(),
+            true,
+        )
+        .await;
         return;
     }
     let peer = &original.peers[0];
@@ -741,7 +745,7 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         futures::poll!(original.start.ready.as_mut().unwrap()).is_pending(),
         "no Root End, no original Ready"
     );
-    topology.admit_only_successor();
+    topology.admit_only_other_peer();
     peer.disconnect_original_root_connection();
     drive(
         "actual A original BackendLost read",
@@ -776,390 +780,25 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
         actual_failure.attempt_class(),
         AttemptFailureClass::RecoverableInfrastructure
     );
-    let candidate = drive(
-        "same request successor candidate",
-        Some(&probe),
-        None,
-        &mut original.bootstrap,
-        &metadata,
-        false,
-        async {
-            loop {
-                if let Some(row) = probe.candidate(1) {
-                    break row;
-                }
-                tokio::task::yield_now().await;
-            }
-        },
-    )
-    .await;
-    assert!(!Arc::ptr_eq(&candidate, &first_candidate));
-    assert_eq!(
-        candidate.execution.query_id(),
-        first.activation.execution().query_id()
-    );
-    assert_ne!(candidate.execution, first.activation.execution());
-    assert_eq!(first.participations.len(), 1);
-    assert_eq!(candidate.participations.len(), successor_participations);
-    if successor_participations == 1 {
-        assert_eq!(
-            candidate.root.worker_process_id(),
-            descriptors[1].process_id()
-        );
-    } else {
-        assert!(candidate.participations.len() > first.participations.len());
-        assert_eq!(
-            candidate
-                .participations
-                .iter()
-                .map(|part| part.worker_process_id())
-                .collect::<std::collections::BTreeSet<_>>(),
-            descriptors[1..]
-                .iter()
-                .map(|descriptor| descriptor.process_id())
-                .collect()
-        );
-    }
-    let root_peer = descriptors
-        .iter()
-        .position(|descriptor| descriptor.process_id() == candidate.root.worker_process_id())
-        .unwrap();
-    assert!(root_peer > 0);
-    for (index, peer) in original.peers.iter().enumerate().skip(1) {
-        let descriptor = &descriptors[index];
-        let local_tasks = candidate
-            .tasks
-            .iter()
-            .copied()
-            .filter(|task| task.worker_process_id() == descriptor.process_id())
-            .collect::<Vec<_>>();
-        assert!(!local_tasks.is_empty());
-        if index == root_peer {
-            configure_original_peer(peer, candidate.root, &local_tasks);
-            peer.defer_single_root_terminal().unwrap();
-        } else {
-            let participation = candidate
-                .participations
-                .iter()
-                .copied()
-                .find(|part| part.worker_process_id() == descriptor.process_id())
-                .unwrap();
-            peer.enable_original_participation_lifecycle(descriptor, participation, &local_tasks)
-                .unwrap();
-            for task in local_tasks {
-                peer.enable_original_final_task_info(task, Vec::new(), false)
-                    .unwrap();
-            }
-        }
-    }
-    candidate.release();
-    let next = drive(
-        "actual B Source install",
-        Some(&probe),
-        Some((&original.start, &original.peers)),
-        &mut original.bootstrap,
-        &metadata,
-        false,
-        async {
-            loop {
-                if let Some(row) = probe.row(1) {
-                    break row;
-                }
-                tokio::task::yield_now().await;
-            }
-        },
-    )
-    .await;
-    assert_eq!(next.root, candidate.root);
-    assert_eq!(
-        next.tasks
-            .iter()
-            .copied()
-            .collect::<std::collections::BTreeSet<_>>(),
-        candidate.tasks.iter().copied().collect()
-    );
-    assert_eq!(next.participations, candidate.participations);
-    assert_eq!(first.activation.actor(), next.activation.actor());
-    assert_eq!(
-        first.activation.execution().query_id(),
-        next.activation.execution().query_id()
-    );
-    assert!(first.activation.generation() < next.activation.generation());
-    drive(
-        "same A original backend disposal body entered",
+    assert!(!first.actual_exit_observed());
+    assert!(probe.candidate(1).is_none());
+    assert!(probe.row(1).is_none());
+    held_originals.release();
+    let error = drive(
+        "original read failure without Profile Ready",
         Some(&probe),
         None,
         &mut original.bootstrap,
         &metadata,
         true,
-        async {
-            while !held_originals.entered() {
-                tokio::task::yield_now().await;
-            }
-        },
-    )
-    .await;
-    assert!(
-        !first.actual_exit_observed(),
-        "SAME A backend captures and their actual disposal Join are still held"
-    );
-    for participation in &first.participations {
-        assert!(
-            next.closed.contains(participation),
-            "SAME actual ClosedParticipations, not Current process or HostExit"
-        );
-    }
-    assert!(!next.admissions.is_empty());
-    let qualification = probe.qualifications();
-    assert_eq!(qualification.len(), 1);
-    let qualification = &qualification[0];
-    assert_eq!(qualification.identity.actor(), first.activation.actor());
-    assert_eq!(
-        qualification.identity.failed(),
-        first.activation.execution()
-    );
-    assert_eq!(
-        qualification.identity.replacement(),
-        next.activation.execution()
-    );
-    assert_eq!(qualification.failed, first.participations);
-    assert_eq!(qualification.replacement, next.participations);
-    assert_eq!(
-        qualification.conservative_expiry,
-        qualification
-            .issued_at
-            .saturating_add(Duration::from_secs(30))
-    );
-    let old_credentials = first.credentials.upgrade().unwrap();
-    let next_credentials = next.credentials.upgrade().unwrap();
-    assert!(!Arc::ptr_eq(&old_credentials, &next_credentials));
-    next.release();
-    let successor_peers = &original.peers[1..];
-    let original_statuses = drive(
-        "actual B Creates and leaf Finished before Root terminal",
-        Some(&probe),
-        None,
-        &mut original.bootstrap,
-        &metadata,
-        false,
-        async {
-            loop {
-                let statuses = successor_peers
-                    .iter()
-                    .flat_map(Loopback::original_created_task_statuses)
-                    .collect::<Vec<_>>();
-                if statuses.len() == next.tasks.len()
-                    && statuses.iter().all(|status| {
-                        next.tasks.contains(&status.identity())
-                            && status.state()
-                                == if status.identity() == next.root {
-                                    novarocks_execution_types::TaskState::Running
-                                } else {
-                                    novarocks_execution_types::TaskState::Finished
-                                }
-                    })
-                {
-                    break statuses;
-                }
-                tokio::task::yield_now().await;
-            }
-        },
-    )
-    .await;
-    assert_eq!(original_statuses.len(), next.tasks.len());
-    original.peers[root_peer]
-        .publish_single_root_terminal(None)
-        .unwrap();
-    let ready_future = original.start.ready.take().unwrap();
-    original.receiving = Some(
-        drive(
-            "actual B computation Ready",
-            Some(&probe),
-            None,
-            &mut original.bootstrap,
-            &metadata,
-            false,
-            ready_future,
-        )
-        .await
-        .unwrap(),
-    );
-    let receiving = original.receiving.as_mut().unwrap();
-    let token = *receiving
-        .ready_token()
-        .expect("SAME production Relay/Internal consumer accepted B");
-    original.ready = Some(original.output.as_mut().unwrap().take_ready(token).unwrap());
-    assert!(original.output.as_mut().unwrap().take_ready(token).is_err());
-    let received = original.ready.as_mut().unwrap();
-    assert_eq!(token.activation(), next.activation);
-    assert_eq!(token.root(), next.root);
-    assert_eq!(
-        token.diagnostic_deadline(),
-        token.cut().saturating_add(Duration::from_secs(1))
-    );
-    assert_eq!(
-        token.convergence_deadline(),
-        token.cut().saturating_add(Duration::from_secs(5))
-    );
-    assert_eq!(received.output_rows(), 0);
-    assert_eq!(received.expected_tasks(), next.tasks.as_slice());
-    assert!(Arc::ptr_eq(
-        received.original_credentials().unwrap(),
-        &next_credentials
-    ));
-    let observer = received.original_observer_for_fixture();
-    let snapshot = drive(
-        "actual B immutable diagnostics",
-        Some(&probe),
-        None,
-        &mut original.bootstrap,
-        &metadata,
-        false,
-        received.wait_diagnostics(),
+        original.start.ready.take().unwrap(),
     )
     .await
-    .unwrap();
-    assert!(
-        snapshot.complete(),
-        "original B diagnostic snapshot incomplete: ready={:?}, closure={:?}, selected_at={:?}, root={:?}, expected_tasks={:?}, tasks={:?}, actual_final_info_reads={:?}, split={:?}, runtime_filters_complete={}, runtime_filter_available={:?}",
-        snapshot.ready,
-        snapshot.closure,
-        snapshot.selected_at,
-        next.root,
-        next.tasks,
-        snapshot.tasks.iter().map(|(task, fact)| {
-            let observation = match fact {
-                ProfileTaskDiagnostic::Available(info) => {
-                    format!("Available({:?})", info.key().identity())
-                }
-                ProfileTaskDiagnostic::Missing(reason) => format!("Missing({reason:?})"),
-            };
-            (*task, observation)
-        }).collect::<Vec<_>>(),
-        original.peers[1..].iter().flat_map(Loopback::original_final_task_info_reads).collect::<Vec<_>>(),
-        snapshot.split,
-        snapshot.runtime_filters.is_complete(),
-        snapshot.runtime_filters.contributions().iter().map(|(backend, telemetry)| {
-            (*backend, matches!(telemetry.as_proto().telemetry,
-                Some(novarocks_proto::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Available(_))))
-        }).collect::<Vec<_>>(),
-    );
-    assert_eq!(snapshot.ready, token);
-    assert_eq!(snapshot.tasks.len(), next.tasks.len());
-    assert!(
-        snapshot
-            .tasks
-            .iter()
-            .all(|(task, info)| next.tasks.contains(task)
-                && matches!(info, ProfileTaskDiagnostic::Available(_)))
-    );
-    let actual_reads = original.peers[1..]
-        .iter()
-        .flat_map(Loopback::original_final_task_info_reads)
-        .collect::<Vec<_>>();
-    assert_eq!(actual_reads.len(), next.tasks.len());
-    assert_eq!(
-        actual_reads
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>(),
-        next.tasks.iter().copied().collect()
-    );
-    assert!(
-        original.peers[0]
-            .original_final_task_info_reads()
-            .is_empty(),
-        "AP never prefetches diagnostic reads before genuine Ready"
-    );
-    // Exact original admission/ticket/operation: B's Establish consumes the
-    // ONE real qualification Acquire, never a replacement initial acquisition.
-    let mut acquired = Vec::new();
-    let mut established = Vec::new();
-    for request in original.peers[1..]
-        .iter()
-        .flat_map(Loopback::applied_requests)
-    {
-        for operation in request.operations {
-            match novarocks_rpc_codec::operation::decode_operation(
-                &operation,
-                novarocks_rpc_codec::FieldPath::root("original_successor"),
-                std::time::Instant::now(),
-            )
-            .unwrap()
-            {
-                DecodedOperation::AcquireParticipationAdmissionTicket(value) => {
-                    acquired.push(value)
-                }
-                DecodedOperation::UpdateParticipation(DecodedUpdateParticipation::Establish(
-                    value,
-                )) => established.push(value),
-                _ => {}
-            }
-        }
-    }
-    assert_eq!(acquired.len(), next.participations.len());
-    assert_eq!(established.len(), next.participations.len());
-    for (participation, receipt) in &next.admissions {
-        assert_eq!(*participation, receipt.participation());
-        let acquire = acquired
-            .iter()
-            .find(|value| value.participation() == *participation)
-            .unwrap();
-        assert_eq!(acquire.valid_for(), receipt.valid_for());
-        assert_eq!(
-            acquire.admission_epoch_capability(),
-            topology
-                .snapshot()
-                .unwrap()
-                .targets()
-                .iter()
-                .find(
-                    |target| target.descriptor().process_id() == participation.worker_process_id()
-                )
-                .unwrap()
-                .admission_epoch_capability()
-        );
-        assert_ne!(acquire.envelope().operation_id(), qualification.operation);
-        let establish = established
-            .iter()
-            .find(|value| value.participation() == *participation)
-            .unwrap();
-        assert_eq!(establish.admission_ticket_id(), receipt.ticket_id());
-    }
-    assert!(
-        !first.actual_exit_observed(),
-        "B actual Ready does not destroy A's original backend captures"
-    );
-    held_originals.release();
-    drive(
-        "actual A Source exit after gate release",
-        Some(&probe),
-        None,
-        &mut original.bootstrap,
-        &metadata,
-        false,
-        async {
-            while !first.actual_exit_observed() {
-                tokio::task::yield_now().await;
-            }
-        },
-    )
-    .await;
-    assert_eq!(held_originals.calls(), 1);
-    assert!(
-        Arc::ptr_eq(&snapshot, &observer.current(token).unwrap().unwrap()),
-        "late original A result/Join/exit cannot replace B's first immutable snapshot"
-    );
-    let mut exit = original
-        .receiving
-        .as_mut()
-        .unwrap()
-        .take_exit_observer()
-        .or_else(|| original.start.exit.take())
-        .unwrap();
-    drop(original.ready.take());
-    drop(original.receiving.take());
+    .err()
+    .expect("a failed root read cannot produce Profile Ready");
+    assert_eq!(error.execution_failure(), Some(&actual_failure));
     drop(original.output.take());
-    drop((old_credentials, next_credentials));
+    let mut exit = original.start.exit.take().unwrap();
     let receipt = drive(
         "same logical actual exit receipt",
         Some(&probe),
@@ -1171,49 +810,34 @@ async fn run_original(successor_participations: usize, cancel_after_handoff: boo
     )
     .await
     .unwrap();
-    assert!(first.actual_exit_observed() && next.actual_exit_observed());
-    assert!(
-        original.peers[0].single_root_abort_observed()
-            && original.peers[root_peer].single_root_release_observed()
-            && next.participations.iter().all(|part| {
-                let index = descriptors
-                    .iter()
-                    .position(|descriptor| descriptor.process_id() == part.worker_process_id())
-                    .unwrap();
-                index == root_peer
-                    || original.peers[index].original_participation_release_observed(*part)
-            }),
-        "original failed A Abort and successful B Release were observed, separately from their exact Worker closure and actual FE exits"
-    );
-    assert_eq!(
-        probe.isolation_finished(),
-        vec![next.activation.execution()],
-        "the SAME production isolation owner actually finished exactly once"
-    );
+    assert_eq!(held_originals.calls(), 1);
+    assert!(first.actual_exit_observed());
+    assert!(original.peers[0].single_root_abort_observed());
+    assert!(original.peers[1].applied_requests().is_empty());
+    assert!(probe.candidate(1).is_none() && probe.row(1).is_none());
+    assert!(!receipt.view().role_failed());
     assert!(matches!(
         receipt.view().runtime_actor_result(),
         Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
     ));
-    assert!(Arc::ptr_eq(
-        &snapshot,
-        &observer.current(token).unwrap().unwrap()
-    ));
-    assert_eq!(
-        original.peers[root_peer].single_root_result_progress(),
-        (true, 1)
-    );
-    drop((receipt, exit, observer, snapshot));
-    let actual_children = (successor_participations == 2)
-        .then(|| [first.actual_actor().unwrap(), next.actual_actor().unwrap()]);
-    finish_original_run(retained, &probe, metadata, launcher, actual_children, false).await;
+    drop((receipt, exit));
+    finish_original_run(
+        retained,
+        &probe,
+        metadata,
+        launcher,
+        first.actual_actor().unwrap(),
+        false,
+    )
+    .await;
 }
 
 async fn finish_original_run(
-    mut retained: RetainOriginalRecovery,
+    mut retained: RetainOriginalProfile,
     probe: &Arc<OriginalInstallProbe>,
     metadata: Arc<MetadataIoAdmission>,
     launcher: CoordinatorBackendLogicalExecutionLauncher,
-    actual_children: Option<[novarocks_control_runtime_core::identity::ActorId; 2]>,
+    actual: novarocks_control_runtime_core::identity::ActorId,
     cancelled: bool,
 ) {
     let original = retained.0.as_mut().unwrap();
@@ -1271,36 +895,31 @@ async fn finish_original_run(
             original.bootstrap.fixture.ledger(),
         )
         .unwrap();
-    if let Some(actual_children) = actual_children {
+    {
         use novarocks_control_runtime_core::history::HistoryFact;
-        let mut parents = Vec::new();
-        for actual in actual_children {
-            let child = history
-                .entries()
-                .iter()
-                .find_map(|entry| match entry.fact {
-                    HistoryFact::InputConsumed { target, .. } if target.actor == actual => {
-                        Some(target.scope_origin)
-                    }
-                    _ => None,
-                })
-                .expect("SAME actual AP actor consumed its original input");
-            let parent = history
-                .entries()
-                .iter()
-                .find_map(|entry| match entry.fact {
-                    HistoryFact::ScopeOpened {
-                        scope,
-                        parent: Some(parent),
-                        ..
-                    } if scope == child => Some(parent.scope),
-                    _ => None,
-                })
-                .expect("SAME activation child retains its original parent link");
-            history.check_child_scope_removed(child, parent).unwrap();
-            parents.push(parent);
-        }
-        assert_eq!(parents[0], parents[1]);
+        let child = history
+            .entries()
+            .iter()
+            .find_map(|entry| match entry.fact {
+                HistoryFact::InputConsumed { target, .. } if target.actor == actual => {
+                    Some(target.scope_origin)
+                }
+                _ => None,
+            })
+            .expect("SAME actual AP actor consumed its original input");
+        let parent = history
+            .entries()
+            .iter()
+            .find_map(|entry| match entry.fact {
+                HistoryFact::ScopeOpened {
+                    scope,
+                    parent: Some(parent),
+                    ..
+                } if scope == child => Some(parent.scope),
+                _ => None,
+            })
+            .expect("SAME activation child retains its original parent link");
+        history.check_child_scope_removed(child, parent).unwrap();
     }
     let root = original.root.take().unwrap();
     let scope = root.owner.scope();
@@ -1357,4 +976,9 @@ async fn finish_original_run(
             .push(owner);
         panic!("same original workload shutdown failed: {error:?}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn profile_root_disconnect_preserves_the_original_worker_failure_without_restart() {
+    run_original(Scenario::Disconnect).await;
 }

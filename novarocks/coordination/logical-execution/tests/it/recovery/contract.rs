@@ -139,7 +139,6 @@ pub(crate) struct Dispatch {
     pub action: LogicalActionId,
     pub identity: QualificationIdentity,
     pub operation: TaskOperationId,
-    pub expires_at: MonotonicInstant,
     pub failed: Arc<[ParticipationRef]>,
     pub replacement: Arc<[ParticipationRef]>,
 }
@@ -364,7 +363,6 @@ impl RecoveryFixture {
                 action: effect.action,
                 identity,
                 operation: operation_id,
-                expires_at,
                 failed: failed_participations,
                 replacement: replacement_participations,
             },

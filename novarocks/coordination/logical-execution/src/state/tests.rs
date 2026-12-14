@@ -16,16 +16,12 @@
 // under the License.
 
 use super::*;
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
-    ExecutionFailureSite, IdSeed, OperationIds, PreReadyProcessReplacementWitness,
-    QueryFailureReason, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
+    ExecutionFailureSite, IdSeed, OperationIds, QueryFailureReason,
 };
 use novarocks_execution_types::AttemptId;
-use novarocks_execution_types::{
-    OperationKind, ParticipationRef, SafeDetail,
-    failure::{FailureClass, FailureFact, FailureProjection},
-};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 fn execution(attempt: u64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(21, 22), AttemptId::new(attempt).unwrap()).unwrap()
@@ -316,45 +312,6 @@ fn construction_failure_is_a_stable_statement_failure() {
 }
 
 #[test]
-fn replacement_witness_is_rechecked_against_actual_running_attempt() {
-    let mut ids = OperationIds::new(IdSeed::new(1, 100));
-    let foreign_participation = ParticipationRef::new(
-        execution(2),
-        CoordinatorProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-    );
-    let operation_id = ids.issue();
-    let input = ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Invariant,
-            TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-        ),
-        SafeDetail::truncating("exact refusal for another attempt"),
-        ExecutionFailureSite::Operation {
-            participation: foreign_participation,
-            operation_id,
-            kind: OperationKind::CreateTask,
-        },
-    );
-    let witness = PreReadyProcessReplacementWitness::try_new(
-        &input,
-        foreign_participation,
-        operation_id,
-        WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-    )
-    .unwrap();
-    let mut failed = ExecutionFailure::from_input(input);
-    failed.attach_pre_ready_replacement(witness).unwrap();
-    let mut state = state(LogicalOutputMode::ResultStream);
-    state.mark_running(initial()).unwrap();
-    assert_eq!(
-        state.begin_replacement(initial(), execution(2), &failed, false),
-        Err(ActorStateError::NotCurrent)
-    );
-    assert_eq!(state.current_activation(), Some(initial()));
-}
-
-#[test]
 fn same_original_author_can_refine_its_failure_without_contaminating_the_successor() {
     let mut state = state(LogicalOutputMode::CompletionOnly);
     state.mark_running(initial()).unwrap();
@@ -421,7 +378,6 @@ fn internal_ready_is_the_cut_that_closes_recovery() {
     let mut state = state(LogicalOutputMode::InternalResultStream);
     state.mark_running(initial()).unwrap();
     assert!(!state.output_visible());
-    assert!(state.may_observe_pre_ready_replacement(false));
     state.accept_computation_ready(initial()).unwrap();
     assert!(state.output_visible());
     assert_eq!(
@@ -432,7 +388,6 @@ fn internal_ready_is_the_cut_that_closes_recovery() {
         state.conclude(initial(), LogicalConclusion::Cancelled),
         Err(ActorStateError::AlreadyConcluded)
     );
-    assert!(!state.may_observe_pre_ready_replacement(false));
 }
 
 #[test]

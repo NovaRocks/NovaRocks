@@ -292,7 +292,6 @@ impl InternalPort {
                     "invalid deletion verification model record",
                 ),
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             }));
             self.reply(f, token, |r| matches!(r, InternalResponse::Applied));
             return Some(false);

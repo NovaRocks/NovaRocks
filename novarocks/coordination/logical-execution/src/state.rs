@@ -21,9 +21,7 @@
 use crate::{
     delivery::{DeliveryGate, DeliveryGateError},
     input::QualificationIdentity,
-    recovery::{
-        RecoveryDecision, RecoveryInput, RecoveryRefusal, RecoveryWindowInput, evaluate_recovery,
-    },
+    recovery::{RecoveryDecision, RecoveryInput, RecoveryRefusal, evaluate_recovery},
     replacement::ReplacementPrerequisites,
     start::{LogicalConclusion, LogicalOutputMode},
 };
@@ -260,25 +258,6 @@ impl LogicalExecutionState {
         Ok(())
     }
 
-    pub(crate) fn recovery_window(&self, deadline_reached: bool) -> RecoveryWindowInput {
-        RecoveryWindowInput {
-            mode: self.recovery_mode,
-            effect: self.effect,
-            output_visible: self.output_visible(),
-            attempts_started: self.attempts_started,
-            max_attempts: self.max_attempts,
-            deadline_reached,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn may_observe_pre_ready_replacement(&self, deadline_reached: bool) -> bool {
-        self.conclusion.is_none()
-            && matches!(self.phase, ExecutionPhase::Running { .. })
-            && crate::recovery::recovery_window_refusal(self.recovery_window(deadline_reached))
-                .is_none()
-    }
-
     /// Called after the successor is prepared and the step owner rechecks the
     /// SAME ledger correlation, scope cause and original preparation window.
     pub(crate) fn begin_replacement(
@@ -290,17 +269,10 @@ impl LogicalExecutionState {
     ) -> Result<QualificationIdentity, ActorStateError> {
         self.require_running(failed)?;
         self.validate_replacement_identity(failed.execution(), replacement)?;
-        if failure.pre_ready_replacement().is_some_and(|witness| {
-            witness.participation().query_execution_id() != failed.execution()
-                || !witness.matches_input(failure.input())
-        }) {
-            return Err(ActorStateError::NotCurrent);
-        }
         match evaluate_recovery(RecoveryInput {
             mode: self.recovery_mode,
             effect: self.effect,
             failure: failure.class(),
-            pre_ready_replacement: failure.pre_ready_replacement(),
             output_visible: self.output_visible(),
             attempts_started: self.attempts_started,
             max_attempts: self.max_attempts,

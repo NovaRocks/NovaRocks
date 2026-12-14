@@ -29,7 +29,7 @@ pub mod establish;
 pub mod facts;
 pub mod failure;
 pub mod input;
-pub mod pre_ready;
+
 pub mod ready;
 pub mod recovery;
 pub mod replacement;

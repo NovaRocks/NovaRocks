@@ -1557,7 +1557,6 @@ mod tests {
             terminal.input().topology_requirement(),
             AttemptTopologyRequirement::LiveSnapshot
         );
-        assert!(terminal.pre_ready_replacement().is_none());
         assert!(!retirement.is_empty());
         assert!(!source.local_exited());
         assert!(!original.deliveries().producer_closed());

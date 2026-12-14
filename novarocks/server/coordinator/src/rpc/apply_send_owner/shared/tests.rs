@@ -2715,7 +2715,6 @@ async fn run_actor_send(
             positions: ControlPositions {
                 stop: standing(InputClass::Control),
                 convergence: standing(InputClass::Control),
-                changed: standing(InputClass::Ordinary),
             },
             storage: ReportedWork::try_new(storage_work, storage_payer, storage_report).unwrap(),
             observer: control_observer,
@@ -2791,7 +2790,7 @@ async fn run_actor_send(
                 inbox.source(),
                 roles.scope.clone(),
                 admission,
-                [None, None, None, None, None, release_source, None, None],
+                [None, None, None, None, release_source, None, None],
                 None,
                 transport::AttemptSendSource {
                     closed: crate::task_execution::host::port::abort::ClosedParticipations::new(),

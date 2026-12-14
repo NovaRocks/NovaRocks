@@ -19,11 +19,10 @@ use super::super::support::*;
 use super::contract::*;
 use novarocks_coordination_types::{
     AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
-    PreReadyProcessReplacementWitness, QueryExecutionError, QueryFailureReason,
-    TASK_PROTOCOL_IDENTITY_MISMATCH_REASON, logical_port::AttemptAuthorizationFailure,
+    QueryExecutionError, QueryFailureReason, logical_port::AttemptAuthorizationFailure,
 };
 use novarocks_execution_types::{
-    OperationKind, OperationOutcome, SafeDetail,
+    OperationOutcome, SafeDetail,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
 use novarocks_logical_execution::replacement::ReplacementQualificationFailure;
@@ -330,7 +329,6 @@ fn preparation_and_qualification_refusals_become_logical_cause_without_rewriting
                     failure: FailureReport {
                         error: original.clone(),
                         original_attempt_failure: None,
-                        pre_ready_replacement: None,
                     },
                 }),
             );
@@ -461,80 +459,6 @@ fn backend_failure_without_any_root_status_excludes_its_original_process() {
             .any(|e| matches!(e.body, LogicalEffectBody::Relay(RelayEffect::Start { .. })))
     );
 }
-fn witnessed(r: &mut RecoveryFixture, observed: bool) -> (Option<Issued>, ExecutionFailure) {
-    let p = participant(1, 1);
-    let grant = r.grant(activation(1), p, 10);
-    // The authorization reply itself crosses the original possible-send
-    // boundary. A negative parent oracle must genuinely omit that request.
-    let issued = observed.then(|| r.issue(activation(1), p, grant, 10));
-    if let Some(issued) = issued {
-        r.settle(issued, AttemptIssueSettlement::TransportOwned)
-            .unwrap();
-        r.settle(issued, AttemptIssueSettlement::TransportUnknown)
-            .unwrap();
-    }
-    let op = operation(6000);
-    let input = ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Invariant,
-            TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-        ),
-        SafeDetail::truncating("original CreateTask identity refusal"),
-        ExecutionFailureSite::Operation {
-            participation: p,
-            operation_id: op,
-            kind: OperationKind::CreateTask,
-        },
-    );
-    let witness = PreReadyProcessReplacementWitness::try_new(
-        &input,
-        p,
-        op,
-        participant(2, 3).worker_process_id(),
-    )
-    .unwrap();
-    let mut original = ExecutionFailure::from_input(input);
-    original.attach_pre_ready_replacement(witness).unwrap();
-    (issued, original)
-}
-#[test]
-fn witnessed_identity_refusal_uses_exclude_process_and_preserves_original_failure_class() {
-    let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
-    let (_, original) = witnessed(&mut r, true);
-    assert_eq!(
-        original.class(),
-        novarocks_coordination_types::AttemptFailureClass::ContractViolation
-    );
-    r.fail(activation(1), original.clone());
-    let replacement = vec![participant(2, 3), participant(2, 4)];
-    let (d, topology) = r.prepare(replacement.clone());
-    assert!(
-        matches!(topology,SuccessorTopology::ExcludeProcess(process)if process==participant(1,1).worker_process_id())
-    );
-    assert_eq!(d.replacement.as_ref(), replacement);
-    assert_eq!(d.expires_at, at(50));
-    assert_old_failure(&r, &original);
-}
-#[test]
-fn witness_needs_observed_parent_and_cannot_override_recovery_policy_or_external_effect() {
-    for (observed, mode, effect) in [
-        (
-            false,
-            RecoveryMode::RestartAttemptBeforeVisibility,
-            ExecutionEffect::None,
-        ),
-        (true, RecoveryMode::NoRecovery, ExecutionEffect::None),
-    ] {
-        let mut r = RecoveryFixture::with_policy(LogicalOutputMode::ResultStream, mode, effect);
-        let (_, original) = witnessed(&mut r, observed);
-        r.fail(activation(1), original.clone());
-        assert_eq!(r.f.core.facts().failure(), Some(original.error()));
-        assert!(!r.f.effects.iter().any(|e| matches!(
-            e.body,
-            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
-        )));
-    }
-}
 #[test]
 fn external_effect_restart_is_refused_before_a_core_or_backend_side_effect_exists() {
     let mut original = start(LogicalOutputMode::InternalResultStream);
@@ -595,39 +519,6 @@ fn visible_nonempty_attempt_failure_never_prepares_a_successor() {
         LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
     )));
     assert_old_failure(&r, &original);
-}
-#[test]
-fn late_parent_refusal_during_preparation_revokes_witness_before_dispatch() {
-    let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
-    let (issued, original) = witnessed(&mut r, true);
-    r.fail(activation(1), original.clone());
-    let prepare = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
-        )
-    });
-    r.settle(
-        issued.expect("this late parent refusal retains its original issued Establish"),
-        AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
-    )
-    .unwrap();
-    r.f.ack(
-        prepare.action,
-        ActionResult::Backend(BackendFact::SuccessorPrepared {
-            execution: activation(2).execution(),
-            participations: Arc::from(vec![participant(2, 3), participant(2, 4)]),
-        }),
-    );
-    assert_eq!(r.f.core.facts().failure(), Some(original.error()));
-    assert_old_failure(&r, &original);
-    assert!(!r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Backend(
-            BackendEffect::DispatchQualification { .. } | BackendEffect::ActivateAttempt { .. }
-        )
-    )));
-    assert!(r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::ConvergeDormant{execution,..})if execution==activation(2).execution())));
 }
 #[test]
 fn qualification_ticket_expiry_cannot_activate_with_a_renewed_lifetime() {
@@ -795,7 +686,6 @@ fn assert_client_setup_failure_keeps_original_input(qualification: bool) {
                 failure: FailureReport {
                     error: later.clone(),
                     original_attempt_failure: None,
-                    pre_ready_replacement: None,
                 },
             }),
         );
@@ -850,7 +740,6 @@ fn internal_replacement_setup_failure_publishes_the_actual_setup_error() {
                     failure: FailureReport {
                         error: later.clone(),
                         original_attempt_failure: None,
-                        pre_ready_replacement: None,
                     },
                 }),
             );
@@ -906,7 +795,6 @@ fn accepted_scope_cancellation_during_recovery_overrides_client_fallback_exactly
                         failure: FailureReport {
                             error: late,
                             original_attempt_failure: None,
-                            pre_ready_replacement: None,
                         },
                     }),
                 );
@@ -939,7 +827,6 @@ fn successor_catalog_placement_refusal_is_published_and_keeps_predecessor_failur
             failure: FailureReport {
                 error: error.clone(),
                 original_attempt_failure: Some(Box::new(input)),
-                pre_ready_replacement: None,
             },
         }),
     );
@@ -1145,7 +1032,6 @@ fn settle_replacement_setup_error(
                 failure: FailureReport {
                     error,
                     original_attempt_failure: None,
-                    pre_ready_replacement: None,
                 },
             }),
         );
@@ -2196,7 +2082,6 @@ fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obl
             failure: FailureReport {
                 error: error.clone(),
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             },
         }),
     );

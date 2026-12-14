@@ -208,7 +208,6 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
     let report = FailureReport {
         error: QueryExecutionError::from_execution(observed.clone()),
         original_attempt_failure: Some(Box::new(observed)),
-        pre_ready_replacement: None,
     };
     f.result(
         source.action,
@@ -712,7 +711,6 @@ fn original_backend_run_panic() -> FailureReport {
             "original backend run poll panic",
         ),
         original_attempt_failure: None,
-        pre_ready_replacement: None,
     }
 }
 

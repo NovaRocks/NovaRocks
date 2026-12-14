@@ -174,7 +174,6 @@ fn required_ready_custody_failure_preserves_cut_and_requests_supervised_isolatio
     let failure = FailureReport {
         error: error.clone(),
         original_attempt_failure: None,
-        pre_ready_replacement: None,
     };
     f.result(
         record.action,
@@ -675,7 +674,6 @@ fn original_read_close_refusal_preserves_ready_and_is_not_actual_exit() {
             failure: FailureReport {
                 error: error.clone(),
                 original_attempt_failure: None,
-                pre_ready_replacement: None,
             },
         }),
     );

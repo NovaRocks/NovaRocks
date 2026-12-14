@@ -85,10 +85,6 @@ pub enum AttemptToLogicalBody<F> {
         token: AttemptRequestToken,
         request: AttemptAuthorization,
     },
-    PreReadyReplacementQuery {
-        token: AttemptRequestToken,
-        refusal: F,
-    },
     EstablishSettlement {
         token: AttemptRequestToken,
         /// AP selects current/oldest-late/all-late order, not the host lookup.

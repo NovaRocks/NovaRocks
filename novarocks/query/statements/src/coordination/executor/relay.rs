@@ -793,7 +793,6 @@ fn fetch_report(
     novarocks_logical_execution::input::FailureReport {
         error: failure.error().clone(),
         original_attempt_failure: Some(Box::new(failure.input().clone())),
-        pre_ready_replacement: failure.pre_ready_replacement().cloned(),
     }
 }
 fn paced_read(

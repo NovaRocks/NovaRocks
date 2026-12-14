@@ -744,7 +744,6 @@ impl EffectSource for AttemptTransportSource {
                     let request = matches!(&original.protocol.body,
                         EffectBody::EstablishAuthorization { .. } | EffectBody::Port(novarocks_attempt::port_output::AttemptToLogical {
                             body: novarocks_attempt::port_output::AttemptToLogicalBody::AuthorizationRequest { .. }
-                                | novarocks_attempt::port_output::AttemptToLogicalBody::PreReadyReplacementQuery { .. }
                                 | novarocks_attempt::port_output::AttemptToLogicalBody::EstablishSettlement { .. }, .. }));
                     Some(ports.prepay(&self.runtime, role, request))
                 });

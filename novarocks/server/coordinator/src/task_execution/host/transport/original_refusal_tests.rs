@@ -17,9 +17,8 @@
 
 mod create;
 
-use super::{AttemptEstablishMaterial, AttemptProcessObserver};
+use super::AttemptEstablishMaterial;
 use crate::{
-    control_runtime::membership::FrozenMember,
     query_execution::lifecycle_plan::QueryCredentialLeases,
     task_execution::{
         host::adapter::tests::start,
@@ -37,8 +36,7 @@ use novarocks_attempt::{
     failure::AttemptFailure,
     input::{
         AttemptInput, AttemptInputClaim, AttemptInputId, AttemptSourceCut, AttemptSourceId,
-        ExecutorFact, MembershipObservation, MembershipView, PublicationApplied,
-        QueuedInputGrantRef, SendGeneration,
+        ExecutorFact, PublicationApplied, QueuedInputGrantRef, SendGeneration,
     },
     start::{AttemptSources, AttemptStart},
 };
@@ -46,23 +44,19 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::actor_turn::Clock;
 use novarocks_control_runtime_core::identity::Tick;
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptFailureClass, AttemptRequestToken, LogicalToAttemptBody,
-    MonotonicInstant,
+    AttemptActivationIdentity, AttemptFailureClass, LogicalToAttemptBody, MonotonicInstant,
 };
 use novarocks_execution_types::{
     AdmissionTicketId, OperationKind, OperationOutcome, ParticipationAdmissionTicketReceipt,
-    ParticipationRef, RuntimeEndpoint, SafeDetail,
+    ParticipationRef, SafeDetail,
 };
-use novarocks_query::{
-    api::{WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError},
-    execution_error::ExecutionFailureSite,
-};
+use novarocks_query::execution_error::ExecutionFailureSite;
 use novarocks_workload_control::CancellationReason;
 use std::{
     num::NonZeroU64,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -87,33 +81,6 @@ impl SampleClock {
 impl Clock for SampleClock {
     fn now(&self) -> Tick {
         Tick(self.0.load(Ordering::SeqCst))
-    }
-}
-
-struct ProcessProbe {
-    original: ParticipationRef,
-    endpoint: RuntimeEndpoint,
-    replacement: WorkerProcessId,
-    replaced: AtomicBool,
-    reads: AtomicU64,
-}
-
-impl WorkerProcessObservationPort for ProcessProbe {
-    fn observe_process_at_endpoint(
-        &self,
-        expected: WorkerProcessId,
-        endpoint: &RuntimeEndpoint,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-        assert_eq!(expected, self.original.worker_process_id());
-        assert_eq!(endpoint, &self.endpoint);
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        if self.replaced.load(Ordering::SeqCst) {
-            Ok(WorkerProcessObservation::Replaced {
-                current_process: self.replacement,
-            })
-        } else {
-            Ok(WorkerProcessObservation::Unobservable)
-        }
     }
 }
 
@@ -148,7 +115,7 @@ struct Cut {
     core: Core,
     sources: AttemptSources,
     clock: Arc<SampleClock>,
-    owner: PermissionOwner,
+    owner: PortOwner,
     material: Arc<AttemptEstablishMaterial>,
     next: u64,
     round_failure: Option<AttemptFailure>,
@@ -158,7 +125,7 @@ impl Cut {
     fn new(
         start: AttemptStart,
         clock: Arc<SampleClock>,
-        owner: PermissionOwner,
+        owner: PortOwner,
         material: Arc<AttemptEstablishMaterial>,
     ) -> Self {
         let sources = start.sources;
@@ -374,7 +341,6 @@ impl Cut {
             LogicalToAttemptBody::EstablishSettlementReply { result, .. } => {
                 assert!(result.is_ok())
             }
-            LogicalToAttemptBody::PreReadyReplacementReply { .. } => {}
             _ => panic!("only original request replies: {reply:?}"),
         }
         reply
@@ -431,19 +397,6 @@ impl Cut {
         assert_eq!(original, (ticket.ticket_id(), expected.semantics));
         self.owner.assert_unconcluded();
     }
-    async fn permission(&mut self, port: Port, expected: bool) -> AttemptStep {
-        let AttemptToLogicalBody::PreReadyReplacementQuery { token, .. } = port.body else {
-            panic!("original QA permission port");
-        };
-        let reply = self.exchange(&port).await;
-        assert_eq!(reply.activation, port.activation);
-        assert!(matches!(
-            reply.body,
-            LogicalToAttemptBody::PreReadyReplacementReply { token: actual, may_observe }
-                if actual == token && may_observe == expected
-        ));
-        self.step(self.sources.qa, AttemptInput::Port(reply))
-    }
 }
 
 fn terminal_port(effect: AttemptEffect) -> Port {
@@ -457,60 +410,8 @@ fn terminal_port(effect: AttemptEffect) -> Port {
     port
 }
 
-fn sample(
-    cut: &mut Cut,
-    step: AttemptStep,
-    observer: &AttemptProcessObserver,
-    participation: ParticipationRef,
-) -> (AttemptRequestToken, AttemptStep) {
-    let Some(AttemptEffect {
-        body:
-            EffectBody::ObserveProcess {
-                request,
-                participation: exact,
-            },
-        ..
-    }) = step.effect
-    else {
-        panic!("positive QA permission must acquire one exact process sample");
-    };
-    assert_eq!(participation, exact);
-    assert_eq!(step.selection, InputSelection::Only(cut.sources.process));
-    let fact = observer.read(request, exact).unwrap();
-    assert!(matches!(
-        fact,
-        ExecutorFact::ProcessSnapshot { request: original, participation: part, sampled_at, .. }
-            if original == request && part == exact && sampled_at == cut.clock.instant()
-    ));
-    (
-        request,
-        cut.step(cut.sources.process, AttemptInput::Executor(fact)),
-    )
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Case {
-    Replacement,
-    NoRecovery,
-    StopBeforePermission,
-    StopAfterSample,
-}
-
 #[tokio::test]
-async fn original_establish_refusal_observes_only_with_qa_permission_and_keeps_its_identity() {
-    for case in [
-        Case::Replacement,
-        Case::NoRecovery,
-        Case::StopBeforePermission,
-        Case::StopAfterSample,
-    ] {
-        tokio::time::timeout(Duration::from_secs(3), rejected_establish(case))
-            .await
-            .unwrap();
-    }
-}
-
-async fn rejected_establish(case: Case) {
+async fn original_establish_refusal_is_immediately_terminal_after_settlement() {
     let mut start = start();
     let participation = *start.plan.establish_material.keys().next().unwrap();
     let facts = AttemptEstablishFacts::freeze(
@@ -525,28 +426,10 @@ async fn rejected_establish(case: Case) {
         AttemptEstablishMaterial::project(&facts, [participation], &mut next_payload).unwrap();
     start.plan.establish_material = quotes;
 
-    let owner = PermissionOwner::new(&mut start, case != Case::NoRecovery).await;
+    let owner = PortOwner::new(&mut start).await;
     let activation = start.activation.identity;
     let clock = Arc::new(SampleClock::default());
     let mut cut = Cut::new(start, clock.clone(), owner, Arc::new(material));
-
-    let endpoint = RuntimeEndpoint::new("127.0.0.1", 19091).unwrap();
-    let probe = Arc::new(ProcessProbe {
-        original: participation,
-        endpoint: endpoint.clone(),
-        replacement: novarocks_cluster_types::testkit::worker_process_id(),
-        replaced: AtomicBool::new(false),
-        reads: AtomicU64::new(0),
-    });
-    let observer = AttemptProcessObserver::new(
-        probe.clone(),
-        Arc::from([FrozenMember {
-            participation,
-            endpoint,
-            observation: None,
-        }]),
-        clock.clone(),
-    );
 
     let begun = cut.actor(AttemptInput::StartProtocol);
     let admitted = cut.advance(begun).await.unwrap();
@@ -621,16 +504,8 @@ async fn rejected_establish(case: Case) {
         raw.attempt_observation(operation_id, generation, None, None)
             .unwrap(),
     ));
-    let permission = cut.advance(refused).await.unwrap();
+    let effect = cut.advance(refused).await.unwrap();
     assert_eq!(cut.round_failure, Some(original.clone()));
-    let EffectBody::Port(permission) = permission.body else {
-        panic!("the actual AP refusal requests original QA permission");
-    };
-    assert_eq!(permission.activation, activation);
-    assert!(
-        matches!(&permission.body, AttemptToLogicalBody::PreReadyReplacementQuery { refusal, .. } if refusal == &original)
-    );
-
     cut.assert_original_settlement(
         participation,
         operation_id,
@@ -639,59 +514,6 @@ async fn rejected_establish(case: Case) {
         ),
         ticket,
     );
-    if case == Case::StopBeforePermission {
-        stop(&mut cut).await;
-    }
-    let positive = matches!(case, Case::Replacement | Case::StopAfterSample);
-    let permitted = cut.permission(permission, positive).await;
-    let effect = if positive {
-        let (first, current) = sample(&mut cut, permitted, &observer, participation);
-        assert!(current.effect.is_none());
-        assert_eq!(probe.reads.load(Ordering::SeqCst), 1);
-        let original_horizon = MonotonicInstant::ORIGIN.saturating_add(ticket.valid_for().get());
-        assert_eq!(cut.core.next_deadline(), Some(original_horizon));
-        assert!(cut.round_failure.is_some());
-        cut.owner.assert_unconcluded();
-        clock.set_seconds(2);
-        if case == Case::StopAfterSample {
-            let stopped = stop(&mut cut).await;
-            cut.advance(stopped).await.unwrap()
-        } else {
-            probe.replaced.store(true, Ordering::SeqCst);
-            // A topology revision wakes the receiver; only its new exact
-            // endpoint sample can attach a replacement witness.
-            let changed = cut.step(
-                cut.sources.membership,
-                AttemptInput::Membership(MembershipView {
-                    revision: 1,
-                    processes: [(
-                        participation,
-                        MembershipObservation::ExactReplacement(probe.replacement),
-                    )]
-                    .into(),
-                }),
-            );
-            let EffectBody::Port(query) = cut.advance(changed).await.unwrap().body else {
-                panic!("the same pending refusal must recheck original QA permission");
-            };
-            assert!(
-                matches!(&query.body, AttemptToLogicalBody::PreReadyReplacementQuery { refusal, .. } if refusal == &original)
-            );
-            let permitted = cut.permission(query, true).await;
-            let (second, sampled) = sample(&mut cut, permitted, &observer, participation);
-            assert_ne!(first, second);
-            cut.advance(sampled).await.unwrap()
-        }
-    } else {
-        assert!(!matches!(
-            permitted.effect,
-            Some(AttemptEffect {
-                body: EffectBody::ObserveProcess { .. },
-                ..
-            })
-        ));
-        cut.advance(permitted).await.unwrap()
-    };
     let terminal = terminal_port(effect);
     assert_eq!(terminal.activation, activation);
     let projected = novarocks_attempt::port_projection::project_attempt_message(
@@ -717,40 +539,10 @@ async fn rejected_establish(case: Case) {
             kind: OperationKind::UpdateParticipation,
         }
     );
-    if case == Case::Replacement {
-        let witness = failure.pre_ready_replacement().unwrap();
-        assert_eq!(witness.participation(), participation);
-        assert_eq!(witness.operation_id(), operation_id);
-        assert_eq!(witness.replacement_process(), probe.replacement);
-        assert_eq!(probe.reads.load(Ordering::SeqCst), 2);
-    } else {
-        assert!(failure.pre_ready_replacement().is_none());
-        assert_eq!(
-            probe.reads.load(Ordering::SeqCst),
-            u64::from(case == Case::StopAfterSample)
-        );
-    }
-    // The final terminal is one owned passive message, with no mutable old
-    // outbox/watch to reread or reconstruct through a compatibility API.
     cut.owner.finish().await;
 }
 
-async fn stop(cut: &mut Cut) -> AttemptStep {
-    cut.owner.advance_to(cut.clock.instant());
-    let (input, original) = cut.owner.stop().await;
-    let stopped = cut.step_at(
-        cut.sources.owner,
-        AttemptInput::Port(original),
-        Some(AttemptInputId(id(input.get()))),
-    );
-    assert!(stopped.stop_producing && stopped.effect.is_none() && stopped.round_result.is_none());
-    stopped
-}
-
-/// The independently driven AP Core still selects every original message.
-/// This existing scripted AP carries it under a real current ticket to the
-/// real LP Core; it does not decide the permission or invent a Worker reply.
-struct PermissionOwner {
+struct PortOwner {
     fixture: crate::fixtures::CoordinatorFixture,
     logical: crate::fixtures::LogicalCase,
     attempt: crate::fixtures::AttemptCase,
@@ -758,29 +550,19 @@ struct PermissionOwner {
     replies: Vec<novarocks_coordination_types::LogicalToAttempt>,
     now: MonotonicInstant,
 }
-impl PermissionOwner {
-    async fn new(start: &mut AttemptStart, recovery: bool) -> Self {
+impl PortOwner {
+    async fn new(start: &mut AttemptStart) -> Self {
         use crate::fixtures::{AttemptScript, CoordinatorFixture, LogicalScript};
-        let mut initial = LogicalScript::start(700, 0, 2);
+        let mut initial = LogicalScript::start(700, 0, 1);
         initial.identity = start.activation.identity.execution().query_id();
         initial.actor_instance = start.activation.identity.actor();
         initial.first_attempt.activation = start.activation.identity;
         initial.first_attempt.participations =
             start.plan.establish_material.keys().copied().collect();
-        initial.policy.recovery = if recovery {
-            novarocks_coordination_types::RecoveryMode::RestartAttemptBeforeVisibility
-        } else {
-            novarocks_coordination_types::RecoveryMode::NoRecovery
-        };
-        initial.budgets.replacement_reservation_valid_for =
-            recovery.then_some(Duration::from_secs(30));
         initial.budgets.establish_per_participation =
             start.plan.authorization_limits.establish_per_participation;
         initial.budgets.abort_per_participation =
             start.plan.authorization_limits.abort_per_participation;
-        // This test never opens client visibility. The original permission
-        // predicate reads recovery/effect/budget/deadline/visibility state,
-        // not the output carrier. Actual Client/Ready wiring is separate.
         let mut fixture = CoordinatorFixture::new();
         let logical = fixture.install_logical(initial, LogicalScript::default());
         let attempt = fixture
@@ -853,9 +635,9 @@ impl PermissionOwner {
     ) -> novarocks_coordination_types::LogicalToAttempt {
         use novarocks_coordination_types::logical_port::AttemptToLogicalBody as Body;
         let token = match &message.body {
-            Body::AuthorizationRequest { token, .. }
-            | Body::EstablishSettlement { token, .. }
-            | Body::PreReadyReplacementQuery { token, .. } => *token,
+            Body::AuthorizationRequest { token, .. } | Body::EstablishSettlement { token, .. } => {
+                *token
+            }
             _ => panic!("only the original request family"),
         };
         assert_eq!(message.activation, self.activation());
@@ -872,9 +654,6 @@ impl PermissionOwner {
                     .find(|m| match &m.body {
                         LogicalToAttemptBody::AuthorizationReply { token: actual, .. }
                         | LogicalToAttemptBody::EstablishSettlementReply {
-                            token: actual, ..
-                        }
-                        | LogicalToAttemptBody::PreReadyReplacementReply {
                             token: actual, ..
                         } => *actual == token,
                         _ => false,

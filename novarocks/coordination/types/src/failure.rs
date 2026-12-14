@@ -318,101 +318,6 @@ impl fmt::Display for QueryExecutionError {
 
 impl Error for QueryExecutionError {}
 
-/// Independent exact process-replacement evidence retained beside an original
-/// pre-ready Establish or Create refusal. Backend must have correlated a real
-/// Worker IdentityMismatch with its original operation and Task/participation; QA
-/// retains the parent Establish and current recovery policy. The producer must
-/// also observe a different process at its frozen endpoint within the ORIGINAL
-/// observation horizon. This value does not claim
-/// that the wire identified a particular IdentityField, grant retry, or prove exit.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PreReadyProcessReplacementWitness {
-    // Rare, immutable diagnostic facts share one allocation across the original
-    // failure carriers. This holds no permit, source, or resource authority.
-    facts: Arc<PreReadyProcessReplacementFacts>,
-}
-
-#[derive(Debug, Eq, PartialEq)]
-struct PreReadyProcessReplacementFacts {
-    participation: novarocks_execution_types::ParticipationRef,
-    operation_id: novarocks_execution_types::TaskOperationId,
-    kind: novarocks_execution_types::OperationKind,
-    replacement: WorkerProcessId,
-    refusal_fact: novarocks_execution_types::failure::FailureFact,
-}
-impl PreReadyProcessReplacementWitness {
-    pub fn try_new(
-        input: &crate::failure::ExecutionFailureInput,
-        participation: novarocks_execution_types::ParticipationRef,
-        operation_id: novarocks_execution_types::TaskOperationId,
-        replacement: WorkerProcessId,
-    ) -> Result<Self, &'static str> {
-        let Some((original_participation, original_operation, kind)) =
-            Self::refusal_operation(input)
-        else {
-            return Err("pre-ready replacement evidence has no exact original refusal");
-        };
-        if original_participation != participation
-            || original_operation != operation_id
-            || replacement == participation.worker_process_id()
-        {
-            return Err("pre-ready replacement evidence does not match its original refusal");
-        }
-        Ok(Self {
-            facts: Arc::new(PreReadyProcessReplacementFacts {
-                participation,
-                operation_id,
-                kind,
-                replacement,
-                refusal_fact: input.fact(),
-            }),
-        })
-    }
-    pub fn refusal_operation(
-        input: &crate::failure::ExecutionFailureInput,
-    ) -> Option<(
-        ParticipationRef,
-        novarocks_execution_types::TaskOperationId,
-        novarocks_execution_types::OperationKind,
-    )> {
-        use crate::failure::{ExecutionFailureSite, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON};
-        use novarocks_execution_types::OperationKind;
-        use novarocks_execution_types::failure::{FailureClass, FailureEvidence};
-        if input.fact().class() != FailureClass::Invariant
-            || input.fact().evidence() != FailureEvidence::Originating
-            || input.fact().reason() != TASK_PROTOCOL_IDENTITY_MISMATCH_REASON
-        {
-            return None;
-        }
-        match input.site() {
-            ExecutionFailureSite::Operation {
-                participation,
-                operation_id,
-                kind: kind @ (OperationKind::UpdateParticipation | OperationKind::CreateTask),
-            } => Some((participation, operation_id, kind)),
-            _ => None,
-        }
-    }
-    pub fn participation(&self) -> novarocks_execution_types::ParticipationRef {
-        self.facts.participation
-    }
-    pub fn operation_id(&self) -> novarocks_execution_types::TaskOperationId {
-        self.facts.operation_id
-    }
-    pub fn replacement_process(&self) -> WorkerProcessId {
-        self.facts.replacement
-    }
-    pub fn matches_input(&self, input: &crate::failure::ExecutionFailureInput) -> bool {
-        input.fact() == self.facts.refusal_fact
-            && input.site()
-                == (crate::failure::ExecutionFailureSite::Operation {
-                    participation: self.facts.participation,
-                    operation_id: self.facts.operation_id,
-                    kind: self.facts.kind,
-                })
-    }
-}
-
 /// Runtime failure while preparing one physical attempt.
 ///
 /// Coordination consumes the attempt failure class for recovery policy and
@@ -420,32 +325,17 @@ impl PreReadyProcessReplacementWitness {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionFailure {
     error: QueryExecutionError,
-    pre_ready_replacement: Option<PreReadyProcessReplacementWitness>,
 }
 impl ExecutionFailure {
     pub fn from_input(input: crate::failure::ExecutionFailureInput) -> Self {
         Self {
             error: QueryExecutionError::from_execution(input),
-            pre_ready_replacement: None,
         }
     }
     pub fn input(&self) -> &crate::failure::ExecutionFailureInput {
         self.error
             .execution_failure()
             .expect("typed constructor retains its original failure input")
-    }
-    pub fn attach_pre_ready_replacement(
-        &mut self,
-        witness: PreReadyProcessReplacementWitness,
-    ) -> Result<(), &'static str> {
-        if self.pre_ready_replacement.is_some() || !witness.matches_input(self.input()) {
-            return Err("pre-ready replacement witness belongs to another original failure");
-        }
-        self.pre_ready_replacement = Some(witness);
-        Ok(())
-    }
-    pub const fn pre_ready_replacement(&self) -> Option<&PreReadyProcessReplacementWitness> {
-        self.pre_ready_replacement.as_ref()
     }
     pub fn class(&self) -> AttemptFailureClass {
         self.input().attempt_class()

@@ -38,8 +38,6 @@ impl LogicalExecutionCore {
             return;
         }
         self.cancellation = Some(reason);
-        self.refresh_pre_ready = true;
-        self.pre_ready_cursor = None;
         let decision = cancellation_decision(reason);
         self.commit_failure(decision.conclusion, decision.failure);
     }
@@ -144,8 +142,6 @@ impl LogicalExecutionCore {
     pub(super) fn begin_conclusion(&mut self) {
         self.closing_pass = true;
         self.closing_cursor = None;
-        self.refresh_pre_ready = true;
-        self.pre_ready_cursor = None;
     }
     pub(super) fn freeze_terminal_cut(&mut self, activation: AttemptActivationIdentity) {
         let now = self.now;
@@ -415,7 +411,6 @@ impl LogicalExecutionCore {
             }
         }
         self.drive_results(budget)?;
-        self.drive_pre_ready(budget)?;
         self.drive_observations();
         self.drive_final();
         Ok(())
@@ -679,9 +674,6 @@ impl LogicalExecutionCore {
             attempt.diagnostic_emitted = true;
             self.completed_attempts += 1;
             let activation = attempt.activation;
-            self.pre_ready
-                .remove(activation)
-                .map_err(|_| CoreFault::ForeignActivation)?;
             let all_participations_closed = attempt.stand_down.residual_resource_settled();
             let runtime_filters = attempt.runtime_filters.clone();
             let accepted_failure = self

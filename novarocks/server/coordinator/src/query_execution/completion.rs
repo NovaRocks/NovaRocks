@@ -213,7 +213,7 @@ impl PreparedLogicalRead {
         use novarocks_query::preparation::ExecutionFinishBoundary;
         if self.description.finish_boundary() != ExecutionFinishBoundary::ClientEof
             || self.description.effect() != ExecutionEffect::None
-            || self.description.recovery() != RecoveryMode::RestartAttemptBeforeVisibility
+            || self.description.recovery() != RecoveryMode::NoRecovery
             || !self
                 .description
                 .matches_plan_seal(self.attempt_template.manifest_template().plan())

@@ -19,12 +19,10 @@ use super::super::support::*;
 use super::contract::*;
 use novarocks_coordination_types::{
     AttemptFailureClass, AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput,
-    ExecutionFailureSite, PreReadyProcessReplacementWitness, QueryFailureReason,
-    TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
+    ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_execution_types::{
-    OperationKind, OperationOutcome, SafeDetail, TaskFailurePhase,
-    failure::{FailureClass, FailureFact, FailureProjection},
+    OperationOutcome, SafeDetail, TaskFailurePhase, failure::FailureProjection,
 };
 use std::time::Duration;
 
@@ -93,7 +91,6 @@ fn ordinary_backend_loss_excludes_the_exact_reported_process_across_all_three_fa
             original.class(),
             AttemptFailureClass::RecoverableInfrastructure
         );
-        assert!(original.pre_ready_replacement().is_none());
         r.f.now = at(7);
         match ingress {
             0 => r.fail(activation(1), original.clone()),
@@ -200,68 +197,5 @@ fn a_backend_site_does_not_make_nonrecoverable_transport_and_lease_causes_replac
                     | BackendEffect::ActivateReservation { .. }
             )
         )));
-    }
-}
-
-#[test]
-fn excluding_a_process_for_identity_refusal_still_requires_its_original_observed_parent() {
-    for observed_parent in [false, true] {
-        let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
-        let p = participant(1, 1);
-        let grant = r.grant(activation(1), p, 10);
-        if observed_parent {
-            let issued = r.issue(activation(1), p, grant, 10);
-            r.settle(issued, AttemptIssueSettlement::TransportOwned)
-                .unwrap();
-            r.settle(issued, AttemptIssueSettlement::TransportUnknown)
-                .unwrap();
-        }
-        let op = operation(6000);
-        let input = ExecutionFailureInput::new(
-            FailureFact::new(
-                FailureClass::Invariant,
-                TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-            ),
-            SafeDetail::truncating("original CreateTask identity refusal needs its parent"),
-            ExecutionFailureSite::Operation {
-                participation: p,
-                operation_id: op,
-                kind: OperationKind::CreateTask,
-            },
-        );
-        let witness = PreReadyProcessReplacementWitness::try_new(
-            &input,
-            p,
-            op,
-            participant(2, 3).worker_process_id(),
-        )
-        .unwrap();
-        let mut original = ExecutionFailure::from_input(input);
-        original.attach_pre_ready_replacement(witness).unwrap();
-        assert_eq!(original.class(), AttemptFailureClass::ContractViolation);
-        r.f.now = at(7);
-        r.fail(activation(1), original.clone());
-        if observed_parent {
-            assert_original_recovery(
-                &r,
-                &original,
-                SuccessorTopology::ExcludeProcess(p.worker_process_id()),
-            );
-        } else {
-            assert_eq!(
-                r.f.core.facts().conclusion(),
-                Some(LogicalConclusion::Failed)
-            );
-            assert_eq!(r.f.core.facts().failure(), Some(original.error()));
-            assert!(!r.f.effects.iter().any(|effect| matches!(
-                effect.body,
-                LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor { .. })
-            )));
-            assert_eq!(
-                r.f.core.facts().attempts().next().unwrap().accepted_failure,
-                Some(original.input())
-            );
-            assert!(!r.f.core.facts().output_visible());
-        }
     }
 }

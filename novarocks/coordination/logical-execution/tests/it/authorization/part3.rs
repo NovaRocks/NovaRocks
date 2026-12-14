@@ -453,27 +453,6 @@ fn nonempty_completion_refuses_never_issued_and_explicitly_refused_required_admi
     }
 }
 
-fn observation_query(
-    f: &mut Fixture,
-    refusal: novarocks_coordination_types::ExecutionFailure,
-) -> (AttemptRequestToken, bool) {
-    let token =
-        AttemptRequestToken::new(std::num::NonZeroU64::new(1_000_000 + f.steps as u64).unwrap());
-    f.port(AttemptToLogicalBody::PreReadyReplacementQuery { token, refusal });
-    let reply=f.take(|body|matches!(body,LogicalEffectBody::AttemptPort(message)if matches!(message.body,LogicalToAttemptBody::PreReadyReplacementReply{token:found,..}if found==token)));
-    let LogicalEffectBody::AttemptPort(reply) = reply.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::PreReadyReplacementReply {
-        token: found,
-        may_observe,
-    } = reply.body
-    else {
-        unreachable!()
-    };
-    assert_eq!(found, token);
-    (token, may_observe)
-}
 fn observation_fixture(
     mode: RecoveryMode,
     observed: bool,
@@ -532,105 +511,21 @@ fn observation_fixture(
 }
 
 #[test]
-fn pre_ready_query_requires_current_recovery_policy_and_observed_exact_parent() {
-    for (mode, observed, expected) in [
-        (RecoveryMode::RestartAttemptBeforeVisibility, true, true),
-        (RecoveryMode::RestartAttemptBeforeVisibility, false, false),
-        (RecoveryMode::NoRecovery, true, false),
-    ] {
-        let (mut f, _, _, refusal) = observation_fixture(mode, observed);
-        let original = refusal.input().clone();
-        let (_, allowed) = observation_query(&mut f, refusal.clone());
-        assert_eq!(allowed, expected);
-        assert_eq!(refusal.input(), &original);
-        assert_eq!(
-            refusal.class(),
-            novarocks_coordination_types::AttemptFailureClass::ContractViolation
-        );
-        f.send(LogicalInput::Timer);
-        assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if matches!(m.body,LogicalToAttemptBody::PreReadyReplacementChanged{..}))),"registering or rereading a window is not a window change");
-        assert_eq!(f.core.facts().conclusion(), None);
-    }
-}
-
-#[test]
-fn late_parent_refusal_closes_only_the_original_pre_ready_watch_and_requery_refuses() {
-    let (mut f, p, issued, refusal) =
-        observation_fixture(RecoveryMode::RestartAttemptBeforeVisibility, true);
-    let (reference, op) = issued.expect("same original parent authorization");
-    let (token, allowed) = observation_query(&mut f, refusal.clone());
-    assert!(allowed);
-    settle(
-        &mut f,
-        reference,
-        p,
-        op,
-        AttemptIssueSettlement::Worker(OperationOutcome::ParticipationConflict),
-    )
-    .unwrap();
-    let changes: Vec<_> = f
-        .effects
-        .iter()
-        .filter_map(|e| match &e.body {
-            LogicalEffectBody::AttemptPort(m) => match m.body {
-                LogicalToAttemptBody::PreReadyReplacementChanged { token } => {
-                    Some((m.activation, token))
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .collect();
-    assert_eq!(changes, [(activation(1), token)]);
-    let (_, allowed) = observation_query(&mut f, refusal);
-    assert!(!allowed);
-    f.send(LogicalInput::Timer);
-    assert_eq!(f.effects.iter().filter(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if matches!(m.body,LogicalToAttemptBody::PreReadyReplacementChanged{..}))).count(),1);
-    assert_eq!(f.core.facts().conclusion(), None);
-}
-
-#[test]
-fn cancellation_closes_pre_ready_permission_without_replacing_the_accepted_original_attempt_failure()
- {
-    use novarocks_coordination_types::PreReadyProcessReplacementWitness;
-    use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
-    let (mut f, p, _, mut refusal) =
-        observation_fixture(RecoveryMode::RestartAttemptBeforeVisibility, true);
+fn late_cancellation_preserves_the_original_identity_refusal() {
+    use novarocks_logical_execution::cancel::LogicalCancellationReason;
+    let (mut f, _, _, refusal) = observation_fixture(RecoveryMode::NoRecovery, true);
     let original = refusal.input().clone();
-    let witness = PreReadyProcessReplacementWitness::try_new(
-        &original,
-        p,
-        operation(7000),
-        roster(2)[1].worker_process_id(),
-    )
-    .unwrap();
-    refusal.attach_pre_ready_replacement(witness).unwrap();
-    let (token, allowed) = observation_query(&mut f, refusal.clone());
-    assert!(allowed);
     f.port(AttemptToLogicalBody::AttemptTerminal(
         AttemptTerminal::Failed(refusal.clone()),
     ));
-    assert_eq!(f.core.facts().conclusion(), None);
+    assert_eq!(f.core.facts().failure(), Some(refusal.error()));
     f.send(LogicalInput::Cancelled(
         LogicalCancellationReason::Requested,
     ));
-    assert_eq!(
-        f.core.facts().failure(),
-        Some(&cancellation_decision(LogicalCancellationReason::Requested).failure)
-    );
+    assert_eq!(f.core.facts().failure(), Some(refusal.error()));
     assert_eq!(
         f.core.facts().attempts().next().unwrap().accepted_failure,
         Some(&original)
-    );
-    assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if matches!(m.body,LogicalToAttemptBody::PreReadyReplacementChanged{token:found}if found==token))));
-    assert!(!observation_query(&mut f, refusal).1);
-    assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&original)
-    );
-    assert_eq!(
-        f.core.facts().conclusion(),
-        Some(LogicalConclusion::Cancelled)
     );
 }
 

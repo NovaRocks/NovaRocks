@@ -131,27 +131,6 @@ impl LogicalExecutionCore {
                         result: result.map(|_| ()).map_err(|error| error.failure()),
                     },
                 );
-                self.refresh_pre_ready = true;
-                self.pre_ready_cursor = None;
-            }
-            AttemptToLogicalBody::PreReadyReplacementQuery { token, refusal } => {
-                let correlated = self
-                    .attempt_mut(activation)?
-                    .establish
-                    .correlates(refusal.input());
-                let mut opportunity = self.pre_ready_opportunity();
-                opportunity.concluded |= self.supervision_failure.is_some();
-                let allowed = self
-                    .pre_ready
-                    .query(activation, token, refusal.input(), opportunity, correlated)
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-                self.attempt_reply(
-                    activation,
-                    LogicalToAttemptBody::PreReadyReplacementReply {
-                        token,
-                        may_observe: allowed,
-                    },
-                );
             }
             AttemptToLogicalBody::AbortSettlement {
                 abort_action,
