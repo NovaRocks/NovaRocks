@@ -43,7 +43,7 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::OperatorFunction;
 
-pub fn contribute_arithmetic(
+pub(super) fn contribute(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     for operator in [

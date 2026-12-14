@@ -44,15 +44,10 @@ pub enum OperatorFunction {
     GreaterThanOrEqual,
     Identical,
     Distinct,
-    TemporalAdd,
-    TemporalSubtract,
-    TemporalMultiply,
-    TemporalDivide,
-    TemporalNegation,
 }
 
 impl OperatorFunction {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 20] = [
         Self::Negation,
         Self::BooleanNot,
         Self::Like,
@@ -73,11 +68,6 @@ impl OperatorFunction {
         Self::Distinct,
         Self::ArraySubscript,
         Self::VariantSubscript,
-        Self::TemporalAdd,
-        Self::TemporalSubtract,
-        Self::TemporalMultiply,
-        Self::TemporalDivide,
-        Self::TemporalNegation,
     ];
 
     pub const fn catalog_name(self) -> &'static str {
@@ -102,11 +92,6 @@ impl OperatorFunction {
             Self::GreaterThanOrEqual => "__operator_greater_than_or_equal",
             Self::Identical => "__operator_identical",
             Self::Distinct => "__operator_distinct",
-            Self::TemporalAdd => "__temporal_add",
-            Self::TemporalSubtract => "__temporal_subtract",
-            Self::TemporalMultiply => "__temporal_multiply",
-            Self::TemporalDivide => "__temporal_divide",
-            Self::TemporalNegation => "__temporal_negate",
         }
     }
 
@@ -132,11 +117,6 @@ impl OperatorFunction {
             Self::GreaterThanOrEqual => "builtin.scalar/__operator_greater_than_or_equal/v1",
             Self::Identical => "builtin.scalar/__operator_identical/v1",
             Self::Distinct => "builtin.scalar/__operator_distinct/v1",
-            Self::TemporalAdd => "builtin.scalar/__temporal_add/v1",
-            Self::TemporalSubtract => "builtin.scalar/__temporal_subtract/v1",
-            Self::TemporalMultiply => "builtin.scalar/__temporal_multiply/v1",
-            Self::TemporalDivide => "builtin.scalar/__temporal_divide/v1",
-            Self::TemporalNegation => "builtin.scalar/__temporal_negate/v1",
         }
     }
 
@@ -276,20 +256,19 @@ impl OperatorFunction {
                 | Self::InList
                 | Self::ArraySubscript
                 | Self::VariantSubscript
-                | Self::TemporalNegation
         )
     }
 
     pub const fn sql(self) -> &'static str {
         match self {
-            Self::Negation | Self::TemporalNegation => "-",
+            Self::Negation => "-",
             Self::BooleanNot => "NOT",
             Self::Like => "LIKE",
             Self::InList => "IN",
-            Self::Add | Self::TemporalAdd => "+",
-            Self::Subtract | Self::TemporalSubtract => "-",
-            Self::Multiply | Self::TemporalMultiply => "*",
-            Self::Divide | Self::TemporalDivide => "/",
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
             Self::Modulo => "%",
             Self::Equal | Self::SubqueryFloatEqual => "=",
             Self::NotEqual => "<>",

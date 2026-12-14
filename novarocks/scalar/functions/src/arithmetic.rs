@@ -20,11 +20,9 @@
 //! primitive neither allocates output arrays nor grants their memory ownership.
 
 use arrow_array::{Array, Int8Array, Int16Array, Int32Array, Int64Array};
-use arrow_buffer::i256;
 use arrow_schema::DataType;
 mod decimal;
 mod float;
-mod largeint;
 pub mod trino_decimal;
 use novarocks_scalar_types::{
     ArithmeticOperator, CompileCheckpoints, CompileControlError, CompilePhase,
@@ -230,9 +228,7 @@ pub enum ArithmeticRowResult {
     Null,
     Signed(i64),
     Float(f64),
-    LargeInt(i128),
     Decimal128(i128),
-    Decimal256(i256),
     RowError(RowDataError),
 }
 
@@ -244,7 +240,6 @@ enum ArithmeticAlgorithm {
         result: SignedWidth,
     },
     Decimal(decimal::DecimalArithmetic),
-    LargeInt(largeint::LargeIntArithmetic),
     Float(float::FloatArithmetic),
 }
 impl ArithmeticAlgorithm {
@@ -262,13 +257,6 @@ impl ArithmeticAlgorithm {
                 }
             }
             Self::Decimal(recipe) => {
-                if left {
-                    recipe.validate_left(array)
-                } else {
-                    recipe.validate_right(array)
-                }
-            }
-            Self::LargeInt(recipe) => {
                 if left {
                     recipe.validate_left(array)
                 } else {
@@ -393,10 +381,6 @@ impl PreparedArithmeticRecipe {
                 &mut work,
             )? {
                 ArithmeticAlgorithm::Decimal(recipe)
-            } else if let Some(recipe) =
-                largeint::LargeIntArithmetic::prepare(operator, left, right, &mut work)?
-            {
-                ArithmeticAlgorithm::LargeInt(recipe)
             } else {
                 return Err(ArithmeticPrepareError::Unsupported.into());
             };
@@ -461,7 +445,6 @@ impl PreparedArithmeticRecipe {
                 ..ExpressionEffects::PURE_VALUE
             },
             ArithmeticAlgorithm::Decimal(recipe) => recipe.own_effects(),
-            ArithmeticAlgorithm::LargeInt(recipe) => recipe.own_effects(),
             ArithmeticAlgorithm::Float(_) => ExpressionEffects::PURE_VALUE,
         }
     }
@@ -528,14 +511,6 @@ impl PreparedArithmeticRecipe {
                     output
                 }
                 ArithmeticAlgorithm::Decimal(recipe) => recipe.evaluate_non_null(
-                    left.array().as_ref(),
-                    l,
-                    right.array().as_ref(),
-                    r,
-                    left_ordinal,
-                    &mut work,
-                )?,
-                ArithmeticAlgorithm::LargeInt(recipe) => recipe.evaluate_non_null(
                     left.array().as_ref(),
                     l,
                     right.array().as_ref(),

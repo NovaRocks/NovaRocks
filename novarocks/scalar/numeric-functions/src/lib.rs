@@ -54,7 +54,8 @@ impl FunctionBundleContributor for NumericFunctions {
                 )],
             )?;
         }
-        contribute_ordinary(builder)
+        contribute_ordinary(builder)?;
+        arithmetic::contribute(builder)
     }
 }
 
@@ -97,7 +98,6 @@ impl RowFunction for BinaryMath {
 }
 
 mod arithmetic;
-pub use arithmetic::contribute_arithmetic;
 mod bitwise;
 mod math;
 mod numeric_text;
@@ -105,8 +105,7 @@ mod primitive;
 mod random;
 mod rounding;
 
-/// Numeric names installed separately from the arithmetic operators.
-pub fn contribute_ordinary(
+fn contribute_ordinary(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     math::contribute(builder)?;

@@ -24,8 +24,10 @@ mod variant;
 fn installed_catalogue() -> &'static PureEngineFunctionCatalog {
     static CATALOGUE: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
         let mut builder = EngineFunctionCatalogBuilder::new();
-        novarocks_value_functions::contribute_values(&mut builder).unwrap();
-        novarocks_value_functions::contribute_comparisons(&mut builder).unwrap();
+        use novarocks_functions::FunctionBundleContributor;
+        novarocks_value_functions::ValueFunctions
+            .contribute(&mut builder)
+            .unwrap();
         builder.finish_partial_scalars().unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();

@@ -1140,10 +1140,10 @@ fn scalar_result_nullable_from_types(
                 && (operation.null_on_error()
                     || first_value.is_some_and(FunctionValueType::nullable))
         }
-        // Invalid JSON and integer negation overflow are required Data failures.
-        crate::json_canonical::FUNCTION_NAME
-        | crate::json_canonical::VIEW_FUNCTION_NAME
-        | super::negation_owner::NAME => first_value.is_some_and(FunctionValueType::nullable),
+        // Invalid JSON is a required Data failure.
+        crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
+            first_value.is_some_and(FunctionValueType::nullable)
+        }
         super::array_element_at_owner::SUBSCRIPT_NAME => {
             let child_nullable = first_value
                 .and_then(|list| list.value_type().child_type_at(0))
@@ -1490,17 +1490,6 @@ impl BuiltinScalarResolver {
                     }
                 }
             }
-            super::negation_owner::NAME => {
-                // Negation accepts only the original numeric domain and carrier.
-                let ([FunctionArgument::Value { value_type, .. }], [target]) =
-                    (request.arguments, argument_types.as_slice())
-                else {
-                    return Err(FunctionBindingError::NoMatchingOverload);
-                };
-                if !binding_control::exact_type(value_type, target, work)? {
-                    return Err(FunctionBindingError::NoMatchingOverload);
-                }
-            }
             _ => {}
         }
         if matches!(
@@ -1572,12 +1561,7 @@ impl BuiltinScalarResolver {
         request: FunctionBindingRequest<'a>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FixedScalarResultDecision<'a>, FunctionBindingError> {
-        let source = if self.canonical_name.as_ref() == super::negation_owner::NAME {
-            let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.first() else {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            };
-            Some(value_type)
-        } else if matches!(
+        let source = if matches!(
             self.canonical_name.as_ref(),
             "slice" | "array_distinct" | "array_sort"
         ) {
@@ -3244,7 +3228,6 @@ fn scalar_overload_effects(
         name if super::window_offset_owner::operation(name).is_some() => {
             Some(super::window_offset_owner::effects())
         }
-        super::negation_owner::NAME => super::negation_owner::effects(signature),
         name if super::scalar_rows_owner::operation(name).is_some() => {
             super::scalar_rows_owner::operation(name).map(super::scalar_rows_owner::effects)
         }
@@ -3616,15 +3599,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
     for &operation in super::date_shift_owner::FUNCTIONS {
         builder.register(super::date_shift_owner::definition(operation)?)?;
     }
-    for operator in super::temporal_arithmetic_owner::OPERATORS {
-        builder.register(super::temporal_arithmetic_owner::definition(operator)?)?;
-    }
-    for operator in novarocks_scalar_types::OperatorFunction::ALL {
-        if operator.arithmetic().is_some() {
-            builder.register(super::binary_operator_owner::definition(operator)?)?;
-        }
-    }
-    builder.register(super::binary_operator_owner::modulus_definition()?)?;
     builder.register(super::in_list_owner::definition()?)?;
     super::collection_lambda::register(builder, Some(super::collection_lambda::prepare_kernel))?;
     builder.register(super::array_generation_owner::sequence_definition()?)?;
@@ -3753,9 +3727,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             }
             name if super::window_offset_owner::operation(name).is_some() => {
                 super::window_offset_owner::definition(name, declaration, resolver)?
-            }
-            super::negation_owner::NAME => {
-                super::negation_owner::definition(declaration, resolver)?
             }
             name if super::scalar_rows_owner::operation(name).is_some() => {
                 super::scalar_rows_owner::definition(name, declaration, resolver)?

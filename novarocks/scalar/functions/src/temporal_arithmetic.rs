@@ -18,8 +18,8 @@
 //! Exact interval and datetime arithmetic after selected binding.
 
 use novarocks_scalar_types::{
-    IntervalField, IntervalQualifier, OperatorFunction, PICOS_PER_DAY, PICOS_PER_MICROSECOND,
-    PICOS_PER_MINUTE, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
+    IntervalField, IntervalQualifier, PICOS_PER_DAY, PICOS_PER_MICROSECOND, PICOS_PER_MINUTE,
+    TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
 };
 
 use crate::{
@@ -78,23 +78,6 @@ impl novarocks_failure_types::FailureProjection for ArithmeticError {
             ),
         }
     }
-}
-
-pub(crate) fn evaluate(
-    operator: OperatorFunction,
-    result: Option<TemporalType>,
-    left: Value,
-    right: Option<Value>,
-) -> Result<Value, ArithmeticError> {
-    let operation = match operator {
-        OperatorFunction::TemporalAdd => Operation::Add,
-        OperatorFunction::TemporalSubtract => Operation::Subtract,
-        OperatorFunction::TemporalMultiply => Operation::Multiply,
-        OperatorFunction::TemporalDivide => Operation::Divide,
-        OperatorFunction::TemporalNegation => Operation::Negation,
-        _ => return Err(ArithmeticError::Invariant),
-    };
-    operation.evaluate(result, left, right)
 }
 
 /// A typed operation selected by the temporal overload, independent of the

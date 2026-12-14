@@ -166,7 +166,7 @@ fn installed_date_translation_keeps_date_and_nulls() {
     let call = CallCase::scalar(
         "date plus interval",
         &catalogue,
-        CallBinding::Operator(OperatorFunction::TemporalAdd),
+        CallBinding::Operator(OperatorFunction::Add),
         &args,
     );
     let mut case = ScalarCase::new(call, 5, &values, &date, Some(&output), &expected);

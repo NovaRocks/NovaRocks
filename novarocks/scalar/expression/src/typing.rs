@@ -464,29 +464,6 @@ impl std::error::Error for TypingError {
     }
 }
 
-/// Select the temporal operator for typed binary operands shared by SQL and EXL.
-pub fn temporal_binary_operator(
-    operator: novarocks_scalar_types::ArithmeticOperator,
-    left: &FunctionValueType,
-    right: &FunctionValueType,
-) -> Result<Option<OperatorFunction>, TypingError> {
-    use novarocks_scalar_types::ArithmeticOperator as A;
-    if !temporal_arithmetic_type(left) && !temporal_arithmetic_type(right) {
-        return Ok(None);
-    }
-    Ok(Some(match operator {
-        A::Add => OperatorFunction::TemporalAdd,
-        A::Subtract => OperatorFunction::TemporalSubtract,
-        A::Multiply => OperatorFunction::TemporalMultiply,
-        A::Divide => OperatorFunction::TemporalDivide,
-        A::Modulo => {
-            return Err(TypingError::TypeMismatch(
-                "No matching temporal arithmetic overload for modulo".into(),
-            ));
-        }
-    }))
-}
-
 fn temporal_arithmetic_type(value: &FunctionValueType) -> bool {
     value.value_type().temporal().is_some() || value.data_type() == &DataType::Date32
 }
@@ -498,17 +475,6 @@ pub fn validate_temporal_unary_plus(operand: &FunctionValueType) -> Result<(), T
         ))
     } else {
         Ok(())
-    }
-}
-
-pub fn negation_operator(operand: &FunctionValueType) -> OperatorFunction {
-    if matches!(
-        operand.value_type().temporal(),
-        Some(novarocks_scalar_types::TemporalType::Interval(_))
-    ) {
-        OperatorFunction::TemporalNegation
-    } else {
-        OperatorFunction::Negation
     }
 }
 
@@ -806,9 +772,7 @@ pub fn type_node(
             };
             let unary = matches!(
                 operator,
-                OperatorFunction::Negation
-                    | OperatorFunction::TemporalNegation
-                    | OperatorFunction::BooleanNot
+                OperatorFunction::Negation | OperatorFunction::BooleanNot
             );
             let arity = if unary {
                 1..=1
@@ -841,14 +805,6 @@ pub fn type_node(
             } else {
                 source_children
             };
-            if operator == OperatorFunction::Negation
-                && children[0].value_type.data_type() == &DataType::Null
-            {
-                return Err(novarocks_functions::signature::ambiguous_overload([
-                    &children[0].value_type
-                ])
-                .into());
-            }
             let arguments = if operator == OperatorFunction::BooleanNot {
                 boolean_operand(context, &children[0], "NOT", work)?;
                 if children[0].value_type.data_type() == &DataType::Null {
@@ -871,19 +827,6 @@ pub fn type_node(
                 Err(FunctionBindingError::NoMatchingOverload) => {
                     if matches!(
                         operator,
-                        OperatorFunction::TemporalAdd
-                            | OperatorFunction::TemporalSubtract
-                            | OperatorFunction::TemporalMultiply
-                            | OperatorFunction::TemporalDivide
-                            | OperatorFunction::TemporalNegation
-                    ) {
-                        return Err(TypingError::TypeMismatch(format!(
-                            "No matching temporal arithmetic overload for {:?}",
-                            operator
-                        )));
-                    }
-                    if matches!(
-                        operator,
                         OperatorFunction::ArraySubscript | OperatorFunction::VariantSubscript
                     ) {
                         return Err(TypingError::TypeMismatch(format!(
@@ -894,15 +837,21 @@ pub fn type_node(
                     }
                     if unary {
                         return Err(TypingError::TypeMismatch(format!(
-                            "unary minus requires a supported numeric operand, got {:?}",
-                            children[0].value_type.data_type()
+                            "unary minus does not accept {}",
+                            novarocks_functions::signature::render_value_type(
+                                &children[0].value_type
+                            )
                         )));
                     }
                     return Err(TypingError::TypeMismatch(format!(
-                        "operator {} does not accept {:?} and {:?}",
+                        "operator {} does not accept {} and {}",
                         source_operator.sql(),
-                        source_children[0].value_type.data_type(),
-                        source_children[1].value_type.data_type()
+                        novarocks_functions::signature::render_value_type(
+                            &source_children[0].value_type
+                        ),
+                        novarocks_functions::signature::render_value_type(
+                            &source_children[1].value_type
+                        )
                     )));
                 }
                 result => result?,

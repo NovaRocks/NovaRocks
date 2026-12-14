@@ -30,7 +30,6 @@ mod date_field;
 mod date_pattern;
 mod date_shift;
 pub(crate) mod date_shift_owner;
-pub(crate) mod temporal_arithmetic_owner;
 #[doc(hidden)]
 pub mod temporal_context;
 pub(crate) mod temporal_output;
@@ -94,7 +93,6 @@ pub use approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixe
 mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
-pub(crate) mod binary_operator_owner;
 mod calendar_input;
 pub mod collection_arrow;
 mod collection_cardinality;
@@ -115,12 +113,8 @@ mod map_entries_selected;
 pub mod map_projection_core;
 mod map_projection_owner;
 mod map_projection_selected;
-mod negation;
-mod negation_owner;
 pub mod nullif;
 mod nullif_owner;
-mod operator_arithmetic;
-mod operator_kernel;
 mod parse_json_owner;
 mod row_owner;
 mod row_value;

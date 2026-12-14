@@ -20,6 +20,7 @@ use std::{collections::HashMap, sync::Arc};
 use super::{day, install, temporal_array, temporal_type};
 use arrow_array::{ArrayRef, Date32Array, Float64Array, Int64Array};
 use arrow_schema::DataType;
+use novarocks_functions::FunctionBundleContributor;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument,
     FunctionArgumentType, FunctionBindingError, FunctionFailureBehavior, FunctionIntrinsicRowError,
@@ -41,14 +42,14 @@ use novarocks_scalar_types::{
     PICOS_PER_DAY, PICOS_PER_SECOND, TemporalMicros, TemporalPrecision as P, TemporalType as T,
     TemporalValue as V, TimeZoneKey,
 };
-use novarocks_temporal_functions::contribute_arithmetic;
+use novarocks_temporal_functions::TemporalFunctions;
 
 const SECOND: i64 = PICOS_PER_SECOND;
 const DAY: i64 = 86_400_000_000; // microseconds
 
 fn catalogue() -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    contribute_arithmetic(&mut builder).unwrap();
+    TemporalFunctions.contribute(&mut builder).unwrap();
     install(builder)
 }
 
@@ -209,7 +210,15 @@ const OK: [ExpectedRow<'static>; 5] = [
 #[test]
 fn all_44_temporal_shapes_are_hidden_and_execute_on_the_shared_identities() {
     let catalog = catalogue();
-    assert_eq!(catalog.metadata().definitions().len(), 5);
+    assert_eq!(
+        catalog
+            .metadata()
+            .definitions()
+            .iter()
+            .filter(|d| d.visibility() == FunctionVisibility::Hidden)
+            .count(),
+        5
+    );
     let mut exercised = HashMap::new();
     let mut run = |op: OperatorFunction, inputs: &[&Column], output: &Column| {
         let id = check(&catalog, op, inputs, output, &OK);

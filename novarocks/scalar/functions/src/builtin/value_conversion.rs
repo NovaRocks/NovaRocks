@@ -358,15 +358,6 @@ pub fn resolve_array_common_coercion_binding(
     })
 }
 
-/// The original declaration's family decision, before any selection backing.
-/// Authorization borrows this decision; real publication uses selection above.
-pub(crate) fn allows_assignment_coercion(
-    source: &FunctionValueType,
-    target: &FunctionValueType,
-) -> bool {
-    recipe_family(source, target).is_ok()
-}
-
 pub(super) fn recipe_family(
     source: &FunctionValueType,
     target: &FunctionValueType,

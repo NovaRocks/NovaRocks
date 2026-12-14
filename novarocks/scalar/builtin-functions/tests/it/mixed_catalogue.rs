@@ -262,25 +262,6 @@ fn only_the_complete_catalogue_installs_all_operators() {
     ));
 }
 
-fn combined_scalar_catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
-    use novarocks_functions::EngineFunctionCatalogBuilder;
-    let mut parts = EngineFunctionCatalogBuilder::new();
-    novarocks_numeric_functions::contribute_ordinary(&mut parts).unwrap();
-    novarocks_numeric_functions::contribute_arithmetic(&mut parts).unwrap();
-    novarocks_temporal_functions::contribute_arithmetic(&mut parts).unwrap();
-    novarocks_value_functions::contribute_values(&mut parts).unwrap();
-    novarocks_value_functions::contribute_comparisons(&mut parts).unwrap();
-    parts.finish_partial_scalars().unwrap();
-    let metadata = parts.seal_bound().unwrap();
-    let mut installed = EngineFunctionCatalogBuilder::new();
-    for definition in metadata.definitions() {
-        installed.register(definition.clone()).unwrap();
-    }
-    installed
-        .seal_checked_pure(metadata.checked_pure_installations())
-        .unwrap()
-}
-
 fn temporal_type(ty: novarocks_scalar_types::TemporalType) -> FunctionValueType {
     use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
     let storage = ValueTypeStorageLifetime::pure();
@@ -301,7 +282,7 @@ fn arithmetic_overloads_compete_across_bundles_and_replay_the_selected_formals()
         OperatorFunction::*,
         TemporalPrecision, TemporalType,
     };
-    let catalog = combined_scalar_catalogue();
+    let catalog = shared_installed_builtin_owner_catalogue();
     let control = CompileRecorder::new(None);
     let sql_null = FunctionValueType::new(DataType::Null, true);
     let integer = FunctionValueType::new(DataType::Int32, false);
@@ -478,7 +459,7 @@ fn arithmetic_overloads_compete_across_bundles_and_replay_the_selected_formals()
 fn values_and_hidden_subscripts_use_the_same_combined_installation() {
     use novarocks_functions::{FunctionResultType, testkit::PreparedCallPair};
     use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
-    let catalogue = combined_scalar_catalogue();
+    let catalogue = shared_installed_builtin_owner_catalogue();
     let control = CompileRecorder::new(None);
     let variant = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,
@@ -534,7 +515,7 @@ fn values_and_hidden_subscripts_use_the_same_combined_installation() {
 
 #[test]
 fn public_mod_preserves_compact_arguments_for_every_numeric_overload() {
-    let catalogue = combined_scalar_catalogue();
+    let catalogue = shared_installed_builtin_owner_catalogue();
     let mut forms = catalogue
         .public_function_overloads()
         .filter(|row| row.name == "mod")
@@ -574,6 +555,7 @@ fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
     ];
     let profiles = [
         ("abs", 7, "abs-profile-v1"),
+        ("mod", 7, "binary-operator-profile-v1"),
         ("rand", 5, "rand-profile-v1"),
         ("random", 5, "rand-profile-v1"),
         ("log", 1, "numeric-elementary-profile-v1"),
@@ -647,6 +629,7 @@ fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
                 }
             );
             let may_raise = name == "round"
+                || name == "mod" && !overload.argument_pattern.starts_with("(f")
                 || (name == "abs" || random) && overload.argument_pattern.starts_with("(i");
             assert_eq!(
                 effects.own_row_error,
@@ -668,6 +651,11 @@ fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
         }
     }
     let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    assert!(
+        metadata
+            .definition("dround", FunctionKind::Scalar)
+            .is_none()
+    );
     for name in ["sinh", "cosh", "tanh"] {
         let declaration = metadata
             .definition(name, FunctionKind::Scalar)

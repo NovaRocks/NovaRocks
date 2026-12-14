@@ -90,14 +90,7 @@ pub fn arithmetic_result_value_shape_with_op(
         return None;
     }
     let data_type = crate::arithmetic_result_type_with_op(left.data_type(), right.data_type(), op)?;
-    let logical_type = if crate::is_largeint_data_type(&data_type) {
-        // Physical fixed binary was rejected above. This result is authored
-        // solely by the frozen algorithm acting on exact LARGEINT input.
-        ValueLogicalType::LargeInt
-    } else {
-        ValueLogicalType::Physical
-    };
-    Some((data_type, logical_type))
+    Some((data_type, ValueLogicalType::Physical))
 }
 
 #[cfg(test)]
@@ -242,14 +235,7 @@ mod tests {
                     assert_eq!(result.as_ref().map(|ty| ty.data_type().clone()), carrier);
                     if let Some(result) = result {
                         assert_eq!(result.nullable(), left.nullable() || right.nullable());
-                        assert_eq!(
-                            result.logical_type(),
-                            if crate::is_largeint_data_type(result.data_type()) {
-                                ValueLogicalType::LargeInt
-                            } else {
-                                ValueLogicalType::Physical
-                            }
-                        );
+                        assert_eq!(result.logical_type(), ValueLogicalType::Physical);
                     }
                 }
             }
@@ -257,44 +243,24 @@ mod tests {
     }
 
     #[test]
-    fn frozen_decimal_largeint_width_and_division_domains_are_exact() {
-        let decimal = FunctionValueType::new(DataType::Decimal128(38, 15), true);
-        for op in [ArithmeticOperator::Add, ArithmeticOperator::Subtract] {
-            assert_eq!(
-                arithmetic_result_value_type_with_op(&decimal, &largeint(false), op),
-                Some(FunctionValueType::new(DataType::Decimal256(55, 15), true))
-            );
-            assert_eq!(
-                arithmetic_result_value_type_with_op(&largeint(false), &decimal, op),
-                Some(FunctionValueType::new(DataType::Decimal256(55, 15), true))
-            );
-        }
-        for op in [
-            ArithmeticOperator::Multiply,
-            ArithmeticOperator::Divide,
-            ArithmeticOperator::Modulo,
+    fn binary_arithmetic_does_not_accept_internal_integers() {
+        let wide = largeint(false);
+        for other in [
+            FunctionValueType::new(DataType::Int64, false),
+            FunctionValueType::new(DataType::Decimal128(18, 2), true),
+            wide.clone(),
         ] {
-            assert_eq!(
-                arithmetic_result_value_type_with_op(&decimal, &largeint(false), op),
-                None
-            );
+            for op in [
+                ArithmeticOperator::Add,
+                ArithmeticOperator::Subtract,
+                ArithmeticOperator::Divide,
+                ArithmeticOperator::Multiply,
+                ArithmeticOperator::Modulo,
+            ] {
+                assert!(arithmetic_result_value_type_with_op(&wide, &other, op).is_none());
+                assert!(arithmetic_result_value_type_with_op(&other, &wide, op).is_none());
+            }
         }
-        assert_eq!(
-            arithmetic_result_value_type_with_op(
-                &largeint(false),
-                &largeint(false),
-                ArithmeticOperator::Divide
-            ),
-            Some(FunctionValueType::new(DataType::Float64, false))
-        );
-        assert_eq!(
-            arithmetic_result_value_type_with_op(
-                &largeint(false),
-                &FunctionValueType::new(DataType::Int64, false),
-                ArithmeticOperator::Add
-            ),
-            Some(largeint(false))
-        );
     }
     #[test]
     fn borrowed_arithmetic_decision_matches_the_original_complete_author() {

@@ -500,14 +500,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    for (signature, _) in super::negation_owner::signatures() {
-        add(
-            m,
-            super::negation_owner::NAME,
-            LegacySignature::from_signature(signature),
-        );
-    }
-
     for name in ["sinh", "cosh", "tanh"] {
         add(
             m,

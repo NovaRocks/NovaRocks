@@ -403,8 +403,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0245](docs/adr/ADR-0245-scalar-typing-finalizes-the-original-overload.md)。
   CAST/TRY_CAST 的转换语境和 TRY 的错误作用域见 [ADR-0252](docs/adr/ADR-0252-trino-casts-and-row-error-scopes.md)。
 
-- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，Functions 保管隐藏定义、
-  准确重载效应与整批 kernel。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
+- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，数值与时间算术按此身份共同选型。
+  `numeric-functions` 与 `temporal-functions` 顺序贡献重载，`value-functions` 提供比较和极值。
+  数据量解析越界按行报告，TRY 可捕获。内部 LARGEINT 不参与二元算术。见
+  [ADR-0328](docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
   取负沿普通调用参与折叠，错误行保留原式。迁移规则见 [ADR-0244](docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)，
   遗留面见 [表达式层遗留面](docs/guides/development/expression-layer-legacy.md)。
 

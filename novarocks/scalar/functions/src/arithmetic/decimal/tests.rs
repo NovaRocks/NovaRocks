@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{KernelDiagnostic, KernelEvaluationControl};
-use arrow_array::{ArrayRef, Float64Array, builder::FixedSizeBinaryBuilder};
+use arrow_array::{ArrayRef, Float64Array};
 use novarocks_scalar_types::arithmetic_result_value_type_with_op;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
@@ -132,18 +132,6 @@ fn decimal128(value: i128, precision: u8, scale: i8) -> ArrayRef {
             .with_precision_and_scale(precision, scale)
             .unwrap(),
     )
-}
-fn decimal256(value: i256, precision: u8, scale: i8) -> ArrayRef {
-    Arc::new(
-        Decimal256Array::from(vec![value])
-            .with_precision_and_scale(precision, scale)
-            .unwrap(),
-    )
-}
-fn largeint(value: i128) -> ArrayRef {
-    let mut builder = FixedSizeBinaryBuilder::new(16);
-    builder.append_value(value.to_be_bytes()).unwrap();
-    Arc::new(builder.finish())
 }
 fn signed(value: i64, ty: &DataType) -> ArrayRef {
     match ty {
@@ -374,138 +362,8 @@ fn unavailable_scale_factors_are_deferred_and_zero_divisors_precede_numeric_over
 }
 
 #[test]
-fn mixed_largeint_and_decimal_wide_add_sub_preserve_coefficients_and_raw_column_contract() {
-    use ArithmeticOperator::{Add, Subtract};
-    let integer_type = largeint_type();
-    for integer in [i128::MIN, i128::MAX] {
-        for scale in [15, 36, -36] {
-            let decimal_type = ty(DataType::Decimal128(38, scale));
-            let decimal = decimal128(7, 38, scale);
-            let integer_array = largeint(integer);
-            let factor = 10_i128.pow(scale.unsigned_abs() as u32);
-            let decimal_value = if scale < 0 {
-                i256::from_i128(7)
-                    .checked_mul(i256::from_i128(factor))
-                    .unwrap()
-            } else {
-                i256::from_i128(7)
-            };
-            let integer_value = if scale > 0 {
-                i256::from_i128(integer)
-                    .checked_mul(i256::from_i128(factor))
-                    .unwrap()
-            } else {
-                i256::from_i128(integer)
-            };
-            for op in [Add, Subtract] {
-                let forward = if op == Add {
-                    decimal_value.checked_add(integer_value)
-                } else {
-                    decimal_value.checked_sub(integer_value)
-                }
-                .unwrap();
-                let reverse = if op == Add {
-                    integer_value.checked_add(decimal_value)
-                } else {
-                    integer_value.checked_sub(decimal_value)
-                }
-                .unwrap();
-                assert_eq!(
-                    evaluate(
-                        &recipe(
-                            op,
-                            &decimal_type,
-                            &integer_type,
-                            DecimalOverflowPolicy::ReportError,
-                            true
-                        ),
-                        &decimal,
-                        &integer_array
-                    ),
-                    ArithmeticRowResult::Decimal256(forward)
-                );
-                assert_eq!(
-                    evaluate(
-                        &recipe(
-                            op,
-                            &integer_type,
-                            &decimal_type,
-                            DecimalOverflowPolicy::ReportError,
-                            true
-                        ),
-                        &integer_array,
-                        &decimal
-                    ),
-                    ArithmeticRowResult::Decimal256(reverse)
-                );
-            }
-        }
-    }
-    let decimal_type = ty(DataType::Decimal256(55, 15));
-    let wide = i256::from_string("200000000000000000000000000000000000000").unwrap();
-    assert!(wide.to_i128().is_none());
-    assert_eq!(
-        evaluate(
-            &recipe(
-                Add,
-                &decimal_type,
-                &integer_type,
-                DecimalOverflowPolicy::ReportError,
-                false
-            ),
-            &decimal256(wide, 55, 15),
-            &largeint(1)
-        ),
-        ArithmeticRowResult::Decimal256(
-            wide.checked_add(i256::from_i128(1_000_000_000_000_000))
-                .unwrap()
-        )
-    );
-    // Column coefficients outside declared precision remain actual raw inputs;
-    // output numeric overflow follows the selected policy, never input rejection.
-    let raw_type = ty(DataType::Decimal256(2, 0));
-    for policy in [
-        DecimalOverflowPolicy::OutputNull,
-        DecimalOverflowPolicy::ReportError,
-    ] {
-        let recipe = recipe(Add, &raw_type, &integer_type, policy, true);
-        assert_eq!(
-            recipe.own_effects().may_raise_row_error,
-            policy == DecimalOverflowPolicy::ReportError
-        );
-        let result = evaluate(&recipe, &decimal256(i256::MAX, 2, 0), &largeint(0));
-        if policy == DecimalOverflowPolicy::ReportError {
-            assert!(matches!(result, ArithmeticRowResult::RowError(_)));
-        } else {
-            assert_eq!(result, ArithmeticRowResult::Null);
-        }
-    }
-}
-
-#[test]
 fn decimal_recipe_rejects_unlicensed_pairs_and_foreign_standard_classes() {
-    let integer = largeint_type();
     let d128 = ty(DataType::Decimal128(18, 2));
-    let d256 = ty(DataType::Decimal256(55, 15));
-    let result = ty(DataType::Decimal256(56, 15));
-    for op in [
-        ArithmeticOperator::Multiply,
-        ArithmeticOperator::Divide,
-        ArithmeticOperator::Modulo,
-    ] {
-        assert!(
-            prepare_controlled(
-                op,
-                &d256,
-                &integer,
-                &result,
-                DecimalOverflowPolicy::ReportError,
-                false,
-                &CompileControl::default()
-            )
-            .is_err()
-        );
-    }
     for left in [
         ty(DataType::FixedSizeBinary(16)),
         FunctionValueType::try_with_logical_type(
@@ -515,7 +373,8 @@ fn decimal_recipe_rejects_unlicensed_pairs_and_foreign_standard_classes() {
         )
         .unwrap(),
         ty(DataType::UInt64),
-        d256.clone(),
+        ty(DataType::Decimal256(55, 15)),
+        largeint_type(),
     ] {
         assert!(
             prepare_controlled(

@@ -305,9 +305,7 @@ impl AuthoredScalar {
             let overload = self.overload(&selected.overload, work)?;
             let arguments = request_arguments(request, work)?;
             work.flush()?;
-            let declared = overload
-                .applicable_signature(arguments)
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            let declared = &overload.definition.signature;
             let signature = || Ok(declared);
             let mut decision = match crate::scalar_construction::borrow_creator(&mut creation) {
                 Some(creation) => scalar_value_decision_at_overload_with_creator_in(
@@ -426,9 +424,7 @@ impl FunctionBindingResolver for AuthoredScalar {
             let mut candidates = Vec::with_capacity(self.overloads.len());
             for (index, overload) in self.overloads.iter().enumerate() {
                 work.step()?;
-                let Some(signature) = overload.applicable_signature(arguments) else {
-                    continue;
-                };
+                let signature = &overload.definition.signature;
                 candidates.push(OverloadCandidate {
                     index,
                     signature,
@@ -458,9 +454,7 @@ impl FunctionBindingResolver for AuthoredScalar {
             let overload = self.overload(overload, work)?;
             let arguments = request_arguments(request, work)?;
             work.flush()?;
-            let declared = overload
-                .applicable_signature(arguments)
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
+            let declared = &overload.definition.signature;
             let mut decision =
                 scalar_value_decision_at_overload(|| Ok(declared), arguments, work.control())
                     .map_err(binding_resolution_error)?;
@@ -517,19 +511,6 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
 }
 
 impl AuthoredOverload {
-    // The original declaration is the only source of the internal integer
-    // identity. The legacy negation binder still has its own UNKNOWN policy.
-    fn applicable_signature(&self, arguments: ScalarTypes<'_>) -> Option<&super::Signature> {
-        let signature = &self.definition.signature;
-        if matches!(signature.args.as_slice(), [super::TypeSpec::LargeInt])
-            && arguments.get(0)?.logical_type()
-                != novarocks_scalar_types::ValueLogicalType::LargeInt
-        {
-            return None;
-        }
-        Some(signature)
-    }
-
     fn row_error(
         &self,
         selected: &FunctionBindingSelection,

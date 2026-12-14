@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Original already-evaluated v1 arithmetic author. No arena or runtime host.
-use crate::largeint;
 use crate::legacy_decimal::{div_round_i256, pow10_i128, pow10_i256};
 use arrow_arith::numeric::{add, div, mul, rem, sub};
 use arrow_array::{Array, ArrayRef, Decimal128Array, Decimal256Array, Float64Array, Int64Array};
@@ -37,7 +36,6 @@ enum ArithmeticFailureCause {
     Contract(novarocks_failure_types::BoundedDetail),
     Numeric(&'static str),
     Math(crate::legacy_decimal::DecimalMathFailure),
-    Slice(std::array::TryFromSliceError),
     Arrow {
         operation: ArrowOperation,
         source: arrow_schema::ArrowError,
@@ -84,9 +82,6 @@ impl std::fmt::Display for ArithmeticFailure {
                 "Expr evaluate meet error: The '{name}' operation involving decimal values overflows"
             ),
             ArithmeticFailureCause::Math(cause) => cause.fmt(f),
-            ArithmeticFailureCause::Slice(cause) => {
-                write!(f, "arithmetic LARGEINT fixed width: {cause}")
-            }
             ArithmeticFailureCause::Arrow { source, .. } => source.fmt(f),
         }
     }
@@ -95,7 +90,6 @@ impl std::error::Error for ArithmeticFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self.0.as_ref() {
             ArithmeticFailureCause::Math(cause) => Some(cause),
-            ArithmeticFailureCause::Slice(cause) => Some(cause),
             ArithmeticFailureCause::Arrow { source, .. } => Some(source),
             _ => None,
         }
@@ -113,7 +107,6 @@ impl novarocks_failure_types::FailureProjection for ArithmeticFailure {
         }
         let (class, code) = match self.0.as_ref() {
             ArithmeticFailureCause::Contract(_) => (FailureClass::Invariant, 231),
-            ArithmeticFailureCause::Slice(_) => (FailureClass::Invariant, 232),
             ArithmeticFailureCause::Arrow {
                 source: ArrowError::MemoryError(_),
                 ..
@@ -242,44 +235,6 @@ fn arithmetic_construct_failure(source: arrow_schema::ArrowError) -> ArithmeticF
         source,
     }))
 }
-fn arithmetic_largeint_view<'a>(
-    array: &'a ArrayRef,
-    context: &str,
-) -> Result<&'a arrow_array::FixedSizeBinaryArray, ArithmeticFailure> {
-    let array = array
-        .as_any()
-        .downcast_ref::<arrow_array::FixedSizeBinaryArray>()
-        .ok_or_else(|| {
-            ArithmeticFailure::contract(format_args!("{context}: expected FixedSizeBinaryArray"))
-        })?;
-    if array.value_length() != largeint::LARGEINT_BYTE_WIDTH {
-        return Err(ArithmeticFailure::contract(format_args!(
-            "{context}: expected 16-byte LARGEINT carrier, got {}",
-            array.value_length()
-        )));
-    }
-    Ok(array)
-}
-fn arithmetic_largeint_value(
-    array: &arrow_array::FixedSizeBinaryArray,
-    row: usize,
-) -> Result<i128, ArithmeticFailure> {
-    let bytes: [u8; 16] = array
-        .value(row)
-        .try_into()
-        .map_err(|source| ArithmeticFailure(Box::new(ArithmeticFailureCause::Slice(source))))?;
-    Ok(i128::from_be_bytes(bytes))
-}
-fn arithmetic_largeint_array(values: &[Option<i128>]) -> ArrayRef {
-    match largeint::array_from_i128_observed(
-        values,
-        &mut |_| Ok::<(), std::convert::Infallible>(()),
-    ) {
-        Ok(array) => array,
-        Err(never) => match never {},
-    }
-}
-
 // Helper to cast array to Int64Array for arithmetic
 fn cast_to_i64(arr: &ArrayRef) -> Result<&Int64Array, ArithmeticFailure> {
     arr.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
@@ -298,133 +253,6 @@ fn cast_to_f64(arr: &ArrayRef) -> Result<&Float64Array, ArithmeticFailure> {
             arr.data_type()
         ))
     })
-}
-
-fn to_largeint_values(
-    arr: &ArrayRef,
-    context: &str,
-) -> Result<Vec<Option<i128>>, ArithmeticFailure> {
-    match arr.data_type() {
-        DataType::FixedSizeBinary(width) if *width == largeint::LARGEINT_BYTE_WIDTH => {
-            let fixed = arithmetic_largeint_view(arr, context)?;
-            let mut values = Vec::with_capacity(fixed.len());
-            for row in 0..fixed.len() {
-                if fixed.is_null(row) {
-                    values.push(None);
-                } else {
-                    values.push(Some(arithmetic_largeint_value(fixed, row)?));
-                }
-            }
-            Ok(values)
-        }
-        DataType::Int64 => {
-            let int_arr = arr.as_any().downcast_ref::<Int64Array>().ok_or_else(|| {
-                ArithmeticFailure::contract(format_args!(
-                    "{context}: failed to downcast Int64Array"
-                ))
-            })?;
-            let mut values = Vec::with_capacity(int_arr.len());
-            for row in 0..int_arr.len() {
-                if int_arr.is_null(row) {
-                    values.push(None);
-                } else {
-                    values.push(Some(int_arr.value(row) as i128));
-                }
-            }
-            Ok(values)
-        }
-        DataType::Int8 | DataType::Int16 | DataType::Int32 => {
-            let casted =
-                arrow_cast::cast(arr, &DataType::Int64).map_err(arithmetic_cast_failure)?;
-            let int_arr = casted
-                .as_any()
-                .downcast_ref::<Int64Array>()
-                .ok_or_else(|| {
-                    ArithmeticFailure::contract(format_args!(
-                        "{context}: failed to downcast Int64Array"
-                    ))
-                })?;
-            let mut values = Vec::with_capacity(int_arr.len());
-            for row in 0..int_arr.len() {
-                if int_arr.is_null(row) {
-                    values.push(None);
-                } else {
-                    values.push(Some(int_arr.value(row) as i128));
-                }
-            }
-            Ok(values)
-        }
-        DataType::Null => Ok(vec![None; arr.len()]),
-        other => Err(ArithmeticFailure::contract(format_args!(
-            "{context}: unsupported LARGEINT operand type: {:?}",
-            other
-        ))),
-    }
-}
-
-enum LargeIntOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Mod,
-}
-
-fn eval_largeint_binop(
-    lhs: &ArrayRef,
-    rhs: &ArrayRef,
-    output_type: &DataType,
-    op: LargeIntOp,
-) -> Result<Option<ArrayRef>, ArithmeticFailure> {
-    if !largeint::is_largeint_data_type(output_type) {
-        return Ok(None);
-    }
-    let context = match op {
-        LargeIntOp::Add => "add",
-        LargeIntOp::Sub => "sub",
-        LargeIntOp::Mul => "mul",
-        LargeIntOp::Div => "div",
-        LargeIntOp::Mod => "mod",
-    };
-    let lhs_values = to_largeint_values(lhs, context)?;
-    let rhs_values = to_largeint_values(rhs, context)?;
-    if lhs_values.len() != rhs_values.len() {
-        return Err(ArithmeticFailure::contract(format_args!(
-            "largeint {context} length mismatch"
-        )));
-    }
-
-    let mut values = Vec::with_capacity(lhs_values.len());
-    for row in 0..lhs_values.len() {
-        let out = match (lhs_values[row], rhs_values[row]) {
-            (Some(l), Some(r)) => match op {
-                LargeIntOp::Add => Some(l.wrapping_add(r)),
-                LargeIntOp::Sub => Some(l.wrapping_sub(r)),
-                LargeIntOp::Mul => Some(l.wrapping_mul(r)),
-                LargeIntOp::Div => {
-                    if r == 0 {
-                        None
-                    } else if l == i128::MIN && r == -1 {
-                        Some(i128::MIN)
-                    } else {
-                        Some(l / r)
-                    }
-                }
-                LargeIntOp::Mod => {
-                    if r == 0 {
-                        None
-                    } else if l == i128::MIN && r == -1 {
-                        Some(0)
-                    } else {
-                        Some(l % r)
-                    }
-                }
-            },
-            _ => None,
-        };
-        values.push(out);
-    }
-    Ok(Some(arithmetic_largeint_array(&values)))
 }
 
 #[derive(Clone, Copy)]
@@ -559,20 +387,6 @@ fn to_decimal256_values(
             }
             Ok((out, 0))
         }
-        ty if largeint::is_largeint_data_type(ty) => {
-            let typed = arithmetic_largeint_view(arr, context)?;
-            let values = (0..typed.len())
-                .map(|row| {
-                    if typed.is_null(row) {
-                        Ok(None)
-                    } else {
-                        arithmetic_largeint_value(typed, row)
-                            .map(|value| Some(i256::from_i128(value)))
-                    }
-                })
-                .collect::<Result<Vec<_>, ArithmeticFailure>>()?;
-            Ok((values, 0))
-        }
         DataType::Null => Ok((vec![None; arr.len()], 0)),
         other => Err(ArithmeticFailure::contract(format_args!(
             "{context}: unsupported Decimal256 operand type: {:?}",
@@ -648,31 +462,6 @@ pub fn eval_decimal_binop(
     strict_overflow: bool,
     decimal_overflow_policy: DecimalOverflowPolicy,
 ) -> Result<Option<ArrayRef>, ArithmeticFailure> {
-    let is_decimal =
-        |ty: &DataType| matches!(ty, DataType::Decimal128(_, _) | DataType::Decimal256(_, _));
-    if (largeint::is_largeint_data_type(lhs.data_type()) && is_decimal(rhs.data_type()))
-        || (largeint::is_largeint_data_type(rhs.data_type()) && is_decimal(lhs.data_type()))
-    {
-        let operation = match &op {
-            DecimalOp::Add => novarocks_scalar_types::ArithmeticOperator::Add,
-            DecimalOp::Sub => novarocks_scalar_types::ArithmeticOperator::Subtract,
-            DecimalOp::Mul => novarocks_scalar_types::ArithmeticOperator::Multiply,
-            DecimalOp::Div => novarocks_scalar_types::ArithmeticOperator::Divide,
-            DecimalOp::Mod => novarocks_scalar_types::ArithmeticOperator::Modulo,
-        };
-        if novarocks_scalar_types::arithmetic_result_type_with_op(
-            lhs.data_type(),
-            rhs.data_type(),
-            operation,
-        )
-        .as_ref()
-            != Some(output_type)
-        {
-            return Err(ArithmeticFailure::contract(
-                "Decimal/LARGEINT arithmetic differs from its frozen add/subtract rule",
-            ));
-        }
-    }
     match output_type {
         DataType::Decimal128(out_precision, out_scale) => {
             if !matches!(
@@ -1065,9 +854,6 @@ pub fn eval_add_arrays(
     strict_overflow: bool,
     decimal_overflow_policy: DecimalOverflowPolicy,
 ) -> Result<ArrayRef, ArithmeticFailure> {
-    if let Some(arr) = eval_largeint_binop(&lhs, &rhs, &output_type, LargeIntOp::Add)? {
-        return Ok(arr);
-    }
     if let Some(arr) = eval_decimal_binop(
         &lhs,
         &rhs,
@@ -1089,9 +875,6 @@ pub fn eval_sub_arrays(
     strict_overflow: bool,
     decimal_overflow_policy: DecimalOverflowPolicy,
 ) -> Result<ArrayRef, ArithmeticFailure> {
-    if let Some(arr) = eval_largeint_binop(&lhs, &rhs, &output_type, LargeIntOp::Sub)? {
-        return Ok(arr);
-    }
     if let Some(arr) = eval_decimal_binop(
         &lhs,
         &rhs,
@@ -1113,9 +896,6 @@ pub fn eval_mul_arrays(
     strict_overflow: bool,
     decimal_overflow_policy: DecimalOverflowPolicy,
 ) -> Result<ArrayRef, ArithmeticFailure> {
-    if let Some(arr) = eval_largeint_binop(&lhs, &rhs, &output_type, LargeIntOp::Mul)? {
-        return Ok(arr);
-    }
     if let Some(arr) = eval_decimal_binop(
         &lhs,
         &rhs,
@@ -1141,9 +921,6 @@ pub fn eval_div_arrays(
     // returns NULL instead of an error (matches StarRocks behavior).
     let rhs = nullify_zeros(&rhs);
     let output_type = output_type.clone();
-    if let Some(arr) = eval_largeint_binop(&lhs, &rhs, &output_type, LargeIntOp::Div)? {
-        return Ok(arr);
-    }
     if let Some(arr) = eval_decimal_binop(
         &lhs,
         &rhs,
@@ -1259,9 +1036,6 @@ pub fn eval_mod_arrays(
     strict_overflow: bool,
     decimal_overflow_policy: DecimalOverflowPolicy,
 ) -> Result<ArrayRef, ArithmeticFailure> {
-    if let Some(arr) = eval_largeint_binop(&lhs, &rhs, &output_type, LargeIntOp::Mod)? {
-        return Ok(arr);
-    }
     if let Some(arr) = eval_decimal_binop(
         &lhs,
         &rhs,

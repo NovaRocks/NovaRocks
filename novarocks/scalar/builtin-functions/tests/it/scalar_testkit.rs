@@ -20,9 +20,9 @@ mod synthetic;
 use std::error::Error;
 use std::sync::Arc;
 
-use crate::legacy_catalogue::shared_installed_builtin_owner_catalogue;
 use arrow_array::{Array, ArrayRef, Int32Array};
 use arrow_schema::DataType;
+use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
 use novarocks_functions::testkit::CallBinding;
 use novarocks_functions::testkit::CallCase;
 use novarocks_functions::testkit::scalar::{

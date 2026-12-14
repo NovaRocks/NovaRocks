@@ -1364,28 +1364,8 @@ pub(crate) fn unify_value_with_construction<E>(
                     }
             }
         }
-        // The legacy negation catalogue still needs the UNKNOWN competitor.
-        // Remove this arm's coercions with that catalogue. Authored declarations
-        // require the logical identity before candidate enumeration.
         TypeSpec::LargeInt => {
-            if ty.data_type() == &DataType::Null
-                || (ty.logical_type() == ValueLogicalType::LargeInt
-                    && anchor_matches(spec, ty.data_type()))
-            {
-                true
-            } else {
-                match semantic_option(realize_value_with_construction(
-                    spec,
-                    bindings,
-                    ty.nullable(),
-                    creation,
-                ))? {
-                    Some(target) => {
-                        crate::builtin::value_conversion::allows_assignment_coercion(ty, &target)
-                    }
-                    None => false,
-                }
-            }
+            ty.logical_type() == ValueLogicalType::LargeInt && anchor_matches(spec, ty.data_type())
         }
         TypeSpec::Bitmap => {
             ty.data_type() == &DataType::Null

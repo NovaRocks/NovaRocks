@@ -45,7 +45,7 @@ impl FunctionBundleContributor for ValueFunctions {
     }
 }
 
-pub fn contribute_values(
+fn contribute_values(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     typeof_value::contribute(builder)?;
@@ -53,7 +53,7 @@ pub fn contribute_values(
     variant::contribute(builder)
 }
 
-pub fn contribute_comparisons(
+fn contribute_comparisons(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     comparison::contribute(builder)?;

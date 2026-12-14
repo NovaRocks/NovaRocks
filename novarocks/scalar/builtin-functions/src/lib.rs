@@ -35,6 +35,7 @@ pub mod testkit;
 pub fn contribute_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    // Design: ADR-0328 (docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)
     // The bundle and author order determines the candidate order for shared
     // names. Review the selected bindings when changing this order.
     NumericFunctions.contribute(builder)?;

@@ -38,7 +38,7 @@ use novarocks_functions::{
 use novarocks_scalar_types::{IntervalQualifier, OperatorFunction, TemporalValue};
 
 /// Register the temporal part of the shared arithmetic operators.
-pub fn contribute_arithmetic(
+pub(super) fn contribute(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use FunctionIntrinsicRowError::{MayRaise, NoRowError};
