@@ -287,3 +287,21 @@ WHERE id = 3;
 SELECT id, r >= 0 AND r < 99 AS in_range
 FROM (SELECT id, rand(n) AS r FROM ${case_db}.numeric_text_inputs) t
 WHERE id = 2;
+
+-- query 46
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, greatest(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 2;
+
+-- query 47
+SELECT id, greatest(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 3;
+
+-- query 48
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, least(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 2;
+
+-- query 49
+SELECT id, least(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 3;

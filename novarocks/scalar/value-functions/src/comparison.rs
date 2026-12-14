@@ -38,12 +38,13 @@ pub(super) fn contribute(
     // The two type hooks are function pointers. Keep the operator constant
     // in each hook as well as in the prepared row body.
     macro_rules! predicate {
-        ($operator:ident, $domain:ident) => {{
+        ($operator:ident) => {{
             const OP: OperatorFunction = OperatorFunction::$operator;
             register_predicate(
                 builder,
                 OP,
-                ComparisonDomain::$domain,
+                OP.comparison_domain()
+                    .expect("declared comparison operator"),
                 |arguments, _, work| {
                     let [left, right] = arguments else {
                         return Err(FunctionBindingError::NoMatchingOverload);
@@ -66,15 +67,15 @@ pub(super) fn contribute(
             )?;
         }};
     }
-    predicate!(Equal, Equality);
-    predicate!(SubqueryFloatEqual, FloatEquality);
-    predicate!(NotEqual, Equality);
-    predicate!(LessThan, Ordering);
-    predicate!(LessThanOrEqual, Ordering);
-    predicate!(GreaterThan, Ordering);
-    predicate!(GreaterThanOrEqual, Ordering);
-    predicate!(Identical, Identity);
-    predicate!(Distinct, Identity);
+    predicate!(Equal);
+    predicate!(SubqueryFloatEqual);
+    predicate!(NotEqual);
+    predicate!(LessThan);
+    predicate!(LessThanOrEqual);
+    predicate!(GreaterThan);
+    predicate!(GreaterThanOrEqual);
+    predicate!(Identical);
+    predicate!(Distinct);
     Ok(())
 }
 

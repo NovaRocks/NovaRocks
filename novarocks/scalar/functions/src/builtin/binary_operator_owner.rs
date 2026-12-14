@@ -19,17 +19,15 @@ use std::sync::Arc;
 
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    ArgumentControl, AssignmentCommonTypeError, CallEffects, CallProofScope, CompileCheckpoints,
-    CompilePhase, DecimalOverflowPolicy, FunctionEffectDeclaration, FunctionInstanceState,
-    FunctionNullBehavior, ObservableEffects, OperatorFunction, PureCompileControl,
-    ValueLogicalType, arithmetic_result_value_shape_with_op, assignment_common_value_type,
+    ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, CompilePhase,
+    DecimalOverflowPolicy, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
+    ObservableEffects, OperatorFunction, PureCompileControl, ValueLogicalType,
+    arithmetic_result_value_shape_with_op,
 };
 
 use super::catalogue::request_types_with_constants;
 use super::operator_arithmetic::{ArithmeticSignature, arithmetic_types};
-use super::operator_kernel::{
-    BinaryOperatorKernel, composite_comparison_recipe, preserves_integer_array_operands,
-};
+use super::operator_kernel::BinaryOperatorKernel;
 use crate::binding_control;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
@@ -81,48 +79,27 @@ fn operator_definition(
             value: error.to_string().into(),
         };
     let internal_wide = visibility == FunctionVisibility::Hidden;
-    let overloads = if operator.arithmetic().is_some() {
-        let mut overloads = ArithmeticSignature::ALL
-            .iter()
-            .map(|signature| {
-                overload(
-                    operator,
-                    name,
-                    signature.name(),
-                    signature.pattern(),
-                    signature.result_pattern(),
-                    signature.row_error(),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if internal_wide {
-            overloads.push(overload(
-                operator,
+    let mut overloads = ArithmeticSignature::ALL
+        .iter()
+        .map(|signature| {
+            overload(
                 name,
-                "internal-wide",
-                WIDE_ARITHMETIC_PATTERN,
-                "internal numeric result",
-                FunctionIntrinsicRowError::MayRaise,
-            )?);
-        }
-        overloads
-    } else {
-        vec![overload(
-            operator,
+                signature.name(),
+                signature.pattern(),
+                signature.result_pattern(),
+                signature.row_error(),
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if internal_wide {
+        overloads.push(overload(
             name,
-            "comparison",
-            comparison_pattern(operator),
-            "boolean",
-            if matches!(
-                operator,
-                OperatorFunction::Equal | OperatorFunction::NotEqual
-            ) {
-                FunctionIntrinsicRowError::MayRaise
-            } else {
-                FunctionIntrinsicRowError::NoRowError
-            },
-        )?]
-    };
+            "internal-wide",
+            WIDE_ARITHMETIC_PATTERN,
+            "internal numeric result",
+            FunctionIntrinsicRowError::MayRaise,
+        )?);
+    }
     let declaration = FunctionBindingDeclaration::try_new(id, FunctionKind::Scalar, overloads)
         .map_err(declaration_error)?;
     let declaration = if visibility == FunctionVisibility::Public {
@@ -177,17 +154,15 @@ fn operator_definition(
 }
 
 fn overload(
-    operator: OperatorFunction,
     catalogue_name: &str,
     name: &str,
     arguments: &str,
     result: &str,
     own_row_error: FunctionIntrinsicRowError,
 ) -> Result<FunctionOverloadDeclaration, FunctionCatalogError> {
-    let identity = match operator.comparison_overload_text() {
-        Some(identity) => FunctionOverloadId::try_new(identity),
-        None => FunctionOverloadId::try_new(format!("builtin.scalar/{catalogue_name}/{name}-v1")),
-    }
+    let identity = FunctionOverloadId::try_new(format!(
+        "builtin.scalar/{catalogue_name}/{name}-v1"
+    ))
     .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
         subject: "builtin binary operator overload",
         value: error.to_string().into(),
@@ -201,11 +176,7 @@ fn overload(
             value_stability: FunctionVolatility::Immutable,
             own_row_error,
             failure_behavior: FunctionFailureBehavior::Propagate,
-            null_behavior: if operator.is_null_safe_comparison() {
-                FunctionNullBehavior::CalledOnNull
-            } else {
-                FunctionNullBehavior::Strict
-            },
+            null_behavior: FunctionNullBehavior::Strict,
             argument_control: ArgumentControl::OrderedNull,
             instance_state: FunctionInstanceState::None,
             observable_effects: ObservableEffects::NONE,
@@ -222,14 +193,6 @@ pub(crate) struct BinaryOperatorOwner {
 }
 
 const WIDE_ARITHMETIC_PATTERN: &str = "(internal largeint or numeric,internal largeint or numeric)";
-
-fn comparison_pattern(operator: OperatorFunction) -> &'static str {
-    if operator == OperatorFunction::SubqueryFloatEqual {
-        "(floating T,floating T)"
-    } else {
-        "(comparable T,comparable T)"
-    }
-}
 
 struct ResolvedTypes {
     pattern: &'static str,
@@ -328,45 +291,7 @@ impl BinaryOperatorOwner {
                 result: FunctionValueType::new(types.result, left_null || right_null),
             }
         } else {
-            let [left, right] = inputs;
-            let args = if preserves_integer_array_operands(self.operator, inputs) {
-                // The equality recipe widens only the actual signed elements.
-                // The two independently authored ARRAY layouts stay intact.
-                [left.clone(), right.clone()]
-            } else {
-                let common =
-                    assignment_common_value_type(left, right, work).map_err(
-                        |error| match error {
-                            AssignmentCommonTypeError::Control(error) => {
-                                FunctionBindingError::Control(error)
-                            }
-                            AssignmentCommonTypeError::Construction(error) => {
-                                FunctionBindingError::ValueType(error.into())
-                            }
-                            AssignmentCommonTypeError::IncompatibleShape(_) => {
-                                FunctionBindingError::NoMatchingOverload
-                            }
-                        },
-                    )?;
-                [
-                    common.with_nullable(left_null)?,
-                    common.with_nullable(right_null)?,
-                ]
-            };
-            work.flush()?;
-            let nullable = BinaryOperatorKernel::validate_comparison(
-                self.operator,
-                [&args[0], &args[1]],
-                work.control(),
-            )?;
-            ResolvedTypes {
-                pattern: comparison_pattern(self.operator),
-                arguments: args,
-                result: FunctionValueType::new(
-                    DataType::Boolean,
-                    !self.operator.is_null_safe_comparison() && nullable,
-                ),
-            }
+            return Err(FunctionBindingError::NoMatchingOverload);
         };
         let overload = self.declared_overload(types.pattern)?;
         if let Some(expected) = exact {
@@ -549,18 +474,7 @@ impl FunctionBindingResolver for BinaryOperatorOwner {
                         left.nullable() || right.nullable(),
                     )
                 } else {
-                    work.flush()?;
-                    let nullable = BinaryOperatorKernel::validate_comparison(
-                        self.operator,
-                        inputs,
-                        work.control(),
-                    )?;
-                    (
-                        comparison_pattern(self.operator),
-                        DataType::Boolean,
-                        ValueLogicalType::Physical,
-                        !self.operator.is_null_safe_comparison() && nullable,
-                    )
+                    return Err(FunctionBindingError::NoMatchingOverload);
                 };
             work.step()?;
             if &selected.overload == self.declared_overload(pattern)?
@@ -583,7 +497,7 @@ impl PureFunctionMetadataOwner for BinaryOperatorOwner {
     fn static_scalar_row_error_observed(
         &self,
         selected: &FunctionBindingSelection,
-        control: &dyn PureCompileControl,
+        _control: &dyn PureCompileControl,
     ) -> Result<FunctionIntrinsicRowError, FunctionBindingError> {
         let own_row_error = if self.operator.arithmetic().is_some()
             && self.internal_wide
@@ -595,21 +509,6 @@ impl PureFunctionMetadataOwner for BinaryOperatorOwner {
                 FunctionIntrinsicRowError::MayRaise
             } else {
                 FunctionIntrinsicRowError::NoRowError
-            }
-        } else if matches!(
-            self.operator,
-            OperatorFunction::Equal | OperatorFunction::NotEqual
-        ) {
-            let [
-                FunctionArgumentType::Value(left),
-                FunctionArgumentType::Value(right),
-            ] = selected.argument_types.as_ref()
-            else {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            };
-            match composite_comparison_recipe(self.operator, [left, right], control)? {
-                Some(recipe) if recipe.may_raise_row_error() => FunctionIntrinsicRowError::MayRaise,
-                _ => FunctionIntrinsicRowError::NoRowError,
             }
         } else {
             self.declaration

@@ -281,14 +281,7 @@ fn compare_float<T: Copy + PartialOrd>(
     }
 }
 
-pub(crate) fn preserves_integer_array_operands(
-    operator: OperatorFunction,
-    operands: [&FunctionValueType; 2],
-) -> bool {
-    PreparedCompositeComparisonRecipe::uses_integer_array_equality(operator, operands)
-}
-
-pub(crate) fn composite_comparison_recipe(
+fn composite_comparison_recipe(
     operator: OperatorFunction,
     operands: [&FunctionValueType; 2],
     control: &dyn PureCompileControl,

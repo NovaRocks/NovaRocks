@@ -673,6 +673,24 @@ pub struct ResolvedFunctionBinding {
     pub selected: FunctionBindingSelection,
 }
 
+impl ResolvedFunctionBinding {
+    pub fn selected_comparison(&self) -> Option<novarocks_scalar_types::OperatorFunction> {
+        let FunctionResultType::Scalar(result) = &self.selected.result_type else {
+            return None;
+        };
+        if self.logical_argument_count != 2 || self.selected.aggregate.is_some() {
+            return None;
+        }
+        novarocks_scalar_types::OperatorFunction::selected_comparison(
+            &self.function_id,
+            self.kind,
+            &self.selected.overload,
+            &self.selected.argument_types,
+            result,
+        )
+    }
+}
+
 /// The actual immutable binding author retained by one installed definition.
 /// Pure and scoped operations use this same carrier; the original-dynamic arm
 /// is an explicit staging boundary and grants no scoped-validation capability.

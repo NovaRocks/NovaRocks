@@ -21,8 +21,8 @@ use super::{BindMode, TypeSpec};
 use crate::{FunctionBindingError, FunctionValueType, scalar_construction::Failure};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, IntervalField, IntervalQualifier, KeyRelation,
-    TemporalPrecision, TemporalType, ValueKind, ValueLogicalType, ValueTypeRef,
+    ComparisonDomain, CompileCheckpoints, CompileControlError, IntervalField, IntervalQualifier,
+    KeyRelation, TemporalPrecision, TemporalType, ValueKind, ValueLogicalType, ValueTypeRef,
 };
 
 /// Independent interval fields or a fixed range for a date/time shift.
@@ -141,64 +141,46 @@ impl DecimalResult {
     }
 }
 
-/// The semantic constraints of a binary comparison, before operation lookup.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ComparisonDomain {
-    Equality,
-    Identity,
-    Ordering,
-    FloatEquality,
-}
-
-impl ComparisonDomain {
-    pub(super) fn key(self) -> &'static str {
-        match self {
-            Self::Equality => "comparable<T>",
-            Self::Identity => "identical<T>",
-            Self::Ordering => "orderable<T>",
-            Self::FloatEquality => "floating<T>",
-        }
-    }
-
-    fn admits(
-        self,
-        value: &FunctionValueType,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<bool, CompileControlError> {
-        use ValueKind::*;
-        let ty = value.value_type();
-        if self == Self::FloatEquality {
-            return Ok(matches!(
-                ty.kind(),
-                Scalar(DataType::Float32 | DataType::Float64)
-            ));
-        }
-        if crate::PreparedCompositeComparisonRecipe::uses_typed_key_relation(value) {
-            let relation = match self {
-                Self::Equality => KeyRelation::Equal,
-                Self::Identity => KeyRelation::Identical,
-                Self::Ordering => return Ok(value.logical_type() == ValueLogicalType::Number),
-                Self::FloatEquality => unreachable!(),
-            };
-            return Ok(relation
-                .validate_with_json_and_variant_leaves_observed(ty, |units| {
-                    for _ in 0..units {
-                        work.step()?;
-                    }
-                    Ok::<_, CompileControlError>(())
-                })?
-                .is_ok());
-        }
-        Ok(matches!(
+fn admits_comparison(
+    domain: ComparisonDomain,
+    value: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CompileControlError> {
+    use ValueKind::*;
+    let ty = value.value_type();
+    if domain == ComparisonDomain::FloatEquality {
+        return Ok(matches!(
             ty.kind(),
-            Scalar(_)
-                | String
-                | Binary
-                | BoundedCharacter(_)
-                | Temporal(_)
-                | Nominal(ValueLogicalType::Uuid | ValueLogicalType::LargeInt)
-        ))
+            Scalar(DataType::Float32 | DataType::Float64)
+        ));
     }
+    if crate::PreparedCompositeComparisonRecipe::uses_typed_key_relation(value) {
+        let relation = match domain {
+            ComparisonDomain::Equality => KeyRelation::Equal,
+            ComparisonDomain::Identity => KeyRelation::Identical,
+            ComparisonDomain::Ordering => {
+                return Ok(value.logical_type() == ValueLogicalType::Number);
+            }
+            ComparisonDomain::FloatEquality => unreachable!(),
+        };
+        return Ok(relation
+            .validate_with_json_and_variant_leaves_observed(ty, |units| {
+                for _ in 0..units {
+                    work.step()?;
+                }
+                Ok::<_, CompileControlError>(())
+            })?
+            .is_ok());
+    }
+    Ok(matches!(
+        ty.kind(),
+        Scalar(_)
+            | String
+            | Binary
+            | BoundedCharacter(_)
+            | Temporal(_)
+            | Nominal(ValueLogicalType::Uuid | ValueLogicalType::LargeInt)
+    ))
 }
 
 fn orderable(
@@ -326,7 +308,8 @@ impl super::Signature {
         }
         match self.args.as_slice() {
             [TypeSpec::Comparison(left), TypeSpec::Comparison(right)] if left == right => {
-                Ok(left.admits(&bound[0], work)? && right.admits(&bound[1], work)?)
+                Ok(admits_comparison(*left, &bound[0], work)?
+                    && admits_comparison(*right, &bound[1], work)?)
             }
             [TypeSpec::Extrema(_)] => orderable(bound[0].value_type(), work),
             _ => Ok(true),

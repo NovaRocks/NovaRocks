@@ -1996,8 +1996,6 @@ const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
     "flatten",
     "array_intersect",
     "zip",
-    "greatest",
-    "least",
     "nullif",
     "map",
     "map_concat",
@@ -2236,7 +2234,6 @@ fn dynamic_scalar_data_type_with_construction<E>(
             let result = DataType::Struct(fields.into());
             list_type_with_construction(result, creation)?
         }
-        "greatest" | "least" => widen_dynamic_carriers(argument_types.iter().cloned(), creation)?,
         "map_concat" => {
             let mut entries = argument_types.iter().filter_map(map_key_value_types);
             let Some((mut key, mut value)) = entries.next() else {
@@ -2916,50 +2913,6 @@ impl BuiltinDynamicScalarResolver {
                 aggregate: None,
             });
         }
-        if super::scalar_extrema_owner::operation(&self.canonical_name) {
-            let sources =
-                dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
-            let Some((first, rest)) = sources.split_first() else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            };
-            let mut result = (*first).clone();
-            for source in rest {
-                work.step()?;
-                result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                    cx.trino_common(&result, source)
-                })?
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            }
-            if !crate::comparison::ExtremaOrder::supports(
-                result.value_type(),
-                result.data_type(),
-                || work.step(),
-            )? {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.collected_vec::<FunctionArgumentType>(sources.len())
-            })?;
-            let mut targets = Vec::with_capacity(sources.len());
-            for source in sources {
-                work.step()?;
-                let ty = dynamic_nullable(
-                    &result,
-                    source.nullable() || source.data_type() == &DataType::Null,
-                    work,
-                    borrow_creator(&mut creation),
-                )?;
-                targets.push(FunctionArgumentType::Value(ty));
-            }
-            let argument_types =
-                with_binding_creation(creation, work, |cx| cx.publish_arguments(targets))?;
-            return Ok(FunctionBindingSelection {
-                overload: overload.clone(),
-                argument_types,
-                result_type: FunctionResultType::Scalar(result),
-                aggregate: None,
-            });
-        }
         if self.canonical_name.as_ref() == "nullif" {
             let [
                 FunctionArgument::Value {
@@ -3470,7 +3423,7 @@ pub(super) fn dynamic_definition_parts(
         })?;
     let overload_identity = if name == "map" {
         "builtin.scalar/map/array-keys-array-values-v1".to_string()
-    } else if super::scalar_extrema_owner::operation(name) || name == "nullif" {
+    } else if name == "nullif" {
         format!("builtin.scalar/{name}/dynamic-v2")
     } else {
         format!("builtin.scalar/{name}/dynamic-v1")
@@ -3505,9 +3458,6 @@ pub(super) fn dynamic_definition_parts(
         "map_concat" => Some(super::map_concat_owner::effects()),
         "__array_literal" => Some(super::array_literal_owner::effects()),
         "nullif" => Some(super::nullif_owner::effects()),
-        name if super::scalar_extrema_owner::operation(name) => {
-            Some(super::scalar_extrema_owner::effects())
-        }
         _ => None,
     };
     let public_signatures: &[(&str, &str)] = match name {
@@ -3530,7 +3480,6 @@ pub(super) fn dynamic_definition_parts(
             ),
         ],
         "map_concat" => &[("map(K,V), map(K,V), map(K,V)...", "map(K,V)")],
-        "greatest" | "least" => &[("T...", "T")],
         "nullif" => &[("T, T", "T")],
         _ => &[],
     };
@@ -3671,7 +3620,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
         builder.register(super::temporal_arithmetic_owner::definition(operator)?)?;
     }
     for operator in novarocks_scalar_types::OperatorFunction::ALL {
-        if operator.arithmetic().is_some() || operator.comparison_overload_text().is_some() {
+        if operator.arithmetic().is_some() {
             builder.register(super::binary_operator_owner::definition(operator)?)?;
         }
     }
@@ -3701,9 +3650,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
                 super::array_literal_owner::definition(name, declaration, resolver)?
             }
             "nullif" => super::nullif_owner::definition(declaration, resolver)?,
-            name if super::scalar_extrema_owner::operation(name) => {
-                super::scalar_extrema_owner::definition(name, declaration, resolver)?
-            }
             _ => FunctionDefinition::bound_with_owner(
                 name,
                 if *name == "named_struct" {

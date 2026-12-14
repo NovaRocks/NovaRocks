@@ -178,9 +178,6 @@ mod window_value_tests;
 
 mod string_failure;
 
-pub mod scalar_extrema;
-mod scalar_extrema_owner;
-
 pub mod calendar_time_text_shared;
 #[cfg(test)]
 mod calendar_time_text_shared_tests;

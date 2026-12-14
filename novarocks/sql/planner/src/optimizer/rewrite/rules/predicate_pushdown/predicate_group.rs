@@ -116,7 +116,7 @@ pub(crate) fn predicate_key(arena: &ScalarArena, expr: ScalarId) -> PredicateKey
 /// equality or the corresponding primitive on identical signed operands.
 fn signed_column_literal_equality(arena: &ScalarArena, expr: ScalarId) -> Option<(ScalarId, i64)> {
     use arrow::datatypes::DataType;
-    use novarocks_functions::{FunctionKind, FunctionResultType};
+    use novarocks_functions::FunctionResultType;
     use novarocks_scalar_types::{
         FunctionArgumentType, FunctionValueType, OperatorFunction, ValueLogicalType,
     };
@@ -128,11 +128,7 @@ fn signed_column_literal_equality(arena: &ScalarArena, expr: ScalarId) -> Option
             binding,
             distinct: false,
             ..
-        } if binding.function_id.as_str() == OperatorFunction::Equal.function_id_text()
-            && Some(binding.selected.overload.as_str())
-                == OperatorFunction::Equal.comparison_overload_text()
-            && binding.kind == FunctionKind::Scalar
-            && binding.logical_argument_count == 2
+        } if binding.selected_comparison() == Some(OperatorFunction::Equal)
             && arena.effects(expr).can_share() =>
         {
             let [left, right] = args.as_slice() else {

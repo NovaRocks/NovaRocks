@@ -67,6 +67,16 @@ pub struct BoundFunction {
 }
 
 impl BoundFunction {
+    pub fn selected_comparison(&self) -> Option<novarocks_scalar_types::OperatorFunction> {
+        novarocks_scalar_types::OperatorFunction::selected_comparison(
+            &self.function_id,
+            self.kind,
+            &self.overload,
+            &self.argument_types,
+            &self.result_type,
+        )
+    }
+
     /// Materialize only the exact signature. This does not certify an installed
     /// implementation, original request, effects or an executable occurrence.
     pub fn from_exact_signature(

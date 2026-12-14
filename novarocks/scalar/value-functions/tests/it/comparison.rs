@@ -51,6 +51,8 @@ fn predicate(
         &arguments,
     );
     let kernel = super::prepare(&call);
+    let selected = kernel.contract().selected();
+    assert_eq!(op.comparison_overload().as_ref(), Some(&selected.overload));
     assert_eq!(
         kernel.contract().selected().argument_types.as_ref(),
         types.map(FunctionArgumentType::Value)

@@ -1135,9 +1135,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 "simple CASE equality changed its value arity",
             ));
         };
-        if binding.function_id != OperatorFunction::Equal.function_id()
-            || Some(binding.selected.overload.as_str())
-                != OperatorFunction::Equal.comparison_overload_text()
+        if binding.selected_comparison() != Some(OperatorFunction::Equal)
             || left != &operand.value_type
             || right != &label.value_type
             || !matches!(&binding.selected.result_type, FunctionResultType::Scalar(result)

@@ -185,6 +185,20 @@ pub(crate) fn scalar_in_list(
         .map(|(probe, candidates)| (*probe, candidates))
 }
 
+/// Require both the original overload and its exact materialized arguments.
+pub(crate) fn matches_comparison(
+    binding: &novarocks_functions::ResolvedFunctionBinding,
+    operator: OperatorFunction,
+    actual: [&novarocks_scalar_types::FunctionValueType; 2],
+    result: &novarocks_scalar_types::FunctionValueType,
+) -> bool {
+    use novarocks_scalar_types::FunctionArgumentType::Value;
+    binding.selected_comparison() == Some(operator)
+        && matches!(binding.selected.argument_types.as_slice(), [Value(left), Value(right)]
+            if [left, right] == actual)
+        && matches!(&binding.selected.result_type, FunctionResultType::Scalar(selected) if selected == result)
+}
+
 pub(crate) fn typed_comparison(expression: &TypedExpr) -> Option<(BinOp, [&TypedExpr; 2])> {
     let (operator, operands) = typed_operands(expression)?;
     comparison_kind(operator).map(|op| (op, operands))

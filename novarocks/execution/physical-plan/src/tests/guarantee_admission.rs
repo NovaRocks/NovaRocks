@@ -424,13 +424,13 @@ fn fixture_with_guarantee_count(
             let result = ty(DataType::Boolean, right_type.nullable());
             let operator = OperatorFunction::Equal;
             let overload = if wrong_overload {
-                "fixture/guarantee/other-comparison"
+                FunctionOverloadId::try_new("fixture/guarantee/other-comparison").unwrap()
             } else {
-                operator.comparison_overload_text().unwrap()
+                operator.comparison_overload().unwrap()
             };
             let function = BoundFunction {
                 function_id: operator.function_id(),
-                overload: FunctionOverloadId::try_new(overload).unwrap(),
+                overload,
                 kind: FunctionKind::Scalar,
                 argument_types: TypedFactSlice::from_pure_boxed(Box::new([
                     FunctionArgumentType::Value(operand.clone()),

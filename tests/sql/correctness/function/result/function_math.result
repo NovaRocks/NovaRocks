@@ -237,3 +237,13 @@ id	bytes
 -- types	integer	boolean
 id	in_range
 3	true
+
+-- query 47
+-- types	integer	bigint
+id	result
+3	NULL
+
+-- query 49
+-- types	integer	bigint
+id	result
+3	NULL

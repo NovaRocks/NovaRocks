@@ -25,8 +25,9 @@
 
 mod constraints;
 mod display;
-pub use constraints::{ComparisonDomain, DecimalResult, IntervalPattern};
+pub use constraints::{DecimalResult, IntervalPattern};
 pub use display::{render_value_type, write_type_name};
+pub use novarocks_scalar_types::ComparisonDomain;
 use std::sync::Arc;
 
 use crate::FunctionValueType;
@@ -379,7 +380,7 @@ impl TypeSpec {
                 output.push_str(precision);
                 output.push('>');
             }
-            Self::Comparison(domain) => output.push_str(domain.key()),
+            Self::Comparison(domain) => output.push_str(domain.parameter()),
             Self::Extrema(name) => {
                 output.push_str("extrema<");
                 output.push_str(name);

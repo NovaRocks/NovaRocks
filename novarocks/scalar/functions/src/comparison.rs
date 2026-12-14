@@ -943,7 +943,4 @@ pub use extrema::ExtremaOrder;
 
 mod operator;
 pub use operator::PreparedOperatorComparison;
-pub(crate) use operator::{
-    BoundOperatorComparison, comparison_recipe, composite_comparison_recipe,
-    preserves_integer_array_operands,
-};
+pub(crate) use operator::{BoundOperatorComparison, comparison_recipe};

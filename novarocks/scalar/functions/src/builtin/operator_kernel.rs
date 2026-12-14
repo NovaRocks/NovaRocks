@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::builder::{BooleanBuilder, FixedSizeBinaryBuilder, PrimitiveBuilder};
+use arrow_array::builder::{FixedSizeBinaryBuilder, PrimitiveBuilder};
 use arrow_array::types::{
     ArrowPrimitiveType, Decimal128Type, Decimal256Type, Float32Type, Float64Type, Int8Type,
     Int16Type, Int32Type, Int64Type,
@@ -36,10 +36,9 @@ use crate::arithmetic::{
 use crate::kernel_control::{compile_failure, internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::{
-    AggregateStateAllocator, ComparisonAllocator, CompositeComparisonResult, DataFailureReason,
-    EvaluatedArgument, FunctionBindingError, FunctionValueType, KernelEvaluationControl,
-    KernelFailure, PreparedOperatorComparison, PreparedScalarKernel, RowDataError,
-    ScalarCallContract, ScalarCallInput, ScalarKernelInstance, SelectedValues,
+    DataFailureReason, EvaluatedArgument, KernelEvaluationControl, KernelFailure,
+    PreparedScalarKernel, RowDataError, ScalarCallContract, ScalarCallInput, ScalarKernelInstance,
+    SelectedValues,
 };
 
 #[derive(Debug)]
@@ -55,19 +54,9 @@ enum Operation {
     Double(ArithmeticOperator),
     Decimal(trino_decimal::DecimalArithmetic, [u128; 2]),
     Wide(PreparedArithmeticRecipe),
-    Compare(PreparedOperatorComparison),
 }
 
 impl BinaryOperatorKernel {
-    pub(super) fn validate_comparison(
-        operator: OperatorFunction,
-        operands: [&FunctionValueType; 2],
-        control: &dyn PureCompileControl,
-    ) -> Result<bool, FunctionBindingError> {
-        PreparedOperatorComparison::try_new(operator, operands, control)
-            .map(|recipe| recipe.nullable_result())
-    }
-
     pub(super) fn prepare(
         operator: OperatorFunction,
         contract: Arc<ScalarCallContract>,
@@ -129,10 +118,7 @@ impl BinaryOperatorKernel {
                 }
             }
         } else {
-            Operation::Compare(
-                PreparedOperatorComparison::try_new(operator, [left, right], control)
-                    .map_err(comparison_kernel_error)?,
-            )
+            return Err(invalid("Binary arithmetic requires an arithmetic operator"));
         };
         Ok(Self {
             contract,
@@ -140,15 +126,6 @@ impl BinaryOperatorKernel {
         })
     }
 }
-
-fn comparison_kernel_error(error: FunctionBindingError) -> KernelFailure {
-    match error {
-        FunctionBindingError::Control(error) => compile_failure(error),
-        _ => invalid("Binary comparison has no exact implementation"),
-    }
-}
-
-pub(super) use crate::comparison::{composite_comparison_recipe, preserves_integer_array_operands};
 
 impl PreparedScalarKernel for BinaryOperatorKernel {
     fn contract(&self) -> &Arc<ScalarCallContract> {
@@ -158,7 +135,6 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
     fn invocation_resource_profile(&self) -> Option<crate::ScalarInvocationResourceProfile> {
         use crate::scalar_resources::PrimitiveBuilderOutput as Output;
         let output = match self.contract.result_type().data_type() {
-            DataType::Boolean => Output::Boolean,
             DataType::Int8 => Output::Int8,
             DataType::Int16 => Output::Int16,
             DataType::Int32 => Output::Int32,
@@ -180,7 +156,6 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
                 matches!(recipe.result_type().data_type(), DataType::Decimal256(..))
                     && recipe.decimal_overflow_policy() == DecimalOverflowPolicy::ReportError
             }
-            Operation::Compare(recipe) => recipe.may_raise_row_error(),
             _ => false,
         };
         Some(crate::ScalarInvocationResourceProfile::primitive_builder(
@@ -190,43 +165,13 @@ impl PreparedScalarKernel for BinaryOperatorKernel {
 
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<Instance>()
-            + if self.instance_inline_allocation_bytes() != 0 {
-                ComparisonAllocator::retained_bytes()
-            } else {
-                0
-            }
     }
-
-    fn instance_inline_allocation_bytes(&self) -> usize {
-        match self.operation.as_ref() {
-            Operation::Compare(recipe) if recipe.requires_allocator() => {
-                std::mem::size_of::<Instance>()
-            }
-            _ => 0,
-        }
-    }
-
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        self.create_instance_with_allocator(None)
-    }
-
-    fn create_instance_with_allocator(
-        &self,
-        host: Option<Arc<dyn AggregateStateAllocator>>,
-    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        let allocator = match self.operation.as_ref() {
-            Operation::Compare(recipe) if recipe.requires_allocator() => {
-                Some(ComparisonAllocator::try_new(host.ok_or_else(|| {
-                    invalid("Typed key comparison requires its allocation host")
-                })?)?)
-            }
-            _ => None,
-        };
-        Ok(Box::new(Instance(Arc::clone(&self.operation), allocator)))
+        Ok(Box::new(Instance(Arc::clone(&self.operation))))
     }
 }
 
-struct Instance(Arc<Operation>, Option<ComparisonAllocator>);
+struct Instance(Arc<Operation>);
 
 impl ScalarKernelInstance for Instance {
     fn evaluate<'a>(
@@ -306,40 +251,6 @@ impl ScalarKernelInstance for Instance {
             Operation::Wide(recipe) => {
                 wide_arithmetic(recipe, input, inputs, control, &mut work, &mut errors)
             }
-            Operation::Compare(recipe) => {
-                let selection = input.selection();
-                let observed = crate::KernelControlObservation::new(control);
-                let mut pair: crate::BoundOperatorComparison<'_> =
-                    recipe.bind(inputs, self.1.as_ref(), &observed)?;
-                capacity(selection.len(), 1)?;
-                work.flush()?;
-                let mut output = BooleanBuilder::with_capacity(selection.len());
-                for (ordinal, row) in selection.iter().enumerate() {
-                    work.step()?;
-                    work.flush()?;
-                    let result = pair.compare(ordinal, row)?;
-                    match result {
-                        CompositeComparisonResult::Value(value) => {
-                            output.append_option(value);
-                        }
-                        CompositeComparisonResult::Indeterminate => {
-                            if errors.is_empty() {
-                                errors
-                                    .try_reserve_exact(selection.len())
-                                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                            }
-                            errors.push(
-                                result
-                                    .row_error(ordinal)
-                                    .expect("indeterminate has a row error"),
-                            );
-                            output.append_null();
-                        }
-                    }
-                }
-                work.flush()?;
-                Ok(Arc::new(output.finish()) as ArrayRef)
-            }
         }?;
         work.flush()?;
         let output = SelectedValues::try_new_observed(
@@ -354,11 +265,6 @@ impl ScalarKernelInstance for Instance {
 
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + if self.1.is_some() {
-                ComparisonAllocator::retained_bytes()
-            } else {
-                0
-            }
     }
 }
 

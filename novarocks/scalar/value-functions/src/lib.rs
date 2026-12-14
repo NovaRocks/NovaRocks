@@ -40,7 +40,8 @@ impl FunctionBundleContributor for ValueFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
-        contribute_values(builder)
+        contribute_values(builder)?;
+        contribute_comparisons(builder)
     }
 }
 
