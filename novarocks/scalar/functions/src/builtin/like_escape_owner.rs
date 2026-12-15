@@ -461,8 +461,8 @@ fn evaluate_not<'a>(
 
 fn evaluated_utf8<'a>(
     argument: crate::EvaluatedArgument<'a>,
-) -> Result<super::string_measure::SelectedStrings<'a>, KernelFailure> {
-    super::string_measure::SelectedStrings::bind(argument.array())
+) -> Result<crate::selected_strings::SelectedStrings<'a>, KernelFailure> {
+    crate::selected_strings::SelectedStrings::bind(argument.array())
         .map_err(|_| invalid("LIKE requires exact UTF-8 inputs"))
 }
 

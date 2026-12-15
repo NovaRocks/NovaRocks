@@ -17,10 +17,10 @@
 //! Selected-row implementation of the Trino URL functions.
 
 use super::{
-    string_measure::SelectedStrings,
     string_parse_url_shared::{TrinoUri, TrinoUrlPart},
     string_url_decode::TrinoUrlDecode,
 };
+use crate::selected_strings::SelectedStrings;
 use crate::{
     DataFailureReason, EvaluatedArgument, KernelEvaluationControl, KernelFailure, RowDataError,
     ScalarCallInput, SelectedValues,

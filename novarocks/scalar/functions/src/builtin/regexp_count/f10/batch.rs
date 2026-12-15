@@ -18,8 +18,10 @@
 //! Actual-use memo and selected Arrow result construction for the ordered call.
 
 use super::*;
-use crate::builtin::string_case::{observe_view_work, view_write_failure};
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
 use crate::{
     DataFailureReason, FunctionCallContract, FunctionResultType, FunctionSpecializationFailure,
     KernelEvaluationControl, RowDataError, arrow_result_custody::custody_type_metadata_upper_bound,

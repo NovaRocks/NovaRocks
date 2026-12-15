@@ -4537,8 +4537,19 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "base64 0.22.1",
+ "hex",
+ "hmac 0.12.1",
+ "icu_casemap",
+ "icu_normalizer",
+ "md-5 0.10.6",
+ "mur3",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "regex-syntax",
+ "sha1 0.10.6",
+ "sha2 0.10.9",
+ "xxhash-rust",
 ]
 
 [[package]]

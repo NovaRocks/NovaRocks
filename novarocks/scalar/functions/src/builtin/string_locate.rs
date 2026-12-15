@@ -20,7 +20,7 @@
 //! dynamic scratch. The search remains opaque between original control checks;
 //! this author does not promise a checkpoint within that standard-library call.
 
-use super::string_measure::SelectedStrings;
+use crate::selected_strings::SelectedStrings;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},

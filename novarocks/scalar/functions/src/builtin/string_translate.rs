@@ -21,8 +21,8 @@
 //! Sorting and Arrow construction are opaque before/after controlled calls.
 //! Layout checks describe requests, not a formal host memory grant.
 
-use super::string_measure::SelectedStrings;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
+use crate::selected_strings::SelectedStrings;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},

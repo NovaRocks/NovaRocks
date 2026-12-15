@@ -33,7 +33,6 @@ use novarocks_scalar_types::{CharacterKind, ValueKind};
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 
 use super::json_sql::{JsonEncoding, JsonFunction, read_scalar};
-use super::string_case::{observe_view_work, view_write_failure};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::retain_result_backing_direct;
 use crate::json_value::{self, Input, JsonError, JsonWork, Kind, Node, Scalar};
@@ -41,6 +40,9 @@ use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, RowDataError, ScalarCallInput, SelectedValues,

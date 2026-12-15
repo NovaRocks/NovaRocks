@@ -18,10 +18,12 @@
 //! Selected Unicode scalar substring over the original borrowed UTF-8 values.
 //! Layout checks cover requested representability, not formal host memory grants.
 
-use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::SelectedStrings;
 use crate::character_value::{fixed_char_padding, fixed_char_width};
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+use crate::selected_strings::SelectedStrings;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},

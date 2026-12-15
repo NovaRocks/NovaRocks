@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use super::string_measure::SelectedStrings;
+use crate::selected_strings::SelectedStrings;
 use arrow_array::{Array, Float64Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{

@@ -15,9 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 //! ONE original byte/scalar measurement with explicit carrier projections.
-use super::string_case::{observe_view_work, view_write_failure};
 use crate::character_value::fixed_char_width;
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
 
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
@@ -26,7 +28,7 @@ use crate::{
     kernel_input::EvaluationCheckpoints,
 };
 use arrow_array::{
-    Array, ArrayRef, Int32Array, Int64Array, StringArray, StringViewArray,
+    Array, ArrayRef, Int32Array, Int64Array, StringArray,
     builder::{Int32Builder, StringBuilder},
 };
 use arrow_schema::DataType;
@@ -94,47 +96,7 @@ fn string_reader(array: &ArrayRef, op: StringMeasureOp) -> Result<&StringArray, 
         .downcast_ref::<StringArray>()
         .ok_or_else(|| KernelFailure::from_domain(MeasureFailure::Carrier(op)))
 }
-#[derive(Clone, Copy)]
-pub(super) enum SelectedStrings<'a> {
-    Offsets(&'a StringArray),
-    View(&'a StringViewArray),
-}
-
-impl<'a> SelectedStrings<'a> {
-    pub(super) fn bind(array: &'a ArrayRef) -> Result<Self, KernelFailure> {
-        match array.data_type() {
-            DataType::Utf8 => array
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .map(Self::Offsets),
-            DataType::Utf8View => array
-                .as_any()
-                .downcast_ref::<StringViewArray>()
-                .map(Self::View),
-            _ => None,
-        }
-        .ok_or_else(|| internal("selected string carrier differs from its installed layout"))
-    }
-    pub(super) fn len(self) -> usize {
-        match self {
-            Self::Offsets(values) => values.len(),
-            Self::View(values) => values.len(),
-        }
-    }
-    pub(super) fn is_null(self, row: usize) -> bool {
-        match self {
-            Self::Offsets(values) => values.is_null(row),
-            Self::View(values) => values.is_null(row),
-        }
-    }
-    pub(super) fn value(self, row: usize) -> &'a str {
-        match self {
-            Self::Offsets(values) => values.value(row),
-            Self::View(values) => values.value(row),
-        }
-    }
-}
-
+use crate::selected_strings::SelectedStrings;
 fn original_value(
     op: StringMeasureOp,
     text: &str,

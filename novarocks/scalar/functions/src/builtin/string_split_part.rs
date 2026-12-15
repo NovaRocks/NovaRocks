@@ -19,10 +19,12 @@
 //! SQL NULL inputs produce a non-null empty string; no payload is read for NULL.
 //! Layout checks cover requested representability, not formal host memory grants.
 
-use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::SelectedStrings;
 use super::string_substring::StringIntegerArray;
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+use crate::selected_strings::SelectedStrings;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, ScalarCallInput, SelectedValues,
     kernel_control::{internal, invalid},

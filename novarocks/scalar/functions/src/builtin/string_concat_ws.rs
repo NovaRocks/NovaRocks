@@ -19,9 +19,11 @@
 //! Two passes measure and directly write the original capped row result.
 //! Output Layout checks and opaque Arrow construction are not a host grant.
 
-use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::SelectedStrings;
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+use crate::selected_strings::SelectedStrings;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues,

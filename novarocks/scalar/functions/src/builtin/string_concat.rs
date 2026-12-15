@@ -35,10 +35,26 @@ use novarocks_scalar_types::{
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::{alloc::Layout, sync::Arc};
 
-use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::SelectedStrings;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+use crate::selected_strings::SelectedStrings;
 
 use super::string_concat_core::{ConcatLength, concat_length_observed, emit_concat_observed};
+
+impl ConcatLength {
+    pub(super) fn data_error(self, ordinal: usize) -> Option<crate::RowDataError> {
+        (self == Self::TooLong).then(|| {
+            crate::RowDataError::with_reason(
+                ordinal,
+                crate::DataFailureReason::Domain(
+                    novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                ),
+                "Concatenated string is too large",
+            )
+        })
+    }
+}
 
 fn output_capacity(rows: usize, bytes: usize) -> Result<(), KernelFailure> {
     check_i32_output_extent(bytes)?;

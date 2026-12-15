@@ -19,8 +19,8 @@
 //! Checks cover requested-layout representability. Arrow construction and
 //! allocator internals remain opaque; this is not a formal host memory grant.
 
-use super::string_measure::SelectedStrings;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
+use crate::selected_strings::SelectedStrings;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues, Selection,

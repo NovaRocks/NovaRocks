@@ -19,9 +19,9 @@
 
 pub(super) mod unicode;
 
-use super::string_measure::SelectedStrings;
 use crate::character_value::fixed_char_width;
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_strings::SelectedStrings;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, KernelEvaluationControl, KernelFailure,
     ScalarCallInput, SelectedValues, Selection,
@@ -386,7 +386,7 @@ pub(super) fn evaluate_string_case<'a>(
     work.finish_result(result)
 }
 
-pub(super) use crate::selected_copy::{
+use crate::selected_copy::{
     byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
 };
 

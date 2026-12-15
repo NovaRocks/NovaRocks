@@ -16,12 +16,12 @@
 // under the License.
 
 //! Original SPLIT computation shared by full-array v1 and selected calls.
-use super::string_case::view_write_failure;
-use super::string_measure::SelectedStrings;
 use super::string_substring::StringIntegerArray;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::byte_view_write_failure as view_write_failure;
+use crate::selected_strings::SelectedStrings;
 use crate::{
     FunctionArgumentType, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallContract,
     ScalarCallInput, SelectedValues, Selection,

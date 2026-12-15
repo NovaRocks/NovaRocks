@@ -17,8 +17,8 @@
 
 use std::sync::Arc;
 
-use super::string_measure::SelectedStrings;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
+use crate::selected_strings::SelectedStrings;
 use arrow_array::{Array, Date32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{

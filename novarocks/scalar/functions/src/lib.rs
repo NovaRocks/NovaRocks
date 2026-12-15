@@ -135,6 +135,7 @@ pub mod radix;
 mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
+mod selected_strings;
 pub mod sketch_hash;
 mod specialization;
 mod table_call;
