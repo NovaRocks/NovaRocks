@@ -55,19 +55,6 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-pub(super) fn prepare(name: &str, arguments: &[FunctionArgument]) -> ScalarEvaluationInstance {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
-    let request = FunctionBindingRequest {
-        expected_result_type: None,
-        arguments,
-        logical_argument_count: arguments.len(),
-    };
-    let bound = catalog
-        .resolve_bound_user(name, FunctionKind::Scalar, request, &Control)
-        .unwrap();
-    prepare_bound(&catalog, bound, request)
-}
-
 pub(super) fn prepare_bound(
     catalog: &EngineFunctionCatalog,
     bound: ResolvedFunctionBinding,

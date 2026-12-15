@@ -94,6 +94,10 @@ pub(super) fn evaluate<'a>(
             .filter(|n| *n <= isize::MAX as usize)
             .ok_or(KernelFailure::ResourceExhausted)?;
         work.flush()?;
+        #[expect(
+            clippy::large_enum_variant,
+            reason = "One builder per batch stays on the stack to avoid another host-funded allocation."
+        )]
         enum Output {
             Boolean(Vec<Option<bool>>),
             Text(Vec<Option<String>>),
