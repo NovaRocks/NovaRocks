@@ -72,7 +72,7 @@ pub(super) struct OwnedMysqlTransaction {
 
 enum DataCommitOutcome {
     Committed,
-    BeforeDispatchFailure(StateStoreError),
+    BeforeCommitCallFailure(StateStoreError),
     Unknown(StateStoreError),
 }
 
@@ -299,24 +299,24 @@ async fn write_actor(
     let mut state = match result {
         Ok(state) => {
             if ready.send(Ok(())).is_err() {
-                // Nobody is left to drive this transaction. Nothing was
-                // dispatched, so the attempt is provably effect-free.
-                state.cancel_attempt_before_dispatch();
+                // Nobody is left to drive this transaction. No write
+                // was possible, so the attempt is provably effect-free.
+                state.cancel_attempt_before_write();
                 return;
             }
             state
         }
         Err((attempt, error)) => {
-            let _ = attempt.cancel_before_dispatch();
+            let _ = attempt.cancel_before_write();
             let _ = ready.send(Err(error));
             return;
         }
     };
     // Every exit below is reached before `commit_inner` runs, and `commit_inner`
-    // owns the only `mark_dispatched` call, so each of them closes the attempt
+    // owns the only `mark_write_possible` call, so each of them closes the attempt
     // as provably effect-free rather than leaving `Slot::drop` to infer it.
-    // Stating it here is what keeps the claim true if the dispatch point ever
-    // moves: an already-dispatched attempt makes these calls fail loudly.
+    // Stating it here is what keeps the claim true if the marker moves.
+    // Cancellation will fail loudly if a write was already possible.
     while let Some(command) = commands.recv().await {
         match command {
             WriteCommand::Get { key, response } => {
@@ -324,7 +324,7 @@ async fn write_actor(
                 let terminal = !state.transaction_active();
                 let _ = response.send(result);
                 if terminal {
-                    state.cancel_attempt_before_dispatch();
+                    state.cancel_attempt_before_write();
                     return;
                 }
             }
@@ -333,7 +333,7 @@ async fn write_actor(
                 let terminal = !state.transaction_active();
                 let _ = response.send(result);
                 if terminal {
-                    state.cancel_attempt_before_dispatch();
+                    state.cancel_attempt_before_write();
                     return;
                 }
             }
@@ -360,7 +360,7 @@ async fn write_actor(
                 // An abort never reserves and never writes, so the attempt is
                 // closed as having had no effect rather than settled from
                 // evidence there is none of.
-                state.cancel_attempt_before_dispatch();
+                state.cancel_attempt_before_write();
                 let _ = response.send(result);
                 return;
             }
@@ -376,7 +376,7 @@ async fn write_actor(
         }
     }
     // The caller dropped the transaction without committing or aborting.
-    state.cancel_attempt_before_dispatch();
+    state.cancel_attempt_before_write();
 }
 
 async fn initialize_write_actor(
@@ -854,14 +854,14 @@ impl OwnedMysqlTransaction {
 
     async fn commit_native(mut self) -> DataCommitOutcome {
         if !self.active {
-            return DataCommitOutcome::BeforeDispatchFailure(transaction_finished());
+            return DataCommitOutcome::BeforeCommitCallFailure(transaction_finished());
         }
         let Some(connection) = self.connection.take() else {
-            return DataCommitOutcome::BeforeDispatchFailure(transaction_finished());
+            return DataCommitOutcome::BeforeCommitCallFailure(transaction_finished());
         };
         self.statement_in_flight = true;
-        let result = super::commit::NativeCommitDispatcher::dispatch(
-            &super::commit::MysqlNativeCommitDispatcher,
+        let result = super::commit::NativeCommitCaller::call(
+            &super::commit::MysqlNativeCommitCaller,
             connection,
             self.deadline,
         )
@@ -876,15 +876,17 @@ impl OwnedMysqlTransaction {
                 self.connection = Some(connection);
                 DataCommitOutcome::Committed
             }
-            Err(error) if result.phase == super::commit::NativeCommitPhase::BeforeDispatch => {
+            Err(error) if result.phase == super::commit::NativeCommitPhase::BeforeCall => {
                 let Some(connection) = result.connection else {
-                    return DataCommitOutcome::BeforeDispatchFailure(error);
+                    return DataCommitOutcome::BeforeCommitCallFailure(error);
                 };
                 self.connection = Some(connection);
                 self.active = true;
                 match self.rollback_inner().await {
-                    Ok(()) => DataCommitOutcome::BeforeDispatchFailure(error),
-                    Err(rollback_error) => DataCommitOutcome::BeforeDispatchFailure(rollback_error),
+                    Ok(()) => DataCommitOutcome::BeforeCommitCallFailure(error),
+                    Err(rollback_error) => {
+                        DataCommitOutcome::BeforeCommitCallFailure(rollback_error)
+                    }
                 }
             }
             Err(error) => DataCommitOutcome::Unknown(error),
@@ -1505,12 +1507,12 @@ impl MysqlWriteActorState {
     }
 
     /// Records that this attempt never reached storage.
-    fn cancel_attempt_before_dispatch(&self) {
-        if let Err(error) = self.attempt.cancel_before_dispatch() {
+    fn cancel_attempt_before_write(&self) {
+        if let Err(error) = self.attempt.cancel_before_write() {
             tracing::warn!(
                 provider = "mysql",
                 %error,
-                "MySQL could not close an undispatched write attempt"
+                "MySQL could not close a reserved write attempt"
             );
         }
     }
@@ -1530,9 +1532,9 @@ impl MysqlWriteActorState {
         let _operation = operation;
         // Everything above this line is reads and rollbacks: the reservation
         // below is the first statement that can leave a trace a later reader
-        // might see, so the attempt is marked dispatched before it, not before
-        // the data commit.
-        if let Err(error) = self.attempt.mark_dispatched() {
+        // might see. Mark the write possible here. The native data COMMIT
+        // call has its own later start point.
+        if let Err(error) = self.attempt.mark_write_possible() {
             return CommitOutcome::DefiniteFailure(error);
         }
         let attempt = self.attempt.id();
@@ -1547,7 +1549,7 @@ impl MysqlWriteActorState {
             Err(error) => {
                 return classify_terminalized_prepare(
                     error,
-                    self.terminalize_undispatched(attempt).await,
+                    self.terminalize_before_data_commit(attempt).await,
                 );
             }
         }
@@ -1560,7 +1562,7 @@ impl MysqlWriteActorState {
                 Err(error) => {
                     return classify_terminalized_prepare(
                         error,
-                        self.terminalize_undispatched(attempt).await,
+                        self.terminalize_before_data_commit(attempt).await,
                     );
                 }
             };
@@ -1576,10 +1578,10 @@ impl MysqlWriteActorState {
                     DataCommitOutcome::Committed => {
                         CommitOutcome::Committed(CommitReceipt { attempt, revision })
                     }
-                    DataCommitOutcome::BeforeDispatchFailure(error) => {
+                    DataCommitOutcome::BeforeCommitCallFailure(error) => {
                         classify_terminalized_prepare(
                             error,
-                            self.terminalize_undispatched(attempt).await,
+                            self.terminalize_before_data_commit(attempt).await,
                         )
                     }
                     DataCommitOutcome::Unknown(error) => CommitOutcome::CommitUnknown(error),
@@ -1589,12 +1591,12 @@ impl MysqlWriteActorState {
         }
     }
 
-    async fn terminalize_undispatched(
+    async fn terminalize_before_data_commit(
         &self,
         attempt: AttemptId,
     ) -> Result<super::commit::TerminalizeDecision, StateStoreError> {
         let cleanup_deadline = Instant::now() + std::time::Duration::from_secs(2);
-        super::commit::terminalize_undispatched(
+        super::commit::terminalize_before_data_commit(
             Arc::clone(&self.pool),
             &self.codec,
             attempt,
@@ -1610,7 +1612,7 @@ impl MysqlWriteActorState {
         if let Ok(transaction) = self.take_transaction() {
             let _ = transaction.rollback().await;
         }
-        let terminalization = self.terminalize_undispatched(self.attempt.id()).await;
+        let terminalization = self.terminalize_before_data_commit(self.attempt.id()).await;
         classify_prepare_failure(PrepareFailureEvidence {
             prepare_error,
             terminalization,

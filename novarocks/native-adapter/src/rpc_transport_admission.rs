@@ -552,7 +552,7 @@ impl RpcTransportAdmission {
         Arc::clone(&self.core.coordinator_outgoing_changed).notified_owned()
     }
 
-    /// Register the original outgoing request at its actual dispatch boundary.
+    /// Register the original outgoing request at its local submission boundary.
     /// This is an exit observation, not another admission position or wallet.
     pub(crate) fn register_coordinator_outgoing_call(
         &self,

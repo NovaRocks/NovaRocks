@@ -31,7 +31,7 @@
 //! A commit runs on a blocking worker the caller does not own. While that
 //! worker is alive the row can still appear, so reading "no row" proves
 //! nothing, and the honest answer is [`AttemptOutcome::Unresolved`]. Each
-//! dispatch therefore registers a liveness ticket owned by the worker task; the
+//! commit therefore registers a liveness ticket owned by the worker task; the
 //! ticket is released when that task ends, panic included, and only then may
 //! absence be read as a denial.
 //!
@@ -68,24 +68,23 @@ use super::txn::{operation_error, revision_token};
 /// without bound would be the worse answer.
 const MAX_DEFERRED_RELEASES: usize = 1024;
 
-type Dispatches = Arc<Mutex<HashMap<AttemptId, Arc<DispatchState>>>>;
+type CommitLiveness = Arc<Mutex<HashMap<AttemptId, Arc<CommitLivenessState>>>>;
 
 #[derive(Debug, Default)]
-struct DispatchState {
+struct CommitLivenessState {
     finished: AtomicBool,
 }
 
-/// Records that one physical commit worker is still running.
+/// Keeps the attempt unresolved while its transaction can still affect storage.
 ///
-/// The worker task owns the guard; dropping it -- by returning, by being
-/// dropped, or by unwinding from a panic -- is what marks the dispatch
-/// finished. Nothing else may set that flag, because nothing else knows the
-/// worker has stopped touching the database.
-pub(super) struct DispatchGuard {
-    state: Arc<DispatchState>,
+/// The blocking worker holds the guard through return or unwind. If the
+/// original commit is withdrawn before publication, its transaction retains
+/// the guard until rollback and connection close have actually returned.
+pub(super) struct CommitLivenessGuard {
+    state: Arc<CommitLivenessState>,
 }
 
-impl Drop for DispatchGuard {
+impl Drop for CommitLivenessGuard {
     fn drop(&mut self) {
         self.state.finished.store(true, Ordering::Release);
     }
@@ -95,7 +94,7 @@ enum Liveness {
     InFlight,
     Finished,
     /// No liveness record: either the evidence was already released or this
-    /// dispatch was never registered. Nothing can be proven either way.
+    /// commit was never registered. Nothing can be proven either way.
     Unrecorded,
 }
 
@@ -154,7 +153,7 @@ pub(super) struct SqliteCommitEvidence {
     /// opening a database file and never borrow a live transaction's
     /// connection.
     connection: Arc<ConnectionCustody>,
-    dispatches: Dispatches,
+    commit_liveness: CommitLiveness,
     /// Releases that could not be performed when they were due. Retried on the
     /// next evidence operation rather than abandoned.
     deferred: Mutex<VecDeque<AttemptId>>,
@@ -180,7 +179,7 @@ impl SqliteCommitEvidence {
                 #[cfg(test)]
                 legacy_pause: Mutex::new(None),
             }),
-            dispatches: Arc::new(Mutex::new(HashMap::new())),
+            commit_liveness: Arc::new(Mutex::new(HashMap::new())),
             deferred: Mutex::new(VecDeque::new()),
             #[cfg(test)]
             fail_next_release: AtomicBool::new(false),
@@ -254,33 +253,33 @@ impl SqliteCommitEvidence {
         self.deferred.lock().expect("deferred releases").len()
     }
 
-    /// Registers a dispatch and hands back the guard the worker must own.
+    /// Registers commit liveness and hands back the guard the worker must own.
     ///
-    /// This runs before the attempt is marked dispatched, so an observer can
-    /// never catch a dispatched attempt for which this provider holds no
+    /// This runs before the write is marked possible, so an observer can
+    /// never catch a possible write for which this provider holds no
     /// liveness record.
-    pub(super) fn register_dispatch(&self, attempt: AttemptId) -> DispatchGuard {
-        let state = Arc::new(DispatchState::default());
-        if let Ok(mut dispatches) = self.dispatches.lock() {
-            dispatches.insert(attempt, Arc::clone(&state));
+    pub(super) fn register_commit_liveness(&self, attempt: AttemptId) -> CommitLivenessGuard {
+        let state = Arc::new(CommitLivenessState::default());
+        if let Ok(mut commit_liveness) = self.commit_liveness.lock() {
+            commit_liveness.insert(attempt, Arc::clone(&state));
         }
-        DispatchGuard { state }
+        CommitLivenessGuard { state }
     }
 
-    pub(super) fn register_original_dispatch(
+    pub(super) fn register_original_commit_liveness(
         &self,
         attempt: AttemptId,
-    ) -> Result<DispatchGuard, StateStoreError> {
-        let state = Arc::new(DispatchState::default());
-        let mut dispatches = self
-            .dispatches
+    ) -> Result<CommitLivenessGuard, StateStoreError> {
+        let state = Arc::new(CommitLivenessState::default());
+        let mut commit_liveness = self
+            .commit_liveness
             .lock()
-            .map_err(|_| internal("SQLite dispatch receiving is poisoned"))?;
-        if dispatches.contains_key(&attempt) {
-            return Err(internal("SQLite original dispatch already exists"));
+            .map_err(|_| internal("SQLite commit liveness registry is poisoned"))?;
+        if commit_liveness.contains_key(&attempt) {
+            return Err(internal("SQLite original commit already registered"));
         }
-        dispatches.insert(attempt, state.clone());
-        Ok(DispatchGuard { state })
+        commit_liveness.insert(attempt, state.clone());
+        Ok(CommitLivenessGuard { state })
     }
 
     pub(super) fn adjudicate_original_blocking(&self, attempt: AttemptId) -> AttemptOutcome {
@@ -304,7 +303,7 @@ impl SqliteCommitEvidence {
             ));
         }
         self.check_release_failure()?;
-        delete_evidence_blocking(&self.connection, &self.dispatches, attempt)
+        delete_evidence_blocking(&self.connection, &self.commit_liveness, attempt)
     }
 
     fn check_release_failure(&self) -> Result<(), StateStoreError> {
@@ -319,9 +318,9 @@ impl SqliteCommitEvidence {
     }
 
     /// Drops the liveness record for an attempt that never reached a worker.
-    pub(super) fn forget_dispatch(&self, attempt: AttemptId) {
-        if let Ok(mut dispatches) = self.dispatches.lock() {
-            dispatches.remove(&attempt);
+    pub(super) fn forget_commit_liveness(&self, attempt: AttemptId) {
+        if let Ok(mut commit_liveness) = self.commit_liveness.lock() {
+            commit_liveness.remove(&attempt);
         }
     }
 
@@ -340,10 +339,10 @@ impl SqliteCommitEvidence {
     }
 
     fn liveness(&self, attempt: AttemptId) -> Liveness {
-        let Ok(dispatches) = self.dispatches.lock() else {
+        let Ok(commit_liveness) = self.commit_liveness.lock() else {
             return Liveness::Unrecorded;
         };
-        match dispatches.get(&attempt) {
+        match commit_liveness.get(&attempt) {
             Some(state) if state.finished.load(Ordering::Acquire) => Liveness::Finished,
             Some(_) => Liveness::InFlight,
             None => Liveness::Unrecorded,
@@ -383,11 +382,11 @@ impl SqliteCommitEvidence {
     async fn delete_evidence(&self, attempt: AttemptId) -> Result<(), StateStoreError> {
         self.check_release_failure()?;
         let connection = Arc::clone(&self.connection);
-        let dispatches = Arc::clone(&self.dispatches);
+        let commit_liveness = Arc::clone(&self.commit_liveness);
         tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             connection.pause_legacy_worker();
-            delete_evidence_blocking(&connection, &dispatches, attempt)
+            delete_evidence_blocking(&connection, &commit_liveness, attempt)
         })
         .await
         .map_err(|_| internal("SQLite commit evidence worker failed"))?
@@ -405,7 +404,7 @@ fn adjudicate_on_connection(connection: &Connection, attempt: AttemptId) -> Atte
 
 fn delete_evidence_blocking(
     connection: &Mutex<Connection>,
-    dispatches: &Mutex<HashMap<AttemptId, Arc<DispatchState>>>,
+    commit_liveness: &Mutex<HashMap<AttemptId, Arc<CommitLivenessState>>>,
     attempt: AttemptId,
 ) -> Result<(), StateStoreError> {
     {
@@ -419,9 +418,9 @@ fn delete_evidence_blocking(
             )
             .map_err(|error| operation_error(&error, "failed to release SQLite commit evidence"))?;
     }
-    let retired = dispatches
+    let retired = commit_liveness
         .lock()
-        .map_err(|_| internal("SQLite dispatch receiving is poisoned"))?
+        .map_err(|_| internal("SQLite commit liveness registry is poisoned"))?
         .remove(&attempt);
     drop(retired);
     Ok(())

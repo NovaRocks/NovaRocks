@@ -85,13 +85,13 @@ pub enum RunFailure<E = StateStoreError> {
 /// creates a new budget, so any outer recovery loop must impose its own bound.
 ///
 /// Each replay reserves a fresh attempt from the same open StateStore instance.
-/// A dispatched commit that times out returns the exact observation capability
+/// A commit call that times out returns the exact observation capability
 /// issued with that attempt; callers must resolve it or establish the effect by
 /// an authoritative read before starting new work. Dropping or cancelling this
 /// future must likewise be treated as possibly committed because cancellation
-/// can race a dispatched provider commit. `DeadlineExceeded` is returned only
-/// before commit dispatch; `CommitUnknown` means the runner lost certainty
-/// after dispatch.
+/// can race a provider commit. `DeadlineExceeded` is returned only
+/// before calling commit. `CommitUnknown` means the runner lost certainty
+/// after entering commit.
 pub async fn run_side_effect_free<T, F>(
     store: &dyn StateStore,
     metrics: &dyn StateStoreRunMetrics,
@@ -571,7 +571,7 @@ mod original_tests {
         assert_eq!(actual.id().scope(), store.attempts().scope());
         assert_eq!(
             actual.publication_state().unwrap(),
-            novarocks_state_store::CommitObservationState::NotDispatched
+            novarocks_state_store::CommitObservationState::NotYetWritten
         );
         assert_eq!(store.attempts().outstanding(), 1);
         drop(actual);
@@ -597,7 +597,7 @@ mod original_tests {
     }
 
     // Pure runner policy seam only: this does not implement a provider or
-    // fabricate a dispatched/actual-exit receipt. Keep the real reservation.
+    // fabricate a write marker or actual-exit receipt. Keep the real reservation.
     struct BareCommitFailure {
         raw: StateStoreExecutionFailure,
         attempt: Mutex<Option<WriteAttempt>>,

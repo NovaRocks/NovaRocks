@@ -17,7 +17,7 @@
 
 //! Exact membership and outcome arbitration for an emitted Backend batch.
 
-use super::OperationDispatcher;
+use super::OperationSendQueue;
 use crate::{
     effect::{AttemptEffectId, DispatchBatch, OperationIntent},
     error::TaskExecutionError,
@@ -48,7 +48,7 @@ pub(crate) enum PriorReplyRoute {
     AlreadySettled,
 }
 
-impl OperationDispatcher {
+impl OperationSendQueue {
     pub(crate) fn accept_emitted(
         &mut self,
         batch: &DispatchBatch,

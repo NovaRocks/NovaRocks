@@ -64,7 +64,7 @@ pub struct InMemoryStateStore {
     limits: StateStoreLimits,
     attempts: AttemptSupervisor,
     inner: Arc<Mutex<Inner>>,
-    post_dispatch_hold: Arc<Mutex<Option<Arc<InMemoryCommitHold>>>>,
+    in_flight_commit_hold: Arc<Mutex<Option<Arc<InMemoryCommitHold>>>>,
 }
 
 struct Inner {
@@ -212,7 +212,7 @@ impl InMemoryStateStore {
             limits,
             attempts: AttemptSupervisor::new(outstanding_attempts, adjudicator),
             inner,
-            post_dispatch_hold: Arc::new(Mutex::new(None)),
+            in_flight_commit_hold: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -222,12 +222,12 @@ impl InMemoryStateStore {
     }
 
     #[cfg(test)]
-    fn arm_post_dispatch(&self) -> Arc<InMemoryCommitHold> {
+    fn arm_in_flight_commit(&self) -> Arc<InMemoryCommitHold> {
         let hold = InMemoryCommitHold::new();
         *self
-            .post_dispatch_hold
+            .in_flight_commit_hold
             .lock()
-            .expect("in-memory post-dispatch hold") = Some(Arc::clone(&hold));
+            .expect("in-memory in-flight commit hold") = Some(Arc::clone(&hold));
         hold
     }
 }
@@ -540,7 +540,7 @@ impl StateStore for InMemoryStateStore {
             completed: false,
             limits: self.limits.clone(),
             inner: Arc::clone(&self.inner),
-            post_dispatch_hold: Arc::clone(&self.post_dispatch_hold),
+            in_flight_commit_hold: Arc::clone(&self.in_flight_commit_hold),
         }))
     }
 
@@ -600,7 +600,7 @@ struct InMemoryWriteTransaction {
     completed: bool,
     limits: StateStoreLimits,
     inner: Arc<Mutex<Inner>>,
-    post_dispatch_hold: Arc<Mutex<Option<Arc<InMemoryCommitHold>>>>,
+    in_flight_commit_hold: Arc<Mutex<Option<Arc<InMemoryCommitHold>>>>,
 }
 
 impl InMemoryWriteTransaction {
@@ -665,11 +665,9 @@ impl Drop for InMemoryWriteTransaction {
         if self.completed {
             return;
         }
-        // Never dispatched: the attempt is provably free of write effect, and
-        // saying so is what lets the supervisor reclaim its slot. If it was
-        // dispatched this call fails and is ignored -- an abandoned dispatch is
-        // decided by evidence below, not by the handle going away.
-        let _ = self.attempt.cancel_before_dispatch();
+        // Close a reserved attempt so the supervisor can reclaim the slot.
+        // Once a write is possible only evidence can decide the outcome.
+        let _ = self.attempt.cancel_before_write();
         abandon_evidence(&self.inner, self.attempt.id());
     }
 }
@@ -689,7 +687,7 @@ impl ReadTransaction for InMemoryWriteTransaction {
 
     async fn abort(mut self: Box<Self>) -> Result<(), StateStoreError> {
         self.completed = true;
-        let _ = self.attempt.cancel_before_dispatch();
+        let _ = self.attempt.cancel_before_write();
         abandon_evidence(&self.inner, self.attempt.id());
         Ok(())
     }
@@ -724,17 +722,17 @@ impl WriteTransaction for InMemoryWriteTransaction {
 
     async fn commit(mut self: Box<Self>) -> CommitOutcome {
         let hold = self
-            .post_dispatch_hold
+            .in_flight_commit_hold
             .lock()
-            .expect("in-memory post-dispatch hold")
+            .expect("in-memory in-flight commit hold")
             .take();
-        // Dispatch is recorded before anything can touch storage: from here a
+        // A write is marked possible before storage can be touched: from here a
         // dropped handle is a cleanup debt, not a free slot.
-        if let Err(error) = self.attempt.mark_dispatched() {
+        if let Err(error) = self.attempt.mark_write_possible() {
             return CommitOutcome::DefiniteFailure(error);
         }
         let outcome = if let Some(hold) = hold {
-            self.commit_after_post_dispatch(hold).await
+            self.commit_with_hold(hold).await
         } else {
             let mut inner = self.inner.lock().expect("in-memory state store");
             apply_commit(
@@ -757,7 +755,7 @@ impl InMemoryWriteTransaction {
     /// verdict. That split is the whole point: if the caller is cancelled or
     /// its answer is lost, the attempt stays in doubt and has to be adjudicated
     /// from evidence, exactly as it would across a real connection.
-    async fn commit_after_post_dispatch(&self, hold: Arc<InMemoryCommitHold>) -> CommitOutcome {
+    async fn commit_with_hold(&self, hold: Arc<InMemoryCommitHold>) -> CommitOutcome {
         let cancelled = Arc::new(AtomicBool::new(false));
         let mut guard = CommitAbandonGuard {
             cancelled: Arc::clone(&cancelled),
@@ -784,7 +782,7 @@ impl InMemoryWriteTransaction {
         let outcome = outcome_rx.await.unwrap_or_else(|_| {
             CommitOutcome::DefiniteFailure(StateStoreError::new(
                 StateStoreErrorKind::Internal,
-                "in-memory post-dispatch worker stopped",
+                "in-memory in-flight commit worker stopped",
             ))
         });
         guard.armed = false;
@@ -1039,45 +1037,45 @@ mod tests {
 
     use super::*;
     use crate::conformance::{
-        FaultGate, FaultInjectingStateStore, FaultStateStoreFactory, PostDispatchControl,
-        PostDispatchController, PostDispatchScenario, StateStoreFactory, StateStoreFaultFixture,
-        run_attempt_suite, run_basic_suite, run_fault_suite,
+        FaultGate, FaultInjectingStateStore, FaultStateStoreFactory, InFlightCommitControl,
+        InFlightCommitController, InFlightCommitScenario, StateStoreFactory,
+        StateStoreFaultFixture, run_attempt_suite, run_basic_suite, run_fault_suite,
     };
 
     /// Small on purpose: the attempt suite fills the instance to its ceiling,
     /// and a 1024-slot default would say nothing about the accounting.
     const CONFORMANCE_ATTEMPT_CAPACITY: usize = 4;
 
-    struct InMemoryPostDispatchController {
+    struct InMemoryInFlightCommitController {
         fault: Arc<FaultInjectingStateStore>,
         store: Arc<InMemoryStateStore>,
     }
 
     #[async_trait]
-    impl PostDispatchController for InMemoryPostDispatchController {
-        async fn arm(&self, scenario: PostDispatchScenario) -> Box<dyn PostDispatchControl> {
+    impl InFlightCommitController for InMemoryInFlightCommitController {
+        async fn arm(&self, scenario: InFlightCommitScenario) -> Box<dyn InFlightCommitControl> {
             let gate = FaultGate::new();
-            let hold = self.store.arm_post_dispatch();
+            let hold = self.store.arm_in_flight_commit();
             match scenario {
-                PostDispatchScenario::CancelWaiterBeforeApply => {
-                    self.fault.pause_next_post_dispatch(gate.clone())
+                InFlightCommitScenario::CancelWaiterBeforeApply => {
+                    self.fault.pause_next_in_flight_commit(gate.clone())
                 }
-                PostDispatchScenario::LoseCommittedResponse => {
-                    self.fault.lose_next_post_dispatch_response(gate.clone())
+                InFlightCommitScenario::LoseCommittedResponse => {
+                    self.fault.lose_next_in_flight_commit_response(gate.clone())
                 }
             }
-            Box::new(InMemoryPostDispatchControl { gate, hold })
+            Box::new(InMemoryInFlightCommitControl { gate, hold })
         }
     }
 
-    struct InMemoryPostDispatchControl {
+    struct InMemoryInFlightCommitControl {
         gate: FaultGate,
         hold: Arc<InMemoryCommitHold>,
     }
 
     #[async_trait]
-    impl PostDispatchControl for InMemoryPostDispatchControl {
-        async fn wait_dispatched(&self) {
+    impl InFlightCommitControl for InMemoryInFlightCommitControl {
+        async fn wait_reached(&self) {
             self.gate.wait_reached().await;
             self.gate.wait_armed().await;
         }
@@ -1133,8 +1131,8 @@ mod tests {
                 let in_memory = reference_store();
                 let store: Arc<dyn StateStore> = in_memory.clone();
                 let fault = FaultInjectingStateStore::new(store);
-                let controller: Arc<dyn PostDispatchController> =
-                    Arc::new(InMemoryPostDispatchController {
+                let controller: Arc<dyn InFlightCommitController> =
+                    Arc::new(InMemoryInFlightCommitController {
                         fault: Arc::clone(&fault),
                         store: in_memory,
                     });

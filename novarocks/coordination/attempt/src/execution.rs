@@ -69,7 +69,7 @@ use crate::start::PayloadRef;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::AttemptRequestToken as AcceptedRootControlRequest;
 
-use super::dispatch::{DispatchOperationState, LocalQueueCapacity, OperationDispatcher};
+use super::dispatch::{DispatchOperationState, LocalQueueCapacity, OperationSendQueue};
 use super::error::TaskExecutionError;
 use super::graph::TaskGraph;
 #[cfg(test)]
@@ -252,7 +252,7 @@ pub struct QueryTaskExecution {
     owners: BTreeMap<ParticipationRef, ParticipationOwner>,
     diagnostics: Option<crate::diagnostics::controller::DiagnosticCollector>,
     diagnostic_sources: crate::diagnostics::sources::DiagnosticSourcesState,
-    dispatcher: OperationDispatcher,
+    dispatcher: OperationSendQueue,
     edges: EdgeOpenTracker,
     derived_edges: EdgeDerivations,
     stage_demand: crate::stage::demand::StageDemandObservations,
@@ -446,7 +446,7 @@ impl QueryTaskExecution {
             );
         }
 
-        let dispatcher = OperationDispatcher::new(budget, transport);
+        let dispatcher = OperationSendQueue::new(budget, transport);
         let (graph, seeds) = graph.into_seeds();
         let mut stage_tasks = BTreeMap::<StageId, BTreeMap<TaskId, RemoteTask>>::new();
         let mut stage_of_task = BTreeMap::<TaskId, StageId>::new();
@@ -602,7 +602,7 @@ impl QueryTaskExecution {
     }
 
     #[cfg(test)]
-    pub const fn dispatcher(&self) -> &OperationDispatcher {
+    pub const fn dispatcher(&self) -> &OperationSendQueue {
         &self.dispatcher
     }
 

@@ -40,8 +40,8 @@ use novarocks_state_store::{
 };
 #[cfg(feature = "state-store-test-hooks")]
 use novarocks_state_store_mysql::test_support::{
-    MysqlCommitTestApi, MysqlOpenGatePhase, MysqlPostDispatchTestControl,
-    MysqlPrepareRollbackFailure, MysqlStatementTestApi, arm_mysql_open_gate, hold_connection,
+    MysqlCommitTestApi, MysqlCommitTestControl, MysqlOpenGatePhase, MysqlPrepareRollbackFailure,
+    MysqlStatementTestApi, arm_mysql_open_gate, hold_connection,
 };
 use novarocks_state_store_mysql::test_support::{
     MysqlOccTestApi, MysqlProviderTestHarness, MysqlSchemaColumnSnapshot, MysqlSchemaMutation,
@@ -60,8 +60,8 @@ use uuid::Version;
 mod common;
 
 use novarocks_state_store_testkit::conformance::{
-    self as state_store_conformance, FaultStateStoreFactory, PostDispatchControl,
-    PostDispatchController, PostDispatchScenario, StateStoreFactory, StateStoreFaultFixture,
+    self as state_store_conformance, FaultStateStoreFactory, InFlightCommitControl,
+    InFlightCommitController, InFlightCommitScenario, StateStoreFactory, StateStoreFaultFixture,
 };
 
 const CLUSTER_ID: &str = "mysql-schema-test-cluster";
@@ -223,31 +223,31 @@ fn assert_committed(outcome: CommitOutcome) {
 }
 
 #[cfg(feature = "state-store-test-hooks")]
-struct MysqlPostDispatchController;
+struct MysqlInFlightCommitController;
 
 #[cfg(feature = "state-store-test-hooks")]
 #[async_trait]
-impl PostDispatchController for MysqlPostDispatchController {
-    async fn arm(&self, scenario: PostDispatchScenario) -> Box<dyn PostDispatchControl> {
-        Box::new(MysqlPostDispatchControl {
-            inner: MysqlCommitTestApi::arm_shared_post_dispatch(matches!(
+impl InFlightCommitController for MysqlInFlightCommitController {
+    async fn arm(&self, scenario: InFlightCommitScenario) -> Box<dyn InFlightCommitControl> {
+        Box::new(MysqlInFlightCommitControl {
+            inner: MysqlCommitTestApi::arm_shared_in_flight_commit(matches!(
                 scenario,
-                PostDispatchScenario::LoseCommittedResponse
+                InFlightCommitScenario::LoseCommittedResponse
             )),
         })
     }
 }
 
 #[cfg(feature = "state-store-test-hooks")]
-struct MysqlPostDispatchControl {
-    inner: MysqlPostDispatchTestControl,
+struct MysqlInFlightCommitControl {
+    inner: MysqlCommitTestControl,
 }
 
 #[cfg(feature = "state-store-test-hooks")]
 #[async_trait]
-impl PostDispatchControl for MysqlPostDispatchControl {
-    async fn wait_dispatched(&self) {
-        self.inner.wait_dispatched().await;
+impl InFlightCommitControl for MysqlInFlightCommitControl {
+    async fn wait_reached(&self) {
+        self.inner.wait_reached().await;
     }
 
     async fn wait_waiter_cancelled(&self) {
@@ -352,7 +352,7 @@ fn mysql_fault_factory(
         Box::pin(async move {
             Ok(StateStoreFaultFixture::new(
                 opening.await?,
-                Arc::new(MysqlPostDispatchController),
+                Arc::new(MysqlInFlightCommitController),
             ))
         })
     })
@@ -3000,7 +3000,7 @@ async fn mysql_commit_progresses_with_single_connection_pool() {
 
 #[cfg(feature = "state-store-test-hooks")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn mysql_commit_predispatch_gate_deadline_terminalizes() {
+async fn mysql_commit_before_call_gate_deadline_terminalizes() {
     let database = TestDatabase::provision("task6_predispatch_deadline", "predispatch_deadline");
     let mut runtime =
         MysqlProviderTestHarness::boot(fixture_client_config()).expect("construct MySQL runtime");
@@ -3008,11 +3008,11 @@ async fn mysql_commit_predispatch_gate_deadline_terminalizes() {
         .await
         .expect("open MySQL state store");
     let (attempt, observation) = observed_attempt(&store);
-    let control = MysqlCommitTestApi::arm_shared_post_dispatch(false);
+    let control = MysqlCommitTestApi::arm_shared_in_flight_commit(false);
     let mut writer = store
-        .begin_write(attempt, "pre-dispatch deadline")
+        .begin_write(attempt, "pre-COMMIT deadline")
         .await
-        .expect("begin pre-dispatch deadline writer");
+        .expect("begin pre-COMMIT deadline writer");
     writer
         .put(
             key(Bytes::from_static(b"predispatch/deadline")),
@@ -3020,17 +3020,17 @@ async fn mysql_commit_predispatch_gate_deadline_terminalizes() {
             Precondition::Any,
         )
         .await
-        .expect("stage pre-dispatch deadline mutation");
+        .expect("stage pre-COMMIT deadline mutation");
     let waiter = tokio::spawn(async move { writer.commit().await });
-    control.wait_dispatched().await;
+    control.wait_reached().await;
     assert_eq!(
         observation
             .outcome()
             .await
-            .expect("resolve gated pre-dispatch commit"),
+            .expect("resolve gated attempt before COMMIT"),
         AttemptOutcome::Unresolved
     );
-    let outcome = waiter.await.expect("join pre-dispatch deadline waiter");
+    let outcome = waiter.await.expect("join pre-COMMIT deadline waiter");
     assert!(
         matches!(
             outcome,
@@ -3043,7 +3043,7 @@ async fn mysql_commit_predispatch_gate_deadline_terminalizes() {
         observation
             .outcome()
             .await
-            .expect("resolve terminalized pre-dispatch commit"),
+            .expect("resolve attempt terminalized before COMMIT"),
         AttemptOutcome::NotCommitted
     );
     drop(store);
@@ -3157,7 +3157,7 @@ async fn mysql_prepare_error_reports_unknown_when_terminalization_cannot_checkou
         .await
         .expect("stage terminalization timeout mutation");
     let waiter = tokio::spawn(async move { writer.commit().await });
-    terminalization.wait_dispatched().await;
+    terminalization.wait_reached().await;
     let held = hold_connection(&runtime, &database.name, Duration::from_secs(4))
         .await
         .expect("exhaust pool before terminalization checkout");
@@ -3210,14 +3210,14 @@ async fn mysql_prepare_error_terminalization_timeout_destroys_locked_connection(
         .await
         .expect("stage locked terminalization mutation");
     let waiter = tokio::spawn(async move { writer.commit().await });
-    terminalization.wait_dispatched().await;
+    terminalization.wait_reached().await;
     let blocker = MysqlCommitTestApi::hold_ledger_lock(&runtime, &database.name, attempt_id)
         .await
         .expect("lock own pending ledger row");
     MysqlStatementTestApi::reset_last_explicit_destroy();
     let terminalization_query = MysqlCommitTestApi::arm_terminalization_query();
     terminalization.allow_provider_progress();
-    terminalization_query.wait_dispatched().await;
+    terminalization_query.wait_reached().await;
     let terminalization_connection = terminalization_query.connection_id();
     assert_ne!(terminalization_connection, 0);
     let started = tokio::time::Instant::now();
@@ -3302,7 +3302,7 @@ async fn mysql_prepare_error_prefers_authoritative_committed_receipt() {
         .await
         .expect("stage committed precedence mutation");
     let waiter = tokio::spawn(async move { writer.commit().await });
-    terminalization.wait_dispatched().await;
+    terminalization.wait_reached().await;
     MysqlCommitTestApi::force_committed_ledger(&runtime, &database.name, attempt_id, 91)
         .await
         .expect("publish authoritative committed ledger");
@@ -3415,7 +3415,7 @@ mysql_conformance_suite!(
     "mysql_attempt_suite"
 );
 
-/// MySQL supplies a real post-dispatch control, so it runs the optional group
+/// MySQL supplies a real in-flight commit control, so it runs the optional group
 /// too: the two mandatory groups need only a `StateStoreFactory`.
 #[cfg(feature = "state-store-test-hooks")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3482,7 +3482,7 @@ task6_commit_test!(
     "evidence_released_after_terminal"
 );
 task6_commit_test!(
-    mysql_commit_error_after_dispatch_is_always_unknown,
+    mysql_commit_error_after_call_start_is_always_unknown,
     "dispatch_error_unknown"
 );
 task6_commit_test!(
@@ -3494,7 +3494,7 @@ task6_commit_test!(
     "reservation_deadline"
 );
 task6_commit_test!(
-    mysql_commit_dispatch_deadline_returns_unknown_and_resolves,
+    mysql_commit_call_deadline_returns_unknown_and_resolves,
     "dispatch_deadline"
 );
 task6_commit_test!(

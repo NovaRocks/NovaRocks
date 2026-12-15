@@ -64,17 +64,6 @@ pub(super) const fn outcome_name(outcome: OperationOutcome) -> &'static str {
     }
 }
 
-pub(super) static TASK_DISPATCH_LANE_DEPTH: Lazy<IntGaugeVec> = Lazy::new(|| {
-    IntGaugeVec::new(
-        Opts::new(
-            "novarocks_task_dispatch_lane_depth",
-            "Task operations queued or in flight on one coordinator dispatch lane.",
-        ),
-        &["lane", "phase"],
-    )
-    .expect("register novarocks_task_dispatch_lane_depth")
-});
-
 pub(super) static TASK_OPERATION_BATCH_ITEMS: Lazy<HistogramVec> = Lazy::new(|| {
     HistogramVec::new(
         HistogramOpts::new(
@@ -174,8 +163,7 @@ pub(super) static TASK_ATTEMPT_PUMPS: Lazy<IntCounterVec> = Lazy::new(|| {
 #[cfg(test)]
 pub(crate) fn register_metric_collectors(registry: &Registry) -> Result<(), String> {
     for collector in [
-        Box::new(TASK_DISPATCH_LANE_DEPTH.clone()) as Box<dyn prometheus::core::Collector>,
-        Box::new(TASK_OPERATION_BATCH_ITEMS.clone()),
+        Box::new(TASK_OPERATION_BATCH_ITEMS.clone()) as Box<dyn prometheus::core::Collector>,
         Box::new(TASK_OPERATION_BATCH_BYTES.clone()),
         Box::new(TASK_OPERATION_RECEIPTS.clone()),
         Box::new(TASK_OPERATION_REFUSALS.clone()),
@@ -189,19 +177,6 @@ pub(crate) fn register_metric_collectors(registry: &Registry) -> Result<(), Stri
             .map_err(|error| format!("register task transport metrics failed: {error}"))?;
     }
     Ok(())
-}
-
-/// Publishes one dispatch lane's depth.
-///
-/// The queue belongs to the dispatcher, not to this module, so the owner that
-/// pumps it reports both numbers together and there is exactly one writer.
-pub(crate) fn observe_dispatch_lane(lane: DispatchLane, queued: usize, in_flight: usize) {
-    TASK_DISPATCH_LANE_DEPTH
-        .with_label_values(&[lane_name(lane), "queued"])
-        .set(queued as i64);
-    TASK_DISPATCH_LANE_DEPTH
-        .with_label_values(&[lane_name(lane), "in_flight"])
-        .set(in_flight as i64);
 }
 
 pub(super) fn observe_batch(lane: DispatchLane, items: usize, encoded_bytes: usize) {

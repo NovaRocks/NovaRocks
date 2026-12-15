@@ -174,7 +174,7 @@ pub trait StateStore: Send + Sync {
     /// Begins the one write this attempt authorises.
     ///
     /// The attempt is consumed: a reservation buys exactly one transaction
-    /// body. Failing before anything is dispatched leaves the attempt provably
+    /// body. Failing before a write is possible leaves the attempt provably
     /// without effect.
     async fn begin_write(
         &self,

@@ -1797,6 +1797,15 @@ mod bounded_discard_tests {
         let (first, held) = task.next_update_intent().unwrap().unwrap();
         assert_eq!(first.operation_id(), original.operation_id());
         assert_eq!(held, Some(grant(1)));
+        let (_, next) = task.begin_input_preparation(filter(2), &mut ids).unwrap();
+        assert_eq!(
+            task.complete_input_preparation(next.unwrap().operation_id(), grant(2))
+                .unwrap(),
+            UpdateAdmission::Queued
+        );
+        assert!(task.update_candidate().is_none());
+        assert!(task.next_update_intent().unwrap().is_none());
+        assert_eq!(task.pending_updates(), 1);
         let reply = OperationAcknowledgement {
             operation_id: first.operation_id(),
             kind: OperationKind::UpdateTask,

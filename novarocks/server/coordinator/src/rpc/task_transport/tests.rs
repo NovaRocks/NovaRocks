@@ -4702,13 +4702,6 @@ async fn constructor_refusals_keep_their_actual_producer_facts() {
 fn every_task_transport_collector_registers() {
     let registry = Registry::new();
     register_metric_collectors(&registry).expect("a fresh registry accepts every collector");
-    observe_dispatch_lane(DispatchLane::Create, 3, 1);
-    let names = registry
-        .gather()
-        .into_iter()
-        .map(|family| family.get_name().to_owned())
-        .collect::<Vec<_>>();
-    assert!(names.contains(&"novarocks_task_dispatch_lane_depth".to_owned()));
 }
 
 // -----------------------------------------------------------------------

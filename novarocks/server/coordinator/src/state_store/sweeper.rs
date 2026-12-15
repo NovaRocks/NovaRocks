@@ -23,7 +23,7 @@
 //! the supervisor: the supervisor owns no task, so nothing happens unless a
 //! host asks. This module is that host obligation made real.
 //!
-//! Without it, an attempt whose commit was dispatched and whose handles were
+//! Without it, an attempt marked WritePossible and whose handles were
 //! then dropped keeps two things forever: a capacity slot on the instance, and
 //! a row of provider-side evidence. Enough of them and the instance refuses new
 //! writes while its evidence table grows — which is precisely the failure the
@@ -230,10 +230,10 @@ mod tests {
         ));
         let (sweeper, owner, workers) = fixture(Arc::clone(&store));
 
-        // Dispatch, then lose every handle without settling: the slot stays
+        // Mark a write possible, then lose every handle without settling: the slot stays
         // charged because the write may still be landing.
         let (attempt, observation) = store.attempts().reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         drop(attempt);
         drop(observation);
         assert_eq!(store.attempts().abandoned(), 1);

@@ -200,9 +200,9 @@ impl StateStore for OriginalMemory {
                 gate.release.notified().await;
             }
             if self.unknown_on_commit.load(Ordering::SeqCst) {
-                // Conservative dispatch precedes the provider's owned work;
+                // The write marker precedes the provider's owned work;
                 // the same attempt stays live in pending_commit until resumed.
-                attempt.mark_dispatched().unwrap();
+                attempt.mark_write_possible().unwrap();
             }
             let tx = self
                 .inner
@@ -581,7 +581,7 @@ fn attachment_error_keeps_same_unresolved_observation_and_both_causes() {
     // AttemptId or fabricates a receipt/physical-exit proof.
     let store = InMemoryStateStore::new("unknown-observation-owner");
     let (attempt, observation) = store.attempts().reserve().unwrap();
-    attempt.mark_dispatched().unwrap();
+    attempt.mark_write_possible().unwrap();
     let commit = StateStoreError::new(
         StateStoreErrorKind::ProviderUnavailable,
         "original commit response lost",
@@ -960,7 +960,7 @@ async fn original_receiving_keeps_issued_unknown_during_cancelled_outcome_borrow
         }),
     );
     let (attempt, observation) = supervisor.reserve().unwrap();
-    attempt.mark_dispatched().unwrap();
+    attempt.mark_write_possible().unwrap();
     let failure = StateStoreError::new(
         StateStoreErrorKind::ProviderUnavailable,
         "same original response loss",
@@ -1037,7 +1037,7 @@ async fn original_receiving_preserves_first_cause_across_two_real_attempts() {
     .into_original_failure();
     let (first, first_observation) = supervisor.reserve().unwrap();
     let first_id = first.id();
-    first.mark_dispatched().unwrap();
+    first.mark_write_possible().unwrap();
     receiving
         .record_unknown(&first_observation, &first_cause)
         .unwrap();
@@ -1078,7 +1078,7 @@ async fn original_receiving_preserves_first_cause_across_two_real_attempts() {
 
     let (second, second_observation) = supervisor.reserve().unwrap();
     assert_ne!(second.id(), first_id);
-    second.mark_dispatched().unwrap();
+    second.mark_write_possible().unwrap();
     receiving
         .record_unknown(&second_observation, &second_cause)
         .unwrap();
@@ -1154,7 +1154,7 @@ async fn original_paginated_list_keeps_one_fixed_transaction_context() {
 }
 
 #[tokio::test]
-async fn original_receives_attempt_before_foreign_begin_pending_without_claiming_dispatch() {
+async fn original_receives_attempt_before_foreign_begin_pending_without_marking_write_possible() {
     use novarocks_state_store::CommitObservationState;
     let (_port, execution) = context();
     let store = Arc::new(OriginalMemory::new(execution.clone()));
@@ -1181,7 +1181,7 @@ async fn original_receives_attempt_before_foreign_begin_pending_without_claiming
     let observed = receiving.commit_observation().unwrap();
     assert_eq!(
         observed.publication_state().unwrap(),
-        CommitObservationState::NotDispatched
+        CommitObservationState::NotYetWritten
     );
     assert!(observed.peek().unwrap().is_none());
     assert!(!receiving.has_committed_effect());
@@ -1189,7 +1189,7 @@ async fn original_receives_attempt_before_foreign_begin_pending_without_claiming
     drop(borrower);
     assert_eq!(
         observed.publication_state().unwrap(),
-        CommitObservationState::NotDispatched
+        CommitObservationState::NotYetWritten
     );
     assert_eq!(store.attempts().outstanding(), 1);
     drop((receiving, observed));
@@ -1280,7 +1280,7 @@ async fn original_cap_one_runner_retires_real_conflict_before_reserving_its_retr
                 assert_eq!(observed.id(), tx.attempt());
                 assert_eq!(
                     observed.publication_state().unwrap(),
-                    CommitObservationState::NotDispatched
+                    CommitObservationState::NotYetWritten
                 );
                 ids.push(tx.attempt());
                 // The first precondition is actually impossible on the absent key;
@@ -1325,7 +1325,7 @@ async fn original_cap_one_runner_retires_real_conflict_before_reserving_its_retr
 }
 
 #[test]
-fn original_receiving_cannot_retire_reserved_or_dispatched_slots() {
+fn original_receiving_cannot_retire_reserved_or_write_possible_slots() {
     use novarocks_state_store_runtime::StateStoreRunReceiving;
     let (_port, execution) = context();
     let gate = Arc::new(MatchingGate::default());
@@ -1342,14 +1342,14 @@ fn original_receiving_cannot_retire_reserved_or_dispatched_slots() {
     receiving.receive_attempt(&first_observed).unwrap();
     assert!(receiving.retire_not_committed(&first_observed).is_err());
     assert!(receiving.receive_attempt(&second_observed).is_err());
-    first.mark_dispatched().unwrap();
+    first.mark_write_possible().unwrap();
     assert!(receiving.retire_not_committed(&first_observed).is_err());
     assert!(receiving.receive_attempt(&second_observed).is_err());
     first.settle(AttemptOutcome::NotCommitted).unwrap();
     receiving.retire_not_committed(&first_observed).unwrap();
     receiving.receive_attempt(&second_observed).unwrap();
     assert_eq!(receiving.commit_observation().unwrap().id(), second.id());
-    second.cancel_before_dispatch().unwrap();
+    second.cancel_before_write().unwrap();
     receiving.retire_not_committed(&second_observed).unwrap();
     drop((first, first_observed, second, second_observed));
     assert_eq!(supervisor.outstanding(), 0);

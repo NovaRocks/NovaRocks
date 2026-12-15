@@ -47,9 +47,9 @@ use crate::runtime::observable::Observable;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, SharedDomainFailure};
 
 use super::ExchangeFrameTransmitter;
-#[cfg(novarocks_dev_controls)]
-use super::exchange::ExchangeDispatchTestPhase;
 use super::exchange::ExchangeNormalCloseAccepted;
+#[cfg(novarocks_dev_controls)]
+use super::exchange::ExchangeSendTestPhase;
 use super::exchange_retained_payload::{ExchangeRetainedPayload, SendBufferObligation};
 use super::exchange_unit::{
     EXCHANGE_ROUTE_FAILURE_STOP, ExchangeCallActivity, ExchangeCallMemory, ExchangeCallOutcome,
@@ -120,11 +120,11 @@ pub struct ExchangeSendActivitySnapshot {
     pub bytes: usize,
     pub calls: usize,
     pub waiting_streams: usize,
-    pub dispatch: ExchangeSendDispatchCounters,
+    pub counters: ExchangeSendCounters,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ExchangeSendDispatchCounters {
+pub struct ExchangeSendCounters {
     pub data_rpcs: u64,
     pub data_units: u64,
     pub data_wire_bytes: u64,
@@ -146,7 +146,7 @@ struct ScheduleState {
     queued: BTreeSet<ExchangeStreamIdentity>,
     driving: bool,
     revision: u64,
-    dispatch: ExchangeSendDispatchCounters,
+    counters: ExchangeSendCounters,
 }
 
 impl ScheduleState {
@@ -212,7 +212,7 @@ impl ExchangeUnitSendScheduler {
                 queued: BTreeSet::new(),
                 driving: false,
                 revision: 0,
-                dispatch: ExchangeSendDispatchCounters::default(),
+                counters: ExchangeSendCounters::default(),
             }),
         }))
     }
@@ -223,7 +223,7 @@ impl ExchangeUnitSendScheduler {
             bytes: state.bytes,
             calls: state.calls,
             waiting_streams: state.queued.len(),
-            dispatch: state.dispatch,
+            counters: state.counters,
         }
     }
 
@@ -233,7 +233,7 @@ impl ExchangeUnitSendScheduler {
             bytes: state.bytes,
             calls: state.calls,
             waiting_streams: state.queued.len(),
-            dispatch: state.dispatch,
+            counters: state.counters,
         })
     }
 
@@ -276,7 +276,7 @@ impl ExchangeUnitSendScheduler {
                 let Some(sender) = weak.upgrade() else {
                     continue;
                 };
-                if !sender.can_dispatch() {
+                if !sender.can_send() {
                     continue;
                 }
                 let peer = stream.destination().worker_process_id();
@@ -300,8 +300,8 @@ impl ExchangeUnitSendScheduler {
                     bytes: 0,
                 };
                 // Neither the scheduler lock nor its observation scope
-                // encloses the original sender's dispatch and callbacks.
-                sender.dispatch(permit);
+                // encloses the original sender's send and callbacks.
+                sender.send(permit);
                 sent = true;
                 break;
             }
@@ -335,7 +335,7 @@ struct SendPermit {
     bytes: usize,
 }
 impl SendPermit {
-    fn record_dispatch(&mut self, receiver: &ExchangeUnitReceiverFrame, already_offered: u64) {
+    fn record_send_start(&mut self, receiver: &ExchangeUnitReceiverFrame, already_offered: u64) {
         let bytes = receiver
             .units
             .iter()
@@ -355,19 +355,19 @@ impl SendPermit {
                 .bytes
                 .checked_add(bytes)
                 .expect("actual exchange payload allocations fit address space");
-            let dispatch = &mut state.dispatch;
-            dispatch.data_rpcs = dispatch.data_rpcs.saturating_add(1);
-            dispatch.data_units = dispatch
+            let counters = &mut state.counters;
+            counters.data_rpcs = counters.data_rpcs.saturating_add(1);
+            counters.data_units = counters
                 .data_units
                 .saturating_add(receiver.units.len() as u64);
-            dispatch.data_wire_bytes = dispatch.data_wire_bytes.saturating_add(bytes as u64);
-            dispatch.replay_units = dispatch.replay_units.saturating_add(replay_units);
-            dispatch.replay_wire_bytes = dispatch.replay_wire_bytes.saturating_add(replay_bytes);
+            counters.data_wire_bytes = counters.data_wire_bytes.saturating_add(bytes as u64);
+            counters.replay_units = counters.replay_units.saturating_add(replay_units);
+            counters.replay_wire_bytes = counters.replay_wire_bytes.saturating_add(replay_bytes);
             if receiver.backlog.is_some() {
-                dispatch.piggybacked_backlogs = dispatch.piggybacked_backlogs.saturating_add(1);
+                counters.piggybacked_backlogs = counters.piggybacked_backlogs.saturating_add(1);
             }
             if receiver.terminal_end.is_some() {
-                dispatch.piggybacked_ends = dispatch.piggybacked_ends.saturating_add(1);
+                counters.piggybacked_ends = counters.piggybacked_ends.saturating_add(1);
             }
         });
         self.bytes = bytes;
@@ -470,9 +470,9 @@ struct RetainedPayload {
 
 #[cfg(novarocks_dev_controls)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TestDispatch {
+enum TestSend {
     Unchecked,
-    Held(ExchangeDispatchTestPhase),
+    Held(ExchangeSendTestPhase),
     Open,
 }
 
@@ -481,7 +481,7 @@ struct ActiveCall {
     identity: u64,
 }
 
-struct PreparedDispatch {
+struct PreparedExchangeSend {
     identity: u64,
     range: ExchangeBatchRange,
     already_offered: u64,
@@ -521,13 +521,13 @@ struct SenderState {
     stop_active: bool,
     stop_retry_waiting: bool,
     #[cfg(novarocks_dev_controls)]
-    test_dispatch: TestDispatch,
+    test_send: TestSend,
 }
 
 impl SenderState {
     #[cfg(novarocks_dev_controls)]
     fn held_sealed_backlog(&self) -> Option<(usize, usize)> {
-        (self.test_dispatch == TestDispatch::Held(ExchangeDispatchTestPhase::BeforeDemand)
+        (self.test_send == TestSend::Held(ExchangeSendTestPhase::BeforeDemand)
             && self.end.is_some())
         .then_some((self.payloads.len(), self.retained_bytes))
     }
@@ -732,7 +732,7 @@ impl ExchangeStreamSender {
                 stop_active: false,
                 stop_retry_waiting: false,
                 #[cfg(novarocks_dev_controls)]
-                test_dispatch: TestDispatch::Unchecked,
+                test_send: TestSend::Unchecked,
             }),
         }))
     }
@@ -1029,7 +1029,7 @@ impl ExchangeStreamSender {
         );
     }
 
-    // Dispatch reserves this lifetime fact under the same state lock as the
+    // Sending reserves this lifetime fact under the same state lock as the
     // callback flag. It grants no DATA position, byte permit or remote fact.
     fn control_activity(self: &Arc<Self>) -> ExchangeCallActivity {
         let sender = Arc::clone(self);
@@ -1433,7 +1433,7 @@ impl ExchangeStreamSender {
                 let mut state = self.state.lock().expect("exchange stream sender lock");
                 let terminal = state.status != ExchangeStreamSenderStatus::Open;
                 #[cfg(novarocks_dev_controls)]
-                let permit_control = !matches!(state.test_dispatch, TestDispatch::Held(_));
+                let permit_control = !matches!(state.test_send, TestSend::Held(_));
                 #[cfg(not(novarocks_dev_controls))]
                 let permit_control = true;
                 let operation = self.control_operation(&mut state, permit_control);
@@ -1460,9 +1460,9 @@ impl ExchangeStreamSender {
                     };
                     self.scheduler.update_state(|state| {
                         let counter = if end.is_some() {
-                            &mut state.dispatch.standalone_ends
+                            &mut state.counters.standalone_ends
                         } else {
-                            &mut state.dispatch.standalone_backlogs
+                            &mut state.counters.standalone_backlogs
                         };
                         *counter = counter.saturating_add(1);
                     });
@@ -1498,9 +1498,9 @@ impl ExchangeStreamSender {
                     self.transmitter.forget_unit_facts(self.config.stream);
                 }
             }
-            if self.can_dispatch() {
+            if self.can_send() {
                 #[cfg(novarocks_dev_controls)]
-                let permitted = self.test_dispatch_permitted();
+                let permitted = self.test_send_permitted();
                 #[cfg(not(novarocks_dev_controls))]
                 let permitted = true;
                 if permitted {
@@ -1524,24 +1524,24 @@ impl ExchangeStreamSender {
         }
         {
             let state = self.state.lock().expect("exchange stream sender lock");
-            if state.test_dispatch != TestDispatch::Unchecked
+            if state.test_send != TestSend::Unchecked
                 || state.status != ExchangeStreamSenderStatus::Open
                 || state.payloads.is_empty()
             {
                 return;
             }
         }
-        self.start_test_dispatch_hold(ExchangeDispatchTestPhase::BeforeDemand);
+        self.start_test_send_hold(ExchangeSendTestPhase::BeforeDemand);
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_permitted(self: &Arc<Self>) -> bool {
+    fn test_send_permitted(self: &Arc<Self>) -> bool {
         {
             let state = self.state.lock().expect("exchange stream sender lock");
-            match state.test_dispatch {
-                TestDispatch::Held(_) => return false,
-                TestDispatch::Open => return true,
-                TestDispatch::Unchecked => {}
+            match state.test_send {
+                TestSend::Held(_) => return false,
+                TestSend::Open => return true,
+                TestSend::Unchecked => {}
             }
             if self.config.delivery != ExchangeDeliveryRequirement::MustDrain
                 || state.payloads.is_empty()
@@ -1549,29 +1549,26 @@ impl ExchangeStreamSender {
                 return true;
             }
         }
-        self.start_test_dispatch_hold(ExchangeDispatchTestPhase::AfterCredit)
+        self.start_test_send_hold(ExchangeSendTestPhase::AfterCredit)
     }
 
     #[cfg(novarocks_dev_controls)]
     fn report_test_sealed_backlog(&self, sealed_backlog: Option<(usize, usize)>) {
         if let Some((units, wire_bytes)) = sealed_backlog {
             self.transmitter
-                .test_dispatch_backlog_sealed(self.config.stream, units, wire_bytes);
+                .test_send_backlog_sealed(self.config.stream, units, wire_bytes);
         }
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn start_test_dispatch_hold(self: &Arc<Self>, phase: ExchangeDispatchTestPhase) -> bool {
-        let hold = match self
-            .transmitter
-            .test_dispatch_hold(self.config.stream, phase)
-        {
+    fn start_test_send_hold(self: &Arc<Self>, phase: ExchangeSendTestPhase) -> bool {
+        let hold = match self.transmitter.test_send_hold(self.config.stream, phase) {
             Ok(Some(hold)) => hold,
             Ok(None) => {
                 self.state
                     .lock()
                     .expect("exchange stream sender lock")
-                    .test_dispatch = TestDispatch::Open;
+                    .test_send = TestSend::Open;
                 return true;
             }
             Err(failure) => {
@@ -1584,7 +1581,7 @@ impl ExchangeStreamSender {
             if state.status != ExchangeStreamSenderStatus::Open {
                 return false;
             }
-            state.test_dispatch = TestDispatch::Held(phase);
+            state.test_send = TestSend::Held(phase);
             state.active_control_calls = state
                 .active_control_calls
                 .checked_add(1)
@@ -1606,7 +1603,7 @@ impl ExchangeStreamSender {
                         .state
                         .lock()
                         .expect("exchange stream sender lock")
-                        .test_dispatch = TestDispatch::Open;
+                        .test_send = TestSend::Open;
                     sender.refresh();
                 }
             }),
@@ -1689,7 +1686,7 @@ impl ExchangeStreamSender {
         }
     }
 
-    fn can_dispatch(&self) -> bool {
+    fn can_send(&self) -> bool {
         self.state
             .lock()
             .expect("exchange stream sender lock")
@@ -1757,7 +1754,7 @@ impl ExchangeStreamSender {
         })
     }
 
-    fn prepare_dispatch(&self) -> Result<Option<PreparedDispatch>, FailureFact> {
+    fn prepare_send(&self) -> Result<Option<PreparedExchangeSend>, FailureFact> {
         let mut state = self.state.lock().expect("exchange stream sender lock");
         let Some((start, replay)) = state.candidate() else {
             return Ok(None);
@@ -1793,7 +1790,7 @@ impl ExchangeStreamSender {
         if let Some(backlog) = &receiver.backlog {
             state.announce(backlog);
         }
-        Ok(Some(PreparedDispatch {
+        Ok(Some(PreparedExchangeSend {
             identity,
             range,
             already_offered,
@@ -1804,28 +1801,28 @@ impl ExchangeStreamSender {
         }))
     }
 
-    fn dispatch(self: &Arc<Self>, permit: SendPermit) {
+    fn send(self: &Arc<Self>, permit: SendPermit) {
         // The shared scheduler can drive another query on the current stack.
         if let Some(binding) = &self.task_memory {
-            if let Err(cause) = binding.scope.run(|| self.dispatch_observed(permit)) {
+            if let Err(cause) = binding.scope.run(|| self.send_observed(permit)) {
                 let failure = ExecutionFailure::pooled_memory_refusal(&binding.scope, cause.into());
                 let fact = failure.failure_fact();
                 binding.control.set_error(failure);
                 self.fail(fact);
             }
         } else {
-            self.run_observed(|| self.dispatch_observed(permit));
+            self.run_observed(|| self.send_observed(permit));
         }
     }
 
-    fn dispatch_observed(self: &Arc<Self>, mut permit: SendPermit) {
-        let PreparedDispatch {
+    fn send_observed(self: &Arc<Self>, mut permit: SendPermit) {
+        let PreparedExchangeSend {
             identity,
             range,
             already_offered,
             frame,
-        } = match self.prepare_dispatch() {
-            Ok(Some(dispatch)) => dispatch,
+        } = match self.prepare_send() {
+            Ok(Some(prepared)) => prepared,
             Ok(None) => return,
             Err(failure) => {
                 if let Some(binding) = &self.task_memory
@@ -1845,7 +1842,7 @@ impl ExchangeStreamSender {
             .backlog
             .as_ref()
             .map(|backlog| (backlog.next_sequence, backlog.pending_wire_bytes));
-        permit.record_dispatch(&frame.receiver, already_offered);
+        permit.record_send_start(&frame.receiver, already_offered);
         let sender = Arc::clone(self);
         let activity = ExchangeCallActivity::new(self.observation.as_ref(), move || {
             {

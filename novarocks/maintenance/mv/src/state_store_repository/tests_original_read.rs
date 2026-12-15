@@ -302,7 +302,7 @@ async fn unsupported_original_provider_refuses_without_legacy_read_fallback() {
 fn unknown_error_retains_the_issued_observation_and_original_state_store_failure() {
     let store = InMemoryStateStore::new("mv-unknown-observation");
     let (attempt, observation) = store.attempts().reserve().unwrap();
-    attempt.mark_dispatched().unwrap();
+    attempt.mark_write_possible().unwrap();
     let id = observation.id();
     let mut error =
         operation::run_failure(novarocks_state_store_runtime::RunFailure::CommitUnknown {

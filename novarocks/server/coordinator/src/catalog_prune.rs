@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::rpc::transport::{CatalogPruneDispatchOutcome, prune_catalogs};
+use crate::rpc::transport::{CatalogPruneSendOutcome, prune_catalogs};
 use novarocks_catalog::CatalogApplicationService;
 use novarocks_query::api::WorkerTopologyService;
 
@@ -173,10 +173,10 @@ impl CoordinatorCatalogPruneService {
                 break;
             };
             match result {
-                Ok((backend, Ok(CatalogPruneDispatchOutcome::Accepted))) => {
+                Ok((backend, Ok(CatalogPruneSendOutcome::Accepted))) => {
                     tracing::debug!(backend, "catalog prune accepted")
                 }
-                Ok((backend, Ok(CatalogPruneDispatchOutcome::Rejected { safe_detail }))) => {
+                Ok((backend, Ok(CatalogPruneSendOutcome::Rejected { safe_detail }))) => {
                     tracing::warn!(backend, %safe_detail, "catalog prune rejected")
                 }
                 Ok((backend, Err(error))) => {
