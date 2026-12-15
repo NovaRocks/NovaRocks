@@ -209,6 +209,25 @@ pub(crate) fn inline_view(bytes: &[u8]) -> Result<u128, ValueError> {
     raw[4..4 + bytes.len()].copy_from_slice(bytes);
     Ok(u128::from_le_bytes(raw))
 }
+pub(crate) fn check_view_region_index(buffer_index: usize) -> Result<(), ValueError> {
+    // Exhausting one output's region table is not an unrepresentable value.
+    // Callers can flush an output or rebase a source slice before this adapter.
+    if buffer_index > i32::MAX as usize {
+        return Err(ValueError::Representation(
+            crate::error::field_representation(
+                7,
+                RepresentationBoundary::SingleOutput,
+                u64::try_from(buffer_index)
+                    .ok()
+                    .and_then(|v| v.checked_add(1)),
+                Some(i32::MAX as u64 + 1),
+                None,
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Signed field bounds come from the Arrow format, independently of Rust u32.
 /// The sum offset+length is checked against the region, not limited to i32.
 pub(crate) fn external_view(
@@ -231,21 +250,7 @@ pub(crate) fn external_view(
     if bytes.len() > i32::MAX as usize {
         return Err(invalid(bytes.len() as u64));
     }
-    // Exhausting one output's region table is not an unrepresentable value.
-    // Callers can flush an output or rebase a source slice before this adapter.
-    if buffer_index > i32::MAX as usize {
-        return Err(ValueError::Representation(
-            crate::error::field_representation(
-                7,
-                RepresentationBoundary::SingleOutput,
-                u64::try_from(buffer_index)
-                    .ok()
-                    .and_then(|v| v.checked_add(1)),
-                Some(i32::MAX as u64 + 1),
-                None,
-            ),
-        ));
-    }
+    check_view_region_index(buffer_index)?;
     if offset > i32::MAX as usize {
         return Err(ValueError::Representation(
             crate::error::field_representation(

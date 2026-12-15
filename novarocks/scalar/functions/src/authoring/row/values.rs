@@ -36,7 +36,8 @@ use crate::{
 use super::{
     ByteValue, Bytes, RowInputs, RowOutput, RowWork, Text, TextValue, private,
     runtime::{
-        Arguments, Inputs, Located, Output, RowCall, fixed_result, next_argument, validate_input,
+        Arguments, InputStorage, Inputs, Located, Output, RowCall, fixed_result, next_argument,
+        validate_input,
     },
 };
 
@@ -120,7 +121,7 @@ impl Inputs for ValueRef {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         validate_input(types, work, |_| true)
     }
     fn bind<'batch>(
@@ -171,7 +172,7 @@ impl Inputs for Variadic<ValueRef> {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         work.step().map_err(compile_failure)?;
         let first = types
             .next()
@@ -186,7 +187,7 @@ impl Inputs for Variadic<ValueRef> {
                 ));
             }
         }
-        Ok(())
+        Ok(InputStorage::Inline)
     }
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
@@ -263,7 +264,7 @@ macro_rules! variadic_bytes {
             fn validate(
                 types: &mut dyn Iterator<Item = &FunctionValueType>,
                 work: &mut CompileCheckpoints<'_>,
-            ) -> Result<(), KernelFailure> {
+            ) -> Result<InputStorage, KernelFailure> {
                 // The selected signature has already enforced its minimum
                 // arity. Every remaining slot must have the right domain;
                 // character widths and physical layouts may differ.
@@ -272,7 +273,7 @@ macro_rules! variadic_bytes {
                 while suffix.peek().is_some() {
                     <$input as Inputs>::validate(&mut suffix, work)?;
                 }
-                Ok(())
+                Ok(InputStorage::Scratch)
             }
 
             fn bind<'batch>(

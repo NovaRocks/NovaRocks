@@ -20,6 +20,7 @@ mod concat;
 mod predicate;
 mod reverse;
 mod slices;
+mod split;
 mod text;
 mod url;
 

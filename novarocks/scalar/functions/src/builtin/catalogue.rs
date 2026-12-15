@@ -1212,9 +1212,6 @@ fn scalar_result_nullable_from_types(
 /// wrong about a name that is *absent* costs only an optimization. The
 /// aggregate side already defaults the same way.
 const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
-    // Sign manipulation answers for every number it accepts; overflow is an
-    // error here, not a null.
-    "euclidean_distance",
     // A null test is the one thing that is never null.
     "isnull",
 ];
@@ -3216,7 +3213,6 @@ fn scalar_overload_effects(
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
         }
-        "split" => Some(super::string_split_owner::trino_effects()),
         "slice" => Some(super::array_slice_owner::effects()),
         "repeat" => Some(super::array_generation_owner::effects(name)),
         name if let Some(op) = super::array_relation_owner::operation(name) => {
@@ -3666,7 +3662,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
                 super::json_canonical_owner::definition(&name, declaration, resolver)?
             }
-            "split" => super::string_split_owner::definition(&name, declaration, resolver)?,
             "slice" => super::array_slice_owner::definition(&name, declaration, resolver)?,
             "repeat" => {
                 super::array_generation_owner::repeat_definition(&name, declaration, resolver)?

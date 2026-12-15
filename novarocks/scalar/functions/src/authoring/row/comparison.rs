@@ -23,7 +23,7 @@ use novarocks_scalar_types::CompileCheckpoints;
 
 use super::{
     Boolean, RowFunction, RowInputs, RowKernelFactory, body, private,
-    runtime::{Arguments, Inputs, next_argument, validate_input},
+    runtime::{Arguments, InputStorage, Inputs, next_argument, validate_input},
 };
 use crate::{
     ComparisonAllocator, CompositeComparisonResult, FunctionValueType, KernelEvaluationControl,
@@ -73,7 +73,7 @@ impl Inputs for ComparisonPair {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         validate_input(types, work, |_| true)?;
         validate_input(types, work, |_| true)
     }

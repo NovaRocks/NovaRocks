@@ -1438,3 +1438,92 @@ fn authored_lists_choose_the_complete_common_item_before_restoring_required_root
     .unwrap();
     assert_eq!(formal(&selected, 0), &named(DataType::Utf8View));
 }
+
+#[test]
+fn array_overloads_preserve_only_the_copyable_formals() {
+    use novarocks_scalar_types::ValueTypeStorageLifetime;
+    fn check(
+        template: TypeSpec,
+        sources: &[FunctionValueType],
+        targets: &[FunctionValueType],
+        output: DataType,
+    ) {
+        let signature = Signature::new(vec![template.clone(); sources.len()], template);
+        let catalog = installed(&bound([(
+            "arrays",
+            part(vec![batch_overload(signature.clone())]),
+        )]));
+        let raw = sources.iter().cloned().map(argument).collect::<Vec<_>>();
+        let case = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &raw);
+        let chosen = case.bind(&Control).unwrap();
+        assert_eq!(chosen.selected.overload, identity(&signature));
+        assert_eq!(result(&chosen), &FunctionValueType::new(output, true));
+        assert_eq!(
+            &*chosen.selected.argument_types,
+            targets
+                .iter()
+                .cloned()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>()
+        );
+        let exact = CallBinding::Exact {
+            function: &chosen.function_id,
+            overload: &chosen.selected.overload,
+        };
+        let converted = targets.iter().cloned().map(argument).collect::<Vec<_>>();
+        let selected = CallCase::scalar(NAME, &catalog, exact, &converted);
+        let pair = certify_pair(&selected, &identity(&signature));
+        assert_eq!(pair.bound().selected, chosen.selected);
+    }
+    let list = |ty, n| DataType::List(Arc::new(arrow_schema::Field::new_list_field(ty, n)));
+    let ty = |dt| FunctionValueType::new(dt, false);
+    let shared = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+    let doubles = list(DataType::Float64, true);
+    let required = ty(list(DataType::Float64, false));
+    check(
+        shared.clone(),
+        std::slice::from_ref(&required),
+        std::slice::from_ref(&required),
+        doubles.clone(),
+    );
+    for dt in [DataType::Float64, DataType::Float32, DataType::Int32] {
+        check(
+            TypeSpec::List(Box::new(TypeSpec::Float64)),
+            &[ty(list(dt, false))],
+            &[ty(doubles.clone())],
+            doubles.clone(),
+        );
+    }
+    let binary = ty(list(list(DataType::Binary, true), true));
+    let view = FunctionValueType::try_from_typed_binding(
+        binary
+            .typed_binding()
+            .with_ordinary_execution_layout(ValueTypeStorageLifetime::pure())
+            .unwrap(),
+    )
+    .unwrap();
+    let independent = ty(list(list(DataType::BinaryView, true), true));
+    assert!(view.value_type().shares_storage(binary.value_type()));
+    assert!(!independent.value_type().shares_storage(binary.value_type()));
+    for (a, b) in [
+        (
+            ty(list(list(DataType::Int32, false), true)),
+            ty(list(list(DataType::Int32, true), true)),
+        ),
+        (
+            ty(list(DataType::Utf8, true)),
+            ty(list(DataType::Utf8View, true)),
+        ),
+        (binary.clone(), view),
+        (binary, independent),
+    ] {
+        for raw in [[a.clone(), b.clone()], [b.clone(), a]] {
+            check(
+                shared.clone(),
+                &raw,
+                &[b.clone(), b.clone()],
+                b.data_type().clone(),
+            );
+        }
+    }
+}

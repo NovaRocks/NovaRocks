@@ -1137,3 +1137,247 @@ fn array_calls_prepare_the_original_overload_after_exact_layout_conversions() {
         }
     }
 }
+
+#[test]
+fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionFailureBehavior, FunctionIntrinsicRowError,
+        FunctionVolatility, PreparedPureKernel,
+        authoring::{
+            ArgumentControl, CharacterKind, CharacterWidth, FunctionInstanceState,
+            FunctionNullBehavior, Signature, TypeSpec,
+        },
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    // Public signatures expose the candidate set, independently of ranking.
+    for (name, signatures) in [
+        (
+            "split",
+            vec![
+                ("varchar(x), varchar(y)", "array(varchar(x))"),
+                ("varchar(x), varchar(y), bigint", "array(varchar(x))"),
+            ],
+        ),
+        (
+            "euclidean_distance",
+            vec![("array(double), array(double)", "double")],
+        ),
+        (
+            "cosine_similarity",
+            vec![("array(double), array(double)", "double")],
+        ),
+    ] {
+        let candidates = catalogue
+            .public_function_overloads()
+            .filter(|row| row.name == name)
+            .collect::<Vec<_>>();
+        assert_eq!(candidates.len(), signatures.len());
+        for (arguments, result) in signatures {
+            assert!(
+                candidates.iter().any(|row| row.kind == FunctionKind::Scalar
+                    && row.deterministic
+                    && row.argument_types == arguments
+                    && row.return_type == result),
+                "{name}({arguments})"
+            );
+        }
+    }
+    let arg = |ty| FunctionArgument::Value {
+        value_type: ty,
+        constant: None,
+    };
+    let check = |name: &str, values: Vec<FunctionValueType>, target: Vec<FunctionValueType>| {
+        let arguments = values.iter().cloned().map(arg).collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+        let bound = call.bind(&control).unwrap();
+        let exact = CallBinding::Exact {
+            function: &bound.function_id,
+            overload: &bound.selected.overload,
+        };
+        let raw_exact = CallCase::scalar(name, &catalogue, exact, &arguments).bind(&control);
+        let raw = call.prepare_fresh(&bound, &control);
+        let compatible = values.iter().zip(&target).all(|(input, parameter)| {
+            input
+                .fits_physical_binding_observed(parameter, || Ok::<_, ()>(()))
+                .unwrap()
+        });
+        if compatible {
+            assert_eq!(raw_exact.unwrap().selected, bound.selected);
+            assert!(raw.is_ok());
+        } else {
+            assert!(matches!(
+                raw_exact,
+                Err(novarocks_functions::FunctionBindingError::InvalidBinding(_))
+            ));
+            assert!(raw.is_err());
+        }
+        let list = |ty| TypeSpec::List(Box::new(ty));
+        let (signature, expected_result) = match name {
+            "split" => {
+                let x = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
+                let y = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("y"));
+                let mut inputs = vec![x.clone(), y];
+                if values.len() == 3 {
+                    inputs.push(TypeSpec::Int64);
+                }
+                (
+                    Signature::new(inputs, list(x)),
+                    FunctionValueType::new(
+                        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true))),
+                        true,
+                    ),
+                )
+            }
+            "reverse" => {
+                let ty = list(TypeSpec::Any("T"));
+                (
+                    Signature::new(vec![ty.clone()], ty),
+                    target[0].with_nullable(true).unwrap(),
+                )
+            }
+            "euclidean_distance" | "cosine_similarity" => (
+                Signature::new(vec![list(TypeSpec::Float64); 2], TypeSpec::Float64),
+                FunctionValueType::new(
+                    DataType::Float64,
+                    name == "cosine_similarity" || values.iter().any(FunctionValueType::nullable),
+                ),
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            bound.selected.overload.as_str(),
+            format!("builtin.scalar/{name}/{}", signature.canonical())
+        );
+        assert_eq!(
+            bound.selected.argument_types.as_ref(),
+            target
+                .iter()
+                .cloned()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>()
+                .as_slice()
+        );
+        let args = target.into_iter().map(arg).collect::<Vec<_>>();
+        let selected = CallCase::scalar(name, &catalogue, exact, &args);
+        let rebound = selected.bind(&control).unwrap();
+        assert_eq!(bound.selected, rebound.selected);
+        let fresh = selected.prepare_fresh(&rebound, &control).unwrap();
+        let frozen = selected
+            .prepare_frozen(&rebound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        let expected_profile = match name {
+            "split" => "string-split-profile-v1",
+            "reverse" => "string-reverse-profile-v1",
+            _ => "scalar-rows-profile-v1",
+        };
+        let installed = catalogue
+            .installed_overload_observed(
+                &bound.function_id,
+                FunctionKind::Scalar,
+                &bound.selected.overload,
+                &control,
+            )
+            .unwrap();
+        let (kernel, profile) = installed.checked_installation().unwrap();
+        assert_eq!(profile, expected_profile);
+        assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+        for prepared in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(k) = prepared.prepared() else {
+                panic!("expected scalar")
+            };
+            let migrated = name != "reverse";
+            let suffix = if migrated {
+                "selected-v1"
+            } else {
+                "array-selected-v1"
+            };
+            assert_eq!(
+                kernel.implementation.implementation.as_str(),
+                format!("builtin.scalar/{name}/{suffix}")
+            );
+            assert_eq!(k.contract().result_type(), &expected_result);
+            let effects = k.contract().effects();
+            assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
+            assert_eq!(
+                effects.own_row_error,
+                if migrated {
+                    FunctionIntrinsicRowError::MayRaise
+                } else {
+                    FunctionIntrinsicRowError::NoRowError
+                }
+            );
+            assert_eq!(effects.failure_behavior, FunctionFailureBehavior::Propagate);
+            assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+            assert_eq!(effects.instance_state, FunctionInstanceState::None);
+            assert!(effects.observable_effects.is_empty() && effects.environment.is_empty());
+            assert_eq!(k.permits_selected_row_reuse(), migrated);
+            for ordinal in 0..args.len() {
+                assert_eq!(k.supports_scalar_broadcast(ordinal), migrated);
+            }
+        }
+    };
+    for nullable in [true, false] {
+        for input in [DataType::Float64, DataType::Int32, DataType::Float32] {
+            let ty = FunctionValueType::new(
+                DataType::List(Arc::new(Field::new("coord", input.clone(), false))),
+                nullable,
+            );
+            assert_eq!(
+                ty.data_type(),
+                &DataType::List(Arc::new(Field::new_list_field(input.clone(), false)))
+            );
+            let target = FunctionValueType::new(
+                DataType::List(Arc::new(Field::new_list_field(DataType::Float64, true))),
+                nullable,
+            );
+            for name in ["euclidean_distance", "cosine_similarity"] {
+                check(name, vec![ty.clone(); 2], vec![target.clone(); 2]);
+            }
+            if input == DataType::Float64 {
+                check("reverse", vec![ty.clone()], vec![ty]);
+            }
+        }
+    }
+    for input in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
+        for limited in [false, true] {
+            let mut values = vec![
+                FunctionValueType::new(input.clone(), true),
+                FunctionValueType::new(DataType::Utf8, true),
+            ];
+            if limited {
+                values.push(FunctionValueType::new(DataType::Int64, true));
+            }
+            let mut target = values.clone();
+            if input == DataType::LargeUtf8 {
+                target[0] = FunctionValueType::new(DataType::Utf8View, true);
+            }
+            check("split", values, target);
+        }
+    }
+}
+
+#[test]
+fn anonymous_map_roles_are_normalized_at_the_binding_boundary() {
+    let map = |entry, key, value| {
+        DataType::Map(
+            Arc::new(Field::new(
+                entry,
+                DataType::Struct(
+                    vec![
+                        Field::new(key, DataType::Int64, false),
+                        Field::new(value, DataType::Float64, true),
+                    ]
+                    .into(),
+                ),
+                false,
+            )),
+            false,
+        )
+    };
+    assert_eq!(
+        FunctionValueType::new(map("pairs", "k", "v"), true).data_type(),
+        &map("entries", "key", "value")
+    );
+}

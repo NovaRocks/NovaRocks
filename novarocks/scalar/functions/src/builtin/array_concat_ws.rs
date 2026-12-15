@@ -83,7 +83,7 @@ fn join<'a, O: OffsetSizeTrait>(
     let items = SelectedStrings::bind(lists.values())?;
     let offsets = lists.value_offsets();
     let charge = ByteViewOutputCharge::new(host)?;
-    let mut output = ValueBuilder::new_single_output(ByteLayout::Utf8View);
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View).single_output();
     let mut grow = |layout| charge.grow(layout);
     let mut errors = Vec::new();
     for (ordinal, row) in input.selection().iter().enumerate() {

@@ -17,7 +17,7 @@
 
 //! Readers with additional invocation-local work.
 
-use super::runtime::{Arguments, Inputs};
+use super::runtime::{Arguments, InputStorage, Inputs};
 use super::{Bytes, RowFailure, RowInputs, RowWork, Text, TextValue, private};
 use crate::like::{LikeError, LikeObservation, like_in_observed};
 use crate::{FunctionValueType, KernelFailure, Selection};
@@ -36,7 +36,7 @@ impl Inputs for LikePattern {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         Text::validate(types, work)
     }
     fn bind<'batch>(
@@ -102,7 +102,7 @@ impl<const N: usize> Inputs for ByteWord<N> {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
+    ) -> Result<InputStorage, KernelFailure> {
         Bytes::validate(types, work)
     }
     fn bind<'batch>(

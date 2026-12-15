@@ -1,5 +1,5 @@
 ---
-id: ADR-0330
+id: ADR-0331
 title: "Separate byte layout admission, row demand and materialization"
 domain: [sql-compiler, pipeline-execution]
 status: active

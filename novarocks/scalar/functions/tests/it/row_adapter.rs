@@ -45,6 +45,10 @@ use novarocks_scalar_types::CompilePhase;
 
 use super::scalar_rows::Control;
 
+mod nested_fields;
+mod nested_input;
+mod nested_output;
+
 pub(super) fn catalogue(
     signature: Signature,
     null_behavior: FunctionNullBehavior,

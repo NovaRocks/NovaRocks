@@ -29,6 +29,9 @@ use novarocks_failure_types::RepresentationBoundary;
 use std::alloc::Layout;
 use std::ops::Range;
 
+mod region_index;
+use region_index::RegionIndex;
+
 const BLOCK_TARGET: usize = 64 * 1024;
 const COPY_CHECKPOINT: usize = 64 * 1024;
 
@@ -38,7 +41,7 @@ const COPY_CHECKPOINT: usize = 64 * 1024;
 /// growth request. Arrow's private wrapping metadata remains outside this plan.
 #[derive(Clone, Debug, Default)]
 pub struct PlannedLayouts {
-    layouts: [Option<Layout>; 5],
+    layouts: [Option<Layout>; 6],
     len: usize,
 }
 
@@ -66,7 +69,7 @@ impl PlannedLayouts {
 
 impl IntoIterator for PlannedLayouts {
     type Item = Layout;
-    type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<Layout>, 5>>;
+    type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<Layout>, 6>>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.layouts.into_iter().flatten()
@@ -122,16 +125,19 @@ enum Region<A: Allocator> {
 /// to standard Arrow storage; a foreign A is released after a standard copy.
 pub struct ValueBuilder<A: Allocator + Clone + 'static = Global> {
     layout: ByteLayout,
-    single_output: bool,
     allocator: A,
-    // Offset payload, or the unmounted owned block for the next view row.
-    // A row builds at most one new external block. Borrowed blocks are never parked.
     payload: AllocVec<u8, A>,
     offsets32: AllocVec<i32, A>,
     offsets64: AllocVec<i64, A>,
     views: AllocVec<u128, A>,
     validity: AllocVec<u8, A>,
+    // Only the active prefix participates in Arrow addressing. Every slot
+    // after it contains a cleared owned block available to a later row.
     regions: AllocVec<Region<A>, A>,
+    active: usize,
+    adopted: RegionIndex<A>,
+    group: Option<RowMark>,
+    single_output: bool,
     current: Option<usize>,
     rows: usize,
     null_count: usize,
@@ -145,15 +151,6 @@ pub struct ValueBuilder<A: Allocator + Clone + 'static = Global> {
 impl ValueBuilder<Global> {
     pub fn new(layout: ByteLayout) -> Self {
         Self::new_in(layout, Global)
-    }
-
-    /// This writer publishes one array and cannot flush a partial batch.
-    /// Format overflow is reported with its actual field and known extent.
-    pub fn new_single_output(layout: ByteLayout) -> Self {
-        Self {
-            single_output: true,
-            ..Self::new(layout)
-        }
     }
 
     /// Backing capacity that the Global builder transfers to a published view.
@@ -205,7 +202,7 @@ impl ValueBuilder<Global> {
         let descriptors = Layout::array::<u128>(self.views.capacity())
             .map_err(|_| ValueError::Layout(LayoutResourceError::Arithmetic))?;
         let mut capacity = add(descriptors.size(), validity)?;
-        for region in &self.regions {
+        for region in &self.regions[..self.active] {
             work(1).map_err(ValueFailure::Caller)?;
             if let Region::Owned(bytes) = region {
                 capacity = add(capacity, bytes.capacity())?;
@@ -220,13 +217,16 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         Self {
             _serial: std::marker::PhantomData,
             layout,
-            single_output: false,
             payload: AllocVec::new_in(allocator.clone()),
             offsets32: AllocVec::new_in(allocator.clone()),
             offsets64: AllocVec::new_in(allocator.clone()),
             views: AllocVec::new_in(allocator.clone()),
             validity: AllocVec::new_in(allocator.clone()),
             regions: AllocVec::new_in(allocator.clone()),
+            active: 0,
+            adopted: RegionIndex::new(allocator.clone()),
+            group: None,
+            single_output: false,
             allocator,
             current: None,
             rows: 0,
@@ -274,6 +274,7 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         plan.push::<u8>(payload_bytes)?;
         if layout.is_view() {
             plan.push::<Region<A>>(counts.regions)?;
+            plan.push::<region_index::Slot>(counts.regions.saturating_sub(1))?;
             plan.push::<Buffer>(counts.regions)?;
         }
         Ok(plan)
@@ -316,6 +317,7 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
     ) -> Result<(), ValueFailure<E>> {
         work(0).map_err(ValueFailure::Caller)?;
         if self.rows != 0
+            || self.group.is_some()
             || self.payload.capacity() != 0
             || self.offsets32.capacity() != 0
             || self.offsets64.capacity() != 0
@@ -369,15 +371,13 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
                 allocation,
                 work,
             )?;
-            if self.single_output {
-                // Delay assigning a descriptor index until a copied row needs it.
-                // An all-borrowed output must not publish unused planned capacity.
-                prepared.payload = inline;
-            } else {
-                prepared.regions.push(Region::Owned(inline));
-                prepared.current = Some(0);
-                prepared.planned_payload_region = Some(0);
-            }
+            prepared.regions.push(Region::Owned(inline));
+            prepared.active = 1;
+            prepared
+                .adopted
+                .prepare(adopted_region_bound, growth, allocation, work)?;
+            prepared.current = Some(0);
+            prepared.planned_payload_region = Some(0);
             let table_layout = planned_layout::<Buffer>(counts.regions)?;
             work(1).map_err(ValueFailure::Caller)?;
             growth(table_layout).map_err(ValueFailure::Caller)?;
@@ -404,37 +404,161 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         Ok(())
     }
 
-    fn next_region<E>(&mut self, growth: &mut Growth<'_, E>) -> Result<usize, WriteFailure<E>> {
-        let index = self.regions.len();
-        if index > i32::MAX as usize {
-            if !self.single_output {
-                return Err(WriteFailure::Full);
-            }
-            return Err(ValueError::Representation(field_representation(
-                7,
-                RepresentationBoundary::SingleOutput,
-                Some(index as u64 + 1),
-                Some(i32::MAX as u64 + 1),
-                None,
-            ))
-            .into());
-        }
-        reserve(&mut self.regions, 1, self.rows, self.single_output, growth)?;
-        Ok(index)
+    /// Report exhausted View region addresses as a representation failure
+    /// for callers that must produce one output. Splittable builders retain
+    /// the original Full signal.
+    pub fn single_output(mut self) -> Self {
+        self.single_output = true;
+        self
     }
 
-    pub fn begin_row(&mut self) -> RowWriter<'_, A> {
+    /// Start one parent row spanning zero or more committed byte values.
+    pub fn begin_group(&mut self) -> Result<(), ValueError> {
+        if self.group.is_some() {
+            return Err(ValueError::Invariant(ValueViolation::RowTransaction));
+        }
+        self.group = Some(self.mark());
+        Ok(())
+    }
+
+    pub fn commit_group(&mut self) -> Result<(), ValueError> {
+        self.group
+            .take()
+            .ok_or(ValueError::Invariant(ValueViolation::RowTransaction))?;
+        Ok(())
+    }
+
+    /// Drop the unfinished RowWriter first. On control refusal the caller
+    /// must discard the unpublished result. Cleanup never requests capacity.
+    pub fn rollback_group_observed<E>(
+        &mut self,
+        work: &mut Work<'_, E>,
+    ) -> Result<(), ValueFailure<E>> {
+        let mark = self
+            .group
+            .take()
+            .ok_or(ValueError::Invariant(ValueViolation::RowTransaction))?;
+        self.restore(&mark, work).map_err(ValueFailure::Caller)
+    }
+
+    fn mark(&self) -> RowMark {
         let current_len = self.current.map(|i| match &self.regions[i] {
             Region::Owned(bytes) => bytes.len(),
             Region::Shared(_) => unreachable!("current block is owned"),
         });
-        let mark = RowMark {
+        RowMark {
+            rows: self.rows,
+            null_count: self.null_count,
+            validity_tail: self.validity.last().copied(),
+            logical_bytes: self.logical_bytes,
             payload: self.payload.len(),
-            region_count: self.regions.len(),
+            region_count: self.active,
             current: self.current,
             current_len,
             copied_bytes: self.copied_bytes,
+        }
+    }
+
+    fn restore<E>(&mut self, mark: &RowMark, work: &mut Work<'_, E>) -> Result<(), E> {
+        self.rows = mark.rows;
+        self.null_count = mark.null_count;
+        self.logical_bytes = mark.logical_bytes;
+        self.copied_bytes = mark.copied_bytes;
+        self.payload.truncate(mark.payload);
+        // The first offset commit creates both the sentinel and the end.
+        let offsets = if mark.rows == 0 || self.layout.is_view() {
+            0
+        } else {
+            mark.rows + 1
         };
+        self.offsets32.truncate(offsets);
+        self.offsets64.truncate(offsets);
+        self.views.truncate(mark.rows);
+        self.validity.truncate(mark.rows.div_ceil(8));
+        if let Some(tail) = mark.validity_tail {
+            *self.validity.last_mut().expect("saved validity byte") = tail;
+        }
+        self.restore_regions(mark, work)
+    }
+
+    fn restore_regions<E>(&mut self, mark: &RowMark, work: &mut Work<'_, E>) -> Result<(), E> {
+        self.current = mark.current;
+        if let (Some(index), Some(len)) = (mark.current, mark.current_len) {
+            let Region::Owned(bytes) = &mut self.regions[index] else {
+                unreachable!()
+            };
+            bytes.truncate(len);
+        }
+        let mut observed = Ok(());
+        while self.active > mark.region_count {
+            if observed.is_ok() {
+                observed = work(1);
+            }
+            self.active -= 1;
+            match &mut self.regions[self.active] {
+                Region::Owned(bytes) => bytes.clear(),
+                Region::Shared(buffer) => {
+                    self.adopted.pop(self.active, buffer);
+                    self.regions.swap_remove(self.active);
+                }
+            }
+        }
+        observed
+    }
+
+    fn start_block<E>(
+        &mut self,
+        required: usize,
+        growth: &mut Growth<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<usize, WriteFailure<E>> {
+        let index = self.active;
+        check_new_region(index, self.single_output)?;
+        if index == self.regions.len() {
+            reserve(&mut self.regions, 1, self.rows, self.single_output, growth)?;
+            self.regions
+                .push(Region::Owned(AllocVec::new_in(self.allocator.clone())));
+        } else {
+            for spare in index..self.regions.len() {
+                work(1).map_err(ValueFailure::Caller)?;
+                let Region::Owned(bytes) = &self.regions[spare] else {
+                    unreachable!()
+                };
+                if bytes.capacity() >= required {
+                    self.regions.swap(index, spare);
+                    break;
+                }
+            }
+        }
+        self.active += 1;
+        self.current = Some(index);
+        Ok(index)
+    }
+
+    fn adopt<E>(
+        &mut self,
+        buffer: &Buffer,
+        growth: &mut Growth<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<usize, WriteFailure<E>> {
+        if let Some(index) = self.adopted.find(&self.regions, buffer, work)? {
+            return Ok(index);
+        }
+        let index = self.active;
+        check_new_region(index, self.single_output)?;
+        reserve(&mut self.regions, 1, self.rows, self.single_output, growth)?;
+        self.adopted
+            .reserve_one(&self.regions, self.rows, self.single_output, growth, work)?;
+        self.adopted.insert(index, buffer);
+        let tail = self.regions.len();
+        self.regions.push(Region::Shared(buffer.clone()));
+        self.regions.swap(index, tail);
+        self.active += 1;
+        Ok(index)
+    }
+
+    pub fn begin_row(&mut self) -> RowWriter<'_, A> {
+        let mark = self.mark();
         RowWriter {
             builder: self,
             mark,
@@ -517,6 +641,10 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         work: &mut Work<'_, E>,
         observe: &mut crate::control::StructureObserver<'_, E>,
     ) -> Result<BuiltArray, ValueFailure<E>> {
+        if self.group.is_some() {
+            return Err(ValueError::Invariant(ValueViolation::RowTransaction).into());
+        }
+        self.regions.truncate(self.active);
         let owners = if self.layout.is_view() {
             1 + if self.rows == 0 {
                 0
@@ -714,7 +842,7 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
                 self.payload.capacity() as u128
             },
         };
-        for region in &self.regions {
+        for region in &self.regions[..self.active] {
             let capacity = match region {
                 Region::Owned(bytes) => bytes.capacity(),
                 Region::Shared(bytes) => {
@@ -742,6 +870,10 @@ fn publish_buffer<T: arrow_buffer::ArrowNativeType, A: Allocator + 'static, E>(
 }
 
 struct RowMark {
+    rows: usize,
+    null_count: usize,
+    validity_tail: Option<u8>,
+    logical_bytes: u128,
     payload: usize,
     region_count: usize,
     current: Option<usize>,
@@ -749,8 +881,33 @@ struct RowMark {
     copied_bytes: u128,
 }
 
+fn check_new_region<E>(index: usize, single_output: bool) -> Result<(), WriteFailure<E>> {
+    arrow_raw::check_view_region_index(index).map_err(|error| {
+        if single_output {
+            error.into()
+        } else {
+            WriteFailure::Full
+        }
+    })
+}
+
+// byte_span and adopt_admitted have already checked this range. Rebase
+// before looking up the accessible region, including on repeated adoption.
+fn view_address(offset: usize, len: usize) -> (Option<Range<usize>>, usize) {
+    if offset > i32::MAX as usize {
+        (Some(offset..offset + len), 0)
+    } else {
+        (None, offset)
+    }
+}
+
 enum Pending {
     Empty,
+    // Once every region address is used, inline descriptors still fit.
+    Inline {
+        bytes: [u8; 12],
+        len: usize,
+    },
     Null,
     Owned {
         region: Option<usize>,
@@ -766,7 +923,7 @@ enum Pending {
 impl Pending {
     fn len(&self) -> usize {
         match self {
-            Self::Owned { len, .. } | Self::Shared { len, .. } => *len,
+            Self::Owned { len, .. } | Self::Shared { len, .. } | Self::Inline { len, .. } => *len,
             _ => 0,
         }
     }
@@ -792,31 +949,13 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         if self.done {
             return;
         }
-        self.builder.payload.truncate(self.mark.payload);
-        self.restore_regions();
-        self.builder.copied_bytes = self.mark.copied_bytes;
+        // A single pending value can have at most one new block. Shared
+        // entries are installed only at commit, after fallible index growth.
+        let Ok(()) = self
+            .builder
+            .restore(&self.mark, &mut crate::control::uncontrolled);
         self.data = Pending::Empty;
         self.done = true;
-    }
-
-    fn restore_regions(&mut self) {
-        while self.builder.regions.len() > self.mark.region_count {
-            if let Some(Region::Owned(mut bytes)) = self.builder.regions.pop() {
-                bytes.clear();
-                self.builder.payload = bytes;
-            }
-        }
-        self.builder.planned_payload_region = self
-            .builder
-            .planned_payload_region
-            .filter(|index| *index < self.mark.region_count);
-        self.builder.current = self.mark.current;
-        if let (Some(index), Some(len)) = (self.mark.current, self.mark.current_len) {
-            match &mut self.builder.regions[index] {
-                Region::Owned(bytes) => bytes.truncate(len),
-                Region::Shared(_) => unreachable!("current block is owned"),
-            }
-        }
     }
 
     pub fn abort(mut self) {
@@ -982,6 +1121,19 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         let total = self
             .check_fragment(value.len() as u128)
             .map_err(|error| extent_failure(error, self.builder.single_output))?;
+        let total =
+            usize::try_from(total).map_err(|_| allocation_extent(self.builder.rows, None))?;
+        if let Pending::Inline { bytes, len } = &mut self.data {
+            if total > 12 {
+                check_new_region(self.builder.active, self.builder.single_output)?;
+                unreachable!("inline draft without an available region address");
+            }
+            work(value.len()).map_err(ValueFailure::Caller)?;
+            bytes[*len..total].copy_from_slice(value);
+            *len = total;
+            self.builder.copied_bytes = add_byte_volume(self.builder.copied_bytes, value.len());
+            return Ok(());
+        }
         // A planned conversion can keep all copied inline bytes in one region:
         // inline descriptors have no offset field. If a general fragment writer
         // later extends such a draft into an external value, move its at-most
@@ -1033,17 +1185,16 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
                 let index = if let Some(index) = reusable {
                     index
                 } else {
-                    let index = self.builder.next_region(growth)?;
-                    let bytes = std::mem::replace(
-                        &mut self.builder.payload,
-                        AllocVec::new_in(self.builder.allocator.clone()),
-                    );
-                    self.builder.regions.push(Region::Owned(bytes));
-                    if self.builder.publication_regions.is_some() && planned.is_none() {
-                        self.builder.planned_payload_region = Some(index);
+                    if total <= 12
+                        && arrow_raw::check_view_region_index(self.builder.active).is_err()
+                    {
+                        self.data = Pending::Inline {
+                            bytes: [0; 12],
+                            len: 0,
+                        };
+                        return self.write_admitted(value, growth, work);
                     }
-                    self.builder.current = Some(index);
-                    index
+                    self.builder.start_block(value.len(), growth, work)?
                 };
                 let start = match &self.builder.regions[index] {
                     Region::Owned(bytes) => bytes.len(),
@@ -1160,6 +1311,7 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         let descriptor = if self.builder.layout.is_view() {
             match &self.data {
                 Pending::Empty | Pending::Null => arrow_raw::inline_view(&[])?,
+                Pending::Inline { bytes, len } => arrow_raw::inline_view(&bytes[..*len])?,
                 Pending::Owned {
                     region: Some(index),
                     start,
@@ -1180,28 +1332,20 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
                     offset,
                     len,
                 } => {
-                    // Match only the same accessible region. A shared allocation
-                    // with a different slice is registered separately.
-                    let same = self.builder.regions.iter().position(|region| matches!(region, Region::Shared(other)
-                        if other.data_ptr() == buffer.data_ptr() && other.ptr_offset() == buffer.ptr_offset() && other.len() == buffer.len()));
-                    let (index, offset) =
-                        if let Some(index) = same.filter(|_| *offset <= i32::MAX as usize) {
-                            (index, *offset)
-                        } else {
-                            let index = self.builder.next_region(growth)?;
-                            let (region, relative) = if *offset > i32::MAX as usize {
-                                (buffer.slice_with_length(*offset, *len), 0)
-                            } else {
-                                (buffer.clone(), *offset)
-                            };
-                            self.builder.regions.push(Region::Shared(region));
-                            (index, relative)
-                        };
+                    let (slice, relative) = view_address(*offset, *len);
+                    let rebased;
+                    let region = if let Some(range) = slice {
+                        rebased = buffer.slice_with_length(range.start, range.len());
+                        &rebased
+                    } else {
+                        buffer
+                    };
+                    let index = self.builder.adopt(region, growth, work)?;
                     arrow_raw::external_view(
                         self.builder.layout,
-                        &buffer.as_slice()[*self.data_offset()..*self.data_offset() + *len],
+                        &region.as_slice()[relative..relative + *len],
                         index,
-                        offset,
+                        relative,
                     )?
                 }
                 Pending::Owned { region: None, .. } => unreachable!(),
@@ -1209,10 +1353,12 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         } else {
             0
         };
-        // Inline descriptors already own their bytes. A temporary block from
-        // an aborted long row must not escape in an inline-only output.
+        // Inline descriptors already contain the bytes. A block borrowed
+        // from the rollback pool must stay available for the next long row.
         if self.builder.single_output && self.builder.layout.is_view() && len <= 12 {
-            self.restore_regions();
+            let Ok(()) = self
+                .builder
+                .restore_regions(&self.mark, &mut crate::control::uncontrolled);
         }
         // All fallible work is complete. Publish the row and bitmap together.
         if rows.is_multiple_of(8) {
@@ -1244,13 +1390,6 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         self.builder.logical_bytes = next_logical;
         self.done = true;
         Ok(())
-    }
-
-    fn data_offset(&self) -> &usize {
-        match &self.data {
-            Pending::Shared { offset, .. } => offset,
-            _ => unreachable!(),
-        }
     }
 }
 

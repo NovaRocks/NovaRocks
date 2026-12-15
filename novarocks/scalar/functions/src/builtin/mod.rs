@@ -118,8 +118,6 @@ mod parse_json_owner;
 mod row_owner;
 mod row_value;
 mod sleep_owner;
-pub mod string_split;
-mod string_split_owner;
 mod table_unnest;
 mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
@@ -181,7 +179,6 @@ pub mod collection_offset_count;
 mod assert_true_owner;
 mod scalar_rows_owner;
 mod split_to_map;
-mod vector_distance_owner;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

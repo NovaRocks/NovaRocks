@@ -155,6 +155,10 @@ fn append(
 
 type Bytes = HostVec<u8, HostAggregateAllocator>;
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Keep both charged output builders on the evaluation stack without an extra allocation."
+)]
 enum JoinOutput {
     Offsets {
         payload: Bytes,

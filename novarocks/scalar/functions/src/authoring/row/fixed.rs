@@ -44,8 +44,8 @@ use crate::{
 use super::{
     RowInputs, RowOutput, RowWork, private,
     runtime::{
-        Arguments, Inputs, Located, Output, RowCall, bitmap_extent, fixed_result, next_argument,
-        validate_input,
+        Arguments, InputStorage, Inputs, Located, Output, RowCall, bitmap_extent, fixed_result,
+        next_argument, validate_input,
     },
 };
 
@@ -93,8 +93,9 @@ pub trait FixedValue: 'static {
     fn read(bytes: [u8; 16]) -> Self::Native;
     fn write(value: Self::Native) -> [u8; 16];
 
-    fn accepts(ty: &FunctionValueType) -> bool {
-        ty.logical_type() == Self::DOMAIN && ty.data_type() == &DataType::FixedSizeBinary(16)
+    fn accepts(ty: novarocks_scalar_types::BorrowedTypedValueBinding<'_>) -> bool {
+        ty.value_type().domain() == Some(Self::DOMAIN)
+            && ty.data_type() == &DataType::FixedSizeBinary(16)
     }
 }
 
@@ -137,8 +138,8 @@ impl<T: FixedValue> Inputs for T {
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), KernelFailure> {
-        validate_input(types, work, T::accepts)
+    ) -> Result<InputStorage, KernelFailure> {
+        validate_input(types, work, |ty| T::accepts(ty.typed_binding().borrowed()))
     }
 
     fn bind<'batch>(
@@ -184,7 +185,7 @@ impl<T: FixedValue> Output for T {
     type Buffer = FixedSizeBinaryBuilder;
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
-        if !T::accepts(ty) {
+        if !T::accepts(ty.typed_binding().borrowed()) {
             return Err(invalid(
                 "fixed byte output differs from its exact logical domain",
             ));

@@ -145,6 +145,8 @@ mod bytes;
 mod fixed;
 mod specialized;
 pub use specialized::{ByteWord, LikePattern};
+mod nested;
+pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
 mod runtime;
 mod values;
 

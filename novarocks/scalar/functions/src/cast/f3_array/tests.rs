@@ -2623,10 +2623,10 @@ fn byte_layout_projection_converts_each_selected_carrier_pair_in_both_directions
 fn byte_layout_offset_preflight_counts_repeated_regions_without_expanding_them() {
     use arrow_array::BinaryViewArray;
     use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
-    let backing = vec![0xa5; 1 << 20];
+    let backing = vec![0xa5; 65_536];
     let original = BinaryViewArray::from(vec![backing.as_slice()]);
     let input: ArrayRef = Arc::new(BinaryViewArray::new(
-        vec![original.views()[0]; 2048].into(),
+        vec![original.views()[0]; 32_768].into(),
         original.data_buffers().to_vec(),
         None,
     ));
@@ -2638,7 +2638,7 @@ fn byte_layout_offset_preflight_counts_repeated_regions_without_expanding_them()
     );
     let Err(error) = r.evaluate_selected_array(
         EvaluatedArgument::Column(&input),
-        Selection::all(2048),
+        Selection::all(32_768),
         &[],
         &Control,
     ) else {
@@ -2649,7 +2649,11 @@ fn byte_layout_offset_preflight_counts_repeated_regions_without_expanding_them()
     assert_eq!(details.boundary, RepresentationBoundary::SingleOutput);
     assert_eq!(details.required, Some(1 << 31));
     assert_eq!(details.extent_limit, Some(i32::MAX as u64));
-    let actual = output(&r, &input, Selection::try_sparse(2048, &[2047]).unwrap());
+    let actual = output(
+        &r,
+        &input,
+        Selection::try_sparse(32_768, &[32_767]).unwrap(),
+    );
     let values = actual
         .values()
         .as_any()

@@ -164,28 +164,6 @@ fn add(map: &mut HashMap<String, Vec<LegacySignature>>, name: &str, mut sig: Leg
 fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     use crate::signature::CharacterWidth;
     use novarocks_scalar_types::CharacterKind;
-    let varchar_width = |width| TypeSpec::Character(CharacterKind::Varchar, width);
-    let varchar = varchar_width(CharacterWidth::Argument("x"));
-    let varchar_y = varchar_width(CharacterWidth::Argument("y"));
-    for (name, arguments, result) in [
-        (
-            "split",
-            vec![varchar.clone(), varchar_y.clone()],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
-            "split",
-            vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-    ] {
-        add(
-            m,
-            name,
-            LegacySignature::new(arguments, result).with_argument_coercion(),
-        );
-    }
-
     add(
         m,
         "format",
@@ -259,16 +237,6 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             m,
             name,
             LegacySignature::new(vec![TypeSpec::Float64], TypeSpec::Float64)
-                .with_argument_coercion(),
-        );
-    }
-
-    let vector = TypeSpec::List(Box::new(TypeSpec::Float64));
-    for name in ["cosine_similarity", "euclidean_distance"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![vector.clone(), vector.clone()], TypeSpec::Float64)
                 .with_argument_coercion(),
         );
     }

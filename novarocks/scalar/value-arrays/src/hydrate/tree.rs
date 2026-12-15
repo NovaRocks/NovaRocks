@@ -475,22 +475,21 @@ impl Node {
             let source = self.leaf_source()?;
             let mut logical = 0u128;
             let mut copied = 0u128;
+            let mut adopted_bound = 0;
             for row in self.active.iter() {
                 work(1).map_err(ValueFailure::Caller)?;
                 if let Some(length) = source.value_len(row)? {
                     logical += length as u128;
                     if !layout.is_view() || length <= 12 {
                         copied += length as u128;
+                    } else {
+                        adopted_bound += 1;
                     }
                 }
             }
             out.logical_bytes = out.logical_bytes.checked_add(logical).ok_or_else(invalid)?;
             self.planned_payload = usize::try_from(copied).map_err(|_| invalid())?;
-            self.planned_regions = if layout.is_view() {
-                self.active.count()
-            } else {
-                0
-            };
+            self.planned_regions = adopted_bound;
             let layouts =
                 crate::build::ValueBuilder::<allocator_api2::alloc::Global>::planned_layouts(
                     layout,
