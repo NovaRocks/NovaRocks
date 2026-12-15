@@ -38,10 +38,23 @@ mod predicate;
 mod reverse;
 mod slices;
 mod split;
+mod split_to_map;
 mod text;
 mod trim;
 mod unicode;
 mod url;
+
+/// Independent contribution used before the builtin catalogue switch.
+pub struct SplitToMap;
+
+impl FunctionBundleContributor for SplitToMap {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        split_to_map::register(builder)
+    }
+}
 
 pub struct StringFunctions;
 

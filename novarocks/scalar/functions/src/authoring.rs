@@ -33,8 +33,9 @@ pub use arrow_schema::DataType;
 pub use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, DecimalOverflowPolicy,
     FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, NumberRef,
-    ObservableEffects, PureCompileControl, SemanticParameterKey, SemanticParameterValue,
-    TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, ValueKind,
+    ObservableEffects, PICOS_PER_DAY, PureCompileControl, SemanticParameterKey,
+    SemanticParameterValue, TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType,
+    TemporalValue, ValueKind,
 };
 
 mod exact;

@@ -251,8 +251,11 @@ impl ConversionNode {
             }
         }
         let byte_projection = step == ConversionStep::Leaf
-            && crate::cast::byte_projection(&source, &target, work)
-                .map_err(crate::value_conversion_kernel::common_preparation_failure)?;
+            && match &cast {
+                Some(recipe) => recipe.copies_nested_bytes(),
+                None => crate::cast::byte_projection(&source, &target, work)
+                    .map_err(crate::value_conversion_kernel::common_preparation_failure)?,
+            };
         Ok(Self {
             step,
             source,

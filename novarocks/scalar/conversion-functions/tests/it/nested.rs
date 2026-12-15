@@ -25,13 +25,16 @@ fn common(
     source: FunctionValueType,
     target: &FunctionValueType,
     policy: DecimalOverflowPolicy,
-) -> Arc<dyn PreparedScalarKernel> {
+) -> PreparedCallPair {
     let pair = prepare(ArrayCommon, &source, target, policy);
-    assert_eq!(
-        pair.frozen().call_contract().effects().own_row_error,
-        FunctionIntrinsicRowError::MayRaise
-    );
-    kernel(&pair)
+    for kernel in kernels(&pair) {
+        assert_eq!(kernel.contract().result_type(), target);
+        assert_eq!(
+            kernel.contract().effects().own_row_error,
+            FunctionIntrinsicRowError::MayRaise
+        );
+    }
+    pair
 }
 
 fn list(item: &FunctionValueType, nullable: bool) -> FunctionValueType {
@@ -56,25 +59,26 @@ fn common_decimal_double_uses_independent_reference_bits_on_original_selected_ad
     let rows = [1, 3];
     let selection = Selection::try_sparse(4, &rows).unwrap();
     let arguments = [EvaluatedArgument::Column(&values)];
-    let mut instance = ScalarEvaluationInstance::instantiate(Arc::clone(&prepared)).unwrap();
-    let out = instance
-        .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
-        .unwrap();
-    assert_eq!(out.selection().iter().collect::<Vec<_>>(), rows);
-    assert!(out.errors().is_empty());
-    let actual = out
-        .values()
-        .as_any()
-        .downcast_ref::<Float64Array>()
-        .unwrap();
-    assert_eq!(
-        actual
+    for mut instance in instances(&prepared) {
+        let out = instance
+            .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
+            .unwrap();
+        assert_eq!(out.selection().iter().collect::<Vec<_>>(), rows);
+        assert!(out.errors().is_empty());
+        let actual = out
             .values()
-            .iter()
-            .map(|x| x.to_bits())
-            .collect::<Vec<_>>(),
-        [0x4340000000000000_u64, 0x4330000000000000_u64]
-    );
+            .as_any()
+            .downcast_ref::<Float64Array>()
+            .unwrap();
+        assert_eq!(
+            actual
+                .values()
+                .iter()
+                .map(|x| x.to_bits())
+                .collect::<Vec<_>>(),
+            [0x4340000000000000_u64, 0x4330000000000000_u64]
+        );
+    }
     let compact: ArrayRef = Arc::new(
         Decimal128Array::from(vec![90071992547409930_i128, 45035996273704965])
             .with_precision_and_scale(20, 1)
@@ -88,23 +92,24 @@ fn common_decimal_double_uses_independent_reference_bits_on_original_selected_ad
     )
     .unwrap();
     let arguments = [EvaluatedArgument::SelectedColumn(&selected)];
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let from_selected = instance
-        .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
-        .unwrap();
-    assert!(from_selected.errors().is_empty());
-    assert_eq!(
-        from_selected
-            .values()
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap()
-            .values()
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        [0x4340000000000000_u64, 0x4330000000000000_u64]
-    );
+    for mut instance in instances(&prepared) {
+        let from_selected = instance
+            .evaluate(selection, &arguments, &EvaluationRecorder::new(false, None))
+            .unwrap();
+        assert!(from_selected.errors().is_empty());
+        assert_eq!(
+            from_selected
+                .values()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            [0x4340000000000000_u64, 0x4330000000000000_u64]
+        );
+    }
 }
 #[test]
 fn common_cv_keeps_the_original_nonzero_pool_ordinal() {
@@ -142,27 +147,28 @@ fn common_cv_keeps_the_original_nonzero_pool_ordinal() {
     );
     let args = [EvaluatedArgument::Constant(&value)];
     let rows = [1, 3];
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let out = instance
-        .evaluate(
-            Selection::try_sparse(4, &rows).unwrap(),
-            &args,
-            &EvaluationRecorder::new(false, None),
-        )
-        .unwrap();
-    assert_eq!(value.ordinal(), 1);
-    assert!(Arc::ptr_eq(&original, value.pool().array()));
-    assert_eq!(
-        out.values()
-            .as_any()
-            .downcast_ref::<Float64Array>()
-            .unwrap()
-            .values()
-            .iter()
-            .map(|v| v.to_bits())
-            .collect::<Vec<_>>(),
-        [0x4340000000000000_u64; 2]
-    );
+    for mut instance in instances(&prepared) {
+        let out = instance
+            .evaluate(
+                Selection::try_sparse(4, &rows).unwrap(),
+                &args,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert_eq!(value.ordinal(), 1);
+        assert!(Arc::ptr_eq(&original, value.pool().array()));
+        assert_eq!(
+            out.values()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap()
+                .values()
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            [0x4340000000000000_u64; 2]
+        );
+    }
 }
 fn common_list_type(leaf: DataType, leaf_nullable: bool, root_nullable: bool) -> FunctionValueType {
     use arrow_schema::Field;
@@ -202,20 +208,23 @@ fn common_varchar_view_width_widening_prepares_replays_and_preserves_rows() {
     assert_ne!(bounded.value_type().kind(), unbounded.value_type().kind());
     let run = |source: &FunctionValueType, target: &FunctionValueType, values: &ArrayRef| {
         let prepared = common(source.clone(), target, DecimalOverflowPolicy::ReportError);
-        assert_eq!(prepared.contract().result_type(), target);
-        let mut execution = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-        let arguments = [EvaluatedArgument::Column(values)];
-        let output = execution
-            .evaluate(
-                Selection::all(values.len()),
-                &arguments,
-                &EvaluationRecorder::new(false, None),
-            )
-            .unwrap();
-        assert!(output.errors().is_empty());
-        assert_eq!(output.values().data_type(), target.data_type());
-        Arc::clone(output.values())
+        let output = super::run(
+            &prepared,
+            EvaluatedArgument::Column(values),
+            Selection::all(values.len()),
+        );
+        assert_eq!(output.data_type(), target.data_type());
+        output
     };
+    let offset = ty(DataType::LargeUtf8);
+    let widened = run(&bounded, &offset, &scalar);
+    let widened = widened
+        .as_any()
+        .downcast_ref::<arrow_array::LargeStringArray>()
+        .unwrap();
+    assert_eq!(widened.value(0), text);
+    assert!(widened.is_null(1));
+    binding::reject(ArrayCommon, &offset, &bounded);
     let widened = run(&bounded, &unbounded, &scalar);
     let widened = widened.as_any().downcast_ref::<StringViewArray>().unwrap();
     assert_eq!(widened.value(0), text);
@@ -300,49 +309,50 @@ fn common_recursive_lists_keep_required_roots_parent_null_empty_and_null_child()
         );
         let original = Arc::clone(&source);
         let prepared = common(from.clone(), &to, DecimalOverflowPolicy::OutputNull);
-        let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-        let evaluated_arguments = [EvaluatedArgument::Column(&source)];
-        let output = instance
-            .evaluate(
-                Selection::all(4),
-                &evaluated_arguments,
-                &EvaluationRecorder::new(false, None),
-            )
-            .unwrap();
-        assert!(Arc::ptr_eq(&source, &original));
-        assert_eq!(source.data_type(), from.data_type());
-        assert_eq!(output.values().data_type(), to.data_type());
-        assert_eq!(output.selection().iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
-        assert!(output.errors().is_empty());
-        let outer = output
-            .values()
-            .as_any()
-            .downcast_ref::<ListArray>()
-            .unwrap();
-        assert_eq!(outer.is_null(1), nullable_root);
-        assert_eq!(outer.value_length(3), 0);
-        let first = outer.value(0);
-        let first = first.as_any().downcast_ref::<ListArray>().unwrap();
-        assert_eq!(first.value_length(1), 0);
-        let values = first.value(0);
-        let values = values.as_any().downcast_ref::<Float64Array>().unwrap();
-        assert_eq!(values.value(0).to_bits(), 0x4340000000000000_u64);
-        assert!(values.is_null(1));
-        if !nullable_root {
-            let row = outer.value(1);
-            assert!(row.as_any().downcast_ref::<ListArray>().unwrap().is_null(0));
-        }
-        let last = outer.value(2);
-        let values = last.as_any().downcast_ref::<ListArray>().unwrap().value(0);
-        assert_eq!(
-            values
+        for mut instance in instances(&prepared) {
+            let evaluated_arguments = [EvaluatedArgument::Column(&source)];
+            let output = instance
+                .evaluate(
+                    Selection::all(4),
+                    &evaluated_arguments,
+                    &EvaluationRecorder::new(false, None),
+                )
+                .unwrap();
+            assert!(Arc::ptr_eq(&source, &original));
+            assert_eq!(source.data_type(), from.data_type());
+            assert_eq!(output.values().data_type(), to.data_type());
+            assert_eq!(output.selection().iter().collect::<Vec<_>>(), [0, 1, 2, 3]);
+            assert!(output.errors().is_empty());
+            let outer = output
+                .values()
                 .as_any()
-                .downcast_ref::<Float64Array>()
-                .unwrap()
-                .value(0)
-                .to_bits(),
-            0x4330000000000000_u64
-        );
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            assert_eq!(outer.is_null(1), nullable_root);
+            assert_eq!(outer.value_length(3), 0);
+            let first = outer.value(0);
+            let first = first.as_any().downcast_ref::<ListArray>().unwrap();
+            assert_eq!(first.value_length(1), 0);
+            let values = first.value(0);
+            let values = values.as_any().downcast_ref::<Float64Array>().unwrap();
+            assert_eq!(values.value(0).to_bits(), 0x4340000000000000_u64);
+            assert!(values.is_null(1));
+            if !nullable_root {
+                let row = outer.value(1);
+                assert!(row.as_any().downcast_ref::<ListArray>().unwrap().is_null(0));
+            }
+            let last = outer.value(2);
+            let values = last.as_any().downcast_ref::<ListArray>().unwrap().value(0);
+            assert_eq!(
+                values
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .value(0)
+                    .to_bits(),
+                0x4330000000000000_u64
+            );
+        }
     }
 }
 
@@ -414,36 +424,37 @@ fn common_nested_timestamp_precision_widening_keeps_values_and_nulls() {
             &target_type,
             DecimalOverflowPolicy::ReportError,
         );
-        let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-        let evaluated_arguments = [EvaluatedArgument::Column(&source)];
-        let output = instance
-            .evaluate(
-                Selection::all(2),
-                &evaluated_arguments,
-                &EvaluationRecorder::new(false, None),
-            )
-            .unwrap();
-        assert!(output.errors().is_empty());
-        assert_eq!(output.values().data_type(), target_type.data_type());
-        let outer = output
-            .values()
-            .as_any()
-            .downcast_ref::<ListArray>()
-            .unwrap();
-        assert_eq!(outer.value_offsets(), &[0, 3, 4]);
-        let inner = outer.values().as_any().downcast_ref::<ListArray>().unwrap();
-        assert_eq!(inner.value_offsets(), &[0, 2, 2, 3, 3]);
-        assert!(inner.is_null(3));
+        for mut instance in instances(&prepared) {
+            let evaluated_arguments = [EvaluatedArgument::Column(&source)];
+            let output = instance
+                .evaluate(
+                    Selection::all(2),
+                    &evaluated_arguments,
+                    &EvaluationRecorder::new(false, None),
+                )
+                .unwrap();
+            assert!(output.errors().is_empty());
+            assert_eq!(output.values().data_type(), target_type.data_type());
+            let outer = output
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            assert_eq!(outer.value_offsets(), &[0, 3, 4]);
+            let inner = outer.values().as_any().downcast_ref::<ListArray>().unwrap();
+            assert_eq!(inner.value_offsets(), &[0, 2, 2, 3, 3]);
+            assert!(inner.is_null(3));
 
-        let expected = [
-            Some(TemporalValue::from_i64_carrier(source_decl, -micros).unwrap()),
-            None,
-            Some(TemporalValue::from_i64_carrier(source_decl, micros).unwrap()),
-        ];
-        assert_eq!(
-            inner.values().to_data(),
-            super::temporal::temporal_array(expected, target_decl).to_data()
-        );
+            let expected = [
+                Some(TemporalValue::from_i64_carrier(source_decl, -micros).unwrap()),
+                None,
+                Some(TemporalValue::from_i64_carrier(source_decl, micros).unwrap()),
+            ];
+            assert_eq!(
+                inner.values().to_data(),
+                super::temporal::temporal_array(expected, target_decl).to_data()
+            );
+        }
     }
 }
 
@@ -483,39 +494,40 @@ fn common_recursive_cap38_data_is_owned_and_null_parent_hides_unreachable_child(
         .unwrap(),
     );
     let prepared = common(from, &to, DecimalOverflowPolicy::OutputNull);
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let evaluated_arguments = [EvaluatedArgument::Column(&source)];
-    let output = instance
-        .evaluate(
-            Selection::all(3),
-            &evaluated_arguments,
-            &EvaluationRecorder::new(false, None),
-        )
-        .unwrap();
-    assert_eq!(output.errors().len(), 1);
-    assert_eq!(output.errors()[0].selected_ordinal(), 2);
-    assert_eq!(
-        output.errors()[0].reason(),
-        novarocks_functions::DataFailureReason::Domain(kernel_reason::NUMERIC_OUT_OF_RANGE)
-    );
-    let outer = output
-        .values()
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .unwrap();
-    assert!(outer.is_null(1));
-    assert!(outer.is_null(2));
-    let first = outer.value(0);
-    let values = first.as_any().downcast_ref::<ListArray>().unwrap().value(0);
-    assert_eq!(
-        values
+    for mut instance in instances(&prepared) {
+        let evaluated_arguments = [EvaluatedArgument::Column(&source)];
+        let output = instance
+            .evaluate(
+                Selection::all(3),
+                &evaluated_arguments,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert_eq!(output.errors().len(), 1);
+        assert_eq!(output.errors()[0].selected_ordinal(), 2);
+        assert_eq!(
+            output.errors()[0].reason(),
+            novarocks_functions::DataFailureReason::Domain(kernel_reason::NUMERIC_OUT_OF_RANGE)
+        );
+        let outer = output
+            .values()
             .as_any()
-            .downcast_ref::<Decimal128Array>()
-            .unwrap()
-            .value(0),
-        10
-    );
-    assert_eq!(output.values().data_type(), to.data_type());
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert!(outer.is_null(1));
+        assert!(outer.is_null(2));
+        let first = outer.value(0);
+        let values = first.as_any().downcast_ref::<ListArray>().unwrap().value(0);
+        assert_eq!(
+            values
+                .as_any()
+                .downcast_ref::<Decimal128Array>()
+                .unwrap()
+                .value(0),
+            10
+        );
+        assert_eq!(output.values().data_type(), to.data_type());
+    }
 }
 
 #[test]
@@ -525,19 +537,20 @@ fn common_unknown_lift_and_list_unknown_identity_do_not_grant_scalar_unknown_ide
     let target = FunctionValueType::new(DataType::Float64, true);
     let source: ArrayRef = Arc::new(NullArray::new(3));
     let prepared = common(unknown.clone(), &target, DecimalOverflowPolicy::ReportError);
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let evaluated_arguments = [EvaluatedArgument::Column(&source)];
-    let output = instance
-        .evaluate(
-            Selection::all(3),
-            &evaluated_arguments,
-            &EvaluationRecorder::new(false, None),
-        )
-        .unwrap();
-    assert_eq!(source.logical_null_count(), 3);
-    assert_eq!(output.values().data_type(), &DataType::Float64);
-    assert_eq!(output.values().logical_null_count(), 3);
-    assert!(output.errors().is_empty());
+    for mut instance in instances(&prepared) {
+        let evaluated_arguments = [EvaluatedArgument::Column(&source)];
+        let output = instance
+            .evaluate(
+                Selection::all(3),
+                &evaluated_arguments,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert_eq!(source.logical_null_count(), 3);
+        assert_eq!(output.values().data_type(), &DataType::Float64);
+        assert_eq!(output.values().logical_null_count(), 3);
+        assert!(output.errors().is_empty());
+    }
 }
 // This actual port assertion is intentionally stronger than is_identity().
 #[test]
@@ -572,28 +585,29 @@ fn common_list_unknown_root_widen_reaches_the_original_identity_port() {
         &target_type,
         DecimalOverflowPolicy::ReportError,
     );
-    let mut instance = ScalarEvaluationInstance::instantiate(prepared).unwrap();
-    let evaluated_arguments = [EvaluatedArgument::Column(&source)];
-    let output = instance
-        .evaluate(
-            Selection::all(2),
-            &evaluated_arguments,
-            &EvaluationRecorder::new(false, None),
-        )
-        .unwrap();
-    assert!(Arc::ptr_eq(&source, &original));
-    assert_eq!(source.data_type(), source_type.data_type());
-    assert_eq!(output.values().data_type(), target_type.data_type());
-    assert!(output.errors().is_empty());
-    let list = output
-        .values()
-        .as_any()
-        .downcast_ref::<ListArray>()
-        .unwrap();
-    assert_eq!(list.null_count(), 0);
-    assert_eq!(list.value_length(0), 2);
-    assert_eq!(list.value_length(1), 1);
-    assert_eq!(list.values().logical_null_count(), 3);
+    for mut instance in instances(&prepared) {
+        let evaluated_arguments = [EvaluatedArgument::Column(&source)];
+        let output = instance
+            .evaluate(
+                Selection::all(2),
+                &evaluated_arguments,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert!(Arc::ptr_eq(&source, &original));
+        assert_eq!(source.data_type(), source_type.data_type());
+        assert_eq!(output.values().data_type(), target_type.data_type());
+        assert!(output.errors().is_empty());
+        let list = output
+            .values()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(list.null_count(), 0);
+        assert_eq!(list.value_length(0), 2);
+        assert_eq!(list.value_length(1), 1);
+        assert_eq!(list.values().logical_null_count(), 3);
+    }
 }
 pub(super) fn map_type(key: TemporalType) -> FunctionValueType {
     let lifetime = ValueTypeStorageLifetime::pure();
@@ -658,31 +672,36 @@ fn nested_temporal_assignment_rounds_once_and_reports_the_original_row() {
     ));
 
     let pair = prepare(TemporalWriteAssignment, &source, &target, ReportError);
-    let mut execution = instance(&pair);
-    let arguments = [EvaluatedArgument::Column(&array)];
-    let output = execution
-        .evaluate(
-            Selection::all(3),
-            &arguments,
-            &EvaluationRecorder::new(false, None),
-        )
-        .unwrap();
-    let map = output.values().as_any().downcast_ref::<MapArray>().unwrap();
-    let keys = map
-        .keys()
-        .as_any()
-        .downcast_ref::<arrow_array::TimestampMicrosecondArray>()
-        .unwrap();
-    assert_eq!(keys.value(0), keys.value(1));
-    assert_eq!(map.null_count(), 3);
-    let errors = output.errors();
-    assert_eq!(errors.len(), 2);
-    assert_eq!(errors[0].selected_ordinal(), 0);
-    assert_eq!(
-        errors[0].reason(),
-        DataFailureReason::Domain(kernel_reason::INVALID_CAST_ARGUMENT)
-    );
-    assert_eq!(errors[1].selected_ordinal(), 2);
+    check_refusals(&pair, &array, Selection::all(3));
+    for mut execution in instances(&pair) {
+        let arguments = [EvaluatedArgument::Column(&array)];
+        let output = execution
+            .evaluate(
+                Selection::all(3),
+                &arguments,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        let map = output.values().as_any().downcast_ref::<MapArray>().unwrap();
+        assert_eq!(map.data_type(), target.data_type());
+        assert_eq!(map.value_offsets(), &[0, 0, 0, 0]);
+
+        assert_eq!(map.null_count(), 3);
+        let errors = output.errors();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(errors[0].selected_ordinal(), 0);
+        assert_eq!(
+            errors[0].reason(),
+            DataFailureReason::Domain(kernel_reason::INVALID_CAST_ARGUMENT)
+        );
+        assert_eq!(errors[1].selected_ordinal(), 2);
+        assert_eq!(
+            errors[1].reason(),
+            DataFailureReason::Domain(kernel_reason::INVALID_CAST_ARGUMENT)
+        );
+        assert!(errors[0].message().contains("duplicate keys"));
+        assert!(errors[1].message().contains("temporal value out of range"));
+    }
 }
 
 use arrow_array::{
@@ -708,13 +727,14 @@ pub(super) fn assert_source_journal_refused(pair: &PreparedCallPair, source: &Fu
     )
     .unwrap();
     let args = [EvaluatedArgument::SelectedColumn(&child)];
-    let mut execution = instance(pair);
-    assert!(
-        execution
-            .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
-            .is_err()
-    );
-    assert_eq!(child.errors(), &[error]);
+    for mut execution in instances(pair) {
+        assert!(
+            execution
+                .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                .is_err()
+        );
+        assert_eq!(child.errors(), std::slice::from_ref(&error));
+    }
 }
 
 #[test]
@@ -726,36 +746,40 @@ fn common_ordinary_kernel_refuses_unresolved_source_data_without_reclassifying_i
 
 fn check_refusals(pair: &PreparedCallPair, values: &ArrayRef, selection: Selection<'_>) {
     let args = [EvaluatedArgument::Column(values)];
-    let baseline = EvaluationRecorder::new(false, None);
-    instance(pair)
-        .evaluate(selection, &args, &baseline)
-        .unwrap();
-    let trace = baseline.snapshot();
-    assert!(trace.violation.is_none());
-    assert!(!trace.events.is_empty());
-    for position in trace.injectable_positions() {
-        for cause in
-            novarocks_functions::testkit::callback_causes(["invalid", "internal", "operational"])
-        {
-            let control = EvaluationRecorder::new(
-                false,
-                Some(Injection {
-                    position,
-                    cause: cause.clone(),
-                }),
-            );
-            let mut execution = instance(pair);
-            assert_eq!(
-                execution.evaluate(selection, &args, &control).unwrap_err(),
-                cause
-            );
-            assert_eq!(
-                execution.evaluate(selection, &args, &control).unwrap_err(),
-                KernelFailure::InstanceFailed
-            );
-            let refused = control.snapshot();
-            assert_eq!(refused.events, trace.events[..position]);
-            assert!(refused.violation.is_none());
+    for prepared in kernels(pair) {
+        let baseline = EvaluationRecorder::new(false, None);
+        instantiate(Arc::clone(&prepared))
+            .evaluate(selection, &args, &baseline)
+            .unwrap();
+        let trace = baseline.snapshot();
+        assert!(trace.violation.is_none());
+        assert!(!trace.events.is_empty());
+        for position in trace.injectable_positions() {
+            for cause in novarocks_functions::testkit::callback_causes([
+                "invalid",
+                "internal",
+                "operational",
+            ]) {
+                let control = EvaluationRecorder::new(
+                    false,
+                    Some(Injection {
+                        position,
+                        cause: cause.clone(),
+                    }),
+                );
+                let mut execution = instantiate(Arc::clone(&prepared));
+                assert_eq!(
+                    execution.evaluate(selection, &args, &control).unwrap_err(),
+                    cause
+                );
+                assert_eq!(
+                    execution.evaluate(selection, &args, &control).unwrap_err(),
+                    KernelFailure::InstanceFailed
+                );
+                let refused = control.snapshot();
+                assert_eq!(refused.events, trace.events[..position]);
+                assert!(refused.violation.is_none());
+            }
         }
     }
 }
@@ -1277,15 +1301,7 @@ fn temporal_assignment_converts_all_values_before_checking_rounded_keys() {
             Arc::new(maps),
             None,
         ));
-        for call in [pair.fresh(), pair.frozen()] {
-            let PreparedPureKernel::Scalar(kernel) = call.prepared() else {
-                panic!("scalar conversion")
-            };
-            let mut execution = ScalarEvaluationInstance::instantiate_with_allocator(
-                Arc::clone(kernel),
-                Some(Arc::new(CountingAllocator::new(usize::MAX))),
-            )
-            .unwrap();
+        for mut execution in instances(&pair) {
             let runtime = [EvaluatedArgument::Column(&input)];
             let output = execution
                 .evaluate(
@@ -1324,4 +1340,623 @@ fn temporal_assignment_converts_all_values_before_checking_rounded_keys() {
             }
         }
     }
+}
+
+fn eligibility(pair: &PreparedCallPair, allowed: bool) {
+    for kernel in kernels(pair) {
+        assert_eq!(kernel.permits_selected_row_reuse(), allowed);
+        assert_eq!(kernel.supports_scalar_broadcast(0), allowed);
+        assert!(!kernel.supports_scalar_broadcast(1));
+    }
+}
+
+#[test]
+fn common_required_items_rebind_nullability_but_convert_integer_width_by_row() {
+    let source = list(&FunctionValueType::new(DataType::Int32, false), true);
+    let DataType::List(field) = source.data_type() else {
+        unreachable!()
+    };
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![-7, 12, 5, 8]));
+    let input: ArrayRef = Arc::new(ListArray::new(
+        field.clone(),
+        OffsetBuffer::new(vec![0, 1, 3, 3, 4, 4].into()),
+        values.clone(),
+        Some(vec![true, true, true, true, false].into()),
+    ));
+    let nullable = list(&ty(DataType::Int32), true);
+    let pair = common(source.clone(), &nullable, ReportError);
+    eligibility(&pair, false);
+    for mut execution in instances(&pair) {
+        let arguments = [EvaluatedArgument::Column(&input)];
+        let output = execution
+            .evaluate(
+                Selection::all(5),
+                &arguments,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert!(output.errors().is_empty());
+        let rebound = output
+            .values()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(rebound.data_type(), nullable.data_type());
+        assert_eq!(rebound.value_offsets(), &[0, 1, 3, 3, 4, 4]);
+        assert!(rebound.is_null(4));
+        assert_eq!(rebound.values().to_data(), values.to_data());
+        assert_eq!(
+            rebound.values().to_data().buffers()[0].as_ptr(),
+            values.to_data().buffers()[0].as_ptr()
+        );
+    }
+    let target = list(&ty(DataType::Int64), true);
+    let DataType::List(field) = target.data_type() else {
+        unreachable!()
+    };
+    let expected: ArrayRef = Arc::new(ListArray::new(
+        field.clone(),
+        OffsetBuffer::new(vec![0, 1, 3, 3, 4, 4].into()),
+        Arc::new(Int64Array::from(vec![-7, 12, 5, 8])),
+        Some(vec![true, true, true, true, false].into()),
+    ));
+    let pair = common(source.clone(), &target, ReportError);
+    eligibility(&pair, true);
+    use ExpectedRow::{SqlNull, Value};
+    check(
+        ArrayCommon,
+        &source,
+        &input,
+        &target,
+        &expected,
+        &[Value, Value, Value, Value, SqlNull],
+    );
+    binding::reject(ArrayCommon, &nullable, &source);
+}
+
+#[test]
+fn common_narrows_reachable_large_unknown_lists_and_keeps_empty_distinct_from_null() {
+    let item = Arc::new(Field::new("item", DataType::Null, true));
+    let input: ArrayRef = Arc::new(LargeListArray::new(
+        item.clone(),
+        OffsetBuffer::new(vec![0_i64, 2, 4, 4, 5].into()),
+        Arc::new(arrow_array::NullArray::new(5)),
+        Some(vec![true, false, true, true].into()),
+    ));
+    let target = ty(DataType::List(item));
+    let pair = common(ty(input.data_type().clone()), &target, ReportError);
+    eligibility(&pair, true);
+    let actual = run(&pair, EvaluatedArgument::Column(&input), Selection::all(4));
+    let lists = actual.as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(lists.value_offsets(), &[0, 2, 2, 2, 3]);
+    assert!(lists.is_null(1));
+    assert!(lists.is_valid(2));
+    assert_eq!(lists.values().logical_null_count(), 3);
+}
+
+#[test]
+fn common_projects_double_lists_in_both_directions_for_all_ordinary_byte_layouts() {
+    use arrow_array::{BinaryArray, BinaryViewArray, LargeBinaryArray, LargeStringArray};
+    let text = "retain the non-inline payload";
+    let strings = [Some(text), None, Some(""), Some("hidden")];
+    let bytes = strings.map(|s| s.map(str::as_bytes));
+    let text_inputs: [ArrayRef; 3] = [
+        Arc::new(StringArray::from(strings.to_vec())),
+        Arc::new(LargeStringArray::from(strings.to_vec())),
+        Arc::new(StringViewArray::from(strings.to_vec())),
+    ];
+    let binary_inputs: [ArrayRef; 3] = [
+        Arc::new(BinaryArray::from(bytes.to_vec())),
+        Arc::new(LargeBinaryArray::from(bytes.to_vec())),
+        Arc::new(BinaryViewArray::from(bytes.to_vec())),
+    ];
+    let nest = |values: &ArrayRef, wide: bool| -> ArrayRef {
+        let item = Arc::new(Field::new("item", values.data_type().clone(), true));
+        let inner: ArrayRef = if wide {
+            Arc::new(LargeListArray::new(
+                item,
+                OffsetBuffer::new(vec![0, 2, 3, 4].into()),
+                values.clone(),
+                None,
+            ))
+        } else {
+            Arc::new(ListArray::new(
+                item,
+                OffsetBuffer::new(vec![0, 2, 3, 4].into()),
+                values.clone(),
+                None,
+            ))
+        };
+        let field = Arc::new(Field::new("item", inner.data_type().clone(), false));
+        let nulls = Some(vec![true, false, true].into());
+        if wide {
+            Arc::new(LargeListArray::new(
+                field,
+                OffsetBuffer::new(vec![0, 2, 3, 3].into()),
+                inner,
+                nulls,
+            ))
+        } else {
+            Arc::new(ListArray::new(
+                field,
+                OffsetBuffer::new(vec![0, 2, 3, 3].into()),
+                inner,
+                nulls,
+            ))
+        }
+    };
+    for layouts in [text_inputs, binary_inputs] {
+        for (i, source) in layouts.iter().enumerate() {
+            for (j, target) in layouts.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let input = nest(source, i < j);
+                let expected = nest(target, i > j);
+                let target = ty(expected.data_type().clone());
+                let pair = common(ty(input.data_type().clone()), &target, ReportError);
+                let actual = run(&pair, EvaluatedArgument::Column(&input), Selection::all(3));
+                assert_eq!(actual.data_type(), target.data_type());
+                assert!(actual.is_null(1));
+                assert!(actual.is_valid(2));
+                assert_eq!(actual.slice(0, 1).to_data(), expected.slice(0, 1).to_data());
+                assert_eq!(actual.slice(2, 1).to_data(), expected.slice(2, 1).to_data());
+            }
+        }
+    }
+}
+
+fn map_declaration(key: &FunctionValueType, value: &FunctionValueType) -> FunctionValueType {
+    let fields = vec![
+        Field::new("key", key.data_type().clone(), false),
+        Field::new("value", value.data_type().clone(), value.nullable()),
+    ];
+    declared(
+        ValueKind::Map {
+            key: key.with_nullable(false).unwrap().value_type().clone(),
+            value: value.value_type().clone(),
+        },
+        DataType::Map(
+            Arc::new(Field::new(
+                "entries",
+                DataType::Struct(fields.into()),
+                false,
+            )),
+            false,
+        ),
+    )
+}
+
+fn maps(
+    declaration: &FunctionValueType,
+    offsets: Vec<i32>,
+    keys: ArrayRef,
+    values: ArrayRef,
+) -> ArrayRef {
+    let DataType::Map(entries, false) = declaration.data_type() else {
+        unreachable!()
+    };
+    let DataType::Struct(fields) = entries.data_type() else {
+        unreachable!()
+    };
+    Arc::new(MapArray::new(
+        entries.clone(),
+        OffsetBuffer::new(offsets.into()),
+        StructArray::new(fields.clone(), vec![keys, values], None),
+        None,
+        false,
+    ))
+}
+
+fn lists(declaration: &FunctionValueType, offsets: Vec<i32>, items: ArrayRef) -> ArrayRef {
+    let DataType::List(field) = declaration.data_type() else {
+        unreachable!()
+    };
+    Arc::new(ListArray::new(
+        field.clone(),
+        OffsetBuffer::new(offsets.into()),
+        items,
+        None,
+    ))
+}
+
+const PICO: T = T::Timestamp(P::PICOSECONDS);
+const MICRO: T = T::Timestamp(P::MICROSECONDS);
+const MAX_ROUND: i128 = i64::MAX as i128 * 1_000_000 + 900_000;
+const BIG: i64 = 1 << 53;
+
+fn timestamps<const N: usize>(picos: [i128; N]) -> ArrayRef {
+    super::temporal::temporal_array(
+        picos.map(|x| Some(V::Timestamp(TemporalMicros::from_picos(x).unwrap()))),
+        PICO,
+    )
+}
+
+fn decimals(values: Vec<i128>) -> ArrayRef {
+    Arc::new(
+        Decimal128Array::from(values)
+            .with_precision_and_scale(38, 0)
+            .unwrap(),
+    )
+}
+
+#[test]
+fn temporal_assignment_only_changes_values_and_does_not_compare_json_keys() {
+    let key = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    let source = map_declaration(&key, &clock(PICO));
+    let target = map_declaration(&key, &clock(MICRO));
+    // The temporal assignment does not expand the MAP comparison domain.
+    let keys: ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from(vec![
+        &b"1"[..],
+        &b"2"[..],
+    ]));
+    let input = maps(
+        &source,
+        vec![0, 2, 2],
+        keys.clone(),
+        timestamps([600_000, 1_499_999]),
+    );
+    let pair = prepare(TemporalWriteAssignment, &source, &target, ReportError);
+    eligibility(&pair, true);
+    let output = run(&pair, EvaluatedArgument::Column(&input), Selection::all(2));
+    let map = output.as_any().downcast_ref::<MapArray>().unwrap();
+    assert_eq!(map.value_offsets(), &[0, 2, 2]);
+    assert_eq!(map.keys().to_data(), keys.to_data());
+    assert_eq!(
+        map.values().to_data(),
+        arrow_array::TimestampMicrosecondArray::from(vec![1, 1]).to_data()
+    );
+}
+
+#[test]
+fn empty_unknown_map_keys_add_no_comparison_to_either_conversion() {
+    let unknown = ty(DataType::Null);
+    for (op, source, target) in [
+        (
+            ArrayCommon,
+            map_declaration(&unknown, &unknown),
+            map_declaration(&ty(DataType::Int32), &ty(DataType::Float64)),
+        ),
+        (
+            TemporalWriteAssignment,
+            map_declaration(&unknown, &clock(PICO)),
+            map_declaration(&unknown, &clock(MICRO)),
+        ),
+    ] {
+        let input = maps(
+            &source,
+            vec![0, 0, 0],
+            arrow_array::new_empty_array(&DataType::Null),
+            arrow_array::new_empty_array(source.child_at(1).unwrap().data_type()),
+        );
+        let pair = prepare(op, &source, &target, ReportError);
+        eligibility(&pair, true);
+        let output = run(&pair, EvaluatedArgument::Column(&input), Selection::all(2));
+        assert_eq!(output.data_type(), target.data_type());
+        assert_eq!(output.null_count(), 0);
+        assert_eq!(
+            output
+                .as_any()
+                .downcast_ref::<MapArray>()
+                .unwrap()
+                .value_offsets(),
+            &[0, 0, 0]
+        );
+    }
+}
+
+#[test]
+fn temporal_assignment_rounds_each_reachable_timestamp_once_in_every_argument_shape() {
+    use ExpectedRow::{SqlNull, Value};
+    let source = list(&clock(PICO), true);
+    let target = list(&clock(MICRO), true);
+    let input = lists(
+        &source,
+        vec![0, 1, 3, 3, 3, 4],
+        timestamps([0, 499_999, 500_000, 1_499_999]),
+    );
+    let expected = lists(
+        &target,
+        vec![0, 1, 3, 3, 3, 4],
+        Arc::new(arrow_array::TimestampMicrosecondArray::from(vec![
+            0, 0, 1, 1,
+        ])),
+    );
+    let mask = |a: ArrayRef| {
+        arrow_array::make_array(
+            a.to_data()
+                .into_builder()
+                .nulls(Some(vec![true, true, true, false, true].into()))
+                .build()
+                .unwrap(),
+        )
+    };
+    check(
+        TemporalWriteAssignment,
+        &source,
+        &mask(input),
+        &target,
+        &mask(expected),
+        &[Value, Value, Value, SqlNull, Value],
+    );
+}
+
+#[test]
+fn sparse_map_errors_restore_converted_columns_and_keep_their_selected_ordinals() {
+    // Rows 1 and 4 fail. Skipped row 3 also contains an overflow.
+    for (op, source, target, keys, values) in [
+        (
+            ArrayCommon,
+            map_declaration(&ty(DataType::Int64), &ty(DataType::Decimal128(38, 0))),
+            map_declaration(&ty(DataType::Float64), &ty(DataType::Decimal128(38, 1))),
+            Arc::new(Int64Array::from(vec![BIG, BIG + 1, 5, 6, BIG, BIG + 1, 8])) as ArrayRef,
+            decimals(vec![1, 2, 3, 10_i128.pow(37), 1, 10_i128.pow(37), 7]),
+        ),
+        (
+            TemporalWriteAssignment,
+            map_declaration(&clock(PICO), &clock(PICO)),
+            map_declaration(&clock(MICRO), &clock(MICRO)),
+            timestamps([0, 400_000, 4_600_000, 6_000_000, 0, 400_000, 8_400_000]),
+            timestamps([0, 0, 2_600_000, MAX_ROUND, 0, MAX_ROUND, 7_499_999]),
+        ),
+    ] {
+        let input = maps(&source, vec![0, 0, 2, 3, 4, 6, 7], keys, values);
+        let pair = prepare(op, &source, &target, OutputNull);
+        eligibility(&pair, true);
+        let args = [EvaluatedArgument::Column(&input)];
+        let selection = Selection::try_sparse(6, &[1, 2, 4, 5]).unwrap();
+        for mut instance in instances(&pair) {
+            let result = instance
+                .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                .unwrap();
+            let [first, third] = result.errors() else {
+                panic!("expected two failed roots")
+            };
+            assert_eq!(first.selected_ordinal(), 0);
+            assert_eq!(
+                first.reason(),
+                DataFailureReason::Domain(kernel_reason::INVALID_CAST_ARGUMENT)
+            );
+            assert!(first.message().contains("duplicate keys"));
+            assert_eq!(third.selected_ordinal(), 2);
+            let map = result.values().as_any().downcast_ref::<MapArray>().unwrap();
+            assert_eq!(map.data_type(), target.data_type());
+            assert_eq!(map.value_offsets(), &[0, 0, 1, 1, 2]);
+            assert_eq!(
+                (0..4).map(|i| map.is_null(i)).collect::<Vec<_>>(),
+                [true, false, true, false]
+            );
+            if op == ArrayCommon {
+                assert_eq!(
+                    third.reason(),
+                    DataFailureReason::Domain(kernel_reason::NUMERIC_OUT_OF_RANGE)
+                );
+                assert_eq!(
+                    map.keys().to_data(),
+                    Float64Array::from(vec![5.0, 8.0]).to_data()
+                );
+                assert_eq!(
+                    map.values().to_data(),
+                    Decimal128Array::from(vec![30, 70])
+                        .with_precision_and_scale(38, 1)
+                        .unwrap()
+                        .to_data()
+                );
+            } else {
+                assert_eq!(
+                    third.reason(),
+                    DataFailureReason::Domain(kernel_reason::INVALID_CAST_ARGUMENT)
+                );
+                assert!(third.message().contains("temporal value out of range"));
+                assert_eq!(
+                    map.keys().to_data(),
+                    arrow_array::TimestampMicrosecondArray::from(vec![5, 8]).to_data()
+                );
+                assert_eq!(
+                    map.values().to_data(),
+                    arrow_array::TimestampMicrosecondArray::from(vec![3, 7]).to_data()
+                );
+            }
+        }
+    }
+}
+
+fn row_pair(early: &FunctionValueType, late: &FunctionValueType) -> FunctionValueType {
+    let storage = ValueTypeStorageLifetime::pure();
+    let fields = [("early", early), ("late", late)];
+    declared(
+        ValueKind::Struct(Box::new(fields.map(|(name, ty)| {
+            ValueField::new(name, ty.value_type().clone(), storage.clone())
+        }))),
+        DataType::Struct(
+            fields
+                .map(|(name, ty)| Field::new(name, ty.data_type().clone(), ty.nullable()))
+                .to_vec()
+                .into(),
+        ),
+    )
+}
+
+fn first_error(
+    op: Conversion,
+    source: &FunctionValueType,
+    target: &FunctionValueType,
+    input: ArrayRef,
+    cause: &str,
+) {
+    let pair = prepare(op, source, target, OutputNull);
+    let args = [EvaluatedArgument::Column(&input)];
+    for mut instance in instances(&pair) {
+        let result = instance
+            .evaluate(
+                Selection::all(1),
+                &args,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        let [error] = result.errors() else {
+            panic!("expected one failed root")
+        };
+        assert_eq!(error.selected_ordinal(), 0);
+        assert_eq!(result.values().data_type(), target.data_type());
+        assert!(result.values().is_null(0));
+        assert!(error.message().contains(cause), "{}", error.message());
+        let reason = if cause == "numeric range" {
+            kernel_reason::NUMERIC_OUT_OF_RANGE
+        } else {
+            kernel_reason::INVALID_CAST_ARGUMENT
+        };
+        assert_eq!(error.reason(), DataFailureReason::Domain(reason));
+    }
+}
+
+#[test]
+fn row_field_and_map_key_errors_follow_the_selected_purpose_across_siblings() {
+    // In the first record a later field (or MAP value) contains a MAP
+    // whose keys collide. In the second the earlier field (or key) overflows.
+    for (op, source, target, failing, key, key_target, colliding, range) in [
+        (
+            ArrayCommon,
+            ty(DataType::Decimal128(38, 0)),
+            ty(DataType::Decimal128(38, 1)),
+            decimals(vec![0, 10_i128.pow(37)]),
+            ty(DataType::Int64),
+            ty(DataType::Float64),
+            Arc::new(Int64Array::from(vec![BIG, BIG + 1])) as ArrayRef,
+            "numeric range",
+        ),
+        (
+            TemporalWriteAssignment,
+            clock(PICO),
+            clock(MICRO),
+            timestamps([0, MAX_ROUND]),
+            clock(PICO),
+            clock(MICRO),
+            timestamps([0, 400_000]),
+            "temporal value out of range",
+        ),
+    ] {
+        let integer = ty(DataType::Int32);
+        let nested = map_declaration(&key, &integer);
+        let converted = map_declaration(&key_target, &integer);
+        let conflicts = maps(
+            &nested,
+            vec![0, 2, 2],
+            colliding,
+            Arc::new(Int32Array::from(vec![4, 5])),
+        );
+        let record = row_pair(&source, &nested);
+        let out = row_pair(&target, &converted);
+        let DataType::Struct(fields) = record.data_type() else {
+            unreachable!()
+        };
+        let rows = Arc::new(StructArray::new(
+            fields.clone(),
+            vec![failing.clone(), conflicts.clone()],
+            None,
+        ));
+        let expected = if op == ArrayCommon {
+            "duplicate keys"
+        } else {
+            range
+        };
+        let from = list(&record, true);
+        let to = list(&out, true);
+        first_error(op, &from, &to, lists(&from, vec![0, 2], rows), expected);
+
+        let parent = map_declaration(&source, &nested);
+        let result = map_declaration(&target, &converted);
+        let from = list(&parent, true);
+        let to = list(&result, true);
+        let split = maps(&parent, vec![0, 1, 2], failing.clone(), conflicts.clone());
+        first_error(op, &from, &to, lists(&from, vec![0, 2], split), expected);
+
+        // Within one MAP both purposes must convert all keys first.
+        let joined = maps(&parent, vec![0, 2], failing, conflicts);
+        first_error(op, &parent, &result, joined, range);
+    }
+}
+
+#[test]
+fn temporal_row_reassembles_only_reachable_records_and_preserves_required_fields() {
+    let integer = FunctionValueType::new(DataType::Int32, false);
+    let source = row_pair(&clock(PICO), &integer);
+    let target = row_pair(&clock(MICRO), &integer);
+    let DataType::Struct(fields) = source.data_type() else {
+        unreachable!()
+    };
+    let rows = Arc::new(StructArray::new(
+        fields.clone(),
+        vec![
+            timestamps([600_000, MAX_ROUND, 1_499_999]),
+            Arc::new(Int32Array::from(vec![1, 2, 3])),
+        ],
+        Some(vec![true, false, true].into()),
+    ));
+    let from = list(&source, true);
+    let to = list(&target, true);
+    let input = lists(&from, vec![0, 3], rows);
+    let pair = prepare(TemporalWriteAssignment, &from, &to, ReportError);
+    let output = run(&pair, EvaluatedArgument::Column(&input), Selection::all(1));
+    assert_eq!(output.data_type(), to.data_type());
+    let lists = output.as_any().downcast_ref::<ListArray>().unwrap();
+    let rows = lists
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    assert!(rows.is_null(1));
+    let stamps = rows
+        .column(0)
+        .as_any()
+        .downcast_ref::<arrow_array::TimestampMicrosecondArray>()
+        .unwrap();
+    let values = rows
+        .column(1)
+        .as_any()
+        .downcast_ref::<Int32Array>()
+        .unwrap();
+    for i in [0, 2] {
+        assert!(rows.is_valid(i));
+        assert_eq!(stamps.value(i), 1);
+        assert_eq!(values.value(i), i as i32 + 1);
+    }
+    binding::reject(
+        TemporalWriteAssignment,
+        &source,
+        &row_pair(&integer, &clock(MICRO)),
+    );
+}
+
+#[test]
+fn common_row_widens_by_position_and_keeps_the_required_sibling() {
+    let sibling = FunctionValueType::new(DataType::Int32, false);
+    let source = row_pair(&ty(DataType::Int32), &sibling);
+    let target = row_pair(&ty(DataType::Int64), &sibling);
+    let DataType::Struct(fields) = source.data_type() else {
+        unreachable!()
+    };
+    let unchanged: ArrayRef = Arc::new(Int32Array::from(vec![3, 5]));
+    let input: ArrayRef = Arc::new(StructArray::new(
+        fields.clone(),
+        vec![
+            Arc::new(Int32Array::from(vec![None, Some(-1)])),
+            unchanged.clone(),
+        ],
+        None,
+    ));
+    let pair = common(source, &target, ReportError);
+    let output = run(&pair, EvaluatedArgument::Column(&input), Selection::all(2));
+    assert_eq!(output.data_type(), target.data_type());
+    let rows = output.as_any().downcast_ref::<StructArray>().unwrap();
+    assert_eq!(
+        rows.column(0).to_data(),
+        Int64Array::from(vec![None, Some(-1)]).to_data()
+    );
+    assert_eq!(rows.column(1).to_data(), unchanged.to_data());
 }

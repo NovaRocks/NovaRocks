@@ -27,7 +27,49 @@ use super::{
     input::child,
     output::{Column, Context, check_span},
 };
-use crate::{KernelFailure, kernel_control::invalid};
+use crate::{FunctionValueType, KernelFailure, kernel_control::invalid};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CopyRule {
+    Exact,
+    Project,
+}
+
+// Both bindings are validated. Their semantic domains, field names and all
+// child NULL promises have already been compared. Only offset widths and
+// layouts of ordinary string/binary values may vary.
+fn projectable(
+    source: Binding<'_>,
+    target: Binding<'_>,
+    ctx: Context<'_, '_>,
+) -> Result<bool, KernelFailure> {
+    ctx.work.charge(1)?;
+    use DataType::*;
+    match (source.data_type(), target.data_type()) {
+        (List(_) | LargeList(_), List(_) | LargeList(_)) | (Struct(_), Struct(_)) => {}
+        (FixedSizeList(_, a), FixedSizeList(_, b)) if a == b => {}
+        (Map(_, a), Map(_, b)) if a == b => {}
+        (left, right) => {
+            if source
+                .value_type()
+                .kind()
+                .ordinary_byte_execution_layout()
+                .is_some()
+            {
+                return Ok(crate::cast::same_byte_layout_family(left, right));
+            }
+            return novarocks_scalar_types::arrow_data_types_exact_observed(left, right, || {
+                ctx.work.charge(1)
+            });
+        }
+    }
+    for i in 0..source.value_type().child_count() {
+        if !projectable(child(source, i)?, child(target, i)?, ctx)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 impl Column {
     pub(super) fn check_source(
@@ -35,6 +77,7 @@ impl Column {
         binding: Binding<'_>,
         source: NestedValue<'_, '_>,
         ctx: Context<'_, '_>,
+        rule: CopyRule,
     ) -> Result<(), KernelFailure> {
         // Bound columns have stable addresses for the selection loop. No
         // pointer is dereferenced or retained in the published result.
@@ -45,18 +88,27 @@ impl Column {
         if !source.temporary {
             for &known in &self.sources {
                 ctx.work.charge(1)?;
-                if known == address {
+                if known == (address, rule) {
                     return Ok(());
                 }
             }
         }
-        if !source
-            .binding()
-            .same_physical_binding_ignoring_root_nullability_observed(binding, || {
-                ctx.work.charge(1)
-            })?
-        {
-            return Err(invalid("copy requires identical nested value bindings"));
+        let original = source.binding();
+        let valid = match rule {
+            CopyRule::Exact => original
+                .same_physical_binding_ignoring_root_nullability_observed(binding, || {
+                    ctx.work.charge(1)
+                })?,
+            CopyRule::Project => {
+                FunctionValueType::borrowed_value_domains_equal_observed(
+                    original.value_type(),
+                    binding.value_type(),
+                    || ctx.work.charge(1),
+                )? && projectable(original, binding, ctx)?
+            }
+        };
+        if !valid {
+            return Err(invalid("copy requires matching nested value bindings"));
         }
         // A temporary column may reuse a previous row's address.
         if source.temporary {
@@ -69,8 +121,8 @@ impl Column {
                 .max(1)
                 .checked_mul(2)
                 .ok_or(KernelFailure::ResourceExhausted)?;
-            let layout =
-                Layout::array::<usize>(next).map_err(|_| KernelFailure::ResourceExhausted)?;
+            let layout = Layout::array::<(usize, CopyRule)>(next)
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
             ctx.work.checkpoints.borrow_mut().flush()?;
             ctx.charge.grow(layout)?;
             self.sources
@@ -78,7 +130,7 @@ impl Column {
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
             ctx.work.checkpoints.borrow_mut().flush()?;
         }
-        self.sources.push(address);
+        self.sources.push((address, rule));
         Ok(())
     }
 
@@ -87,8 +139,9 @@ impl Column {
         binding: Binding<'_>,
         source: NestedValue<'_, '_>,
         ctx: Context<'_, '_>,
+        rule: CopyRule,
     ) -> Result<(), RowFailure> {
-        self.check_source(binding, source, ctx)?;
+        self.check_source(binding, source, ctx, rule)?;
         self.copy_checked(binding, source, ctx)
     }
 

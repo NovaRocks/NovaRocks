@@ -288,3 +288,19 @@ pub(crate) fn compare_keys_ordered(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_compares_both_signs_of_zero_as_equal() {
+        let keys: ArrayRef = std::sync::Arc::new(Float64Array::from(vec![-0.0, 0.0]));
+        for (left, right) in [(0, 1), (1, 0)] {
+            assert_eq!(
+                compare_keys_ordered(&keys, left, right).unwrap(),
+                Ordering::Equal
+            );
+        }
+    }
+}

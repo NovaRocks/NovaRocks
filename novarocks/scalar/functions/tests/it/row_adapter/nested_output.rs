@@ -1241,14 +1241,14 @@ impl RowFunction for MergePositions {
             Ok(())
         })?;
         let mut positions = [0, 1, 2, 3];
-        let keys = [1, 0, 1, 0];
+        let keys = [1.0_f64, -0.0, 1.0, 0.0];
         let mut count = 0;
         work.stable_positions(&mut positions, |left, right| {
             count += 1;
             if array.len() == 2 && count == 2 {
                 return Err(rejected());
             }
-            Ok(keys[left].cmp(&keys[right]))
+            Ok(keys[left].partial_cmp(&keys[right]).unwrap())
         })?;
         assert_eq!(positions, [1, 3, 0, 2]);
         for position in positions {
@@ -1295,4 +1295,65 @@ fn shared_merge_keeps_ties_and_returns_the_first_comparator_failure() {
     drop(output);
     drop(instance);
     assert_eq!(host.outstanding(), 0);
+}
+
+struct LayoutCopy;
+writer!(LayoutCopy, (Nested, Integer) => Nested, |_, (source, exact), out| {
+    if exact == Some(1) {
+        out.copy_from(source)?;
+    } else {
+        out.copy_layout_from(source)?;
+    }
+    Ok(RowResult::Value(()))
+});
+
+#[test]
+fn projecting_large_offsets_to_views_does_not_authorize_a_later_exact_copy() {
+    use arrow_array::{LargeListArray, LargeStringArray};
+    let strings: ArrayRef = Arc::new(LargeStringArray::from(vec![
+        Some("a value beyond the inline length"),
+        None,
+        Some("last"),
+    ]));
+    let input: ArrayRef = Arc::new(LargeListArray::new(
+        Arc::new(Field::new_list_field(DataType::LargeUtf8, true)),
+        OffsetBuffer::new(vec![0_i64, 2, 3].into()),
+        strings,
+        None,
+    ));
+    let catalogue = strict(
+        Signature::new(
+            vec![TypeSpec::AnyType, TypeSpec::Int32],
+            array_of(TypeSpec::Utf8),
+        ),
+        LayoutCopy,
+    );
+    for exact in [false, true] {
+        let mode: ArrayRef = Arc::new(Int32Array::from(vec![0, i32::from(exact)]));
+        let mut instance = instantiate(
+            &catalogue,
+            &[
+                FunctionValueType::new(input.data_type().clone(), false),
+                FunctionValueType::new(DataType::Int32, false),
+            ],
+            Some(Arc::new(CountingAllocator::new(128 * 1024))),
+        );
+        let args = [
+            EvaluatedArgument::Column(&input),
+            EvaluatedArgument::Column(&mode),
+        ];
+        let output = instance.evaluate(Selection::all(2), &args, &Control);
+        if exact {
+            assert!(matches!(output, Err(KernelFailure::InvalidProgram(_))));
+        } else {
+            let output = output.unwrap();
+            assert!(output.errors().is_empty());
+            let lists = column::<ListArray>(output.values());
+            assert_eq!(lists.value_offsets(), &[0, 2, 3]);
+            let values = column::<StringViewArray>(lists.values());
+            assert_eq!(values.value(0), "a value beyond the inline length");
+            assert!(values.is_null(1));
+            assert_eq!(values.value(2), "last");
+        }
+    }
 }

@@ -21,6 +21,7 @@ use super::{RowFailure, RowWork};
 use crate::{
     KernelFailure, aggregate_host_allocator::HostAggregateAllocator, kernel_control::invalid,
 };
+use allocator_api2::vec::Vec as HostVec;
 use hashbrown::HashTable;
 use std::sync::Arc;
 
@@ -31,16 +32,34 @@ pub struct RowIndex<'row, 'control, T> {
 }
 
 impl RowWork<'_> {
+    fn row_allocator(&self) -> Result<HostAggregateAllocator, KernelFailure> {
+        let host = self
+            .host
+            .ok_or_else(|| invalid("row scratch requires an allocation host"))?;
+        self.checkpoints.borrow_mut().flush()?;
+        let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
+        self.checkpoints.borrow_mut().flush()?;
+        Ok(allocator)
+    }
+
+    /// Collect borrowed ranges or positions when only the successful entries
+    /// need storage and the count is unknown until traversal finishes.
+    pub fn with_buffer<T: Copy, O>(
+        &self,
+        run: impl FnOnce(&mut RowBuffer<'_, '_, T>) -> Result<O, RowFailure>,
+    ) -> Result<O, RowFailure> {
+        let mut buffer = RowBuffer {
+            values: HostVec::new_in(self.row_allocator()?),
+            work: self,
+        };
+        run(&mut buffer)
+    }
+
     pub fn with_index<T: Copy, O>(
         &self,
         run: impl FnOnce(&mut RowIndex<'_, '_, T>) -> Result<O, RowFailure>,
     ) -> Result<O, RowFailure> {
-        let host = self
-            .host
-            .ok_or_else(|| invalid("row index requires an allocation host"))?;
-        self.checkpoints.borrow_mut().flush()?;
-        let allocator = HostAggregateAllocator::try_new(Arc::clone(host))?;
-        self.checkpoints.borrow_mut().flush()?;
+        let allocator = self.row_allocator()?;
         let mut index = RowIndex {
             table: HashTable::new_in(allocator.clone()),
             allocator,
@@ -97,5 +116,34 @@ impl<T: Copy> RowIndex<'_, '_, T> {
         self.table
             .insert_unique(hash, (hash, value), |&(key, _)| key);
         Ok(())
+    }
+}
+
+pub struct RowBuffer<'row, 'control, T> {
+    values: HostVec<T, HostAggregateAllocator>,
+    work: &'row RowWork<'control>,
+}
+
+impl<T: Copy> RowBuffer<'_, '_, T> {
+    pub fn push(&mut self, value: T) -> Result<(), KernelFailure> {
+        self.work.charge(1)?;
+        if self.values.len() == self.values.capacity() {
+            self.work.charge(self.values.len())?;
+            self.work.checkpoints.borrow_mut().flush()?;
+            self.values
+                .try_reserve(1)
+                .map_err(|_| self.values.allocator().take_failure())?;
+            self.work.checkpoints.borrow_mut().flush()?;
+        }
+        self.values.push(value);
+        Ok(())
+    }
+
+    pub fn as_slice(&self) -> &[T] {
+        &self.values
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.values
     }
 }

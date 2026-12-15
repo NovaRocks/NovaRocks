@@ -132,7 +132,7 @@ pub(super) fn arrow_profile(source: &DataType, result: &DataType) -> bool {
 
 /// Byte projection changes only the carrier. Check the semantic binding too:
 /// nominal values may share a byte carrier without being SQL VARBINARY.
-pub(super) fn same_byte_layout_family(source: &DataType, result: &DataType) -> bool {
+pub(crate) fn same_byte_layout_family(source: &DataType, result: &DataType) -> bool {
     use novarocks_value_arrays::ByteLayout;
     matches!((ByteLayout::from_data_type(source), ByteLayout::from_data_type(result)),
         (Some(from), Some(to)) if from.is_utf8() == to.is_utf8())

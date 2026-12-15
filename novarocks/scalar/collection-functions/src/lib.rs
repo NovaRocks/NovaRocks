@@ -16,8 +16,9 @@
 // under the License.
 
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionCatalogError, FunctionFailureBehavior,
-    FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility, PureImplementationId,
+    EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
+    FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
+    PureImplementationId,
     authoring::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
         ObservableEffects, ScalarFunctionFacts, ScalarImplementation, ScalarOverload,
@@ -26,15 +27,43 @@ use novarocks_functions::{
     },
 };
 
+mod access;
+mod concat;
+mod generation;
+mod map;
+mod map_projection;
+mod order;
+mod relation;
+mod structure;
+
+pub struct CollectionFunctions;
+
+impl FunctionBundleContributor for CollectionFunctions {
+    fn contribute(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        generation::register(builder)?;
+        access::register(builder)?;
+        structure::register(builder)?;
+        map::register(builder)?;
+        map_projection::register(builder)?;
+        relation::register(builder)?;
+        order::register(builder)?;
+        concat::register(builder)?;
+        Ok(())
+    }
+}
+
 /// Shared implementation facts of the overloads contributed for one name.
-pub struct Profile {
+struct Profile {
     name: &'static str,
     support_version: &'static str,
     implementation_id: PureImplementationId,
 }
 
 impl Profile {
-    pub fn new(
+    fn new(
         name: &'static str,
         support_version: &'static str,
     ) -> Result<Self, FunctionCatalogError> {
@@ -47,7 +76,7 @@ impl Profile {
         })
     }
 
-    pub fn row(
+    fn row(
         &self,
         signature: Signature,
         own_row_error: FunctionIntrinsicRowError,
@@ -74,7 +103,7 @@ impl Profile {
         }
     }
 
-    pub fn install(
+    fn install(
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
         visibility: FunctionVisibility,

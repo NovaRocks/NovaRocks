@@ -3377,6 +3377,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
 ]

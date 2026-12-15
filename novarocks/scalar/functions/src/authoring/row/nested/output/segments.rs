@@ -211,7 +211,12 @@ impl<T: Element> NestedWriter<'_, '_, Array<T>> {
 
     fn copy_span(&mut self, value: NestedValue<'_, '_>, len: usize, repeats: usize) -> ResultSlot {
         let target = child(self.binding, 0)?;
-        self.column.children[0].check_source(target, value, self.ctx)?;
+        self.column.children[0].check_source(
+            target,
+            value,
+            self.ctx,
+            super::super::copy::CopyRule::Exact,
+        )?;
         if repeats == 0 {
             return Ok(());
         }

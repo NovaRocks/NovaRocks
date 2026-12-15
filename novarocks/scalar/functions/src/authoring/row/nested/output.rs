@@ -127,7 +127,7 @@ pub(super) struct Column {
     pub(super) children: Vec<Column>,
     pub(super) data: MutableBuffer,
     pub(super) bytes: Option<Box<ByteBuffer>>,
-    pub(super) sources: Vec<usize>,
+    pub(super) sources: Vec<(usize, super::copy::CopyRule)>,
     deferred: Option<Box<segments::Segments>>,
     field_marker: Option<TypeId>,
     validity: MutableBuffer,
@@ -447,7 +447,9 @@ impl<'row, 'control, T: 'static> NestedWriter<'row, 'control, T> {
     }
 
     pub fn copy_from(&mut self, source: NestedValue<'_, '_>) -> ResultSlot {
-        self.whole(|column, binding, ctx| column.copy_from(binding, source, ctx))
+        self.whole(|column, binding, ctx| {
+            column.copy_from(binding, source, ctx, super::copy::CopyRule::Exact)
+        })
     }
 
     pub fn null(&mut self) -> ResultSlot {
@@ -852,6 +854,14 @@ fn convert_list<T>(
 }
 
 impl NestedWriter<'_, '_, Nested> {
+    /// Project a borrowed value onto the selected output layout without
+    /// changing its SQL type. Exact copies retain a separate source proof.
+    pub fn copy_layout_from(&mut self, source: NestedValue<'_, '_>) -> ResultSlot {
+        self.whole(|column, binding, ctx| {
+            column.copy_from(binding, source, ctx, super::copy::CopyRule::Project)
+        })
+    }
+
     /// Open a generic slot through its actual declaration. The typed callback
     /// must complete exactly this slot, including an empty container.
     pub fn typed<T: Element>(
@@ -962,5 +972,58 @@ impl<'control> RowWork<'control> {
         let children = column.bind_children(&mut reader_charge, self)?;
         let node = super::Node { column, children };
         consume(&TemporaryColumn { node, work: self })
+    }
+}
+
+impl super::ConversionNode {
+    /// Keep one completed column per field until a ROW can be assembled.
+    /// The family visits fields in declaration order and supplies only
+    /// reachable records, so NULL parents need no fabricated field values.
+    pub fn with_temporary_fields<'control, O>(
+        &self,
+        work: &RowWork<'control>,
+        count: usize,
+        mut prepare: impl FnMut(
+            usize,
+            &mut dyn FnMut(&TemporaryColumn<'_, 'control>) -> ResultSlot,
+        ) -> ResultSlot,
+        consume: impl FnOnce(&[TemporaryColumn<'_, 'control>]) -> Result<O, RowFailure>,
+    ) -> Result<O, RowFailure> {
+        if self.step() != super::ConversionStep::Row {
+            return Err(invalid("temporary fields require a ROW conversion").into());
+        }
+        let width = self.target().value_type().child_count();
+        let charge = ByteViewOutputCharge::new(work.host)?;
+        let mut arrays = scratch(width, &charge, work)?;
+        for index in 0..width {
+            work.charge(1)?;
+            let expected = self.child(index)?.target();
+            prepare(index, &mut |field| {
+                let column = &field.node.column;
+                if arrays.len() != index
+                    || column.array.len() != count
+                    || !std::ptr::eq(field.work, work)
+                    || !expected.exactly_equals_observed(column.binding, || work.charge(1))?
+                {
+                    return Err(invalid("unexpected temporary ROW field").into());
+                }
+                arrays.push(Arc::clone(column.array));
+                Ok(())
+            })?;
+            if arrays.len() == index {
+                return Err(invalid("missing temporary ROW field").into());
+            }
+        }
+        let mut reader_charge = None;
+        let mut fields = scratch(width, &charge, work)?;
+        for (index, array) in arrays.iter().enumerate() {
+            let column = super::Column::bind(self.child(index)?.target(), array, work)?;
+            let children = column.bind_children(&mut reader_charge, work)?;
+            fields.push(TemporaryColumn {
+                node: super::Node { column, children },
+                work,
+            });
+        }
+        consume(&fields)
     }
 }

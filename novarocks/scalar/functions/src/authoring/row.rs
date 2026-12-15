@@ -145,7 +145,7 @@ mod body;
 mod comparison;
 mod index;
 pub use comparison::ComparisonPair;
-pub use index::RowIndex;
+pub use index::{RowBuffer, RowIndex};
 mod bytes;
 mod fixed;
 mod json;

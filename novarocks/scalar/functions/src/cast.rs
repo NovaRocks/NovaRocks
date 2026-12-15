@@ -2777,6 +2777,15 @@ mod array_mode_tests;
 mod tests;
 
 impl PreparedCastRecipe {
+    // A widening VARCHAR retag may change the declared domain even though
+    // the authorized conversion copies the original bytes unchanged.
+    pub(crate) fn copies_nested_bytes(&self) -> bool {
+        matches!(
+            self.body,
+            CastBody::Identity | CastBody::SelectedArray(f3_array::Body::ByteLayout)
+        ) && f3_array::same_byte_layout_family(self.source.data_type(), self.result.data_type())
+    }
+
     pub(crate) fn into_nested_children(self) -> Vec<Self> {
         match self.children {
             CastChildren::None => Vec::new(),
@@ -2798,4 +2807,4 @@ impl PreparedCastRecipe {
     }
 }
 
-pub(crate) use f3_array::byte_projection;
+pub(crate) use f3_array::{byte_projection, same_byte_layout_family};
