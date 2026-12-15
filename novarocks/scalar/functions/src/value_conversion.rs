@@ -228,12 +228,13 @@ pub(super) fn overload_effects(id: &str) -> FunctionEffectDeclaration {
     effects
 }
 
-pub(super) mod largeint_decimal;
+mod largeint_decimal;
+pub use largeint_decimal::DecimalRecipe;
 
 /// Install the exact internal binder and all of its pure scalar families.
 pub fn value_conversion_definition() -> Result<FunctionDefinition, FunctionCatalogError> {
     let (declaration, resolver) = definition_parts()?;
-    super::value_conversion_owner::definition(declaration, resolver)
+    crate::builtin::value_conversion_owner::definition(declaration, resolver)
 }
 
 pub(super) fn definition_parts()
@@ -529,10 +530,12 @@ fn input_shape<'a>(
     Ok((source, target))
 }
 
-fn signed(data_type: &DataType) -> bool {
+fn signed(value: &FunctionValueType) -> bool {
     matches!(
-        data_type,
-        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+        value.value_type().kind(),
+        novarocks_scalar_types::ValueKind::Scalar(
+            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
+        )
     )
 }
 
@@ -560,8 +563,7 @@ fn pair_matches(id: &str, source: &FunctionValueType, target: &FunctionValueType
             .flatten()
             .is_some_and(|changed| changed),
         SIGNED_LARGEINT => {
-            source.logical_type() == ValueLogicalType::Physical
-                && signed(source.data_type())
+            signed(source)
                 && target.logical_type() == ValueLogicalType::LargeInt
                 && target.data_type() == &DataType::FixedSizeBinary(16)
         }
@@ -584,8 +586,7 @@ fn pair_matches(id: &str, source: &FunctionValueType, target: &FunctionValueType
         LARGEINT_SIGNED => {
             source.logical_type() == ValueLogicalType::LargeInt
                 && source.data_type() == &DataType::FixedSizeBinary(16)
-                && target.logical_type() == ValueLogicalType::Physical
-                && signed(target.data_type())
+                && signed(target)
                 && target.nullable()
         }
         LARGEINT_DECIMAL => {
@@ -740,7 +741,7 @@ fn pair_matches_observed(
 ) -> Result<bool, FunctionBindingError> {
     work.step()?;
     if id == TEMPORAL_WRITE_ASSIGNMENT {
-        return super::value_conversion_kernel::temporal_assignment::matches(
+        return crate::value_conversion_kernel::temporal_assignment::matches(
             source,
             target,
             &mut || work.step().map_err(FunctionBindingError::from),

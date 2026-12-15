@@ -38,9 +38,9 @@ use novarocks_functions::{
             RowOutput, RowResult, RowWork,
         },
     },
-    builtin::value_conversion::ARRAY_COMMON_COERCION,
     testkit::{CallBinding, CallCase},
     validate_installed_operator_functions,
+    value_conversion::ARRAY_COMMON_COERCION,
 };
 use novarocks_scalar_types::{TrinoCastMode, ValueTypeStorageLifetime};
 use std::sync::LazyLock;

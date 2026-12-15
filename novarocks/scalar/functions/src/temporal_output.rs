@@ -27,7 +27,20 @@ use arrow_array::{
 use arrow_schema::DataType;
 use novarocks_scalar_types::{TemporalCarrier, TemporalType, TemporalValue};
 
-use super::value_conversion_kernel::extent;
+pub(crate) fn extent(rows: usize, width: usize) -> Result<(), KernelFailure> {
+    let bytes = rows
+        .checked_mul(width)
+        .ok_or(KernelFailure::ResourceExhausted)?;
+    let bitmap = rows
+        .checked_add(7)
+        .ok_or(KernelFailure::ResourceExhausted)?
+        / 8;
+    if bytes > isize::MAX as usize || bitmap > isize::MAX as usize {
+        return Err(KernelFailure::ResourceExhausted);
+    }
+    Ok(())
+}
+
 use crate::KernelFailure;
 use crate::kernel_control::{internal, invalid};
 use crate::temporal_cast::Type;

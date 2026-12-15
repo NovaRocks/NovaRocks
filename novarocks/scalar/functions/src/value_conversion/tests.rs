@@ -631,3 +631,116 @@ fn nonliteral_null_lift_has_an_exact_eager_strict_owner_binding() {
 mod exact;
 
 mod largeint_datetime;
+
+// The private matcher and replay must reject even a self-consistent frozen
+// request whose source and result share the expected physical carriers.
+fn reject_domain_change(source: &FunctionValueType, target: &FunctionValueType, id: &str) {
+    let args = [value(source.clone())];
+    let request = request(&args, target);
+    let control = crate::binding_test_control();
+    let selected = selection(id, source, target).unwrap();
+    assert!(conversion_intermediate_type(source, target).is_err());
+    assert!(matches!(
+        recipe_family(source, target),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
+    assert!(matches!(
+        ValueConversionResolver.resolve(request, control),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
+    assert!(matches!(
+        ValueConversionResolver.select_at_overload_observed(&selected.overload, request, control),
+        Err(FunctionBindingError::InvalidBinding(_))
+    ));
+    assert!(matches!(
+        ValueConversionResolver.validate_selected(&selected, request, control),
+        Err(FunctionBindingError::InvalidBinding(_))
+    ));
+}
+
+fn typed(kind: novarocks_scalar_types::ValueKind, carrier: DataType) -> FunctionValueType {
+    use novarocks_scalar_types::{ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    let storage = ValueTypeStorageLifetime::pure();
+    FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+        ValueLayout::try_from_normalized_arrow(carrier, storage).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn only_signed_integer_domains_convert_to_and_from_largeint() {
+    use novarocks_scalar_types::{
+        IntervalField::*, IntervalQualifier, TemporalPrecision as P, TemporalType, ValueKind,
+    };
+    let large = logical(
+        DataType::FixedSizeBinary(16),
+        true,
+        ValueLogicalType::LargeInt,
+    );
+    for carrier in [
+        DataType::Int8,
+        DataType::Int16,
+        DataType::Int32,
+        DataType::Int64,
+    ] {
+        let integer = physical(carrier, true);
+        freeze(integer.clone(), &large, SIGNED_LARGEINT);
+        freeze(large.clone(), &integer, LARGEINT_SIGNED);
+    }
+    for ty in [
+        TemporalType::Time(P::WHOLE_SECONDS),
+        TemporalType::Interval(IntervalQualifier::new(Year, Month, 2, P::WHOLE_SECONDS).unwrap()),
+        TemporalType::Interval(IntervalQualifier::new(Day, Second, 2, P::MICROSECONDS).unwrap()),
+    ] {
+        let temporal = typed(ValueKind::Temporal(ty), ty.carrier());
+        reject_domain_change(&temporal, &large, SIGNED_LARGEINT);
+        reject_domain_change(&large, &temporal, LARGEINT_SIGNED);
+    }
+    let day =
+        TemporalType::Interval(IntervalQualifier::new(Day, Day, 2, P::WHOLE_SECONDS).unwrap());
+    let interval = typed(ValueKind::Temporal(day), day.carrier());
+    let integer = physical(DataType::Int64, true);
+    freeze(interval.clone(), &integer, TEMPORAL);
+    freeze(integer, &interval, TEMPORAL);
+}
+
+#[test]
+fn erasing_bitmap_cannot_change_an_adjacent_integer_to_time() {
+    use novarocks_scalar_types::{
+        TemporalPrecision, TemporalType, ValueField, ValueKind, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+    let row = |first: ValueKind, second: ValueKind| {
+        let storage = ValueTypeStorageLifetime::pure();
+        let field = |name: &'static str, kind| {
+            ValueField::new(
+                name,
+                ValueTypeRef::try_new(kind, true, storage.clone()).unwrap(),
+                storage.clone(),
+            )
+        };
+        typed(
+            ValueKind::Struct(Box::new([field("x", first), field("t", second)])),
+            DataType::Struct(
+                vec![
+                    Field::new("x", DataType::Binary, true),
+                    Field::new("t", DataType::Int64, true),
+                ]
+                .into(),
+            ),
+        )
+    };
+    let integer = ValueKind::Scalar(DataType::Int64);
+    let source = row(
+        ValueKind::Nominal(ValueLogicalType::Bitmap),
+        integer.clone(),
+    );
+    let erased = row(ValueKind::Binary, integer);
+    freeze(source.clone(), &erased, OPAQUE_BINARY);
+    let changed = row(
+        ValueKind::Binary,
+        ValueKind::Temporal(TemporalType::Time(TemporalPrecision::WHOLE_SECONDS)),
+    );
+    reject_domain_change(&source, &changed, OPAQUE_BINARY);
+}

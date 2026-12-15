@@ -16,9 +16,7 @@
 
 use arrow::datatypes::{DataType, TimeUnit};
 
-use novarocks_functions::{
-    FunctionResultType, builtin::value_conversion::conversion_intermediate_type,
-};
+use novarocks_functions::{FunctionResultType, value_conversion::conversion_intermediate_type};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, FunctionValueType, ValueLogicalType,
     preserves_value_domains_observed,
@@ -128,7 +126,7 @@ pub(super) fn array_common(
     target: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Conversion, TypingError> {
-    use novarocks_functions::builtin::value_conversion::{
+    use novarocks_functions::value_conversion::{
         ARRAY_COMMON_COERCION, VALUE_CONVERSION_FUNCTION_ID,
     };
     use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
@@ -173,7 +171,7 @@ pub fn operator_decimal_float(
     target: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Conversion, TypingError> {
-    use novarocks_functions::builtin::value_conversion::{
+    use novarocks_functions::value_conversion::{
         OPERATOR_DECIMAL_FLOAT_COERCION, VALUE_CONVERSION_FUNCTION_ID,
     };
     use novarocks_scalar_types::{FunctionId, FunctionOverloadId};

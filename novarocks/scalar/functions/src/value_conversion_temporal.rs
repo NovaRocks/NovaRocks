@@ -24,14 +24,14 @@ use novarocks_value_arrays::decode::PreparedTemporalArray;
 use novarocks_value_arrays::{ByteLayout, build::ValueBuilder};
 use std::sync::Arc;
 
-use crate::builtin::temporal_output::TemporalOutputBuilder;
-use crate::builtin::value_conversion;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueRetainedCharge;
 use crate::selected_copy::{ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work};
 use crate::temporal_cast::{Facts, Input, Output, Pair, Type};
+use crate::temporal_output::TemporalOutputBuilder;
 use crate::temporal_value::{LiteralError, TemporalTextFormat, format};
+use crate::value_conversion;
 use crate::{EvaluatedArgument, KernelFailure, RowDataError, ScalarCallContract, Selection};
 
 #[derive(Clone, Copy, Debug)]
@@ -178,19 +178,18 @@ impl PreparedTemporalCast {
                 output.null();
                 continue;
             };
-            if let Input::Text(text) = value {
-                for _ in text.as_bytes().chunks(32) {
-                    work.step()?;
-                }
-                work.flush()?;
-            }
             if self.pair.target == Type::Text {
                 let text = self.render_text(value, work)?;
                 output.text(&text)?;
                 work.flush()?;
                 continue;
             }
-            let converted = self.pair.convert(value, self.facts);
+            let converted = match value {
+                Input::Text(text) => work.parse_text(text, |text| {
+                    self.pair.convert(Input::Text(text), self.facts)
+                })?,
+                input => self.pair.convert(input, self.facts),
+            };
             work.step()?;
             match converted {
                 Ok(Output::Date(value)) => output.date(value)?,
@@ -373,7 +372,7 @@ impl<'a> Source<'a> {
 }
 
 #[derive(Debug)]
-pub(super) struct CastFailure(pub(super) LiteralError);
+pub struct CastFailure(pub LiteralError);
 
 impl std::fmt::Display for CastFailure {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -390,9 +389,59 @@ impl novarocks_failure_types::FailureProjection for CastFailure {
             INVALID_CAST_ARGUMENT, NUMERIC_OUT_OF_RANGE,
         };
         let reason = match self.0 {
-            LiteralError::IntervalRange => NUMERIC_OUT_OF_RANGE,
+            LiteralError::DateMidnightOverflow | LiteralError::IntervalRange => {
+                NUMERIC_OUT_OF_RANGE
+            }
             _ => INVALID_CAST_ARGUMENT,
         };
         FailureFact::new(FailureClass::Data, reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_function_types::kernel_failure::{INVALID_CAST_ARGUMENT, NUMERIC_OUT_OF_RANGE};
+    use novarocks_scalar_types::{TemporalPrecision, TimeZoneKey};
+
+    // Observe the precise step and target before the error is projected to a row.
+    #[test]
+    fn midnight_overflow_is_numeric_only_for_a_local_timestamp() {
+        let facts = Facts {
+            zone: Some(TimeZoneKey::UTC),
+            start: None,
+        };
+        for precision in [
+            TemporalPrecision::WHOLE_SECONDS,
+            TemporalPrecision::PICOSECONDS,
+        ] {
+            for (ty, cause, reason) in [
+                (
+                    TemporalType::Timestamp(precision),
+                    LiteralError::DateMidnightOverflow,
+                    NUMERIC_OUT_OF_RANGE,
+                ),
+                (
+                    TemporalType::TimestampWithTimeZone(precision),
+                    LiteralError::Range,
+                    INVALID_CAST_ARGUMENT,
+                ),
+            ] {
+                let pair = Pair::bind_types(Type::Date, Type::Temporal(ty)).unwrap();
+                assert!(pair.convert(Input::Date(0), facts).is_ok());
+                for days in [i32::MIN, i32::MAX] {
+                    let error = pair.convert(Input::Date(days), facts).unwrap_err();
+                    assert_eq!(error, cause);
+                    assert_eq!(CastFailure(error).failure_fact().reason(), reason);
+                }
+                let text = Pair::bind_types(Type::Text, Type::Temporal(ty)).unwrap();
+                let error = text.convert(Input::Text("invalid"), facts).unwrap_err();
+                assert_eq!(
+                    CastFailure(error).failure_fact().reason(),
+                    INVALID_CAST_ARGUMENT
+                );
+            }
+        }
     }
 }

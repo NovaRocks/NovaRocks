@@ -1154,27 +1154,38 @@ impl TextNode {
                 }
                 let widened_target;
                 let expected_result = if changed && row_constructor {
-                    let original = expected_result.as_ref().ok_or_else(|| typing_error(
-                        TypingError::InvalidShape("ROW constructor lost its original declaration"),
-                        novarocks_sql_parser::SYNTHETIC,
-                    ))?;
-                    widened_target = Some(crate::typing::rebind_row_constructor_result(
-                        original, &request_args, work,
-                    ).map_err(|cause| typing_error(cause, novarocks_sql_parser::SYNTHETIC))?);
+                    let original = expected_result.as_ref().ok_or_else(|| {
+                        typing_error(
+                            TypingError::InvalidShape(
+                                "ROW constructor lost its original declaration",
+                            ),
+                            novarocks_sql_parser::SYNTHETIC,
+                        )
+                    })?;
+                    widened_target = Some(
+                        crate::typing::rebind_row_constructor_result(original, &request_args, work)
+                            .map_err(|cause| {
+                                typing_error(cause, novarocks_sql_parser::SYNTHETIC)
+                            })?,
+                    );
                     widened_target.as_ref()
                 } else if changed
                     && binding.selected.overload.as_str()
-                        == novarocks_functions::builtin::value_conversion::OPERATOR_DECIMAL_FLOAT_COERCION
+                        == novarocks_functions::value_conversion::OPERATOR_DECIMAL_FLOAT_COERCION
                 {
                     let [FunctionArgument::Value { value_type, .. }] = &request_args[..] else {
                         return Err(typing_error(
-                            TypingError::InvalidShape("operator coercion requires its original operand"),
+                            TypingError::InvalidShape(
+                                "operator coercion requires its original operand",
+                            ),
                             novarocks_sql_parser::SYNTHETIC,
                         ));
                     };
                     widened_target = expected_result
                         .as_ref()
-                        .map(|target| target.with_nullable(target.nullable() || value_type.nullable()))
+                        .map(|target| {
+                            target.with_nullable(target.nullable() || value_type.nullable())
+                        })
                         .transpose()
                         .map_err(TextError::ValueType)?;
                     widened_target.as_ref()

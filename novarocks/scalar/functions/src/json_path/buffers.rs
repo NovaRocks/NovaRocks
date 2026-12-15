@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::builtin::{json_sql::JsonEncoding, json_sql_selected::decode_text};
 use crate::kernel_control::internal;
 use crate::{
     KernelFailure,
     json_value::{self, JsonError, JsonWork},
 };
+use crate::{json_sql::JsonEncoding, json_sql_selected::decode_text};
 
 /// The allocation cannot be borrowed without retaining its original hold.
 pub struct PathBuffer<R> {
@@ -91,7 +91,7 @@ pub fn prepare_path_input<'a, W: JsonWork>(
             Ok(PathInput::Borrowed(PathItem::JsonValue(node)))
         }
         JsonPathInputFormat::SqlValue => {
-            let scalar = crate::builtin::json_sql::read_scalar(array, &input.value_type, row)?
+            let scalar = crate::json_sql::read_scalar(array, &input.value_type, row)?
                 .ok_or_else(|| internal("SQL/JSON path lost a checked non-NULL input"))?;
             if let novarocks_scalar_types::ValueKind::BoundedCharacter(ty) =
                 input.value_type.value_type().kind()

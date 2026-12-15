@@ -265,9 +265,9 @@ pub(super) fn coerce_array_common_argument(
         .resolve_array_common_coercion_binding(&argument, target, control)
         .map_err(AnalyzeError::function_binding)?;
     if bound.function_id.as_str()
-        != novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID
+        != novarocks_functions::value_conversion::VALUE_CONVERSION_FUNCTION_ID
         || bound.selected.overload.as_str()
-            != novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION
+            != novarocks_functions::value_conversion::ARRAY_COMMON_COERCION
         || !matches!(&bound.selected.result_type, novarocks_functions::FunctionResultType::Scalar(actual) if actual == target)
     {
         return Err(AnalyzeError::internal(
@@ -277,7 +277,7 @@ pub(super) fn coerce_array_common_argument(
     Ok(TypedExpr {
         value_type: target.clone(),
         kind: ExprKind::FunctionCall {
-            name: novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME.to_string(),
+            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME.to_string(),
             volatility: bound.semantics.volatility,
             binding: finalizer.finish_with(
                 bound,
@@ -308,17 +308,16 @@ pub(super) fn convert_value_domain(
     if constant_is_null(&source, constant_policy, control)? {
         return typed_null_conversion(source, target, constant_policy, control);
     }
-    let intermediate =
-        novarocks_functions::builtin::value_conversion::conversion_intermediate_type(
-            &source.value_type,
-            &target,
+    let intermediate = novarocks_functions::value_conversion::conversion_intermediate_type(
+        &source.value_type,
+        &target,
+    )
+    .map_err(|error| AnalyzeError::internal(error.to_string()))?
+    .ok_or_else(|| {
+        AnalyzeError::internal(
+            "a logical-domain conversion requires an exact admitted implementation",
         )
-        .map_err(|error| AnalyzeError::internal(error.to_string()))?
-        .ok_or_else(|| {
-            AnalyzeError::internal(
-                "a logical-domain conversion requires an exact admitted implementation",
-            )
-        })?;
+    })?;
     let argument = function_argument(&source, constant_policy, control)
         .map_err(AnalyzeError::function_binding)?;
     let binding = finalizer
@@ -335,7 +334,7 @@ pub(super) fn convert_value_domain(
     let converted = TypedExpr {
         value_type,
         kind: ExprKind::FunctionCall {
-            name: novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME.to_string(),
+            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME.to_string(),
             volatility: binding.semantics.volatility,
             binding: finalizer.finish_with(
                 binding,

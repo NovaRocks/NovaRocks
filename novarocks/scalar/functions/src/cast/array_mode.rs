@@ -185,7 +185,9 @@ pub(super) fn prepare_common(
             None,
         ));
     }
-    let body = if let Some(widening) = crate::builtin::LosslessTemporalWiden::bind(source, result) {
+    let body = if let Some(widening) =
+        crate::value_conversion_temporal::LosslessTemporalWiden::bind(source, result)
+    {
         if source.data_type() == result.data_type() {
             CastBody::Identity
         } else {

@@ -123,10 +123,7 @@ pub(super) fn evaluate_trino_array_date(
     ordinal: usize,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<CastRowResult, KernelFailure> {
-    let value = datetime_value::parse_trino_date32_observed(text, |event| match event {
-        DateParseObservation::Step => work.step(),
-        DateParseObservation::OpaqueBoundary => work.flush(),
-    })?;
+    let value = work.parse_text(text, datetime_value::parse_trino_date32)?;
     Ok(match value {
         Some(days) => CastRowResult::Signed(i64::from(days)),
         None => {

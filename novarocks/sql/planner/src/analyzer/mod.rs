@@ -5961,7 +5961,7 @@ mod tests {
                 };
                 assert_eq!(
                     binding.function_id.as_str(),
-                    novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID,
+                    novarocks_functions::value_conversion::VALUE_CONVERSION_FUNCTION_ID,
                 );
                 assert!(matches!(&args[0].kind, ExprKind::ColumnRef { .. }));
             }

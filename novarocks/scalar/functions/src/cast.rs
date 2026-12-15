@@ -520,8 +520,8 @@ enum CastBody {
     TemporalCarrier {
         source: Source,
     },
-    TemporalWiden(crate::builtin::LosslessTemporalWiden),
-    TemporalText(crate::builtin::TemporalTextCast),
+    TemporalWiden(crate::value_conversion_temporal::LosslessTemporalWiden),
+    TemporalText(crate::value_conversion_temporal::TemporalTextCast),
     Text {
         source: Source,
     },
@@ -1546,12 +1546,12 @@ impl PreparedCastRecipe {
         argument: EvaluatedArgument<'_>,
         ordinal: usize,
         logical_row: usize,
-        work: &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
         emit: impl FnOnce(
             &str,
-            &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
+            &mut crate::json_sql_selected::RowWork<'_, '_>,
         ) -> Result<T, KernelFailure>,
-    ) -> Result<Option<T>, crate::builtin::json_sql_selected::RowFailure> {
+    ) -> Result<Option<T>, crate::json_sql_selected::RowFailure> {
         let CastBody::JsonValue(json_mode::Operation::From(json_mode::Target::Varchar(max))) =
             self.body
         else {

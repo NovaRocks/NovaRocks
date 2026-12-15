@@ -513,7 +513,10 @@ fn authored_candidate_order_is_bundle_order_then_author_order() {
 
 #[test]
 fn hidden_scalar_installs_without_public_forms_and_requires_trusted_access() {
-    let mut hidden = part(vec![batch_overload(fixed(TypeSpec::Int64, TypeSpec::Int64))]);
+    let mut hidden = part(vec![batch_overload(fixed(
+        TypeSpec::Int64,
+        TypeSpec::Int64,
+    ))]);
     hidden.facts.visibility = FunctionVisibility::Hidden;
     let metadata = bound([("private", hidden)]);
     let catalog = installed(&metadata);

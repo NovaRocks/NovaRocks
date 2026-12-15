@@ -117,7 +117,12 @@ fn text(raw: &str) -> String {
 #[test]
 fn layouts_preserve_compact_wire_facts() {
     let mut work = TestWork::default();
-    assert_eq!(parse("null", &mut work).unwrap(), [VERSION, 0x20]);
+    assert_eq!(parse("null", &mut work).unwrap(), [2, 0x20]);
+    assert!(matches!(
+        Node::from_root(&[2, 0x20]).unwrap().kind(),
+        Ok(Kind::Null)
+    ));
+    assert!(Node::from_root(&[1, 0x20]).is_err());
     assert_eq!(
         parse("12.99", &mut work).unwrap(),
         [VERSION, 0x52, 4, 2, 2, 0x13, 0x05]

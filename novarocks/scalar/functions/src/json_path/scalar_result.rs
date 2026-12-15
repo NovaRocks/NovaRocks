@@ -35,7 +35,7 @@ pub enum PathScalarResult<R> {
     Text(PathBuffer<R>),
 }
 
-pub(super) fn convert_path_value<W: JsonWork>(
+pub(super) fn convert_path_value<W: json_value::JsonScalarWork>(
     item: &PathItem<'_>,
     target: &FunctionValueType,
     time: crate::temporal_cast::Facts,
@@ -66,7 +66,8 @@ pub(super) fn convert_path_value<W: JsonWork>(
         && (target_type.temporal().is_some() || matches!(target_type, Type::Date))
     {
         if let (Type::Date, Scalar::String(text)) = (target_type, scalar) {
-            return crate::datetime_value::parse_trino_date32_observed(text, |_| work.step())?
+            return work
+                .parse_text(text, crate::datetime_value::parse_trino_date32)?
                 .map(PathScalarResult::Date)
                 .ok_or_else(value_error);
         }
@@ -79,10 +80,16 @@ pub(super) fn convert_path_value<W: JsonWork>(
         if let Some((source_type, source)) = source
             && let Some(pair) = Pair::bind_types(source_type, target_type)
         {
-            work.step()?;
-            return match pair
-                .convert_observed(source, time, || work.step().map_err(PathOutputError::from))?
-            {
+            let converted = match source {
+                Input::Text(text) => {
+                    work.parse_text(text, |text| pair.convert(Input::Text(text), time))?
+                }
+                input => {
+                    work.step()?;
+                    pair.convert(input, time)
+                }
+            };
+            return match converted? {
                 Output::Date(value) => Ok(PathScalarResult::Date(value)),
                 Output::Temporal(value) => Ok(PathScalarResult::Temporal(value)),
                 _ => Err(internal("path cast returned a different temporal carrier").into()),

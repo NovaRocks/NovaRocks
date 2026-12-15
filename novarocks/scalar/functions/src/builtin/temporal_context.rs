@@ -50,11 +50,9 @@ use crate::{
     ScalarCallContract, ScalarCallInput, ScalarKernelInstance, SelectedValues,
 };
 
-use super::{
-    date_shift_owner::{temporal_argument, varchar_argument},
-    temporal_output::TemporalOutputBuilder,
-};
+use super::{date_shift_owner::varchar_argument, temporal_output::TemporalOutputBuilder};
 use crate::binding_control;
+use crate::temporal_cast::temporal_argument;
 
 pub const FUNCTION_NAME: &str = "__temporal_statement_syntax";
 pub const FUNCTION_ID: &str = "builtin.scalar/temporal_statement_syntax/v1";

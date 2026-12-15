@@ -17,7 +17,7 @@
 
 //! Real selected checked narrowing followed by the existing prepared calendar.
 use super::*;
-use crate::builtin::value_conversion::conversion_intermediate_type;
+use crate::value_conversion::conversion_intermediate_type;
 use crate::{CastOperation, CastRowResult, PreparedCastRecipe};
 fn target() -> FunctionValueType {
     physical(

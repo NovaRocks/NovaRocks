@@ -1005,9 +1005,9 @@ fn merge_value_types_with_construction<E>(
         return Ok(None);
     }
     Ok(
-        (crate::builtin::value_conversion::assignment_domains_authorized_with_construction(
+        (crate::value_conversion::assignment_domains_authorized_with_construction(
             left, &result, creation,
-        )? && crate::builtin::value_conversion::assignment_domains_authorized_with_construction(
+        )? && crate::value_conversion::assignment_domains_authorized_with_construction(
             right, &result, creation,
         )?)
         .then_some(result),

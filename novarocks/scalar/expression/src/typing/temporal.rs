@@ -35,7 +35,7 @@ pub fn select_temporal_cast(
     safe: bool,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<novarocks_functions::ResolvedFunctionBinding>, TypingError> {
-    use novarocks_functions::builtin::value_conversion as owner;
+    use novarocks_functions::value_conversion as owner;
     let novarocks_functions::FunctionArgument::Value { value_type, .. } = argument else {
         return Err(TypingError::InvalidShape("temporal CAST requires a value"));
     };

@@ -38,7 +38,7 @@ const MILLIS_PER_DAY: i64 = 86_400_000;
 const PICOS_PER_MILLI: i128 = 1_000_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Unit {
+pub enum Unit {
     Millisecond,
     Second,
     Minute,
@@ -51,7 +51,7 @@ pub(super) enum Unit {
 }
 
 impl Unit {
-    pub(super) fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         const UNITS: [(&str, Unit); 9] = [
             ("millisecond", Unit::Millisecond),
             ("second", Unit::Second),
@@ -90,7 +90,7 @@ impl Unit {
 }
 
 #[derive(Debug)]
-pub(super) enum ShiftError {
+pub enum ShiftError {
     InvalidUnit,
     InvalidPattern,
     Arithmetic,
@@ -134,11 +134,11 @@ impl FailureProjection for ShiftError {
     }
 }
 
-pub(super) fn checked_date(days: i64) -> Result<i32, ShiftError> {
+pub fn checked_date(days: i64) -> Result<i32, ShiftError> {
     i32::try_from(days).map_err(|_| ShiftError::DateRange(days))
 }
 
-pub(super) fn add(
+pub fn add(
     unit: Unit,
     amount: i64,
     ty: Option<TemporalType>,
@@ -248,11 +248,7 @@ fn shift_millis(millis: i64, unit: Unit, amount: i64) -> Option<i64> {
     shift_gregorian_month_millis(millis, amount.checked_mul(month_stride)?)
 }
 
-pub(super) fn truncate(
-    unit: Unit,
-    ty: Option<TemporalType>,
-    value: Value,
-) -> Result<Value, ShiftError> {
+pub fn truncate(unit: Unit, ty: Option<TemporalType>, value: Value) -> Result<Value, ShiftError> {
     use TemporalType as T;
     use TemporalValue as V;
     Ok(match (ty, value) {
@@ -342,7 +338,7 @@ fn truncate_millis(millis: i64, unit: Unit) -> Option<i64> {
     millis.checked_sub(millis.rem_euclid(step))
 }
 
-pub(super) fn difference(unit: Unit, first: Value, second: Value) -> Result<i64, ShiftError> {
+pub fn difference(unit: Unit, first: Value, second: Value) -> Result<i64, ShiftError> {
     use TemporalValue as V;
     match (first, second) {
         (Value::Date(first), Value::Date(second)) if unit.is_calendar() => calendar_difference(

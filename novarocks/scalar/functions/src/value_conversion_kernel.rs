@@ -20,8 +20,10 @@
 //! work bracketed by the original control. No allocation grant is claimed.
 
 use super::value_conversion_temporal as temporal;
+use crate::temporal_output::extent;
+use crate::{PreparedScalarKernel, ScalarKernelInstance};
 #[path = "temporal_assignment.rs"]
-pub(super) mod temporal_assignment;
+pub(crate) mod temporal_assignment;
 
 use super::value_conversion::{
     ARRAY_COMMON_COERCION, BOOLEAN_LARGEINT, DECIMAL128_LARGEINT, DECIMAL256_LARGEINT,
@@ -82,7 +84,7 @@ enum Operation {
     SignedLargeInt(Signed),
     NumericLargeInt(NumericLargeIntSource),
     LargeIntSigned(Signed),
-    LargeIntDecimal(super::value_conversion::largeint_decimal::DecimalRecipe),
+    LargeIntDecimal(super::value_conversion::DecimalRecipe),
     LargeIntF32,
     LargeIntF64,
     LargeIntText,
@@ -135,6 +137,109 @@ pub(super) struct ConversionRecipe {
     edges: Vec<usize>,
     retained: usize,
 }
+#[derive(Debug)]
+struct PreparedConversion {
+    contract: Arc<ScalarCallContract>,
+    recipe: Arc<ConversionRecipe>,
+    // Actual immutable recipe inline/graph backing, excluding the canonical
+    // selected-contract backing and Arc allocation header. Formal host Account,
+    // allocation grant and final-free integration remains a separate obligation.
+    _recipe_retained_bytes: usize,
+}
+impl PreparedConversion {
+    fn uses_host_allocator(&self) -> bool {
+        self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View
+            || self.recipe.uses_hosted_array_conversion()
+    }
+}
+
+impl PreparedScalarKernel for PreparedConversion {
+    fn contract(&self) -> &Arc<ScalarCallContract> {
+        &self.contract
+    }
+    fn invocation_resource_profile(&self) -> Option<crate::ScalarInvocationResourceProfile> {
+        self.recipe.operator_decimal_float_resource_profile()
+    }
+    fn instance_retained_upper_bound(&self) -> usize {
+        // Shared immutable preparation backing belongs to its preparation owner,
+        // as for ScalarKernelInstanceHandle. This is the boxed instance handle,
+        // not a MEM charge, allocation authorization or recipe backing invoice.
+        if self.uses_host_allocator() {
+            std::mem::size_of::<ScopedConversionInstance>()
+        } else {
+            std::mem::size_of::<ConversionInstance>()
+        }
+    }
+    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        self.create_instance_with_allocator(None)
+    }
+
+    fn create_instance_with_allocator(
+        &self,
+        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        if self.uses_host_allocator() {
+            Ok(Box::new(ScopedConversionInstance {
+                recipe: Arc::clone(&self.recipe),
+                host,
+            }))
+        } else {
+            Ok(Box::new(ConversionInstance {
+                recipe: Arc::clone(&self.recipe),
+            }))
+        }
+    }
+}
+
+pub(crate) struct ConversionInstance {
+    recipe: Arc<ConversionRecipe>,
+}
+impl ScalarKernelInstance for ConversionInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        self.recipe.evaluate(input, None, control)
+    }
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+struct ScopedConversionInstance {
+    recipe: Arc<ConversionRecipe>,
+    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
+}
+impl ScalarKernelInstance for ScopedConversionInstance {
+    fn evaluate<'a>(
+        &mut self,
+        input: ScalarCallInput<'_, 'a>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<SelectedValues<'a>, KernelFailure> {
+        self.recipe.evaluate(input, self.host.as_ref(), control)
+    }
+    fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+    }
+}
+
+pub(crate) fn prepare(
+    contract: Arc<ScalarCallContract>,
+    control: &dyn PureCompileControl,
+) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+    let recipe = ConversionRecipe::try_new(&contract, control)?;
+    let recipe_retained_bytes = recipe.retained_bytes();
+    // Recipe data is immutable and shared. No instance compiles it again
+    // or acquires a runtime capability; preparation retains no control.
+    let prepared: Arc<dyn PreparedScalarKernel> = Arc::new(PreparedConversion {
+        contract,
+        recipe: Arc::new(recipe),
+        _recipe_retained_bytes: recipe_retained_bytes,
+    });
+    Ok(prepared)
+}
+
 impl ConversionRecipe {
     pub(super) fn try_new(
         contract: &ScalarCallContract,
@@ -171,10 +276,8 @@ impl ConversionRecipe {
                     Operation::LargeIntSigned(Signed::from_type(target.data_type())?)
                 }
                 LARGEINT_DECIMAL => Operation::LargeIntDecimal(
-                    super::value_conversion::largeint_decimal::DecimalRecipe::try_new(
-                        target.data_type(),
-                    )
-                    .ok_or_else(|| invalid("conversion has a foreign frozen Decimal target"))?,
+                    super::value_conversion::DecimalRecipe::try_new(target.data_type())
+                        .ok_or_else(|| invalid("conversion has a foreign frozen Decimal target"))?,
                 ),
                 LARGEINT_FLOAT => match target.data_type() {
                     DataType::Float32 => Operation::LargeIntF32,
@@ -720,19 +823,6 @@ fn downcast<T: 'static>(array: &ArrayRef) -> Result<&T, KernelFailure> {
         .downcast_ref()
         .ok_or_else(|| internal("conversion carrier has a foreign array implementation"))
 }
-pub(super) fn extent(rows: usize, width: usize) -> Result<(), KernelFailure> {
-    let bytes = rows
-        .checked_mul(width)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    let bitmap = rows
-        .checked_add(7)
-        .ok_or(KernelFailure::ResourceExhausted)?
-        / 8;
-    if bytes > isize::MAX as usize || bitmap > isize::MAX as usize {
-        return Err(KernelFailure::ResourceExhausted);
-    }
-    Ok(())
-}
 fn compact(
     argument: EvaluatedArgument<'_>,
     selection: Selection<'_>,
@@ -920,7 +1010,7 @@ fn convert_numeric_largeint<A: Array + 'static>(
 }
 
 fn largeint_decimal(
-    recipe: super::value_conversion::largeint_decimal::DecimalRecipe,
+    recipe: super::value_conversion::DecimalRecipe,
     policy: DecimalOverflowPolicy,
     argument: EvaluatedArgument<'_>,
     selection: Selection<'_>,
@@ -982,7 +1072,7 @@ fn utf8_largeint(
     selection: Selection<'_>,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    let source = super::string_measure::SelectedStrings::bind(argument.array())?;
+    let source = crate::builtin::string_measure::SelectedStrings::bind(argument.array())?;
     extent(selection.len(), 16)?;
     work.flush()?;
     let mut output = FixedSizeBinaryBuilder::with_capacity(selection.len(), 16);

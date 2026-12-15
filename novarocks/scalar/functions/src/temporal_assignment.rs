@@ -29,15 +29,15 @@ use novarocks_value_arrays::{
 };
 
 use super::{extent, temporal::CastFailure};
-use crate::builtin::temporal_output::TemporalOutputBuilder;
 use crate::cast::map_mode::{converted_keys_have_duplicate, duplicate_map_key_error};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::temporal_cast::Type;
+use crate::temporal_output::TemporalOutputBuilder;
 use crate::temporal_value::{LiteralError, ParsedTemporal, cast_precision};
 use crate::{KernelFailure, RowDataError};
 
-pub(in crate::builtin) fn matches<E>(
+pub(crate) fn matches<E>(
     source: &novarocks_scalar_types::FunctionValueType,
     target: &novarocks_scalar_types::FunctionValueType,
     work: &mut impl FnMut() -> Result<(), E>,

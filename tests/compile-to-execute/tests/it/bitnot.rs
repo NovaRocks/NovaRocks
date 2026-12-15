@@ -398,7 +398,7 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
     use novarocks_expression::testkit::guarded_fixtures::value_conversion::{
         direct_program, largeint_type,
     };
-    use novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID;
+    use novarocks_functions::value_conversion::VALUE_CONVERSION_FUNCTION_ID;
 
     let signed = [i64::MIN, -1, 0, i64::MAX];
     let wide = [i128::MIN, i128::MAX, (1_i128 << 100) + 5];
@@ -480,7 +480,7 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
 #[test]
 fn typed_largeint_conversion_accepts_exact_nonnull_text_and_rejects_equal_width_aliases() {
     use novarocks_expression::testkit::guarded_fixtures::value_conversion::largeint_type;
-    use novarocks_functions::builtin::value_conversion::resolve_value_conversion;
+    use novarocks_functions::value_conversion::resolve_value_conversion;
     use novarocks_scalar_types::ValueLogicalType;
 
     let target = largeint_type();

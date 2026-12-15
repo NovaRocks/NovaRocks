@@ -95,7 +95,7 @@ fn prepared(
     source: &FunctionValueType,
     target: &FunctionValueType,
 ) -> Arc<dyn crate::PreparedScalarKernel> {
-    super::super::value_conversion_owner::prepared_for_test(source, target).unwrap()
+    crate::builtin::value_conversion_owner::prepared_for_test(source, target).unwrap()
 }
 fn run<'a>(
     source: &FunctionValueType,
@@ -594,7 +594,7 @@ fn conversion_actual_compile_metadata_quantum_and_runtime_rows_preserve_every_or
     let selection = Selection::all(320);
     let baseline = Control::default();
     let mut instance = ScalarEvaluationInstance::instantiate(
-        super::super::value_conversion_owner::prepared_for_test(&source_type, &target).unwrap(),
+        crate::builtin::value_conversion_owner::prepared_for_test(&source_type, &target).unwrap(),
     )
     .unwrap();
     instance.evaluate(selection, &arguments, &baseline).unwrap();
@@ -607,7 +607,7 @@ fn conversion_actual_compile_metadata_quantum_and_runtime_rows_preserve_every_or
                 ..Default::default()
             };
             let mut instance = ScalarEvaluationInstance::instantiate(
-                super::super::value_conversion_owner::prepared_for_test(&source_type, &target)
+                crate::builtin::value_conversion_owner::prepared_for_test(&source_type, &target)
                     .unwrap(),
             )
             .unwrap();

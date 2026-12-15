@@ -35,11 +35,11 @@ use crate::{
     FunctionBindingRequest, FunctionValueType, KernelEvaluationControl, KernelFailure,
     PreparedScalarKernel, RowDataError, ScalarCallContract, ScalarCallInput,
     ScalarInvocationResourceProfile, ScalarKernelInstance, SelectedValues,
-    builtin::temporal_output::TemporalOutputBuilder,
     kernel_control::{compile_failure, internal, invalid},
     kernel_input::logical_is_null,
     scalar_resources::{PrimitiveBuilderOutput, RowInput},
     temporal_cast::Type as TemporalCastType,
+    temporal_output::TemporalOutputBuilder,
 };
 
 use super::{

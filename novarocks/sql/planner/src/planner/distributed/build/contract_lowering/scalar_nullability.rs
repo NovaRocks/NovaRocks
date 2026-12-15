@@ -110,14 +110,12 @@ pub(super) fn current_constraint(
             target = target
                 .with_nullable(target.nullable() || (value_type.nullable()))
                 .expect("validated root NULL contract");
-            novarocks_functions::builtin::value_conversion::conversion_intermediate_type(
-                value_type, &target,
-            )
-            .map_err(|error| ContractLoweringError::InvalidFunctionBinding {
-                detail: error.to_string(),
-            })?
-            .ok_or_else(|| invalid("conversion source lacks its admitted intermediate result"))
-            .map(Some)
+            novarocks_functions::value_conversion::conversion_intermediate_type(value_type, &target)
+                .map_err(|error| ContractLoweringError::InvalidFunctionBinding {
+                    detail: error.to_string(),
+                })?
+                .ok_or_else(|| invalid("conversion source lacks its admitted intermediate result"))
+                .map(Some)
         }
     }
 }

@@ -36,7 +36,7 @@ use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
 use novarocks_functions::{
     DataFailureReason, KernelFailure, RowDataError, ScalarInvocationActivation as Activation,
     ScalarInvocationScope, Selection,
-    builtin::json_sql::JsonFunction,
+    json_sql::JsonFunction,
     json_value::{JsonWork, format},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef, ProgramUnitId};

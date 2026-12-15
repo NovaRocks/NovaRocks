@@ -16,7 +16,7 @@
 // under the License.
 //! Accurate nominal text conversion, preserving carrier-cast and UUID gates.
 use super::*;
-use crate::builtin::value_conversion::{conversion_intermediate_type, resolve_value_conversion};
+use crate::value_conversion::{conversion_intermediate_type, resolve_value_conversion};
 #[test]
 fn nominal_largeint_text_exact_binding_field_target_and_unrelated_domains() {
     for nullable in [false, true] {

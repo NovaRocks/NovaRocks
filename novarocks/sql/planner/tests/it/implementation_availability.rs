@@ -173,7 +173,7 @@ fn actual_map_key_keeps_original_exact_binding_and_names_uninstalled_key_domain(
 #[test]
 fn concat_array_widening_preserves_the_original_common_conversion_in_the_package() {
     use novarocks_expression_types::ExprKind;
-    use novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION;
+    use novarocks_functions::value_conversion::ARRAY_COMMON_COERCION;
     use novarocks_sql_testkit::try_sql_source_with_declared_fields;
 
     let fields = [

@@ -873,7 +873,7 @@ fn row_syntax_preserves_original_arguments_and_declared_field_names() {
 #[test]
 fn values_unknown_array_elements_use_the_exact_temporal_array_target() {
     use crate::analysis::ExprKind;
-    use novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION;
+    use novarocks_functions::value_conversion::ARRAY_COMMON_COERCION;
 
     let control = SqlCompileControl::unbounded();
     let ctx = context(&control);

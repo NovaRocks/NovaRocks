@@ -431,7 +431,7 @@ pub(super) fn prepare_value(
     }
 
     if is_timestamp_text_cast(from, to, mode) {
-        let cast = crate::builtin::TemporalTextCast::bind(source, result)
+        let cast = crate::value_conversion_temporal::TemporalTextCast::bind(source, result)
             .ok_or(CastPrepareError::Unsupported)?;
         recipe.body = CastBody::TemporalText(cast);
         return Ok(recipe);

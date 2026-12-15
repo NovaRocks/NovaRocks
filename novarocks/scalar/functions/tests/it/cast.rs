@@ -54,7 +54,7 @@ use novarocks_functions::RowDataError;
 use novarocks_functions::ScalarEvaluationInstance;
 use novarocks_functions::ScopedExpressionEffects;
 use novarocks_functions::Selection;
-use novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME;
+use novarocks_functions::value_conversion::VALUE_CONVERSION_NAME;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionValueType,

@@ -18,7 +18,7 @@
 //! The optional Variant numeric projection. Its bounded token is validated
 //! against the semantic scalar by the same lexer used for JSON value input.
 
-use novarocks_json_value_format::{PRESENTED_NUMBER, SCALAR};
+use super::frame::{PRESENTED_NUMBER, SCALAR};
 
 use super::{
     FixedText, JsonValueError as Error, Scalar,

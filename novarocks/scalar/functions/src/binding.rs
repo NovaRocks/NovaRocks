@@ -708,7 +708,7 @@ enum BindingResolverOwnerKind {
     BorrowedMvSignedExtremum(Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>),
     BorrowedMvSketch(Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>),
     BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
-    BorrowedConversion(Arc<crate::builtin::value_conversion::ValueConversionResolver>),
+    BorrowedConversion(Arc<crate::value_conversion::ValueConversionResolver>),
     BorrowedDateShift(Arc<crate::builtin::date_shift_owner::DateShiftResolver>),
     BorrowedArraySequence(Arc<crate::builtin::array_generation_owner::SequenceResolver>),
     BorrowedTemporalContext(Arc<crate::builtin::temporal_context::TemporalContextResolver>),
@@ -776,7 +776,7 @@ impl FunctionBindingResolverOwner {
         Self(BindingResolverOwnerKind::BorrowedApproximate(owner))
     }
     pub(crate) fn borrowed_conversion(
-        owner: Arc<crate::builtin::value_conversion::ValueConversionResolver>,
+        owner: Arc<crate::value_conversion::ValueConversionResolver>,
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedConversion(owner))
     }

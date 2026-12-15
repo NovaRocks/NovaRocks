@@ -249,7 +249,22 @@ fn same_shape_node(
             DataType::Map(_, a),
             DataType::Map(_, b),
         ) if a == b => {}
+        (ValueKind::Union(_), ValueKind::Union(_), DataType::Union(..), DataType::Union(..)) => {
+            // Unions are preserved as a whole. No erasure descends into them.
+            let same = novarocks_scalar_types::value_types_equal_observed(a, b, &mut *observe)?
+                && novarocks_scalar_types::arrow_data_types_exact_observed(al, bl, &mut *observe)?;
+            return Ok(same.then_some(false));
+        }
         _ => {
+            // A sibling erasure never authorizes a change of logical domain.
+            let same_kind = if changed {
+                matches!(b.kind(), ValueKind::Binary)
+            } else {
+                a.kind() == b.kind()
+            };
+            if a.child_count() != 0 || b.child_count() != 0 || !same_kind {
+                return Ok(None);
+            }
             let same =
                 novarocks_scalar_types::arrow_data_types_exact_observed(al, bl, &mut *observe)?;
             return Ok(same.then_some(changed));

@@ -405,7 +405,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         target: &FunctionValueType,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        novarocks_functions::builtin::value_conversion::resolve_array_common_coercion_binding(
+        novarocks_functions::value_conversion::resolve_array_common_coercion_binding(
             self, argument, target, control,
         )
     }
@@ -417,7 +417,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
-            novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME,
+            novarocks_functions::value_conversion::VALUE_CONVERSION_NAME,
             FunctionKind::Scalar,
             FunctionBindingRequest {
                 arguments: std::slice::from_ref(argument),

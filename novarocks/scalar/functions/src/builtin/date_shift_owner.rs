@@ -189,28 +189,7 @@ fn family(kind: &ValueKind) -> Result<&'static str, FunctionBindingError> {
     }
 }
 
-pub(super) fn temporal_argument(
-    original: &FunctionValueType,
-    kind: &ValueKind,
-) -> Result<FunctionValueType, FunctionBindingError> {
-    if original.value_type().kind() == kind {
-        return Ok(original.clone());
-    }
-    if *kind == ValueKind::Scalar(DataType::Date32) {
-        return Ok(FunctionValueType::new(
-            DataType::Date32,
-            original.nullable(),
-        ));
-    }
-    let ValueKind::Temporal(temporal) = kind else {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    };
-    let storage = ValueTypeStorageLifetime::pure();
-    let value = ValueTypeRef::try_new(kind.clone(), original.nullable(), storage.clone())
-        .map_err(binding_error)?;
-    let layout = ValueLayout::try_new(&temporal.carrier(), storage).map_err(binding_error)?;
-    FunctionValueType::try_from_value(value, layout).map_err(binding_error)
-}
+use crate::temporal_cast::temporal_argument;
 
 fn is_varchar(ty: &FunctionValueType) -> bool {
     matches!(ty.data_type(), DataType::Utf8 | DataType::Utf8View)
@@ -942,15 +921,11 @@ fn project_date(
     row: usize,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<Option<Result<Value, ShiftError>>, KernelFailure> {
-    use crate::datetime_value::{DateParseObservation, parse_trino_date32_observed};
     if let Source::Text(text) = source {
         if text.is_null(row) {
             return Ok(None);
         }
-        let days = parse_trino_date32_observed(text.value(row), |event| match event {
-            DateParseObservation::Step => work.step(),
-            DateParseObservation::OpaqueBoundary => work.flush(),
-        })?;
+        let days = work.parse_text(text.value(row), crate::datetime_value::parse_trino_date32)?;
         return Ok(Some(days.map(Value::Date).ok_or(ShiftError::Cast)));
     }
     let Some(Value::Temporal(value)) = source.at(row)? else {

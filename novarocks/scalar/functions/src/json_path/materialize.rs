@@ -18,7 +18,7 @@
 use super::PathScalarResult;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::retain_result_backing_direct;
-use crate::builtin::json_sql_selected::{assemble_bytes, assemble_view};
+use crate::json_sql_selected::{assemble_bytes, assemble_view};
 use crate::kernel_control::internal;
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use crate::{
@@ -51,8 +51,7 @@ pub fn materialize_path_results(
         let selection = Selection::all(results.len());
         let mut results = results.into_iter();
         let evaluate =
-            |_, _, _: &mut crate::builtin::json_sql_selected::RowWork<'_, '_>| match results.next()
-            {
+            |_, _, _: &mut crate::json_sql_selected::RowWork<'_, '_>| match results.next() {
                 Some(ResultCell::Null) => Ok(None),
                 Some(ResultCell::Text(value)) => Ok(Some(value)),
                 _ => Err(internal("SQL/JSON result differs from its selected byte carrier").into()),

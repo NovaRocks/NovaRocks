@@ -28,7 +28,7 @@ use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingRequest, FunctionId,
     FunctionKind, FunctionOverloadId, FunctionResultType, InstalledPureKernel,
     PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-    builtin::value_conversion::{
+    value_conversion::{
         ARRAY_COMMON_COERCION, VALUE_CONVERSION_NAME, resolve_array_common_coercion_binding,
         value_conversion_definition,
     },

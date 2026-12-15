@@ -422,7 +422,7 @@ fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
             };
             assert_eq!(
                 binding.selected.overload.as_str(),
-                novarocks_functions::builtin::value_conversion::ARRAY_COMMON_COERCION
+                novarocks_functions::value_conversion::ARRAY_COMMON_COERCION
             );
             assert_eq!(args.len(), 1);
             assert_eq!(

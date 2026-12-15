@@ -23,8 +23,7 @@ use super::date_field::iso_week_year;
 use crate::{
     KernelFailure,
     datetime_value::{
-        DateParseObservation, date32_to_gregorian, gregorian_epoch_day_from_valid_parts,
-        parse_trino_date32_untrimmed_observed,
+        date32_to_gregorian, gregorian_epoch_day_from_valid_parts, parse_trino_date32_untrimmed,
     },
     kernel_control::invalid,
     kernel_input::EvaluationCheckpoints,
@@ -245,11 +244,9 @@ pub(super) fn parse(
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<TemporalValue, Failure> {
     let millis = if pattern == "%Y-%m-%d" {
-        let days = parse_trino_date32_untrimmed_observed(text, |event| match event {
-            DateParseObservation::Step => work.step(),
-            DateParseObservation::OpaqueBoundary => work.flush(),
-        })?
-        .ok_or(Failure::Value)?;
+        let days = work
+            .parse_text(text, parse_trino_date32_untrimmed)?
+            .ok_or(Failure::Value)?;
         i64::from(days) * MILLIS_PER_DAY
     } else {
         let mut saved: [Vec<(Field, i64)>; 12] = std::array::from_fn(|_| Vec::new());

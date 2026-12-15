@@ -21,7 +21,7 @@ use arrow_buffer::i256;
 use arrow_schema::DataType;
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct DecimalRecipe {
+pub struct DecimalRecipe {
     decimal128: bool,
     precision: u8,
     scale: i8,
@@ -29,7 +29,7 @@ pub(crate) struct DecimalRecipe {
     limit: i256,
 }
 impl DecimalRecipe {
-    pub(crate) fn try_new(target: &DataType) -> Option<Self> {
+    pub fn try_new(target: &DataType) -> Option<Self> {
         let (decimal128, precision, scale, maximum) = match *target {
             DataType::Decimal128(p, s) => (true, p, s, 38),
             DataType::Decimal256(p, s) => (false, p, s, 76),
@@ -51,16 +51,16 @@ impl DecimalRecipe {
             limit: crate::legacy_decimal::pow10_i256(usize::from(precision)).ok()?,
         })
     }
-    pub(crate) fn is_decimal128(self) -> bool {
+    pub fn is_decimal128(self) -> bool {
         self.decimal128
     }
-    pub(crate) fn precision(self) -> u8 {
+    pub fn precision(self) -> u8 {
         self.precision
     }
-    pub(crate) fn scale(self) -> i8 {
+    pub fn scale(self) -> i8 {
         self.scale
     }
-    pub(crate) fn convert(self, value: i128) -> Option<i256> {
+    pub fn convert(self, value: i128) -> Option<i256> {
         let value = i256::from_i128(value);
         let coefficient = if self.scale >= 0 {
             value.checked_mul(self.factor)?
@@ -69,7 +69,7 @@ impl DecimalRecipe {
         };
         (coefficient > -self.limit && coefficient < self.limit).then_some(coefficient)
     }
-    pub(crate) fn can_overflow(self) -> bool {
+    pub fn can_overflow(self) -> bool {
         // Scaling is monotone, so these exact endpoints prove the full i128
         // domain. i128::MIN is widened before any arithmetic or negation.
         self.convert(i128::MIN).is_none() || self.convert(i128::MAX).is_none()

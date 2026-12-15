@@ -98,7 +98,7 @@ pub(crate) fn plan_conversion(
     let intermediate = if novarocks_scalar_types::is_null_list_to_json_cast(source, target) {
         None
     } else {
-        novarocks_functions::builtin::value_conversion::conversion_intermediate_type(source, target)
+        novarocks_functions::value_conversion::conversion_intermediate_type(source, target)
             .map_err(|_| {
                 FunctionBindingError::InvalidBinding("invalid value conversion domain".into())
             })?

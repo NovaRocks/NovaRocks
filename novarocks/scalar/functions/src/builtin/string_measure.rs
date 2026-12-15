@@ -95,13 +95,13 @@ fn string_reader(array: &ArrayRef, op: StringMeasureOp) -> Result<&StringArray, 
         .ok_or_else(|| KernelFailure::from_domain(MeasureFailure::Carrier(op)))
 }
 #[derive(Clone, Copy)]
-pub(super) enum SelectedStrings<'a> {
+pub(crate) enum SelectedStrings<'a> {
     Offsets(&'a StringArray),
     View(&'a StringViewArray),
 }
 
 impl<'a> SelectedStrings<'a> {
-    pub(super) fn bind(array: &'a ArrayRef) -> Result<Self, KernelFailure> {
+    pub(crate) fn bind(array: &'a ArrayRef) -> Result<Self, KernelFailure> {
         match array.data_type() {
             DataType::Utf8 => array
                 .as_any()
@@ -121,13 +121,13 @@ impl<'a> SelectedStrings<'a> {
             Self::View(values) => values.len(),
         }
     }
-    pub(super) fn is_null(self, row: usize) -> bool {
+    pub(crate) fn is_null(self, row: usize) -> bool {
         match self {
             Self::Offsets(values) => values.is_null(row),
             Self::View(values) => values.is_null(row),
         }
     }
-    pub(super) fn value(self, row: usize) -> &'a str {
+    pub(crate) fn value(self, row: usize) -> &'a str {
         match self {
             Self::Offsets(values) => values.value(row),
             Self::View(values) => values.value(row),

@@ -28,16 +28,14 @@ pub mod catalogue;
 
 mod date_field;
 mod date_pattern;
-mod date_shift;
+use crate::date_shift;
 pub(crate) mod date_shift_owner;
 #[doc(hidden)]
 pub mod temporal_context;
-pub(crate) mod temporal_output;
-pub mod value_conversion;
-mod value_conversion_kernel;
-mod value_conversion_owner;
-mod value_conversion_temporal;
-pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCast};
+use crate::temporal_output;
+use crate::value_conversion;
+pub(crate) mod value_conversion_owner;
+use crate::value_conversion_temporal;
 
 #[cfg(test)]
 mod binding_control_tests;
@@ -102,8 +100,8 @@ pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
 mod json_path_owner;
-pub mod json_sql;
-pub(crate) mod json_sql_selected;
+use crate::json_sql;
+use crate::json_sql_selected;
 mod like_escape_owner;
 mod map_concat;
 mod map_concat_owner;

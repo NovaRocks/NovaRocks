@@ -16,7 +16,7 @@
 // under the License.
 //! Exact Utf8 -> nominal LARGEINT, preserving the original trim/i128 grammar.
 use super::*;
-use crate::builtin::value_conversion::{conversion_intermediate_type, resolve_value_conversion};
+use crate::value_conversion::{conversion_intermediate_type, resolve_value_conversion};
 
 #[test]
 fn utf8_largeint_exact_nullable_family_keeps_complete_binding_and_rejects_other_domains() {
@@ -136,7 +136,7 @@ fn utf8_largeint_original_parse_grammar_and_full_i128_range_are_successful_null_
         DecimalOverflowPolicy::OutputNull,
         DecimalOverflowPolicy::ReportError,
     ] {
-        let prepared = super::super::super::value_conversion_owner::prepared_for_test_with_policy(
+        let prepared = crate::builtin::value_conversion_owner::prepared_for_test_with_policy(
             &source, &target, policy,
         )
         .unwrap();

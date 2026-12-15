@@ -18,7 +18,7 @@
 use super::buffers::{BufferWork, PathBuffer, binary_encoding};
 use super::{PathItem, PathRow};
 use crate::KernelFailure;
-use crate::builtin::json_sql_selected::encode_binary;
+use crate::json_sql_selected::encode_binary;
 use crate::json_value::{
     self, Input, JsonError, JsonWork, Kind, Scalar, Scratch,
     build::{Event, Scan, Source, encode_scan},

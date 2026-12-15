@@ -581,7 +581,7 @@ pub(super) fn authored_temporal_cast(
         finalizer.control,
         span,
         |context, work| {
-            use novarocks_functions::builtin::value_conversion as owner;
+            use novarocks_functions::value_conversion as owner;
             let nullable = safe || source.value_type.nullable();
             let target = target.with_nullable(nullable)?;
             let argument = function_argument(&source, constant_policy, work.control())?;
@@ -931,50 +931,71 @@ fn apply_conversions(
         )
         .into());
     }
-    args.into_iter().zip(conversions).enumerate().map(|(ordinal, (source, conversion))| {
-        work.step()?;
-        Ok(match conversion {
-            Conversion::Keep => source,
-            Conversion::RetypeLiteral(literal) => {
-                let materialized = matches!(source.kind, ExprKind::Constant(_));
-                literal_expression(literal, materialized)
-            }
-            Conversion::Cast(conversion) => cast_expression(source, conversion),
-            Conversion::ValueDomain(conversion) => {
-                let FunctionResultType::Scalar(result) = &conversion.binding.selected.result_type else {
-                    return Err(TypingError::InvalidShape("value conversion did not return a scalar").into());
-                };
-                let result = result.clone();
-                let volatility = conversion.binding.semantics.volatility;
-                let origin = match conversion.origin {
-                    typing::ValueConversionOrigin::ValueDomain => Origin::ValueDomainConversion {
-                        final_target: conversion.target,
-                    },
-                    typing::ValueConversionOrigin::ArrayCommonCoercion => Origin::ArrayCommonCoercion,
-                    typing::ValueConversionOrigin::OperatorDecimalFloat => Origin::OperatorDecimalFloatCoercion,
-                };
-                let conversion_span = originals.get(ordinal).map_or(span, |source| source.span());
-                let binding = finalizer.finish_with(
-                    conversion.binding,
-                    "implicit CAST",
-                    conversion_span,
-                    origin,
-                    Some(conversion.expected_result),
-                )?;
-                let expression = TypedExpr {
-                    kind: ExprKind::FunctionCall {
-                        name: novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME.into(),
-                        binding,
-                        volatility,
-                        args: vec![source].into(),
-                        distinct: false,
-                    },
-                    value_type: result,
-                };
-                if let Some(tail) = conversion.tail { cast_expression(expression, tail) } else { expression }
-            }
+    args.into_iter()
+        .zip(conversions)
+        .enumerate()
+        .map(|(ordinal, (source, conversion))| {
+            work.step()?;
+            Ok(match conversion {
+                Conversion::Keep => source,
+                Conversion::RetypeLiteral(literal) => {
+                    let materialized = matches!(source.kind, ExprKind::Constant(_));
+                    literal_expression(literal, materialized)
+                }
+                Conversion::Cast(conversion) => cast_expression(source, conversion),
+                Conversion::ValueDomain(conversion) => {
+                    let FunctionResultType::Scalar(result) =
+                        &conversion.binding.selected.result_type
+                    else {
+                        return Err(TypingError::InvalidShape(
+                            "value conversion did not return a scalar",
+                        )
+                        .into());
+                    };
+                    let result = result.clone();
+                    let volatility = conversion.binding.semantics.volatility;
+                    let origin = match conversion.origin {
+                        typing::ValueConversionOrigin::ValueDomain => {
+                            Origin::ValueDomainConversion {
+                                final_target: conversion.target,
+                            }
+                        }
+                        typing::ValueConversionOrigin::ArrayCommonCoercion => {
+                            Origin::ArrayCommonCoercion
+                        }
+                        typing::ValueConversionOrigin::OperatorDecimalFloat => {
+                            Origin::OperatorDecimalFloatCoercion
+                        }
+                    };
+                    let conversion_span =
+                        originals.get(ordinal).map_or(span, |source| source.span());
+                    let binding = finalizer.finish_with(
+                        conversion.binding,
+                        "implicit CAST",
+                        conversion_span,
+                        origin,
+                        Some(conversion.expected_result),
+                    )?;
+                    let expression = TypedExpr {
+                        kind: ExprKind::FunctionCall {
+                            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME
+                                .into(),
+                            binding,
+                            volatility,
+                            args: vec![source].into(),
+                            distinct: false,
+                        },
+                        value_type: result,
+                    };
+                    if let Some(tail) = conversion.tail {
+                        cast_expression(expression, tail)
+                    } else {
+                        expression
+                    }
+                }
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn literal_expression(literal: TypedLiteral, materialized: bool) -> TypedExpr {

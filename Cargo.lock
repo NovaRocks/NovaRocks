@@ -3432,6 +3432,16 @@ name = "novarocks-control-runtime-core"
 version = "0.1.0"
 
 [[package]]
+name = "novarocks-conversion-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-coordination-types"
 version = "0.1.0"
 dependencies = [
@@ -3739,7 +3749,6 @@ dependencies = [
  "novarocks-constant-types",
  "novarocks-failure-types",
  "novarocks-function-types",
- "novarocks-json-value-format",
  "novarocks-scalar-types",
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
@@ -3835,8 +3844,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-json-value-format"
+name = "novarocks-json-functions"
 version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
 
 [[package]]
 name = "novarocks-local-compiler"

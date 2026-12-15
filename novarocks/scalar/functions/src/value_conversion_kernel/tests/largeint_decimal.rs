@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::builtin::value_conversion::resolve_value_conversion;
+use crate::value_conversion::resolve_value_conversion;
 use arrow_array::{Decimal128Array, Decimal256Array};
 use arrow_buffer::i256;
 use std::str::FromStr;
@@ -25,7 +25,7 @@ fn decimal_prepared(
     target: &FunctionValueType,
     policy: DecimalOverflowPolicy,
 ) -> Arc<dyn crate::PreparedScalarKernel> {
-    super::super::super::value_conversion_owner::prepared_for_test_with_policy(
+    crate::builtin::value_conversion_owner::prepared_for_test_with_policy(
         &large_type(true),
         target,
         policy,

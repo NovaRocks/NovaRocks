@@ -141,7 +141,7 @@ impl<C> PreparedJsonPath<C> {
         &self.path
     }
 
-    pub fn convert_value<W: JsonWork>(
+    pub fn convert_value<W: crate::json_value::JsonScalarWork>(
         &self,
         item: &PathItem<'_>,
         control: &dyn crate::KernelEvaluationControl,

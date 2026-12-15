@@ -220,7 +220,7 @@ impl ScalarBindingCatalog for EngineFunctionCatalog {
         control: &dyn PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
-            novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME,
+            novarocks_functions::value_conversion::VALUE_CONVERSION_NAME,
             FunctionKind::Scalar,
             request(std::slice::from_ref(argument), Some(target)),
             control,

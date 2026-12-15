@@ -25,16 +25,19 @@ use novarocks_scalar_types::{
 };
 
 use super::value_conversion::{self, ValueConversionResolver};
-use super::value_conversion_kernel::ConversionRecipe;
 use crate::kernel_control::{compile_failure, invalid};
 use crate::{
     CallEffectInput, FunctionArgumentType, FunctionBindingDeclaration, FunctionBindingError,
     FunctionBindingRequest, FunctionBindingResolver, FunctionBindingSelection,
     FunctionCatalogError, FunctionDefinition, FunctionEffectOwner, FunctionEffectOwnerError,
-    FunctionId, FunctionKind, FunctionOverloadId, FunctionVisibility, KernelEvaluationControl,
-    KernelFailure, PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
+    FunctionId, FunctionKind, FunctionOverloadId, FunctionVisibility, KernelFailure,
+    PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
     PureImplementationId, PureKernelAbi, PureScalarImplementation, ScalarCallContract,
-    ScalarCallInput, ScalarKernelInstance, SelectedValues,
+};
+#[cfg(test)]
+use crate::{
+    KernelEvaluationControl,
+    value_conversion_kernel::{ConversionInstance, ConversionRecipe},
 };
 
 fn implementation_pairs() -> &'static [(&'static str, &'static str)] {
@@ -134,7 +137,7 @@ fn implementation_pairs() -> &'static [(&'static str, &'static str)] {
     ]
 }
 
-pub(super) fn definition(
+pub(crate) fn definition(
     declaration: FunctionBindingDeclaration,
     resolver: ValueConversionResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
@@ -211,7 +214,7 @@ impl ValueConversionOwner {
         let can_decimal_overflow = match overload {
             value_conversion::LARGEINT_DECIMAL => Some(match &input.selected.result_type {
                 crate::FunctionResultType::Scalar(target) => {
-                    value_conversion::largeint_decimal::DecimalRecipe::try_new(target.data_type())
+                    value_conversion::DecimalRecipe::try_new(target.data_type())
                         .is_none_or(|recipe| recipe.can_overflow())
                 }
                 _ => true,
@@ -372,95 +375,8 @@ impl PureScalarImplementation for ValueConversionOwner {
     }
 }
 
-#[derive(Debug)]
-struct PreparedConversion {
-    contract: Arc<ScalarCallContract>,
-    recipe: Arc<ConversionRecipe>,
-    // Actual immutable recipe inline/graph backing, excluding the canonical
-    // selected-contract backing and Arc allocation header. Formal host Account,
-    // allocation grant and final-free integration remains a separate obligation.
-    _recipe_retained_bytes: usize,
-}
-impl PreparedConversion {
-    fn uses_host_allocator(&self) -> bool {
-        self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View
-            || self.recipe.uses_hosted_array_conversion()
-    }
-}
-
-impl PreparedScalarKernel for PreparedConversion {
-    fn contract(&self) -> &Arc<ScalarCallContract> {
-        &self.contract
-    }
-    fn invocation_resource_profile(&self) -> Option<crate::ScalarInvocationResourceProfile> {
-        self.recipe.operator_decimal_float_resource_profile()
-    }
-    fn instance_retained_upper_bound(&self) -> usize {
-        // Shared immutable preparation backing belongs to its preparation owner,
-        // as for ScalarKernelInstanceHandle. This is the boxed instance handle,
-        // not a MEM charge, allocation authorization or recipe backing invoice.
-        if self.uses_host_allocator() {
-            std::mem::size_of::<ScopedConversionInstance>()
-        } else {
-            std::mem::size_of::<ConversionInstance>()
-        }
-    }
-    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        self.create_instance_with_allocator(None)
-    }
-
-    fn create_instance_with_allocator(
-        &self,
-        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
-    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if self.uses_host_allocator() {
-            Ok(Box::new(ScopedConversionInstance {
-                recipe: Arc::clone(&self.recipe),
-                host,
-            }))
-        } else {
-            Ok(Box::new(ConversionInstance {
-                recipe: Arc::clone(&self.recipe),
-            }))
-        }
-    }
-}
-
-struct ConversionInstance {
-    recipe: Arc<ConversionRecipe>,
-}
-impl ScalarKernelInstance for ConversionInstance {
-    fn evaluate<'a>(
-        &mut self,
-        input: ScalarCallInput<'_, 'a>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<SelectedValues<'a>, KernelFailure> {
-        self.recipe.evaluate(input, None, control)
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-}
-
-struct ScopedConversionInstance {
-    recipe: Arc<ConversionRecipe>,
-    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
-}
-impl ScalarKernelInstance for ScopedConversionInstance {
-    fn evaluate<'a>(
-        &mut self,
-        input: ScalarCallInput<'_, 'a>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<SelectedValues<'a>, KernelFailure> {
-        self.recipe.evaluate(input, self.host.as_ref(), control)
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-}
-
 #[cfg(test)]
-pub(super) fn prepared_for_test(
+pub(crate) fn prepared_for_test(
     source: &crate::FunctionValueType,
     target: &crate::FunctionValueType,
 ) -> Result<Arc<dyn PreparedScalarKernel>, crate::FunctionSpecializationFailure> {
@@ -472,7 +388,7 @@ pub(super) fn prepared_for_test(
 }
 
 #[cfg(test)]
-pub(super) fn prepared_for_test_with_policy(
+pub(crate) fn prepared_for_test_with_policy(
     source: &crate::FunctionValueType,
     target: &crate::FunctionValueType,
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
@@ -571,16 +487,7 @@ impl ValueConversionOwner {
                 _ => invalid("value conversion preparation has a stale selected binding"),
             })?;
             work.flush().map_err(compile_failure)?;
-            let recipe = ConversionRecipe::try_new(&contract, control)?;
-            let recipe_retained_bytes = recipe.retained_bytes();
-            // Recipe data is immutable and shared. No instance compiles it again
-            // or acquires a runtime capability; preparation retains no control.
-            let prepared: Arc<dyn PreparedScalarKernel> = Arc::new(PreparedConversion {
-                contract,
-                recipe: Arc::new(recipe),
-                _recipe_retained_bytes: recipe_retained_bytes,
-            });
-            Ok(prepared)
+            crate::value_conversion_kernel::prepare(contract, control)
         })();
         work.finish_result(result, compile_failure)
     }

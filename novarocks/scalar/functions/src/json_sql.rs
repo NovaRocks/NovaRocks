@@ -53,7 +53,7 @@ pub enum JsonFunction {
 use JsonEncoding::{Utf8, Utf16, Utf32};
 use JsonFunction::*;
 
-pub(super) const FUNCTIONS: &[(JsonFunction, &str)] = &[
+pub const FUNCTIONS: &[(JsonFunction, &str)] = &[
     (Parse, "json_parse"),
     (Scalar, "json_scalar"),
     (Format, "json_format"),
@@ -172,7 +172,7 @@ impl JsonFunction {
             .map(|(function, _)| *function)
     }
 
-    pub(super) fn public(self) -> bool {
+    pub fn public(self) -> bool {
         matches!(self, Parse | Scalar | Format)
     }
 
@@ -189,15 +189,15 @@ impl JsonFunction {
         }
     }
 
-    pub(super) const fn returns_json(self) -> bool {
+    pub const fn returns_json(self) -> bool {
         !matches!(self, Format | SerializeBinary(_))
     }
 
-    pub(super) const fn constructs(self) -> bool {
+    pub const fn constructs(self) -> bool {
         matches!(self, Array { .. } | Object { .. })
     }
 
-    pub(super) const fn null_on_error(self) -> bool {
+    pub const fn null_on_error(self) -> bool {
         matches!(
             self,
             ReadText {
@@ -209,7 +209,7 @@ impl JsonFunction {
         )
     }
 
-    pub(super) const fn may_raise(self) -> bool {
+    pub const fn may_raise(self) -> bool {
         matches!(
             self,
             Parse

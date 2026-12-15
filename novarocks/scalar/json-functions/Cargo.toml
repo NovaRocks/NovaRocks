@@ -8,14 +8,15 @@
 #
 #   http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 [package]
-name = "novarocks-json-value-format"
+name = "novarocks-json-functions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -25,6 +26,14 @@ workspace = true
 
 [lib]
 doctest = false
+
+[dependencies]
+novarocks-functions.workspace = true
+
+[dev-dependencies]
+novarocks-scalar-types.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

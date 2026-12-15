@@ -507,6 +507,17 @@ pub(crate) fn trino_whitespace(ch: char) -> bool {
         | '\u{205f}' | '\u{3000}')
 }
 
+/// Parse one materialized date with Trino whitespace semantics.
+pub fn parse_trino_date32(text: &str) -> Option<i32> {
+    parse_trino_date32_untrimmed(text.trim_matches(trino_whitespace))
+}
+
+pub(crate) fn parse_trino_date32_untrimmed(text: &str) -> Option<i32> {
+    let Ok(value) =
+        parse_trino_date32_untrimmed_observed(text, |_| Ok::<_, std::convert::Infallible>(()));
+    value
+}
+
 /// Explicit Trino ARRAY date-cast text profile of this original date author.
 /// Unlike the legacy NaiveDate entry it preserves the complete Date32 range.
 /// No SQL input limit, new parser module, fallback or global policy is installed.

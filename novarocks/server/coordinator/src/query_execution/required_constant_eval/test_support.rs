@@ -43,7 +43,7 @@ pub(super) fn test_product() -> (RequiredConstantInterpreter, Arc<EngineFunction
         "rand",
         "map",
         "__array_literal",
-        novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME,
+        novarocks_functions::value_conversion::VALUE_CONVERSION_NAME,
         OperatorFunction::Add.catalog_name(),
         OperatorFunction::Divide.catalog_name(),
         OperatorFunction::Equal.catalog_name(),
