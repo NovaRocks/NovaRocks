@@ -1338,11 +1338,12 @@ mod tests {
             Some(novarocks_catalog_types::schema::SqlType::Json)
         );
 
-        let signatures = novarocks_functions::builtin::registry::builtin_scalar_declarations()
-            .into_iter()
-            .find(|(name, _)| name == "json_parse")
+        let signatures = builtin
+            .definition("json_parse", FunctionKind::Scalar)
             .unwrap()
-            .1;
+            .binding_declaration()
+            .unwrap()
+            .overloads();
         let overloads = (0..signatures.len())
             .map(|index| {
                 FunctionOverloadId::try_new(format!("test.shadow.json_parse/{index}/v1")).unwrap()
@@ -1358,13 +1359,13 @@ mod tests {
             overloads
                 .iter()
                 .cloned()
-                .zip(&signatures)
+                .zip(signatures)
                 .map(|(identity, signature)| FunctionOverloadDeclaration {
                     effects: None,
                     semantics: bound.semantics,
                     identity,
-                    argument_pattern: signature.clone().into_boxed_str(),
-                    result_pattern: signature.clone().into_boxed_str(),
+                    argument_pattern: signature.argument_pattern.clone(),
+                    result_pattern: signature.result_pattern.clone(),
                     aggregate: None,
                 }),
         )

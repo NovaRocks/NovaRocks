@@ -1151,14 +1151,6 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         LegacySignature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], TypeSpec::Json),
     );
 
-    for &(function, name) in super::json_sql::FUNCTIONS {
-        add(
-            m,
-            name,
-            LegacySignature::from_signature(function.signature()),
-        );
-    }
-
     // One document in, one answer out.
     for name in ["to_json", "json_keys"] {
         add(

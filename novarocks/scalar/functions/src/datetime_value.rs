@@ -29,6 +29,18 @@ pub fn naive_to_date32(date: NaiveDate) -> i32 {
     date.num_days_from_ce() - UNIX_EPOCH_DAY_OFFSET
 }
 
+/// Write an ISO date across the full Date32 domain, including signed extended years.
+pub(crate) fn write_date(out: &mut (impl std::fmt::Write + ?Sized), days: i32) -> std::fmt::Result {
+    let (year, month, day) = date32_to_gregorian(days);
+    if year < 0 {
+        write!(out, "-{:04}-{month:02}-{day:02}", year.unsigned_abs())
+    } else if year > 9999 {
+        write!(out, "+{year}-{month:02}-{day:02}")
+    } else {
+        write!(out, "{year:04}-{month:02}-{day:02}")
+    }
+}
+
 pub fn date32_to_naive(days: i32) -> Option<NaiveDate> {
     NaiveDate::from_num_days_from_ce_opt(UNIX_EPOCH_DAY_OFFSET.checked_add(days)?)
 }

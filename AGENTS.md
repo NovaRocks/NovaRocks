@@ -401,6 +401,12 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Server 继续封存实际受检安装。共享值语义和族实现的归属见
   [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。
 
+- `novarocks/scalar/functions/src/authoring/exact.rs` 用 `ExactPattern` 登记语法和转换用途。
+  `temporal-functions` 提供时钟、AT 与日历重载，`conversion-functions` 贡献隐藏转换，
+  `json-functions` 贡献 JSON 标量与构造器。共用时间、类型关系和 JSON 值操作在 Functions。
+  语句环境按选定重载冻结。DATE 结果越界和转无时区时间戳的午夜溢出走数值行错。
+  见 [ADR-0331](docs/adr/ADR-0331-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md)。
+
 - `novarocks/scalar/expression/src/typing.rs` 拥有节点级定型、转换和原重载定稿。
   `novarocks/sql/parser/src/syntax_call.rs` 投影特殊语法的原实参，SQL 使用原语句准入并发射已定型转换。
   `rebind_unpublished_nullability` 沿实际端口保留来源、控制与同一重载。开发文本入口在

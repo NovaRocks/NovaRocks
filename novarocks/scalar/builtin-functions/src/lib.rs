@@ -25,6 +25,7 @@ use novarocks_functions::{
 };
 
 use novarocks_conversion_functions::ConversionFunctions;
+use novarocks_json_functions::JsonFunctions;
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_string_functions::StringFunctions;
 use novarocks_temporal_functions::TemporalFunctions;
@@ -44,6 +45,7 @@ pub fn contribute_builtin_functions(
     TemporalFunctions.contribute(builder)?;
     ValueFunctions.contribute(builder)?;
     ConversionFunctions.contribute(builder)?;
+    JsonFunctions.contribute(builder)?;
     LegacyBuiltinFunctions.contribute(builder)?;
     builder.finish_partial_scalars()
 }

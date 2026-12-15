@@ -21,10 +21,9 @@ mod encoding;
 pub use encoding::{ReservedText, decode_text, encode_binary};
 pub(crate) use encoding::{add, reserve_vec, size};
 
-use crate::signature::{Signature, TypeSpec};
-use crate::{FunctionBindingError, FunctionId, FunctionValueType};
+use crate::{FunctionId, FunctionValueType};
 use arrow_schema::DataType;
-use novarocks_scalar_types::{CompileCheckpoints, ValueKind, ValueLogicalType};
+use novarocks_scalar_types::{ValueKind, ValueLogicalType};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsonEncoding {
@@ -169,28 +168,8 @@ impl JsonFunction {
             .expect("valid JSON function identity")
     }
 
-    pub(super) fn from_name(name: &str) -> Option<Self> {
-        FUNCTIONS
-            .iter()
-            .find(|(_, candidate)| *candidate == name)
-            .map(|(function, _)| *function)
-    }
-
     pub fn public(self) -> bool {
         matches!(self, Parse | Scalar | Format)
-    }
-
-    pub(super) fn signature(self) -> Signature {
-        match self {
-            Parse | ReadText { .. } | Scalar => {
-                Signature::new(vec![TypeSpec::AnyType], TypeSpec::Json)
-            }
-            ReadBinary { .. } => Signature::new(vec![TypeSpec::Binary], TypeSpec::Json),
-            Format => Signature::new(vec![TypeSpec::Json], TypeSpec::Utf8),
-            SerializeBinary(_) => Signature::new(vec![TypeSpec::Json], TypeSpec::Binary),
-            Array { .. } => Signature::variadic(vec![TypeSpec::Json], TypeSpec::Json),
-            Object { .. } => Signature::variadic(vec![TypeSpec::AnyType], TypeSpec::Json),
-        }
     }
 
     pub const fn returns_json(self) -> bool {
@@ -227,41 +206,6 @@ impl JsonFunction {
                 | Array { .. }
                 | Object { .. }
         )
-    }
-
-    pub(super) fn check_arguments<'a>(
-        self,
-        arguments: impl ExactSizeIterator<Item = Option<&'a FunctionValueType>>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), FunctionBindingError> {
-        if matches!(self, Object { .. }) && !arguments.len().is_multiple_of(2) {
-            return Err(FunctionBindingError::NoMatchingOverload);
-        }
-        if !self.constructs() && arguments.len() != 1 {
-            return Err(FunctionBindingError::NoMatchingOverload);
-        }
-        let key_count = arguments.len() / 2;
-        for (index, argument) in arguments.enumerate() {
-            work.step()?;
-            let argument = argument.ok_or(FunctionBindingError::NoMatchingOverload)?;
-            let valid = match self {
-                Parse | ReadText { .. } => {
-                    is_text(argument) || argument.data_type() == &DataType::Null
-                }
-                Scalar => supports_scalar_read(argument),
-                ReadBinary { .. } => is_binary(argument) || argument.data_type() == &DataType::Null,
-                Format | SerializeBinary(_) => {
-                    is_json(argument) || argument.data_type() == &DataType::Null
-                }
-                Array { .. } => is_json(argument),
-                Object { .. } if index < key_count => is_text(argument),
-                Object { .. } => is_json(argument),
-            };
-            if !valid {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            }
-        }
-        Ok(())
     }
 }
 

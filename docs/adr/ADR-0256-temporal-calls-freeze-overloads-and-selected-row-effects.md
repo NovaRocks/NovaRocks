@@ -5,13 +5,17 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0331
+    scope: "DATE result overflow is a numeric row error"
+    link: "ADR-0331-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md"
 date: 2026-11-23
 provenance:
   - "discussion: 2026-11-23, exact Trino temporal scalar contracts and persisted-definition cutover"
 code-anchors:
-  - "novarocks/functions/src/builtin/date_shift_owner.rs (DateShiftResolver)"
-  - "novarocks/functions/src/builtin/temporal_context.rs (TemporalContextResolver)"
-  - "novarocks/sql/src/optimizer/rewrite/rules/fold_constant/admission.rs (admit_result)"
+  - "novarocks/scalar/temporal-functions/src/calendar.rs (contribute)"
+  - "novarocks/scalar/temporal-functions/src/context.rs (contribute)"
+  - "novarocks/sql/planner/src/optimizer/rewrite/rules/fold_constant/admission.rs (admit_result)"
 ---
 
 ## 问题

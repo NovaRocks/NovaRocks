@@ -25,7 +25,7 @@ use novarocks_scalar_types::{
 };
 
 use crate::{
-    datetime_value::date32_to_gregorian,
+    datetime_value::write_date,
     temporal_zone_rules::{TemporalZoneSource, utc_to_local},
 };
 
@@ -177,15 +177,8 @@ fn write_timestamp(
     let picos = value.as_picos();
     let day = i128::from(PICOS_PER_DAY);
     let epoch_day = i32::try_from(picos.div_euclid(day)).map_err(|_| TemporalFormatError::Range)?;
-    let (year, month, day_of_month) = date32_to_gregorian(epoch_day);
-    if (0..=9999).contains(&year) {
-        write!(out, "{year:04}")?;
-    } else if year < 0 {
-        write!(out, "-{:04}", year.unsigned_abs())?;
-    } else {
-        write!(out, "+{year}")?;
-    }
-    write!(out, "-{month:02}-{day_of_month:02} ")?;
+    write_date(out, epoch_day)?;
+    out.write_char(' ')?;
     write_clock(out, picos.rem_euclid(day), precision)?;
     Ok(())
 }

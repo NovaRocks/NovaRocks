@@ -1135,11 +1135,6 @@ fn scalar_result_nullable_from_types(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, FunctionBindingError> {
     Ok(match name {
-        name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
-            !operation.constructs()
-                && (operation.null_on_error()
-                    || first_value.is_some_and(FunctionValueType::nullable))
-        }
         // Invalid JSON is a required Data failure.
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             first_value.is_some_and(FunctionValueType::nullable)
@@ -1226,14 +1221,6 @@ const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
 ];
 
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {
-    if let Some(name) = function_id
-        .as_str()
-        .strip_prefix("builtin.scalar/")
-        .and_then(|identity| identity.strip_suffix("/v1"))
-        && let Some(operation) = super::json_sql::JsonFunction::from_name(name)
-    {
-        return operation.returns_json().then_some(ValueLogicalType::Json);
-    }
     match function_id.as_str() {
         "builtin.scalar/json_query/v1" => Some(ValueLogicalType::Json),
         "builtin.scalar/hll_hash/v1" => Some(ValueLogicalType::Hll),
@@ -1388,9 +1375,6 @@ impl BuiltinScalarResolver {
         validate_builtin_selected_domain(&self.canonical_name, carriers, work)?;
         validate_mv_state_arguments(&self.function_id, request.arguments, work)?;
         let name = self.canonical_name.as_ref();
-        if let Some(operation) = super::json_sql::JsonFunction::from_name(name) {
-            operation.check_arguments(argument_types.iter().map(Some), work)?;
-        }
         if matches!(
             name,
             "slice" | "array_distinct" | "array_sort" | "array_min" | "array_max" | "array_join"
@@ -3221,9 +3205,6 @@ fn scalar_overload_effects(
         name if let Some(operation) = ByteOperation::from_name(name) => Some(
             super::string_binary::byte_operation_effects(operation, signature),
         ),
-        name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
-            Some(super::parse_json_owner::effects(operation))
-        }
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
         }
@@ -3654,32 +3635,9 @@ pub(crate) fn contribute_legacy_builtin_functions(
                 .iter()
                 .any(|overload| overload.identity == id)
             {
-                let shapes =
-                    match name.as_str() {
-                        "json_parse" => owned_public_signatures(&[("varchar(x)", "json")]),
-                        "json_scalar" => owned_public_signatures(&[
-                            ("unknown", "json"),
-                            ("boolean", "json"),
-                            ("tinyint", "json"),
-                            ("smallint", "json"),
-                            ("integer", "json"),
-                            ("bigint", "json"),
-                            ("real", "json"),
-                            ("double", "json"),
-                            ("decimal(p,s)", "json"),
-                            ("number", "json"),
-                            ("varchar(x)", "json"),
-                            ("char(x)", "json"),
-                            ("date", "json"),
-                            ("time(p)", "json"),
-                            ("time(p) with time zone", "json"),
-                            ("timestamp(p)", "json"),
-                            ("timestamp(p) with time zone", "json"),
-                        ]),
-                        _ => vec![typed.public_signature(builtin_fixed_result_domain(
-                            declaration.function_id(),
-                        ))],
-                    };
+                let shapes = vec![
+                    typed.public_signature(builtin_fixed_result_domain(declaration.function_id())),
+                ];
                 public_signatures.push((id, shapes));
             }
         }
@@ -3717,9 +3675,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
                     declaration,
                     resolver,
                 )?
-            }
-            name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
-                super::parse_json_owner::definition(operation, declaration, resolver)?
             }
             crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
                 super::json_canonical_owner::definition(&name, declaration, resolver)?
@@ -4816,11 +4771,6 @@ mod tests {
                 "lower",
                 vec![value_argument(DataType::Utf8, true, None)],
                 Own::NoRowError,
-            ),
-            (
-                "json_parse",
-                vec![value_argument(DataType::Utf8, true, None)],
-                Own::MayRaise,
             ),
             (
                 "assert_true",

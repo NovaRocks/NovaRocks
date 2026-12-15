@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn json_producers_declare_their_value_domain_before_public_output_projection() {
+    fn upper_keeps_its_physical_result_domain() {
         struct Control;
         impl PureCompileControl for Control {
             fn checkpoint(
@@ -331,45 +331,6 @@ mod tests {
             }
         }
         let text = FunctionValueType::new(DataType::Utf8, false);
-        let json = FunctionValueType::try_with_logical_type(
-            DataType::LargeBinary,
-            false,
-            novarocks_scalar_types::ValueLogicalType::Json,
-        )
-        .unwrap();
-        for (name, arguments) in [
-            ("json_parse", vec![text.clone()]),
-            ("__json_object_null", vec![text.clone(), json.clone()]),
-            ("__json_array_absent", vec![json]),
-        ] {
-            let (overload, resolved) =
-                resolve_scalar_value_signature_with_overload(name, &arguments, &Control).unwrap();
-            assert_eq!(resolved.return_type.data_type(), &DataType::LargeBinary);
-            assert_eq!(
-                resolved.return_type.logical_type(),
-                novarocks_scalar_types::ValueLogicalType::Json,
-                "the installed function declaration owns its nominal result"
-            );
-            assert_eq!(
-                resolve_scalar_value_signature_at_overload(name, overload, &arguments, &Control)
-                    .unwrap(),
-                resolved,
-                "selected-overload replay preserves the same complete declaration"
-            );
-            let (_, coalesce) = resolve_scalar_value_signature_with_overload(
-                "coalesce",
-                &[
-                    resolved.return_type,
-                    FunctionValueType::new(DataType::Null, true),
-                ],
-                &Control,
-            )
-            .unwrap();
-            assert_eq!(
-                coalesce.return_type.logical_type(),
-                novarocks_scalar_types::ValueLogicalType::Json
-            );
-        }
         let (_, upper) =
             resolve_scalar_value_signature_with_overload("upper", &[text], &Control).unwrap();
         assert_eq!(

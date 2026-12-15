@@ -23,3 +23,6 @@ catalogs = ["ice_rest"]
 
 [functional]
 primary = "join"
+
+[case_functions.temporal_zoned_shuffle]
+secondary = ["scalar-function.temporal"]

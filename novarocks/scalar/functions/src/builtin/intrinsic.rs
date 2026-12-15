@@ -674,16 +674,6 @@ pub fn builtin_dispositions() -> &'static [(&'static str, BuiltinDisposition)] {
                 super::collection_lambda::UNAVAILABLE
                     .map(|(name, _)| (name, BuiltinDisposition::Unavailable)),
             );
-            declarations.extend(super::json_sql::FUNCTIONS.iter().map(|(operation, name)| {
-                (
-                    *name,
-                    BuiltinDisposition::InstalledScalar(if operation.may_raise() {
-                        FunctionIntrinsicRowError::MayRaise
-                    } else {
-                        FunctionIntrinsicRowError::NoRowError
-                    }),
-                )
-            }));
             declarations.extend(super::json_path_owner::NAMES.iter().map(|name| {
                 (
                     *name,
