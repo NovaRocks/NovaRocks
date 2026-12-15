@@ -25,11 +25,18 @@ use novarocks_scalar_types::BorrowedTypedValueBinding as Binding;
 use super::{RowInputs, RowWork, private};
 use crate::{KernelFailure, kernel_control::invalid};
 
+mod conversion;
 mod copy;
+mod element_text;
 mod fixed;
 mod input;
+mod operations;
 mod output;
+pub use conversion::{ConversionNode, ConversionStep, RecursiveConversion};
+pub use input::{ArgumentValues, NestedArguments};
 use input::{Column, Element, Fields, Node};
+pub(crate) use operations::PreparedOperations;
+pub use operations::{KeyColumn, RowKeys};
 pub use output::{NestedWriter, SeriesValue, TemporaryColumn};
 
 /// A single ARRAY argument. Its elements may themselves be containers.

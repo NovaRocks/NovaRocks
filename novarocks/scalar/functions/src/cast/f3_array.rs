@@ -138,7 +138,7 @@ pub(super) fn same_byte_layout_family(source: &DataType, result: &DataType) -> b
         (Some(from), Some(to)) if from.is_utf8() == to.is_utf8())
 }
 
-pub(super) fn byte_projection(
+pub(crate) fn byte_projection(
     source: &FunctionValueType,
     result: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,

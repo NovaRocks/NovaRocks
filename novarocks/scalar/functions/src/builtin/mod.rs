@@ -154,7 +154,6 @@ mod array_order;
 pub(crate) mod array_order_owner;
 mod array_relation;
 mod array_relation_owner;
-mod array_scalar_output;
 mod array_slice;
 mod array_slice_owner;
 mod array_structure;

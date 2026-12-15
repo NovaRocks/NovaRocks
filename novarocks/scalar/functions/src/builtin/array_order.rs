@@ -21,17 +21,15 @@ use std::sync::Arc;
 
 use arrow_array::{Array, ArrayRef, ListArray};
 use arrow_schema::{DataType, FieldRef};
-use novarocks_scalar_types::{
-    FunctionValueType, ValueKind, ValueLogicalType, ValueTypeRef, arrow_data_types_exact_observed,
-};
+use novarocks_scalar_types::{FunctionValueType, arrow_data_types_exact_observed};
 
-use super::array_scalar_output::scratch;
-use super::array_structure::{append_segment, item_type, list, row_range, validate_output_item};
+use super::array_structure::{item_type, list, row_range, validate_output_item};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::ExtremaDirection;
 use crate::comparison::ExtremaOrder;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
+use crate::position_order::{append_segment, is_orderable_type, scratch, stable_positions};
 use crate::selected_copy::{array_from_segments_in, list_from_segments_in};
 use crate::{
     AggregateStateAllocator, KernelEvaluationControl, KernelFailure, ScalarCallContract,
@@ -73,27 +71,6 @@ pub(super) fn is_trino_orderable<E>(
         return Ok(false);
     };
     is_orderable_type(item, &mut observe)
-}
-
-pub(super) fn is_orderable_type<E>(
-    ty: &ValueTypeRef,
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<bool, E> {
-    observe()?;
-    match ty.kind() {
-        ValueKind::Map { .. }
-        | ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::Variant) => Ok(false),
-        ValueKind::List(item) => is_orderable_type(item, observe),
-        ValueKind::Struct(fields) => {
-            for field in fields {
-                if !is_orderable_type(field.value_type(), observe)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        _ => Ok(true),
-    }
 }
 
 pub(super) fn supports<E>(
@@ -272,56 +249,6 @@ fn sort(
         allocator,
         work,
     )
-}
-
-pub(super) fn stable_positions(
-    positions: &mut [usize],
-    temporary: &mut [usize],
-    work: &mut EvaluationCheckpoints<'_>,
-    mut compare: impl FnMut(
-        usize,
-        usize,
-        &mut EvaluationCheckpoints<'_>,
-    ) -> Result<Ordering, KernelFailure>,
-) -> Result<(), KernelFailure> {
-    let mut width = 1usize;
-    let mut primary_source = true;
-    while width < positions.len() {
-        let (source, target) = if primary_source {
-            (&*positions, &mut *temporary)
-        } else {
-            (&*temporary, &mut *positions)
-        };
-        let mut start = 0;
-        while start < source.len() {
-            let middle = start.saturating_add(width).min(source.len());
-            let end = middle.saturating_add(width).min(source.len());
-            let (mut left, mut right) = (start, middle);
-            for position in &mut target[start..end] {
-                work.step()?;
-                if left < middle
-                    && (right == end
-                        || compare(source[left], source[right], work)? != Ordering::Greater)
-                {
-                    *position = source[left];
-                    left += 1;
-                } else {
-                    *position = source[right];
-                    right += 1;
-                }
-            }
-            start = end;
-        }
-        width = width.saturating_mul(2);
-        primary_source = !primary_source;
-    }
-    if !primary_source {
-        for (target, source) in positions.iter_mut().zip(temporary) {
-            work.step()?;
-            *target = *source;
-        }
-    }
-    Ok(())
 }
 
 fn extrema(

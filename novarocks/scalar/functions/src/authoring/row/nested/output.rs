@@ -895,8 +895,8 @@ impl NestedWriter<'_, '_, Nested> {
 /// A temporary child result is readable only for the consuming callback.
 /// Temporary bindings are never cached by address in the destination.
 pub struct TemporaryColumn<'row, 'control> {
-    node: super::Node<'row>,
-    work: &'row RowWork<'control>,
+    pub(super) node: super::Node<'row>,
+    pub(super) work: &'row RowWork<'control>,
 }
 
 impl<'row, 'control> TemporaryColumn<'row, 'control> {

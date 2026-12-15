@@ -1206,3 +1206,93 @@ fn measured_arrays_check_total_before_children_and_reuse_temporary_values() {
     assert_eq!(writes.load(Ordering::Relaxed), 3);
     assert_eq!(host.outstanding(), 0);
 }
+
+struct MergePositions;
+impl RowFunction for MergePositions {
+    type Inputs = ArrayArg<Nested>;
+    type Output = ArrayArg<Nested>;
+    type State = ();
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: <Self::Inputs as RowInputs>::Values<'batch, 'row, 'control>,
+        out: &mut <Self::Output as RowOutput>::Writer<'row, 'control>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let array = input.unwrap();
+        work.with_index(|index| {
+            index.insert(3, 4)?;
+            index.insert(3, 7)?;
+            assert_eq!(index.find(3, |value| Ok(value == 7))?, Some(7));
+            assert_eq!(index.find(3, |value| Ok(value == 1))?, None);
+            assert!(matches!(
+                index.find(3, |_| Err(rejected())),
+                Err(RowFailure::Data(_))
+            ));
+            Ok(())
+        })?;
+        let mut positions = [0, 1, 2, 3];
+        let keys = [1, 0, 1, 0];
+        let mut count = 0;
+        work.stable_positions(&mut positions, |left, right| {
+            count += 1;
+            if array.len() == 2 && count == 2 {
+                return Err(rejected());
+            }
+            Ok(keys[left].cmp(&keys[right]))
+        })?;
+        assert_eq!(positions, [1, 3, 0, 2]);
+        for position in positions {
+            out.element(|slot| slot.copy_from(array.get(position)?))?;
+        }
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn shared_merge_keeps_ties_and_returns_the_first_comparator_failure() {
+    let ty = array_of(TypeSpec::Int32);
+    let catalog = strict(Signature::new(vec![ty.clone()], ty), MergePositions);
+    let input = list(
+        Arc::new(Int32Array::from_iter_values(0..10)),
+        vec![0, 4, 6, 10],
+        None,
+    );
+    let host = Arc::new(CountingAllocator::new(1 << 20));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(input.data_type().clone(), true)],
+        Some(host.clone()),
+    );
+    let arguments = [EvaluatedArgument::Column(&input)];
+    let output = instance
+        .evaluate(Selection::all(3), &arguments, &Control)
+        .unwrap();
+    assert_eq!(
+        output.errors(),
+        &[RowDataError::with_static_reason(
+            1,
+            DataFailureReason::InvalidValue,
+            "rejected nested row"
+        )]
+    );
+    let lists = column::<ListArray>(output.values());
+    assert_eq!(lists.value_offsets(), &[0, 4, 4, 8]);
+    assert!(lists.is_null(1));
+    assert_eq!(
+        column::<Int32Array>(lists.values()).values().as_ref(),
+        &[1, 3, 0, 2, 7, 9, 6, 8]
+    );
+    drop(output);
+    drop(instance);
+    assert_eq!(host.outstanding(), 0);
+}

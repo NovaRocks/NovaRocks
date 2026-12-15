@@ -1575,6 +1575,13 @@ fn array_overloads_preserve_only_the_copyable_formals() {
 fn exact_metadata(
     patterns: &[novarocks_functions::authoring::ExactPattern],
 ) -> EngineFunctionCatalog {
+    exact_metadata_with(patterns, || ScalarImplementation::Batch(Box::new(batch)))
+}
+
+fn exact_metadata_with(
+    patterns: &[novarocks_functions::authoring::ExactPattern],
+    implementation: impl Fn() -> ScalarImplementation,
+) -> EngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
     let facts = ScalarFunctionFacts {
         name: patterns[0].name(),
@@ -1591,7 +1598,7 @@ fn exact_metadata(
             ScalarOverload {
                 signature,
                 effects,
-                implementation: ScalarImplementation::Batch(Box::new(batch)),
+                implementation: implementation(),
                 implementation_id: PureImplementationId::try_new("test/exact-batch/v1").unwrap(),
                 support_version: "test-v1",
                 result_type: None,
@@ -2463,5 +2470,305 @@ mod collections {
             bind_types(&catalog, &[json, ints]),
             Err(FunctionBindingError::NoMatchingOverload)
         ));
+    }
+}
+
+#[test]
+fn exact_common_uses_recursive_leaves_and_bypasses_them_for_identical_layouts() {
+    use arrow_array::{Array, Int32Array, ListArray, types::Int32Type};
+    use novarocks_functions::{
+        ScalarEvaluationInstance,
+        authoring::{
+            ExactPattern,
+            row::{
+                ConversionNode, ConversionStep, Nested, NestedValue, NestedWriter,
+                RecursiveConversion,
+            },
+        },
+        testkit::CountingAllocator,
+        value_conversion::Conversion,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Leaf(Arc<AtomicUsize>);
+    impl RecursiveConversion for Leaf {
+        const PURPOSE: Conversion = Conversion::ArrayCommon;
+        fn convert(
+            &self,
+            plan: &ConversionNode,
+            source: NestedValue<'_, '_>,
+            target: &mut NestedWriter<'_, '_, Nested>,
+            _: &RowWork<'_>,
+        ) -> Result<(), RowFailure> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            assert_eq!(plan.step(), ConversionStep::Leaf);
+            plan.write_leaf(source, target)
+        }
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let pattern = ExactPattern::Conversion(Conversion::ArrayCommon);
+    let metadata = exact_metadata_with(&[pattern], || {
+        ScalarImplementation::Row(RowKernelFactory::recursive_conversion(Leaf(calls.clone())))
+    });
+    let catalog = installed(&metadata);
+    let id = pattern.identity().unwrap();
+    let function = pattern.function_id().unwrap();
+    let scalar: ArrayRef = Arc::new(Int32Array::from(vec![8, 13]));
+    let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([Some(
+        vec![Some(1), None],
+    )]));
+    for (input, ty, expected_calls) in [
+        (list.clone(), list.data_type().clone(), 0),
+        (scalar, DataType::Int64, 4),
+    ] {
+        let args = [argument(FunctionValueType::new(
+            input.data_type().clone(),
+            false,
+        ))];
+        let target = FunctionValueType::new(ty, true);
+        let mut case = CallCase::scalar(
+            pattern.name(),
+            &catalog,
+            CallBinding::Exact {
+                function: &function,
+                overload: &id,
+            },
+            &args,
+        );
+        case.request.expected_result_type = Some(&target);
+        let bound = case.bind(&Control).unwrap();
+        let fresh = case.prepare_fresh(&bound, &Control).unwrap();
+        let frozen = case
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
+            .unwrap();
+        for kernel in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(prepared) = kernel.into_prepared() else {
+                panic!("expected scalar")
+            };
+            let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+                prepared,
+                Some(Arc::new(CountingAllocator::new(1024 * 1024))),
+            )
+            .unwrap();
+            let arguments = [EvaluatedArgument::Column(&input)];
+            let rows = instance
+                .evaluate(
+                    novarocks_functions::Selection::all(input.len()),
+                    &arguments,
+                    &Control,
+                )
+                .unwrap();
+            assert!(rows.errors().is_empty());
+            assert_eq!(rows.values().data_type(), target.data_type());
+            if expected_calls == 0 {
+                assert_eq!(rows.values().as_ref(), input.as_ref())
+            } else {
+                assert_eq!(
+                    rows.values()
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .unwrap()
+                        .values()
+                        .as_ref(),
+                    &[8, 13]
+                );
+            }
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
+    }
+}
+
+#[test]
+fn mixed_collection_registration_keeps_the_lambda_due_without_its_callback() {
+    use novarocks_functions::{PureKernelAbi, builtin::collection_lambda};
+    let signature = collection_lambda::signature("array_sort").unwrap();
+    for lambda_first in [true, false] {
+        for installed in [false, true] {
+            let mut builder = EngineFunctionCatalogBuilder::new();
+            let add_lambda = |builder: &mut EngineFunctionCatalogBuilder| {
+                builder
+                    .register_partial_collection_lambda(
+                        "comparator",
+                        signature,
+                        installed.then_some(collection_lambda::prepare_kernel),
+                    )
+                    .unwrap();
+            };
+            if lambda_first {
+                add_lambda(&mut builder);
+            }
+            let mut ordinary = part(vec![batch_overload(fixed(
+                TypeSpec::Int64,
+                TypeSpec::Int64,
+            ))]);
+            ordinary.facts.name = signature.name();
+            builder
+                .register_partial_scalar("ordinary", ordinary)
+                .unwrap();
+            if !lambda_first {
+                add_lambda(&mut builder);
+            }
+            let metadata = builder.seal_bound().unwrap();
+            let checked = metadata.checked_pure_installations().collect::<Vec<_>>();
+            assert_eq!(
+                metadata
+                    .definition(signature.name(), FunctionKind::Scalar)
+                    .unwrap()
+                    .binding_declaration()
+                    .unwrap()
+                    .overloads()
+                    .len(),
+                2
+            );
+            assert_eq!(checked.len(), if installed { 2 } else { 1 });
+            let abis = checked
+                .iter()
+                .map(|entry| entry.identity().implementation.abi)
+                .collect::<Vec<_>>();
+            assert!(abis.contains(&PureKernelAbi::ScalarV1));
+            assert_eq!(abis.contains(&PureKernelAbi::HigherOrderV1), installed);
+            let result = copy_definitions(&metadata).seal_checked_pure(checked);
+            if installed {
+                assert_eq!(result.unwrap().public_function_overloads().count(), 2);
+            } else {
+                assert!(
+                    matches!(result, Err(PureCatalogError::CheckedInstallationMismatch {
+                    overload, reason: "missing checked installation", ..
+                }) if overload == signature.overload())
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_map_prepares_the_target_key_and_checks_the_converted_column() {
+    use arrow_array::{Array, Int32Array, MapArray, StructArray};
+    use arrow_buffer::OffsetBuffer;
+    use arrow_schema::Field;
+    use novarocks_functions::{
+        ScalarEvaluationInstance, Selection,
+        authoring::{
+            ExactPattern,
+            row::{
+                ConversionNode, ConversionStep, Map, Nested, NestedValue, NestedWriter,
+                RecursiveConversion,
+            },
+        },
+        testkit::CountingAllocator,
+        value_conversion::Conversion,
+    };
+    struct ConvertKeys;
+    impl RecursiveConversion for ConvertKeys {
+        const PURPOSE: Conversion = Conversion::ArrayCommon;
+        fn convert(
+            &self,
+            plan: &ConversionNode,
+            source: NestedValue<'_, '_>,
+            target: &mut NestedWriter<'_, '_, Nested>,
+            work: &RowWork<'_>,
+        ) -> Result<(), RowFailure> {
+            assert_eq!(plan.step(), ConversionStep::Map);
+            assert!(plan.checks_keys());
+            let key = plan.child(0)?;
+            assert_eq!(key.target().data_type(), &DataType::Int64);
+            let map = source.read::<Map<Nested, Nested>>()?.unwrap();
+            work.with_temporary_column::<Nested, _>(
+                plan.temporary_key_target()?,
+                map.len(),
+                |index, out| key.write_leaf(map.get(index)?.0, out),
+                |keys| {
+                    plan.check_non_null_keys(keys, map.len())?;
+                    plan.check_keys(keys, 0..map.len())?;
+                    target.typed::<Map<Nested, Nested>>(|out| {
+                        for index in 0..map.len() {
+                            out.entry(|k, v| {
+                                k.copy_from(keys.get(index)?)?;
+                                v.copy_from(map.get(index)?.1)
+                            })?;
+                        }
+                        Ok(())
+                    })
+                },
+            )
+        }
+    }
+    let pattern = ExactPattern::Conversion(Conversion::ArrayCommon);
+    let metadata = exact_metadata_with(&[pattern], || {
+        ScalarImplementation::Row(RowKernelFactory::recursive_conversion(ConvertKeys))
+    });
+    let catalog = installed(&metadata);
+    let id = pattern.identity().unwrap();
+    let function = pattern.function_id().unwrap();
+    let fields = |key| {
+        vec![
+            Field::new("key", key, false),
+            Field::new("value", DataType::Int32, true),
+        ]
+        .into()
+    };
+    let entries = |key| Arc::new(Field::new("entries", DataType::Struct(fields(key)), false));
+    let source = FunctionValueType::new(DataType::Map(entries(DataType::Int32), false), true);
+    let target = FunctionValueType::new(DataType::Map(entries(DataType::Int64), false), true);
+    let rows = StructArray::new(
+        fields(DataType::Int32),
+        vec![
+            Arc::new(Int32Array::from(vec![1, 1, 2, 3])),
+            Arc::new(Int32Array::from(vec![5, 6, 7, 8])),
+        ],
+        None,
+    );
+    let input: ArrayRef = Arc::new(MapArray::new(
+        entries(DataType::Int32),
+        OffsetBuffer::new(vec![0, 2, 4].into()),
+        rows,
+        None,
+        false,
+    ));
+    let args = [argument(source)];
+    let mut case = CallCase::scalar(
+        pattern.name(),
+        &catalog,
+        CallBinding::Exact {
+            function: &function,
+            overload: &id,
+        },
+        &args,
+    );
+    case.request.expected_result_type = Some(&target);
+    let bound = case.bind(&Control).unwrap();
+    let fresh = case.prepare_fresh(&bound, &Control).unwrap();
+    let frozen = case
+        .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
+        .unwrap();
+    for kernel in [fresh, frozen] {
+        let PreparedPureKernel::Scalar(prepared) = kernel.into_prepared() else {
+            panic!("expected scalar")
+        };
+        assert!(prepared.permits_selected_row_reuse());
+        assert!(prepared.supports_scalar_broadcast(0));
+        let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            prepared,
+            Some(Arc::new(CountingAllocator::new(1024 * 1024))),
+        )
+        .unwrap();
+        let arguments = [EvaluatedArgument::Column(&input)];
+        let rows = instance
+            .evaluate(Selection::all(2), &arguments, &Control)
+            .unwrap();
+        assert_eq!(rows.errors().len(), 1);
+        assert_eq!(rows.errors()[0].selected_ordinal(), 0);
+        assert_eq!(rows.errors()[0].message(), "duplicate keys");
+        let values = rows.values().as_any().downcast_ref::<MapArray>().unwrap();
+        assert!(values.is_null(0));
+        assert_eq!(
+            values
+                .keys()
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .values()
+                .as_ref(),
+            &[2, 3]
+        );
     }
 }

@@ -29,10 +29,10 @@ use novarocks_scalar_types::{
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 
 use super::{
-    array_scalar_output::scratch,
     date_shift::{self, ShiftError, Unit},
     temporal_output::TemporalOutputBuilder,
 };
+use crate::position_order::scratch;
 use crate::{
     AggregateStateAllocator, DataFailureReason, FunctionValueType, KernelEvaluationControl,
     KernelFailure, RowDataError, ScalarCallInput, SelectedValues,

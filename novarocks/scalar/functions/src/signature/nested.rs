@@ -23,7 +23,7 @@ use crate::{
     FunctionBindingError, FunctionOverloadId, FunctionValueType,
     scalar_construction::{Failure, ScalarConstruction},
 };
-use arrow_schema::DataType;
+
 use novarocks_scalar_types::{
     CompileCheckpoints, KeyRelation, TemporalType, ValueKind, ValueLogicalType,
 };
@@ -375,16 +375,18 @@ impl NestedOperation {
                     )?,
                     None => path.resolve(arguments, work)?,
                 };
-                check_text_cast(&source, work.control()).map_err(|error| match error {
-                    crate::cast::CastPrepareError::Illegal => {
-                        FunctionBindingError::OperatorNotFound
-                    }
-                    crate::cast::CastPrepareError::Unsupported => unavailable(),
-                    error => match error.control_error() {
-                        Some(error) => FunctionBindingError::Control(error),
-                        None => FunctionBindingError::InvalidBinding(error.to_string().into()),
+                crate::element_text::ElementCast::for_row(&source, work.control()).map_err(
+                    |error| match error {
+                        crate::cast::CastPrepareError::Illegal => {
+                            FunctionBindingError::OperatorNotFound
+                        }
+                        crate::cast::CastPrepareError::Unsupported => unavailable(),
+                        error => match error.control_error() {
+                            Some(error) => FunctionBindingError::Control(error),
+                            None => FunctionBindingError::InvalidBinding(error.to_string().into()),
+                        },
                     },
-                })?;
+                )?;
                 true
             }
             Self::Equal | Self::Identical | Self::Hash => {
@@ -414,34 +416,4 @@ impl NestedOperation {
             Err(unavailable().into())
         }
     }
-}
-
-fn check_text_cast(
-    source: &FunctionValueType,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<(), crate::cast::CastPrepareError> {
-    use crate::{
-        cast::{CastPrepareError, PreparedCastRecipe},
-        value_conversion_temporal::TemporalTextCast,
-    };
-    use novarocks_scalar_types::{CharacterKind, TrinoCastMode};
-    if matches!(source.value_type().kind(), ValueKind::String)
-        || matches!(source.value_type().kind(), ValueKind::BoundedCharacter(c) if c.kind() == CharacterKind::Varchar)
-    {
-        return Ok(());
-    }
-    let target = FunctionValueType::new(DataType::Utf8, false);
-    if TemporalTextCast::bind(source, &target).is_some() {
-        return Ok(());
-    }
-    let nullable = PreparedCastRecipe::trino_result_nullable(
-        source,
-        &target,
-        TrinoCastMode::Explicit,
-        control,
-    )?;
-    let target = target
-        .with_nullable(nullable)
-        .map_err(|_| CastPrepareError::TypeMismatch)?;
-    PreparedCastRecipe::try_new_trino(source, &target, TrinoCastMode::Explicit, control).map(|_| ())
 }

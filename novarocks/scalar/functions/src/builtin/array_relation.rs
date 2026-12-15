@@ -32,7 +32,6 @@ use novarocks_value_arrays::hash_eq::{
     BoundKeyArray, KeyLookup, KeyPreparationFailure, KeyRows, PreparedKeyOperations,
 };
 
-use super::array_scalar_output::scratch;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::arrow_result_custody::{
     custody_type_metadata_upper_bound, retain_result_backing_direct,
@@ -41,6 +40,7 @@ use crate::json_canonical::JsonPreparedKeys;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use crate::opaque_memory::OpaqueRetainedCharge;
+use crate::position_order::scratch;
 use crate::selected_copy::{ExtendSegment, list_from_segments_in};
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,

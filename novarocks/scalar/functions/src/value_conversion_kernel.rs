@@ -883,10 +883,43 @@ impl novarocks_failure_types::FailureProjection for CommonPreparationFailure {
     }
 }
 impl novarocks_failure_types::OuterFailureProjection for CommonPreparationFailure {}
-fn common_preparation_failure(cause: crate::CastPrepareError) -> KernelFailure {
+pub(crate) fn common_preparation_failure(cause: crate::CastPrepareError) -> KernelFailure {
     match cause {
         crate::CastPrepareError::Control(source) => compile_failure(source),
         crate::CastPrepareError::Kernel(source) => source,
         other => KernelFailure::from_domain(CommonPreparationFailure(other)),
+    }
+}
+
+/// Exact conversion authorization precedes dispatch. Keep buffer-only
+/// reconstruction out of the recursive evaluator, including UNKNOWN leaves.
+pub(crate) fn prepare_nested(
+    purpose: Conversion,
+    contract: Arc<ScalarCallContract>,
+    control: &dyn PureCompileControl,
+    recursive: impl FnOnce(
+        Option<crate::PreparedCastRecipe>,
+        Arc<ScalarCallContract>,
+    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure>,
+) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
+    let recipe = ConversionRecipe::prepare_relation(&contract, control, || {
+        if !matches!(
+            purpose,
+            Conversion::ArrayCommon | Conversion::TemporalWriteAssignment
+        ) || crate::authoring::ExactPattern::Conversion(purpose)
+            .identity()
+            .map_err(|_| invalid("invalid nested conversion pattern"))?
+            != contract.selected().overload
+        {
+            return Err(invalid("incorrect purpose for a recursive conversion"));
+        }
+        Ok(purpose)
+    })?;
+    match recipe.operation {
+        Operation::SameShape => finish_recipe(contract, recipe),
+        Operation::ArrayCommon | Operation::TemporalWriteAssignment => {
+            recursive(recipe.array_common, contract)
+        }
+        Operation::NullLift => Err(invalid("unexpected NULL lift in a recursive conversion")),
     }
 }

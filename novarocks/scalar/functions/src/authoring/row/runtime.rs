@@ -256,6 +256,7 @@ pub(super) fn validate_layout<F: Body>(
 }
 
 pub(super) fn prepare<F: Body>(
+    operations: &[(super::super::TypePath, super::super::NestedOperation)],
     body: Arc<F>,
     contract: Arc<ScalarCallContract>,
     request: FunctionBindingRequest<'_>,
@@ -286,11 +287,13 @@ pub(super) fn prepare<F: Body>(
         &mut work,
     )?;
     work.flush().map_err(compile_failure)?;
+    let operations = super::nested::PreparedOperations::prepare(operations, &contract, control)?;
     let state = body.prepare(&contract, request, control)?;
     if F::Inputs::COMPARISON != body.comparison(&state).is_some() {
         return Err(invalid("paired operands require their selected comparison"));
     }
     Ok(Arc::new(Prepared {
+        operations,
         input_storage,
         contract,
         body,
@@ -299,6 +302,7 @@ pub(super) fn prepare<F: Body>(
 }
 
 struct Prepared<F: Body> {
+    operations: Option<Arc<super::nested::PreparedOperations>>,
     input_storage: InputStorage,
     contract: Arc<ScalarCallContract>,
     body: Arc<F>,
@@ -319,6 +323,10 @@ impl<F: Body> Prepared<F> {
         effects.instance_state == novarocks_scalar_types::FunctionInstanceState::None
             && effects.value_stability != crate::FunctionVolatility::Volatile
             && effects.observable_effects.is_empty()
+            && self
+                .operations
+                .as_ref()
+                .is_none_or(|operations| !operations.has_json_keys())
     }
 }
 
@@ -340,7 +348,8 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
     fn invocation_resource_profile(&self) -> Option<ScalarInvocationResourceProfile> {
         let output = F::Output::profile(self.contract.result_type())?;
         let errors = self.contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError;
-        if F::Inputs::JSON
+        if self.operations.is_some()
+            || F::Inputs::JSON
             || self.input_storage == InputStorage::Scratch
             || F::Inputs::BYTE_INPUT
             || (errors && !F::Inputs::PATTERN && !F::Inputs::READER.fixed_diagnostics())
@@ -388,7 +397,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         &self,
         host: Option<Arc<dyn AggregateStateAllocator>>,
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if (F::Inputs::JSON || F::Output::REQUIRES_HOST)
+        if (self.operations.is_some() || F::Inputs::JSON || F::Output::REQUIRES_HOST)
             && host
                 .as_ref()
                 .and_then(|host| host.opaque_allocation_host())
@@ -412,6 +421,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
             None
         };
         Ok(Box::new(Instance {
+            operations: self.operations.clone(),
             pattern,
             fund_output: self.invocation_resource_profile().is_none(),
             comparison_allocator,
@@ -424,6 +434,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 }
 
 struct Instance<F: Body> {
+    operations: Option<Arc<super::nested::PreparedOperations>>,
     pattern: Option<RefCell<crate::like::LikePatternStorage>>,
     fund_output: bool,
     comparison_allocator: Option<crate::ComparisonAllocator>,
@@ -445,6 +456,7 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
             .map_or(control, |observer| observer as &dyn KernelEvaluationControl);
         let host = self.host.as_ref().map(Arc::clone);
         let work = RowWork {
+            operations: self.operations.as_deref(),
             pattern: self.pattern.as_ref(),
             host: host.as_ref(),
             checkpoints: RefCell::new(EvaluationCheckpoints::new(control)),
@@ -648,7 +660,12 @@ impl<F: Body> Instance<F> {
         }
         // JSON diagnostics are funded by RowWork::diagnostic or static.
         // Keep the old journal charged until its replacement is allocated.
-        let mut journal = if F::Inputs::JSON {
+        let mut journal = if F::Inputs::JSON
+            || work
+                .operations
+                .as_ref()
+                .is_some_and(|ops| ops.has_text_cast())
+        {
             Some(work.json_charge()?)
         } else {
             None

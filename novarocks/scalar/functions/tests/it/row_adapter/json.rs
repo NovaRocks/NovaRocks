@@ -541,3 +541,229 @@ fn json_host_rejections_preserve_all_causes_and_release_each_original_block() {
         }
     }
 }
+
+mod elements {
+    use super::*;
+    use arrow_array::ListArray;
+    use arrow_buffer::OffsetBuffer;
+    use arrow_schema::Field;
+    use novarocks_functions::authoring::{
+        NestedOperation, TypePath, TypeStep,
+        row::{Array as ArrayArg, Nested},
+    };
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    const ITEM: TypePath = TypePath::new(0, &[TypeStep::Element]);
+    const OBJECT: &[u8] = &[2, 128, 1, 0];
+
+    fn list_type(item: &FunctionValueType) -> FunctionValueType {
+        let storage = ValueTypeStorageLifetime::pure();
+        let value = ValueTypeRef::try_new(
+            ValueKind::List(item.value_type().clone()),
+            false,
+            storage.clone(),
+        )
+        .unwrap();
+        let layout = ValueLayout::try_new(
+            &DataType::List(Arc::new(Field::new_list_field(
+                item.data_type().clone(),
+                item.nullable(),
+            ))),
+            storage,
+        )
+        .unwrap();
+        FunctionValueType::try_from_value(value, layout).unwrap()
+    }
+    fn lists(rows: Vec<&[u8]>) -> ArrayRef {
+        let values = Arc::new(LargeBinaryArray::from(rows));
+        Arc::new(ListArray::new(
+            Arc::new(Field::new_list_field(DataType::LargeBinary, true)),
+            OffsetBuffer::new((0..=values.len() as i32).collect::<Vec<_>>().into()),
+            values,
+            None,
+        ))
+    }
+    fn signature() -> Signature {
+        Signature::new(
+            vec![TypeSpec::List(Box::new(TypeSpec::Any("E")))],
+            TypeSpec::Utf8,
+        )
+    }
+
+    body!(Render, ArrayArg<Nested>, Text, |input, out, _work| {
+        out.append("prefix/")?;
+        let value = input.unwrap().get(0)?;
+        if value.with_text(|text| out.append(text))?.is_none() {
+            out.append("?")?
+        }
+        Ok(RowResult::Value(()))
+    });
+    body!(Inspect, ArrayArg<Nested>, Text, |input, out, work| {
+        let array = input.unwrap();
+        let equal = work.with_keys(|keys| {
+            let values = keys.array(ITEM, &array)?;
+            let _hash = keys.hash(&values, 0)?;
+            Ok(keys.compare(&values, 0, &values, 0)?)
+        })?;
+        assert_eq!(equal, novarocks_scalar_types::KeyComparison::True);
+        out.append("ok")?;
+        Ok(RowResult::Value(()))
+    });
+
+    fn catalog(
+        body: impl RowFunction,
+        operations: &[NestedOperation],
+    ) -> PureEngineFunctionCatalog {
+        catalogue(
+            operations
+                .iter()
+                .fold(signature(), |s, &op| s.with_operation(ITEM, op)),
+            FunctionNullBehavior::Strict,
+            FunctionIntrinsicRowError::MayRaise,
+            body,
+        )
+    }
+
+    #[test]
+    fn only_actual_json_key_operations_disable_reuse_and_broadcast() {
+        let catalog = catalog(
+            Inspect,
+            &[NestedOperation::Identical, NestedOperation::Hash],
+        );
+        for (item, allowed) in [
+            (document(), false),
+            (FunctionValueType::new(DataType::Int64, true), true),
+        ] {
+            let prepared = prepare(&catalog, &[list_type(&item)]);
+            assert_eq!(prepared.permits_selected_row_reuse(), allowed);
+            assert_eq!(prepared.supports_scalar_broadcast(0), allowed);
+            assert!(!prepared.supports_scalar_broadcast(1));
+        }
+        let host = allocator();
+        let mut call = instantiate(&catalog, &[list_type(&document())], Some(host.clone()));
+        let array = lists(vec![TRUE, OBJECT, TRUE]);
+        let args = [EvaluatedArgument::Column(&array)];
+        let result = call.evaluate(Selection::all(3), &args, &Control).unwrap();
+        assert!(result.errors().is_empty());
+        assert_eq!(result.values().len(), 3);
+        drop(result);
+        drop(call);
+        assert_eq!(host.outstanding(), 0);
+    }
+
+    #[test]
+    fn nested_json_elements_use_the_original_host_and_restore_text_after_errors() {
+        let catalog = catalog(Render, &[NestedOperation::CastToVarchar]);
+        let types = [list_type(&document())];
+        assert!(
+            ScalarEvaluationInstance::instantiate_with_allocator(prepare(&catalog, &types), None)
+                .is_err()
+        );
+        let host = allocator();
+        let mut call = instantiate(&catalog, &types, Some(host.clone()));
+        let array = lists(vec![OBJECT, TRUE, OBJECT, NULL, TRUE]);
+        let args = [EvaluatedArgument::Column(&array)];
+        let result = call.evaluate(Selection::all(5), &args, &Control).unwrap();
+        assert_eq!(
+            result
+                .errors()
+                .iter()
+                .map(RowDataError::selected_ordinal)
+                .collect::<Vec<_>>(),
+            [0, 2]
+        );
+        for error in result.errors() {
+            assert_eq!(
+                error.reason(),
+                DataFailureReason::Domain(
+                    novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT
+                )
+            );
+        }
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            vec![
+                None,
+                Some("prefix/true"),
+                None,
+                Some("prefix/?"),
+                Some("prefix/true")
+            ]
+        );
+        drop(result);
+        drop(call);
+        assert_eq!(host.outstanding(), 0);
+    }
+
+    #[test]
+    fn selected_element_cast_reads_original_variant_positions() {
+        let catalog = catalog(Render, &[NestedOperation::CastToVarchar]);
+        let ty = FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            ValueLogicalType::Variant,
+        )
+        .unwrap();
+        let host = allocator();
+        let mut call = instantiate(&catalog, &[list_type(&ty)], Some(host.clone()));
+        let seven = &[5, 0, 0, 0, 1, 0, 0, 12, 7][..];
+        let inside_null = &[4, 0, 0, 0, 1, 0, 0, 0][..];
+        let binary = &[9, 0, 0, 0, 1, 0, 0, 60, 1, 0, 0, 0, 1][..];
+        let array = lists(vec![inside_null, seven, binary, seven]);
+        let args = [EvaluatedArgument::Column(&array)];
+        let result = call.evaluate(Selection::all(4), &args, &Control).unwrap();
+        assert_eq!(result.errors().len(), 1);
+        assert_eq!(result.errors()[0].selected_ordinal(), 2);
+        assert_eq!(
+            result.errors()[0].reason(),
+            DataFailureReason::Domain(
+                novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT
+            )
+        );
+        let values = result
+            .values()
+            .as_any()
+            .downcast_ref::<StringViewArray>()
+            .unwrap();
+        assert_eq!(
+            values.iter().collect::<Vec<_>>(),
+            vec![Some("prefix/?"), Some("prefix/7"), None, Some("prefix/7")]
+        );
+        drop(result);
+        drop(call);
+        assert_eq!(host.outstanding(), 0);
+    }
+
+    #[test]
+    fn nested_json_journal_refusal_is_an_invocation_failure() {
+        use novarocks_failure_types::{
+            FailureProjection, kernel_reason::EXCEEDED_FUNCTION_MEMORY_LIMIT,
+        };
+        let catalog = catalog(Render, &[NestedOperation::CastToVarchar]);
+        let types = [list_type(&document())];
+        let host = Arc::new(CountingAllocator::with_capacity_reason(
+            128 * size_of::<RowDataError>() - 1,
+            EXCEEDED_FUNCTION_MEMORY_LIMIT,
+        ));
+        let mut call = instantiate(&catalog, &types, Some(host.clone()));
+        let array = lists(vec![OBJECT]);
+        let args = [EvaluatedArgument::Scalar(&array)];
+        let failure = call
+            .evaluate(Selection::all(128), &args, &Control)
+            .unwrap_err();
+        assert_eq!(
+            failure.failure_fact().reason(),
+            EXCEEDED_FUNCTION_MEMORY_LIMIT
+        );
+        assert!(matches!(
+            call.evaluate(Selection::all(1), &args, &Control),
+            Err(KernelFailure::InstanceFailed)
+        ));
+        drop(call);
+        assert_eq!(host.outstanding(), 0);
+    }
+}

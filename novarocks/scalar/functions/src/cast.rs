@@ -1539,6 +1539,33 @@ impl PreparedCastRecipe {
             }
         }
     }
+    /// Consume an already selected child at its actual column address. Keep
+    /// the selected-mode workspace alive until the callback has copied text.
+    pub(crate) fn with_element_text<T>(
+        &self,
+        argument: EvaluatedArgument<'_>,
+        item: usize,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
+        emit: impl FnOnce(&str) -> Result<T, KernelFailure>,
+    ) -> Result<Option<T>, crate::json_sql_selected::RowFailure> {
+        if let CastBody::Variant(
+            op @ variant_mode::Operation::From(variant_mode::Target::VarChar(_)),
+        ) = self.body
+        {
+            let Some(bytes) = variant_mode::variable_row(self, op, argument, 0, item, work)? else {
+                return Ok(None);
+            };
+            let text = std::str::from_utf8(&bytes)
+                .map_err(|_| invalid("invalid text from selected VARCHAR conversion"))?;
+            work.work.flush()?;
+            return Ok(Some(emit(text)?));
+        }
+        self.with_json_varchar_row(argument, 0, item, work, |part, steps| {
+            steps.work.flush()?;
+            emit(part)
+        })
+    }
+
     /// Write one prepared JSON-to-VARCHAR row directly into the caller's
     /// already admitted output. JSON null and row errors remain distinct.
     pub(crate) fn with_json_varchar_row<T>(
@@ -2748,3 +2775,27 @@ mod array_mode_tests;
 
 #[cfg(test)]
 mod tests;
+
+impl PreparedCastRecipe {
+    pub(crate) fn into_nested_children(self) -> Vec<Self> {
+        match self.children {
+            CastChildren::None => Vec::new(),
+            CastChildren::Array(child) => vec![*child],
+            CastChildren::Map(children) => Vec::from(*children),
+            CastChildren::Row(children) => children.into_vec(),
+        }
+    }
+    pub(crate) fn nested_number(
+        &self,
+        argument: EvaluatedArgument<'_>,
+        row: usize,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
+    ) -> Result<Option<Vec<u8>>, crate::json_sql_selected::RowFailure> {
+        let CastBody::Number(operation) = self.body else {
+            return Err(invalid("missing NUMBER conversion operation").into());
+        };
+        number::evaluate_row(self, operation, argument, 0, row, work)
+    }
+}
+
+pub(crate) use f3_array::byte_projection;

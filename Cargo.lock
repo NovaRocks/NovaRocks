@@ -3371,6 +3371,17 @@ name = "novarocks-config-value"
 version = "0.1.0"
 
 [[package]]
+name = "novarocks-collection-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-connector-api"
 version = "0.1.0"
 dependencies = [

@@ -21,14 +21,12 @@ use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, ListArray, StringArray};
 use arrow_buffer::{Buffer, NullBufferBuilder, OffsetBuffer};
 use arrow_schema::DataType;
-use novarocks_scalar_types::{
-    FunctionValueType, PureCompileControl, TrinoCastMode, ValueLogicalType,
-};
+use novarocks_scalar_types::PureCompileControl;
 
-use super::array_scalar_output::scratch;
-use super::value_conversion_temporal::TemporalTextCast;
+use crate::position_order::scratch;
+
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::cast::{CastPrepareError, CastRowResult, PreparedCastRecipe};
+use crate::cast::{CastPrepareError, CastRowResult};
 use crate::json_sql_selected::{RowFailure, RowWork};
 use crate::kernel_control::{compile_failure, internal, invalid};
 use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
@@ -48,56 +46,8 @@ use novarocks_value_arrays::{
     build::{RowWriter, ValueBuilder},
 };
 
-#[derive(Debug)]
-pub(super) enum ElementCast {
-    Varchar,
-    Standard(PreparedCastRecipe),
-    JsonVarchar(PreparedCastRecipe),
-    Temporal {
-        cast: TemporalTextCast,
-        nullable: bool,
-    },
-}
-
+pub(super) use crate::element_text::ElementCast;
 impl ElementCast {
-    pub(super) fn bind(
-        element: &FunctionValueType,
-        control: &dyn PureCompileControl,
-    ) -> Result<Self, CastPrepareError> {
-        if element.logical_type() == ValueLogicalType::Physical
-            && element.data_type() == &DataType::Utf8View
-        {
-            return Ok(Self::Varchar);
-        }
-        let target = FunctionValueType::new(DataType::Utf8, false);
-        if let Some(cast) = TemporalTextCast::bind(element, &target) {
-            return Ok(Self::Temporal {
-                cast,
-                nullable: element.nullable(),
-            });
-        }
-        let nullable = PreparedCastRecipe::trino_result_nullable(
-            element,
-            &target,
-            TrinoCastMode::Explicit,
-            control,
-        )?;
-        let target = target
-            .with_nullable(nullable)
-            .map_err(|_| CastPrepareError::TypeMismatch)?;
-        let prepared =
-            PreparedCastRecipe::try_new_trino(element, &target, TrinoCastMode::Explicit, control)?;
-        Ok(
-            if prepared.is_identity() && element.data_type() == &DataType::Utf8 {
-                Self::Varchar
-            } else if element.logical_type() == ValueLogicalType::Json {
-                Self::JsonVarchar(prepared)
-            } else {
-                Self::Standard(prepared)
-            },
-        )
-    }
-
     pub(super) fn prepare(
         contract: &ScalarCallContract,
         control: &dyn PureCompileControl,
@@ -419,7 +369,7 @@ pub(super) fn evaluate<'a>(
                             })?
                             .value(item),
                         ),
-                        ElementCast::JsonVarchar(recipe) => {
+                        ElementCast::SelectedVarchar(recipe) => {
                             let result = recipe.with_json_varchar_row(
                                 EvaluatedArgument::Column(child),
                                 ordinal,

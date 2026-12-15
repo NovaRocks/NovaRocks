@@ -198,7 +198,7 @@ pub(super) fn evaluate_variable<'a>(
     work.finish_result(result)
 }
 
-fn variable_row(
+pub(super) fn variable_row(
     recipe: &PreparedCastRecipe,
     operation: Operation,
     argument: EvaluatedArgument<'_>,

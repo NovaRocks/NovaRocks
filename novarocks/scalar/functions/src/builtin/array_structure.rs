@@ -18,20 +18,18 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use allocator_api2::vec::Vec as HostVec;
 use arrow_array::{Array, ArrayRef, ListArray};
 use arrow_schema::{DataType, FieldRef};
 use novarocks_scalar_types::{
     FunctionValueType, ValueKind, ValueTypeRef, arrow_data_types_exact_observed,
 };
 
-use super::array_scalar_output::scratch;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
+use crate::position_order::{append_segment, scratch};
 use crate::selected_copy::{
-    ExtendSegment, array_from_segments_in, list_child_count, list_from_segments_in,
-    list_from_struct_children_in,
+    array_from_segments_in, list_child_count, list_from_segments_in, list_from_struct_children_in,
 };
 use crate::{
     AggregateStateAllocator, KernelEvaluationControl, KernelFailure, ScalarCallContract,
@@ -167,49 +165,6 @@ pub(super) fn list(values: &dyn Array) -> Result<&ListArray, KernelFailure> {
 pub(super) fn row_range(values: &ListArray, row: usize) -> Range<usize> {
     let offsets = values.value_offsets();
     offsets[row] as usize..offsets[row + 1] as usize
-}
-
-pub(super) fn append_segment(
-    segments: &mut HostVec<ExtendSegment, HostAggregateAllocator>,
-    start: usize,
-    len: usize,
-    nulls: usize,
-    allocator: &HostAggregateAllocator,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<(), KernelFailure> {
-    if len == 0 && nulls == 0 {
-        return Ok(());
-    }
-    if let Some(previous) = segments.last_mut() {
-        if len == 0 {
-            previous.nulls = previous
-                .nulls
-                .checked_add(nulls)
-                .ok_or(KernelFailure::ResourceExhausted)?;
-            return Ok(());
-        }
-        if previous.nulls == 0 && previous.start + previous.len == start {
-            previous.len += len;
-            previous.nulls = nulls;
-            return Ok(());
-        }
-    }
-    if segments.len() == segments.capacity() {
-        work.flush()?;
-        segments.try_reserve(1).map_err(|_| {
-            allocator
-                .take_recorded_failure()
-                .unwrap_or(KernelFailure::ResourceExhausted)
-        })?;
-    }
-    segments.push(ExtendSegment {
-        source: 0,
-        start,
-        len,
-        repeats: 1,
-        nulls,
-    });
-    Ok(())
 }
 
 pub(super) fn evaluate<'a>(
@@ -368,6 +323,7 @@ fn zip(
 mod tests {
     use super::*;
     use crate::builtin::array_invocation_test_support::{Control, Host};
+    use crate::selected_copy::ExtendSegment;
     use arrow_array::{Int32Array, StringArray, StructArray};
 
     #[test]

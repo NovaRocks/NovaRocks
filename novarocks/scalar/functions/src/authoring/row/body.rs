@@ -182,8 +182,8 @@ pub(super) fn factory<F: Body>(body: F) -> RowKernelFactory {
         validate_layout: Box::new(|inputs, result, work| {
             runtime::validate_layout::<F>(inputs, result, work).map(|_| ())
         }),
-        prepare: Box::new(move |contract, request, control| {
-            runtime::prepare(Arc::clone(&body), contract, request, control)
+        prepare: Box::new(move |operations, contract, request, control| {
+            runtime::prepare(operations, Arc::clone(&body), contract, request, control)
         }),
     }
 }

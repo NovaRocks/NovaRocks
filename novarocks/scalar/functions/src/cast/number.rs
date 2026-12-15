@@ -145,7 +145,7 @@ impl From<NumberError> for ParseFailure {
     }
 }
 
-fn evaluate_row(
+pub(super) fn evaluate_row(
     recipe: &PreparedCastRecipe,
     operation: Operation,
     argument: EvaluatedArgument<'_>,

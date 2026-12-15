@@ -32,6 +32,7 @@ use super::{
     ScalarPattern,
 };
 use crate::binding_control::{self, ScalarTypes};
+use crate::builtin::collection_lambda::{CollectionLambdaSignature, PrepareCollectionLambda};
 use crate::kernel_control::{compile_failure, invalid};
 use crate::overload_selection::{
     OverloadCandidate, ResolvedScalarValueSignature, authored_decision_at_overload,
@@ -48,13 +49,24 @@ use crate::{
     KernelFailure, PreparedScalarKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
     PureKernelAbi, PureScalarImplementation, ScalarCallContract,
 };
+use crate::{
+    CheckedHigherOrderPreparation, HigherOrderBindingShape, HigherOrderCallContract,
+    LambdaBodyContract, PreparedHigherOrderKernel, PureHigherOrderImplementation,
+};
 
 #[derive(Default)]
 pub(crate) struct PartialScalarRegistry {
     parts: BTreeMap<&'static str, MergedPart>,
 }
 
+#[derive(Clone, Copy)]
+struct LambdaContribution {
+    signature: CollectionLambdaSignature,
+    prepare: Option<PrepareCollectionLambda>,
+}
+
 struct MergedPart {
+    lambda: Option<LambdaContribution>,
     facts: ScalarFunctionFacts,
     first_bundle: &'static str,
     signatures: BTreeMap<Box<str>, &'static str>,
@@ -131,6 +143,7 @@ impl PartialScalarRegistry {
             });
         }
         let merged = self.parts.entry(name).or_insert_with(|| MergedPart {
+            lambda: None,
             facts: part.facts,
             first_bundle: bundle,
             signatures: BTreeMap::new(),
@@ -138,6 +151,45 @@ impl PartialScalarRegistry {
         });
         merged.signatures.append(&mut signatures);
         merged.overloads.extend(overloads);
+        Ok(())
+    }
+
+    pub(crate) fn register_lambda(
+        &mut self,
+        bundle: &'static str,
+        signature: CollectionLambdaSignature,
+        prepare: Option<PrepareCollectionLambda>,
+    ) -> Result<(), FunctionCatalogError> {
+        let name = signature.name();
+        let merged = self.parts.entry(name).or_insert_with(|| MergedPart {
+            facts: ScalarFunctionFacts {
+                name,
+                visibility: FunctionVisibility::Public,
+                description: "",
+            },
+            first_bundle: bundle,
+            signatures: BTreeMap::new(),
+            overloads: Vec::new(),
+            lambda: None,
+        });
+        if merged.facts.visibility != FunctionVisibility::Public {
+            return Err(FunctionCatalogError::ConflictingScalarPart {
+                name: name.into(),
+                first_bundle: merged.first_bundle,
+                second_bundle: bundle,
+            });
+        }
+        let key: Box<str> = signature.overload().as_str().into();
+        if let Some(&first_bundle) = merged.signatures.get(&key) {
+            return Err(FunctionCatalogError::DuplicateScalarPartSignature {
+                name: name.into(),
+                signature: key,
+                first_bundle,
+                second_bundle: bundle,
+            });
+        }
+        merged.signatures.insert(key, bundle);
+        merged.lambda = Some(LambdaContribution { signature, prepare });
         Ok(())
     }
 
@@ -153,8 +205,13 @@ impl MergedPart {
     fn into_definition(self) -> Result<FunctionDefinition, FunctionCatalogError> {
         let name = self.facts.name;
         let visibility = self.facts.visibility;
-        FunctionDefinition::try_new_pure_scalar(name, visibility, Arc::new(self.into_author()?))
-            .map_err(|error| catalogue_error("authored scalar implementation", error))
+        let author = Arc::new(self.into_author()?);
+        if author.lambda.is_some() {
+            FunctionDefinition::try_new_pure_scalar_higher_order(name, visibility, author)
+        } else {
+            FunctionDefinition::try_new_pure_scalar(name, visibility, author)
+        }
+        .map_err(|error| catalogue_error("authored scalar implementation", error))
     }
 
     fn into_author(self) -> Result<AuthoredScalar, FunctionCatalogError> {
@@ -199,6 +256,12 @@ impl MergedPart {
                 definition,
             });
         }
+        if let Some(lambda) = self.lambda {
+            let signature = lambda.signature;
+            declarations.push(signature.declaration());
+            implementations.push(signature.implementation()?);
+            display.push((signature.overload(), vec![signature.public_signature()]));
+        }
         let declaration = FunctionBindingDeclaration::try_new_complete(
             function,
             FunctionKind::Scalar,
@@ -210,6 +273,7 @@ impl MergedPart {
         })
         .map_err(|error| catalogue_error("authored scalar declaration", error))?;
         Ok(AuthoredScalar {
+            lambda: self.lambda,
             declaration,
             overloads: overloads.into_boxed_slice(),
             implementations: implementations.into_boxed_slice(),
@@ -246,6 +310,7 @@ struct AuthoredOverload {
 }
 
 pub(crate) struct AuthoredScalar {
+    lambda: Option<LambdaContribution>,
     #[cfg(any(test, novarocks_dev_controls))]
     refuse_preparation: bool,
     declaration: FunctionBindingDeclaration,
@@ -326,6 +391,11 @@ impl AuthoredScalar {
         })
     }
 
+    fn lambda_at(&self, overload: &FunctionOverloadId) -> Option<LambdaContribution> {
+        self.lambda
+            .filter(|part| part.signature.owns_overload(overload))
+    }
+
     fn validate_selected_in<H>(
         &self,
         selected: &FunctionBindingSelection,
@@ -333,6 +403,12 @@ impl AuthoredScalar {
         mut creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
+        if let Some(part) = self.lambda_at(&selected.overload) {
+            return part
+                .signature
+                .validate_selected(selected, request, control)
+                .map_err(Into::into);
+        }
         created_binding_scope(control, |work| {
             let overload = self.overload(&selected.overload, work)?;
             let arguments = request_arguments(request, work)?;
@@ -470,11 +546,42 @@ fn request_arguments<'a>(
 }
 
 impl FunctionBindingResolver for AuthoredScalar {
+    fn begin_higher_order_binding(
+        &self,
+        ordinary_ordinal: usize,
+        ordinary: &FunctionArgument,
+        lambda_ordinal: usize,
+        lambda_arity: usize,
+        control: &dyn PureCompileControl,
+    ) -> Result<HigherOrderBindingShape, FunctionBindingError> {
+        let Some(lambda) = self.lambda else {
+            control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+            return Err(FunctionBindingError::NoMatchingOverload);
+        };
+        lambda.signature.begin(
+            ordinary_ordinal,
+            ordinary,
+            lambda_ordinal,
+            lambda_arity,
+            control,
+        )
+    }
+
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
+        if let Some(part) = self.lambda
+            && request
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, FunctionArgument::Lambda { .. }))
+        {
+            return part
+                .signature
+                .resolve(request, part.prepare.is_some(), control);
+        }
         binding_scope(control, |work| {
             let arguments = request_arguments(request, work)?;
             let mut candidates = Vec::with_capacity(self.overloads.len());
@@ -524,6 +631,9 @@ impl FunctionBindingResolver for AuthoredScalar {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionBindingSelection, FunctionBindingError> {
+        if let Some(part) = self.lambda_at(overload) {
+            return part.signature.select(request, control);
+        }
         binding_scope(control, |work| {
             let overload = self.overload(overload, work)?;
             let arguments = request_arguments(request, work)?;
@@ -574,6 +684,10 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         selected: &FunctionBindingSelection,
         control: &dyn PureCompileControl,
     ) -> Result<FunctionIntrinsicRowError, FunctionBindingError> {
+        if let Some(part) = self.lambda_at(&selected.overload) {
+            control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+            return Ok(part.signature.effects().own_row_error);
+        }
         binding_scope(control, |work| {
             self.overload(&selected.overload, work)?
                 .row_error(selected, work)
@@ -587,6 +701,10 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         logical_count: usize,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
+        if self.lambda_at(&selected.overload).is_some() {
+            control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+            return Ok(());
+        }
         let unavailable =
             || FunctionBindingError::UnavailableImplementation(selected.overload.clone());
         binding_scope(control, |work| {
@@ -670,6 +788,12 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         parameters: &SemanticParameters,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
+        if self.lambda_at(&selected.overload).is_some() {
+            control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
+            return environment.is_empty().then_some(()).ok_or_else(|| {
+                FunctionBindingError::UnavailableImplementation(selected.overload.clone())
+            });
+        }
         binding_scope(control, |work| {
             self.check_environment(selected, environment, parameters, work)
         })
@@ -800,6 +924,9 @@ impl AuthoredScalar {
         control: &dyn PureCompileControl,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
     ) -> Result<CallEffects, FunctionEffectOwnerError<FunctionBindingError>> {
+        if let Some(part) = self.lambda_at(&input.selected.overload) {
+            return part.signature.refine(input, control, validate);
+        }
         binding_scope(control, |work| {
             work.flush()?;
             validate()?;
@@ -844,9 +971,17 @@ impl AuthoredScalar {
                 .map_err(preparation_error)?;
             work.flush().map_err(compile_failure)?;
             let prepared = match &overload.definition.implementation {
-                ScalarImplementation::Row(factory) => {
-                    factory.prepare(contract.clone(), input.request, control)?
-                }
+                ScalarImplementation::Row(factory) => match &overload.definition.signature {
+                    ScalarPattern::Ordinary(signature) => factory.prepare_with_operations(
+                        &signature.operations,
+                        contract.clone(),
+                        input.request,
+                        control,
+                    )?,
+                    ScalarPattern::Exact(_) => {
+                        factory.prepare(contract.clone(), input.request, control)?
+                    }
+                },
                 ScalarImplementation::Batch(factory) => {
                     factory.prepare(contract.clone(), control)?
                 }
@@ -869,7 +1004,7 @@ fn effect_error(error: FunctionBindingError) -> FunctionEffectOwnerError<Functio
     }
 }
 
-fn preparation_error(error: FunctionBindingError) -> KernelFailure {
+pub(super) fn preparation_error(error: FunctionBindingError) -> KernelFailure {
     match error {
         FunctionBindingError::Control(error) => compile_failure(error),
         other => invalid(&other.to_string()),
@@ -951,5 +1086,52 @@ impl PureScalarImplementation for AuthoredScalar {
             checked.require_binding_author(self, input)
         })
         .map_err(CheckedOwnerFailure::Original)
+    }
+}
+
+impl PureHigherOrderImplementation for AuthoredScalar {
+    fn checked_higher_order_preparation(
+        &self,
+        overload: &FunctionOverloadId,
+    ) -> Option<CheckedPureRoute<CheckedHigherOrderPreparation<Self>>> {
+        self.lambda_at(overload)?.prepare?;
+        Some(CheckedPureRoute::new(
+            "array-sort-comparator-profile-v1",
+            Self::prepare_higher_order_checked,
+        ))
+    }
+
+    fn prepare_higher_order(
+        &self,
+        input: CallEffectInput<'_>,
+        contract: Arc<HigherOrderCallContract>,
+        body: Arc<LambdaBodyContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
+        let part = self
+            .lambda_at(&input.selected.overload)
+            .ok_or_else(|| invalid("missing higher-order overload"))?;
+        part.signature
+            .prepare_exact(part.prepare, input, contract, body, control, || {
+                self.validate_selected(input.selected, input.request, control)
+            })
+    }
+
+    fn prepare_higher_order_checked(
+        &self,
+        input: CallEffectInput<'_>,
+        checked: &CheckedCallEffectInput<'_>,
+        contract: Arc<HigherOrderCallContract>,
+        body: Arc<LambdaBodyContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedHigherOrderKernel>, CheckedOwnerFailure<KernelFailure>> {
+        let part = self.lambda_at(&input.selected.overload).ok_or_else(|| {
+            CheckedOwnerFailure::Original(invalid("missing higher-order overload"))
+        })?;
+        part.signature
+            .prepare_exact(part.prepare, input, contract, body, control, || {
+                checked.require_binding_author(self, input)
+            })
+            .map_err(CheckedOwnerFailure::Original)
     }
 }

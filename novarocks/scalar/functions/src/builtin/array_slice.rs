@@ -21,11 +21,11 @@ use arrow_array::{Array, Int64Array, ListArray};
 use arrow_schema::DataType;
 use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
 
-use super::array_scalar_output::scratch;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueRetainedCharge;
+use crate::position_order::scratch;
 use crate::selected_copy::{ExtendSegment, list_from_segments_in};
 use crate::{
     AggregateStateAllocator, DataFailureReason, KernelEvaluationControl, KernelFailure,
