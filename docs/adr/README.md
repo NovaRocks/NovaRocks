@@ -152,6 +152,7 @@ code-anchors:
 ### pipeline-execution
 
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
+- [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active）
 - [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 标量函数如何一次登记签名、效应与实现，按函数包顺序合并同名重载，并进入原受检封存（active）
 - [ADR-0319](ADR-0319-share-partitioned-output-batches.md) — Exchange 如何按目的流和顺序要求积累、共享广播载荷并逐步刷尾（active，细化 ADR-0313 的发送收尾粒度）
 - [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) — Driver 为何在实际步界按时间片让出，工作页、原等待和输出批边界如何保持（active，部分替代 ADR-0187／0159／0248 的调度协作条款与 ADR-0307 的作用域、结清页和排空时点）
@@ -389,6 +390,7 @@ code-anchors:
 ### sql-compiler
 
 - [ADR-0330](ADR-0330-commit-nested-scalar-output-at-the-parent-row.md) — 嵌套标量函数如何核对同型复制、按父行撤回子项并保留借用来源（active）
+- [ADR-0331](ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md) — 标量字节值如何按已选布局准入、按严格位置确定需求、按真实输出核对容量与字典复用（active）
 - [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 标量函数如何一次登记签名、效应与实现，按函数包顺序合并同名重载，并进入原受检封存（active）
 - [ADR-0289](ADR-0289-scalar-sql-json-path-is-a-checked-call-request.md) — 标量 SQL/JSON 路径如何冻结请求并保持参数顺序、默认守卫和实际保管（active）
 

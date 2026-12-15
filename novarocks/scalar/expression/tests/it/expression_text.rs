@@ -537,6 +537,96 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
 }
 
 #[test]
+fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
+    use novarocks_functions::{FunctionBindingError, FunctionKind};
+
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let columns = [column("x", 22, DataType::Utf8, false)];
+    let type_text = |text| type_expression_text(text, &columns, &context, &HarnessControl);
+    let mut diagnostics = std::collections::BTreeSet::new();
+    for text in [
+        "TRIM('a' FROM x)",
+        "TRIM('a' FROM CAST(x AS CHAR(4)))",
+        "ltrim(x, 'a')",
+        "ltrim(CAST(x AS CHAR(4)), 'a')",
+        "rtrim(x, 'a')",
+        "TRIM(TRAILING 'a' FROM CAST(x AS CHAR(4)))",
+        "overlay(x PLACING 'xy' FROM 2)",
+        "overlay(x PLACING 'xy' FROM 2 FOR 1)",
+        "format('%s', x)",
+    ] {
+        let Err(TextError::Typing {
+            cause: TypingError::Binding(FunctionBindingError::UnavailableImplementation(id)),
+            ..
+        }) = type_text(text)
+        else {
+            panic!("expected unavailable overload for {text}");
+        };
+        assert!(diagnostics.insert(id), "{text}");
+    }
+    for name in ["$overlay", "format"] {
+        assert!(
+            functions
+                .metadata()
+                .definition(name, FunctionKind::Scalar)
+                .is_none()
+        );
+    }
+    assert!(
+        functions
+            .public_function_overloads()
+            .all(|entry| !diagnostics.contains(entry.overload_id))
+    );
+    for declaration in functions
+        .metadata()
+        .definitions()
+        .iter()
+        .filter_map(|entry| entry.binding_declaration())
+    {
+        assert!(
+            declaration
+                .overloads()
+                .iter()
+                .all(|entry| !diagnostics.contains(&entry.identity))
+        );
+    }
+    for text in [
+        "ltrim(x, 7)",
+        "rtrim(x, x, x)",
+        "overlay(x PLACING x FROM x)",
+    ] {
+        assert!(
+            matches!(
+                type_text(text),
+                Err(TextError::Typing {
+                    cause: TypingError::Binding(FunctionBindingError::NoMatchingOverload),
+                    ..
+                })
+            ),
+            "{text}"
+        );
+    }
+    for text in ["format(7, x)", "format(CAST(x AS CHAR(4)), x)"] {
+        assert!(
+            matches!(
+                type_text(text),
+                Err(TextError::Typing { cause: TypingError::TypeMismatch(message), .. })
+                    if message.starts_with("Type of first argument to format() must be VARCHAR")
+            ),
+            "{text}"
+        );
+    }
+    for text in ["format()", "format(x)"] {
+        assert!(
+            matches!(type_text(text), Err(TextError::Parse(_))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn parser_column_migration_and_type_errors_keep_their_identity() {
     let functions = fixture();
     let parameters = parameters();
@@ -595,15 +685,6 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
             cause: TypingError::TypeMismatch(_),
             ..
         })
-    ));
-    assert!(matches!(
-        type_text("TRIM('a' FROM x)"),
-        Err(TextError::Typing {
-            cause: TypingError::Binding(
-                novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
-            ),
-            ..
-        }) if overload.as_str() == "builtin.scalar/trim/trino-varchar-codepoints-v1"
     ));
     for source in [
         "-NULL",

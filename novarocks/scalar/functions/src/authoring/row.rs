@@ -17,6 +17,15 @@
 
 //! Typed row functions. The framework binds readers and output storage once
 //! per invocation and applies the selected call's NULL and error contracts.
+//!
+//! Use `Variadic<Text>` or `Variadic<Bytes>` for a homogeneous suffix. A
+//! fresh iterator starts at the first suffix argument, including NULLs. The
+//! signature supplies the minimum arity. Declare strict positions separately.
+//! For offset output, `TextPreflight::Total` measures successful rows before
+//! writing. Keep validation in both paths because views skip that pass.
+//! Report invalid input through `RowFailure::Data` only on demand. Preserve
+//! cancellation, allocation and contract failures as call failures. Row
+//! reuse and per-position broadcast are independent of the writer strategy.
 
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -41,6 +50,7 @@ pub use novarocks_failure_types::{
 pub struct RowWork<'control> {
     pub(super) checkpoints: RefCell<EvaluationCheckpoints<'control>>,
     host: Option<&'control Arc<dyn AggregateStateAllocator>>,
+    pattern: Option<&'control RefCell<crate::like::LikePatternStorage>>,
 }
 
 impl RowWork<'_> {
@@ -133,27 +143,34 @@ mod comparison;
 pub use comparison::ComparisonPair;
 mod bytes;
 mod fixed;
+mod specialized;
+pub use specialized::{ByteWord, LikePattern};
 mod nested;
 pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
 mod runtime;
 mod values;
 
 pub use fixed::{LargeInt, ScalarPrimitive, Uuid};
-pub use values::{Value, ValueRef, ValueWriter, Variadic, VariadicValues};
+pub use values::{
+    Value, ValueRef, ValueWriter, Variadic, VariadicBytes, VariadicText, VariadicValues,
+};
 
 pub use bytes::{
     ByteRegion, ByteValue, ByteWriter, TextRegion, TextValue, TextWriter, Variant, VariantWriter,
 };
 
-/// Text layouts with a cumulative offset check must see every selected row.
+/// Text and binary results can check a row or measure a complete offset batch.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TextPreflight {
     None,
     /// Check the current value incrementally before emitting fragments.
     Row,
-    /// Measure the selected payload before allocating a Utf8 result. Views
+    /// Measure the selected payload before allocating a Utf8 or Binary result. Views
     /// still use their normal single-pass transactional writer.
     Batch,
+    /// Keep only the total and the positions of unsuccessful non-strict
+    /// rows. A pure encoder can emit directly without a per-row size table.
+    Total,
 }
 
 /// A row body reads its typed arguments and immutable state. A variable

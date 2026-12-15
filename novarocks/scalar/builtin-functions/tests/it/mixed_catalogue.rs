@@ -695,6 +695,450 @@ fn abs_sealing_requires_the_complete_original_installation_in_any_order() {
 }
 
 #[test]
+fn concatenation_selects_the_original_scalar_and_array_implementations() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let text = DataType::Utf8View;
+    let item = DataType::Int64;
+    let array = DataType::List(Arc::new(Field::new_list_field(item.clone(), true)));
+    let texts = DataType::List(Arc::new(Field::new_list_field(text.clone(), true)));
+    for (name, types, result, implementation, strict_tail) in [
+        (
+            "concat",
+            vec![text.clone(); 2],
+            text.clone(),
+            "selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![DataType::BinaryView; 2],
+            DataType::BinaryView,
+            "selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone()],
+            array.clone(),
+            "array-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone(); 2],
+            array.clone(),
+            "array-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![item.clone(), array.clone()],
+            array.clone(),
+            "prepend-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone(), item],
+            array,
+            "append-selected-v1",
+            true,
+        ),
+        (
+            "concat_ws",
+            vec![text.clone(); 2],
+            text.clone(),
+            "selected-v1",
+            false,
+        ),
+        (
+            "concat_ws",
+            vec![text.clone(), texts],
+            text,
+            "selected-v1",
+            true,
+        ),
+    ] {
+        let args = types
+            .iter()
+            .map(|ty| FunctionArgument::Value {
+                value_type: FunctionValueType::from_legacy_declared_projection(ty.clone(), true),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &args);
+        let bound = call.bind(&control).unwrap();
+        let selected = &bound.selected;
+        let installed = catalogue
+            .installed_overload_observed(
+                &bound.function_id,
+                bound.kind,
+                &selected.overload,
+                &control,
+            )
+            .unwrap();
+        let (kernel, support) = installed.checked_installation().unwrap();
+        assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+        assert_eq!(
+            kernel.implementation.implementation.as_str(),
+            format!("builtin.scalar/{name}/{implementation}")
+        );
+        assert_eq!(
+            selected.result_type,
+            novarocks_functions::FunctionResultType::Scalar(
+                FunctionValueType::from_legacy_declared_projection(result, true)
+            )
+        );
+        assert!(installed.effects().null_behavior.rejects_null_at(0));
+        assert_eq!(
+            installed.effects().null_behavior.rejects_null_at(1),
+            strict_tail
+        );
+        let exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &selected.overload,
+            },
+            &args,
+        );
+        assert_eq!(exact.bind(&control).unwrap().selected, *selected);
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let effects = fresh.call_contract().effects();
+        let frozen = exact.prepare_frozen(&bound, effects, &control).unwrap();
+        let novarocks_functions::PreparedPureKernel::Scalar(kernel) = frozen.into_prepared() else {
+            panic!("scalar")
+        };
+        assert!(kernel.permits_selected_row_reuse());
+        for position in 0..types.len() {
+            let broadcast = implementation == "array-selected-v1"
+                || (implementation == "selected-v1"
+                    && !types.iter().any(|ty| matches!(ty, DataType::List(_))));
+            assert_eq!(
+                kernel.supports_scalar_broadcast(position),
+                broadcast,
+                "{name} {types:?}"
+            );
+        }
+        let static_effects = installed
+            .static_scalar_effects_observed(&bound.function_id, selected, &control)
+            .unwrap();
+        assert!(!support.is_empty());
+        let may_raise = !matches!(implementation, "prepend-selected-v1" | "append-selected-v1");
+        use novarocks_functions::FunctionIntrinsicRowError::MayRaise;
+        assert_eq!(installed.effects().own_row_error == MayRaise, may_raise);
+        assert_eq!(static_effects.own_effects.may_raise_row_error, may_raise);
+        assert_eq!(
+            effects.own_row_error == MayRaise,
+            implementation == "selected-v1" || types.len() == 1
+        );
+    }
+}
+
+#[test]
+fn string_signatures_reject_wrong_domains_and_preserve_selected_assignments() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionBindingError, FunctionBindingRequest, FunctionResultType,
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let control = CompileRecorder::new(None);
+    let value = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let physical = |ty| value(FunctionValueType::new(ty, false));
+    let text = || physical(DataType::Utf8);
+    let bind = |name, args: &[FunctionArgument]| {
+        metadata.resolve_bound_user(
+            name,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                arguments: args,
+                logical_argument_count: args.len(),
+                expected_result_type: None,
+            },
+            &control,
+        )
+    };
+    for n in 0..=4 {
+        let args = (0..n).map(|_| text()).collect::<Vec<_>>();
+        let result = bind("concat", &args);
+        if n < 2 {
+            assert!(result.is_err());
+        } else {
+            assert!(
+                matches!(result.unwrap().selected.result_type,FunctionResultType::Scalar(ref ty) if ty.data_type()==&DataType::Utf8View)
+            );
+        }
+    }
+    let unknown = || value(FunctionValueType::new(DataType::Null, true));
+    let separator = bind("concat_ws", &[unknown(), unknown()]).unwrap();
+    assert_eq!(
+        separator.selected.result_type,
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
+    );
+    let installed_catalogue = shared_installed_builtin_owner_catalogue();
+    let installed = installed_catalogue
+        .installed_overload_observed(
+            &separator.function_id,
+            separator.kind,
+            &separator.selected.overload,
+            &control,
+        )
+        .unwrap();
+    assert!(installed.effects().null_behavior.rejects_null_at(0));
+    let upper = bind("upper", &[text()]).unwrap();
+    assert_eq!(
+        upper.selected.result_type,
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
+    );
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    for (name, args) in [
+        ("upper", vec![value(json)]),
+        ("upper", vec![text(), text()]),
+        ("substring", vec![text()]),
+        ("substring", vec![text(), text()]),
+        (
+            "substring",
+            vec![
+                text(),
+                physical(DataType::List(Arc::new(Field::new(
+                    "item",
+                    DataType::Int32,
+                    true,
+                )))),
+            ],
+        ),
+    ] {
+        assert!(
+            matches!(
+                bind(name, &args),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ),
+            "{name}"
+        );
+    }
+    for (offset, nullable) in [(DataType::Int16, false), (DataType::Null, true)] {
+        let source = [text(), value(FunctionValueType::new(offset, nullable))];
+        let bound = bind("substring", &source).unwrap();
+        let target = FunctionValueType::new(DataType::Int64, nullable);
+        assert_eq!(
+            bound.selected.argument_types[1],
+            FunctionArgumentType::Value(target.clone())
+        );
+        let materialized = [text(), value(target)];
+        metadata
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    logical_argument_count: 2,
+                    arguments: &materialized,
+                    expected_result_type: None,
+                },
+                &control,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn hidden_predicates_bind_only_by_operator_identity() {
+    use novarocks_functions::FunctionIntrinsicRowError as Error;
+    use novarocks_scalar_types::OperatorFunction;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    for (operator, ty, count, expected) in [
+        (
+            OperatorFunction::Like,
+            DataType::Utf8View,
+            2,
+            Error::NoRowError,
+        ),
+        (
+            OperatorFunction::Like,
+            DataType::Utf8View,
+            3,
+            Error::MayRaise,
+        ),
+        (
+            OperatorFunction::BooleanNot,
+            DataType::Boolean,
+            1,
+            Error::NoRowError,
+        ),
+    ] {
+        let args = vec![
+            FunctionArgument::Value {
+                value_type: FunctionValueType::new(ty, false),
+                constant: None
+            };
+            count
+        ];
+        let call = CallCase::scalar(
+            "predicate",
+            &catalogue,
+            CallBinding::Operator(operator),
+            &args,
+        );
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(bound.function_id, operator.function_id());
+        let prepared = call.prepare_fresh(&bound, &control).unwrap();
+        assert_eq!(prepared.call_contract().effects().own_row_error, expected);
+        assert!(
+            !catalogue
+                .public_function_overloads()
+                .any(|row| row.function_id == &bound.function_id)
+        );
+    }
+}
+
+#[test]
+fn array_calls_prepare_the_original_overload_after_exact_layout_conversions() {
+    use novarocks_functions::{FunctionArgumentType, FunctionResultType, PreparedPureKernel};
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let list = |child: DataType, nullable, large| {
+        let field = Arc::new(Field::new_list_field(child, nullable));
+        if large {
+            DataType::LargeList(field)
+        } else {
+            DataType::List(field)
+        }
+    };
+    let check = |name: &str, actual: &[DataType], target: &[DataType], expected: DataType| {
+        let arguments = |types: &[DataType]| {
+            types
+                .iter()
+                .map(|ty| FunctionArgument::Value {
+                    value_type: FunctionValueType::from_legacy_declared_projection(
+                        ty.clone(),
+                        true,
+                    ),
+                    constant: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let raw = arguments(actual);
+        let original = CallCase::scalar(name, &catalogue, CallBinding::User(name), &raw);
+        let bound = original.bind(&control).unwrap();
+        assert_eq!(bound.selected.argument_types.len(), target.len());
+        for (formal, expected) in bound.selected.argument_types.iter().zip(target) {
+            let FunctionArgumentType::Value(ty) = formal else {
+                panic!("expected value")
+            };
+            assert_eq!(ty.data_type(), expected, "{name} {actual:?}");
+        }
+        let FunctionResultType::Scalar(result) = &bound.selected.result_type else {
+            panic!("expected scalar")
+        };
+        assert_eq!(result.data_type(), &expected, "{name} {actual:?}");
+        let args = arguments(target);
+        let exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &args,
+        );
+        let converted = exact.bind(&control).unwrap();
+        assert_eq!(converted.selected, bound.selected);
+        let fresh = exact.prepare_fresh(&converted, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&converted, fresh.call_contract().effects(), &control)
+            .unwrap();
+        for prepared in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(kernel) = prepared.into_prepared() else {
+                panic!("expected scalar")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+        }
+    };
+    let text = list(DataType::Utf8View, true, false);
+    for sep in [DataType::Utf8, DataType::Utf8View] {
+        for item in [DataType::Utf8, DataType::Utf8View] {
+            check(
+                "concat_ws",
+                &[sep.clone(), list(item, false, false)],
+                &[sep.clone(), text.clone()],
+                DataType::Utf8View,
+            );
+        }
+    }
+    let required = list(DataType::Int32, false, false);
+    let nullable = list(DataType::Int32, true, false);
+    for types in [
+        vec![required.clone()],
+        vec![required.clone(); 2],
+        vec![required.clone(), DataType::Int32],
+        vec![DataType::Int32, required.clone()],
+    ] {
+        check("concat", &types, &types, nullable.clone());
+    }
+    let outer = list(nullable.clone(), true, false);
+    for raw in [
+        vec![list(required.clone(), true, false), outer.clone()],
+        vec![outer.clone(), list(required.clone(), true, false)],
+    ] {
+        check(
+            "concat",
+            &raw,
+            &[outer.clone(), outer.clone()],
+            outer.clone(),
+        );
+    }
+    check(
+        "concat",
+        &[outer.clone(), required.clone()],
+        &[outer.clone(), nullable.clone()],
+        outer.clone(),
+    );
+    check(
+        "concat",
+        &[required.clone(), outer.clone()],
+        &[nullable.clone(), outer.clone()],
+        outer.clone(),
+    );
+    for (layouts, view) in [
+        (
+            [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View],
+            DataType::Utf8View,
+        ),
+        (
+            [
+                DataType::Binary,
+                DataType::LargeBinary,
+                DataType::BinaryView,
+            ],
+            DataType::BinaryView,
+        ),
+    ] {
+        for left in &layouts {
+            for right in &layouts {
+                for (la, lb) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let result = list(view.clone(), true, la || lb);
+                    check(
+                        "concat",
+                        &[list(left.clone(), true, la), list(right.clone(), true, lb)],
+                        &[result.clone(), result.clone()],
+                        result,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
     use novarocks_functions::{
         FunctionArgumentType, FunctionFailureBehavior, FunctionIntrinsicRowError,

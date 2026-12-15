@@ -29,10 +29,10 @@ use arrow_array::{
 use arrow_schema::DataType;
 use novarocks_value_arrays::{
     ByteLayout, ValueFailure,
-    build::{ValueBuilder, WriteFailure},
+    build::{ValueBuilder, WriteFailure, check_single_output_extent},
     control::ValueStructure,
 };
-use std::{alloc::Layout, cell::RefCell, sync::Arc};
+use std::{alloc::Layout, cell::Cell, sync::Arc};
 
 fn failure(cause: ValueFailure<KernelFailure>) -> KernelFailure {
     match cause {
@@ -54,7 +54,7 @@ pub(crate) fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> Ker
 /// custody without an additional payload charge.
 pub(crate) struct ByteViewOutputCharge {
     host: Option<Arc<dyn AggregateStateAllocator>>,
-    retained: RefCell<Option<OpaqueRetainedCharge>>,
+    retained: Cell<Option<OpaqueRetainedCharge>>,
 }
 
 impl ByteViewOutputCharge {
@@ -67,22 +67,30 @@ impl ByteViewOutputCharge {
             .transpose()?;
         Ok(Self {
             host: host.cloned(),
-            retained: RefCell::new(retained),
+            retained: Cell::new(retained),
         })
     }
 
     fn reserve(&self, bytes: usize) -> Result<(), KernelFailure> {
-        if let Some(retained) = self.retained.borrow_mut().as_mut()
-            && bytes != 0
-        {
+        if bytes == 0 || self.host.is_none() {
+            return Ok(());
+        }
+        // No borrow may span an allocator callback. A recursive request
+        // cannot acquire the same operation's admission twice.
+        let mut retained = self
+            .retained
+            .take()
+            .ok_or_else(|| invalid("recursive byte output reservation"))?;
+        let result = (|| {
             let total = retained
                 .bytes()
                 .checked_add(bytes)
                 .ok_or(KernelFailure::ResourceExhausted)?;
             let mut admitted = retained.reserve_operation(bytes)?;
-            retained.reconcile_under_reservation(total, &mut admitted)?;
-        }
-        Ok(())
+            retained.reconcile_under_reservation(total, &mut admitted)
+        })();
+        self.retained.set(Some(retained));
+        result
     }
 
     pub(crate) fn grow(&self, layout: Layout) -> Result<(), KernelFailure> {
@@ -194,25 +202,30 @@ pub fn copy_owned_byte_rows_in<'a>(
         .ok_or_else(|| invalid("independent byte copy requires a byte carrier"))?;
     let mut work = EvaluationCheckpoints::new(control);
     work.flush()?;
+    // The iterator describes the physical output. In particular, a cached
+    // dictionary value contributes once per selected occurrence on expansion.
     let payload = if layout.is_view() {
+        // No cumulative offset. The writer checks each value as it arrives.
         0
     } else {
-        let mut total = 0usize;
+        let mut total = 0u128;
         for row in rows.clone() {
+            work.step()?;
             let len = match row {
                 ByteCopyValue::Text(value) => value.len(),
                 ByteCopyValue::Binary(value) => value.len(),
                 ByteCopyValue::Null => 0,
             };
-            total = total
-                .checked_add(len)
-                .ok_or(KernelFailure::ResourceExhausted)?;
-            work.step()?;
+            check_single_output_extent(layout, 0, len as u128)
+                .map_err(KernelFailure::from_domain)?;
+            total += len as u128;
         }
-        total
+        work.flush()?;
+        check_single_output_extent(layout, total, 0).map_err(KernelFailure::from_domain)?;
+        usize::try_from(total).map_err(|_| KernelFailure::ResourceExhausted)?
     };
     let charge = ByteViewOutputCharge::new(host)?;
-    let mut output = ValueBuilder::new(layout);
+    let mut output = ValueBuilder::new(layout).single_output();
     let mut growth = |layout| charge.grow(layout);
     let mut observe = |units| observe_byte_view_work(&mut work, units);
     output
@@ -262,7 +275,7 @@ pub fn selected_utf8_offsets_as_view(
     let mut growth = |layout| charge.grow(layout);
     let mut control_work = EvaluationCheckpoints::new(control);
     let mut work = |units| observe_byte_view_work(&mut control_work, units);
-    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View).single_output();
     let count = rows.len();
     // All 32-bit offsets address one values buffer, including on a slice.
     // Repeated bottom coordinates need descriptors but no extra regions.
@@ -296,7 +309,7 @@ pub fn copy_single_utf8_view_in(
     let charge = ByteViewOutputCharge::new(Some(host))?;
     let mut growth = |layout| charge.grow(layout);
     let mut work = |units| observe_byte_view_work(&mut control_work, units);
-    let mut output = ValueBuilder::new(ByteLayout::Utf8View);
+    let mut output = ValueBuilder::new(ByteLayout::Utf8View).single_output();
     if value.is_null(0) {
         output.append_null(&mut growth, &mut work)
     } else {
@@ -306,4 +319,58 @@ pub fn copy_single_utf8_view_in(
     drop(source);
     let result = charge.finish(output, &mut control_work);
     control_work.finish_result(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{CallbackControl, CountingAllocator};
+
+    #[test]
+    fn abandoned_growth_is_settled_before_publishing_only_the_borrowed_region() {
+        let control = CallbackControl::new(KernelFailure::Cancelled, 0);
+        let payload = "x".repeat(128 * 1024);
+        let source_account = Arc::new(CountingAllocator::new(usize::MAX));
+        let source_host: Arc<dyn AggregateStateAllocator> = source_account.clone();
+        let source = copy_owned_byte_rows_in(
+            &DataType::Utf8,
+            [ByteCopyValue::Text(&payload)].into_iter(),
+            Some(&source_host),
+            &control,
+        )
+        .unwrap();
+
+        let output_account = Arc::new(CountingAllocator::new(usize::MAX));
+        let output_host: Arc<dyn AggregateStateAllocator> = output_account.clone();
+        let charge = ByteViewOutputCharge::new(Some(&output_host)).unwrap();
+        let mut builder = ValueBuilder::new(ByteLayout::Utf8View).single_output();
+        let mut work = EvaluationCheckpoints::new(&control);
+        {
+            let mut growth = |layout| charge.grow(layout);
+            let mut observe = |units| observe_byte_view_work(&mut work, units);
+            let mut draft = builder.begin_row();
+            draft
+                .write_str(&payload, &mut growth, &mut observe)
+                .unwrap();
+            draft.abort();
+            assert!(output_account.outstanding() >= payload.len());
+            builder
+                .append_array_value(source.as_ref(), 0, &mut growth, &mut observe)
+                .unwrap();
+        }
+        drop(source);
+        assert!(source_account.outstanding() >= payload.len());
+        let result = charge.finish(builder, &mut work).unwrap();
+        assert!((1..payload.len()).contains(&output_account.outstanding()));
+        let alias = result.slice(0, 1);
+        drop(result);
+        let view = alias.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert_eq!(view.data_buffers().len(), 1);
+        assert_eq!(view.value(0), payload);
+        assert!(source_account.outstanding() >= payload.len());
+        assert!(output_account.outstanding() > 0);
+        drop(alias);
+        assert_eq!(source_account.outstanding(), 0);
+        assert_eq!(output_account.outstanding(), 0);
+    }
 }

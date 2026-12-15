@@ -21,6 +21,7 @@ use std::{alloc::Layout, marker::PhantomData};
 
 use arrow_array::ArrayRef;
 use novarocks_scalar_types::CompileCheckpoints;
+use novarocks_value_arrays::access::BoundByteSource;
 
 use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionValueType, KernelFailure, RowDataError,
@@ -33,9 +34,9 @@ use crate::{
 };
 
 use super::{
-    RowInputs, RowOutput, RowWork, private,
+    ByteValue, Bytes, RowInputs, RowOutput, RowWork, Text, TextValue, private,
     runtime::{
-        Arguments, InputStorage, Inputs, Output, RowCall, fixed_result, next_argument,
+        Arguments, InputStorage, Inputs, Located, Output, RowCall, fixed_result, next_argument,
         validate_input,
     },
 };
@@ -125,8 +126,9 @@ impl Inputs for ValueRef {
     }
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let bound = *args;
         next_argument(args)?;
         Ok(bound)
@@ -189,8 +191,9 @@ impl Inputs for Variadic<ValueRef> {
     }
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let bound = *args;
         next_argument(args)?;
         args.slot = args.values.len();
@@ -210,6 +213,109 @@ impl Inputs for Variadic<ValueRef> {
         })
     }
 }
+
+/// The scratch charge follows the readers, and is released after their
+/// storage is dropped at the end of the invocation.
+pub struct ByteReaders<'batch> {
+    readers: Vec<Located<'batch, BoundByteSource<'batch>>>,
+    _charge: ByteViewOutputCharge,
+}
+
+macro_rules! variadic_bytes {
+    ($input:ident, $view:ident, $value:ident) => {
+        /// A repeatable, nullable suffix. The invocation owns the bound
+        /// readers; each row borrows them with its two distinct coordinates.
+        pub struct $view<'row, 'control> {
+            readers: &'row [Located<'row, BoundByteSource<'row>>],
+            ordinal: usize,
+            row: usize,
+            work: &'row RowWork<'control>,
+        }
+
+        impl<'row, 'control> $view<'row, 'control> {
+            pub fn len(&self) -> usize {
+                self.readers.len()
+            }
+
+            pub fn is_empty(&self) -> bool {
+                self.readers.is_empty()
+            }
+
+            pub fn iter(
+                &self,
+            ) -> impl ExactSizeIterator<
+                Item = Result<Option<$value<'row, 'row, 'control>>, KernelFailure>,
+            > + '_ {
+                self.readers.iter().map(|reader| {
+                    <$input as Inputs>::read(reader, self.ordinal, self.row, self.work)
+                })
+            }
+        }
+
+        impl private::Inputs for Variadic<$input> {}
+        impl RowInputs for Variadic<$input> {
+            type Values<'batch, 'row, 'control: 'row> = $view<'row, 'control>;
+        }
+
+        impl Inputs for Variadic<$input> {
+            type Bound<'batch> = ByteReaders<'batch>;
+            const READER: RowInput = RowInput::Variadic;
+
+            fn validate(
+                types: &mut dyn Iterator<Item = &FunctionValueType>,
+                work: &mut CompileCheckpoints<'_>,
+            ) -> Result<InputStorage, KernelFailure> {
+                // The selected signature has already enforced its minimum
+                // arity. Every remaining slot must have the right domain;
+                // character widths and physical layouts may differ.
+                let mut suffix = types.peekable();
+                <$input as Inputs>::validate(&mut suffix, work)?;
+                while suffix.peek().is_some() {
+                    <$input as Inputs>::validate(&mut suffix, work)?;
+                }
+                Ok(InputStorage::Scratch)
+            }
+
+            fn bind<'batch>(
+                args: &mut Arguments<'batch>,
+                work: &RowWork<'_>,
+            ) -> Result<Self::Bound<'batch>, KernelFailure> {
+                let count = args
+                    .values
+                    .len()
+                    .checked_sub(args.slot)
+                    .filter(|count| *count != 0)
+                    .ok_or_else(|| invalid("variadic byte reader requires a nonempty suffix"))?;
+                let charge = ByteViewOutputCharge::new(work.host)?;
+                let mut readers = scratch(count, &charge, work)?;
+                for _ in 0..count {
+                    readers.push(<$input as Inputs>::bind(args, work)?);
+                }
+                Ok(ByteReaders {
+                    readers,
+                    _charge: charge,
+                })
+            }
+
+            fn read<'batch, 'row, 'control: 'row>(
+                bound: &'row Self::Bound<'batch>,
+                ordinal: usize,
+                row: usize,
+                work: &'row RowWork<'control>,
+            ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
+                Ok($view {
+                    readers: &bound.readers,
+                    ordinal,
+                    row,
+                    work,
+                })
+            }
+        }
+    };
+}
+
+variadic_bytes!(Text, VariadicText, TextValue);
+variadic_bytes!(Bytes, VariadicBytes, ByteValue);
 
 pub struct ValueWriter<'row, 'control> {
     work: &'row RowWork<'control>,

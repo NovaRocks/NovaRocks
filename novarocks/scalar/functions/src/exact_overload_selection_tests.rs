@@ -50,7 +50,7 @@ impl PureCompileControl for Control {
     }
 }
 fn catalog() -> EngineFunctionCatalog {
-    builtin::catalogue::build_builtin_engine_function_catalog().unwrap()
+    crate::testkit::catalog_with_text_identity()
 }
 fn text_constant(text: &str) -> ConstantValue {
     let ty = FunctionValueType::new(DataType::Utf8View, false);
@@ -91,7 +91,7 @@ fn request(arguments: &[FunctionArgument]) -> FunctionBindingRequest<'_> {
 fn original(catalog: &EngineFunctionCatalog) -> ResolvedFunctionBinding {
     catalog
         .resolve_bound_user(
-            "lower",
+            "test_text_identity",
             FunctionKind::Scalar,
             request(&[value(false)]),
             &Control::default(),
@@ -148,7 +148,7 @@ fn prefixes(call: impl Fn(&Control) -> Result<(), FunctionBindingError>, success
 }
 
 #[test]
-fn exact_overload_lower_reselects_late_nullable_types_without_changing_identity() {
+fn exact_overload_text_reselects_late_nullable_types_without_changing_identity() {
     let catalog = catalog();
     let bound = original(&catalog);
     assert_eq!(
@@ -363,13 +363,13 @@ fn exact_overload_default_resolver_refuses_without_name_resolution_fallback() {
     let actual = catalog();
     let bound = original(&actual);
     let declaration = actual
-        .definition("lower", FunctionKind::Scalar)
+        .definition("test_text_identity", FunctionKind::Scalar)
         .unwrap()
         .binding_declaration()
         .unwrap()
         .clone();
     let definition = FunctionDefinition::try_new_bound(
-        "lower",
+        "test_text_identity",
         FunctionVisibility::Public,
         declaration,
         Arc::new(DeclarationOnlyResolver),
@@ -457,7 +457,7 @@ fn exact_overload_each_small_callback_keeps_first_control_cause_and_ordinary_foo
 }
 
 #[test]
-fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_lower_profile() {
+fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_text_profile() {
     let catalog = catalog();
     let bound = original(&catalog);
     let fields = (0..320)
@@ -747,7 +747,8 @@ fn exact_trusted_resolution_uses_original_metadata_without_auto_fallback() {
         true,
     );
     let absent =
-        FunctionOverloadId::try_new("builtin.scalar/lower/absent-common-coercion/v1").unwrap();
+        FunctionOverloadId::try_new("builtin.scalar/test_text_identity/absent-common-coercion/v1")
+            .unwrap();
     prefixes(
         |control| {
             catalog

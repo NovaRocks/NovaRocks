@@ -158,9 +158,8 @@ impl MergedPart {
             definition,
         } in self.overloads
         {
-            let identity =
-                FunctionOverloadId::try_new(format!("builtin.scalar/{name}/{canonical}"))
-                    .map_err(|error| catalogue_error("authored scalar overload", error))?;
+            let identity = super::scalar_overload_id(name, &canonical)
+                .map_err(|error| catalogue_error("authored scalar overload", error))?;
             if visibility == FunctionVisibility::Public {
                 let mut signature = definition.signature.public_signature(None);
                 signature.description = description.into();
@@ -494,6 +493,7 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         })
     }
 
+    // Design: ADR-0331 (docs/adr/ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md)
     fn admit_selected_profile_observed(
         &self,
         selected: &FunctionBindingSelection,

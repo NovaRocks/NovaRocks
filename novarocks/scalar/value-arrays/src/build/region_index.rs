@@ -114,6 +114,7 @@ impl<A: Allocator + Clone> RegionIndex<A> {
         &mut self,
         regions: &[Region<A>],
         rows: usize,
+        single_output: bool,
         growth: &mut Growth<'_, E>,
         work: &mut Work<'_, E>,
     ) -> Result<(), WriteFailure<E>> {
@@ -128,7 +129,7 @@ impl<A: Allocator + Clone> RegionIndex<A> {
             .filter(|&n| n != 0 && Layout::array::<Slot>(n).is_ok())
             .unwrap_or(self.used + 1);
         let mut replacement = Self::new(self.slots.allocator().clone());
-        reserve(&mut replacement.slots, count, rows, growth)?;
+        reserve(&mut replacement.slots, count, rows, single_output, growth)?;
         replacement.initialize(count, work)?;
         for entry in &self.slots[..self.used] {
             work(1).map_err(ValueFailure::Caller)?;

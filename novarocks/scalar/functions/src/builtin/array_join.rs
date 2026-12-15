@@ -27,8 +27,6 @@ use novarocks_scalar_types::{
 
 use super::array_scalar_output::scratch;
 use super::json_sql_selected::{RowFailure, RowWork};
-use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::SelectedStrings;
 use super::value_conversion_temporal::TemporalTextCast;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::cast::{CastPrepareError, CastRowResult, PreparedCastRecipe};
@@ -37,6 +35,10 @@ use crate::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use crate::opaque_memory::OpaqueRetainedCharge;
 use crate::scalar_output_operation::with_scalar_output_peak;
 use crate::selected_copy::{ByteViewOutputCharge, checked_utf8_output_offset};
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+use crate::selected_strings::SelectedStrings;
 use crate::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, KernelEvaluationControl,
     KernelFailure, RowDataError, ScalarCallContract, ScalarCallInput, SelectedValues,

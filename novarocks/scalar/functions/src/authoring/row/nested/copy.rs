@@ -124,7 +124,12 @@ impl Column {
                 }
             }
             _ if let Some(bytes) = &mut self.bytes => {
-                bytes.copy(source.column.byte_source()?, source.position, ctx.work)?;
+                bytes.copy(
+                    source.column.byte_source()?,
+                    source.column.array,
+                    source.position,
+                    ctx.work,
+                )?;
             }
             _ => self.copy_fixed(binding, source, ctx)?,
         }

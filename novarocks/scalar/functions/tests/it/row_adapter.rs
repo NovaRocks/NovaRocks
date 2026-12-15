@@ -1071,3 +1071,5 @@ fn paired_comparison_releases_scratch_at_every_control_refusal() {
         assert_eq!(host.outstanding(), 0);
     }
 }
+
+mod variadic_bytes;

@@ -81,12 +81,25 @@ pub(super) fn definition(
     resolver: BuiltinScalarResolver,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let owner = Arc::new(ControlOwner::new(name, declaration, resolver)?);
-    FunctionDefinition::try_new_pure_control(name, FunctionVisibility::Public, owner).map_err(
-        |error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "builtin scalar pure control owner",
-            value: error.to_string().into(),
-        },
-    )
+    let definition = match owner.operation {
+        ControlOperation::OrderedRegexp(operation) => {
+            let profile = crate::ordered_regexp::RegexpProfile::F10 {
+                function: owner.declaration.function_id().clone(),
+                operation,
+            };
+            FunctionDefinition::try_new_control_with_regexp(
+                name,
+                FunctionVisibility::Public,
+                owner,
+                Some(profile),
+            )
+        }
+        _ => FunctionDefinition::try_new_pure_control(name, FunctionVisibility::Public, owner),
+    };
+    definition.map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+        subject: "builtin scalar pure control owner",
+        value: error.to_string().into(),
+    })
 }
 
 struct ControlOwner {

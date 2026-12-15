@@ -1321,6 +1321,18 @@ fn exact_control_intrinsic_coalesce_fresh_frozen_keeps_descriptor_and_skips_ordi
         let PreparedPureKernel::ControlIntrinsic(contract) = specialization.prepared() else {
             panic!("control ABI must return its exact intrinsic descriptor")
         };
+        let unexpected = crate::ordered_regexp::RegexpProfile::F10 {
+            function: contract.function_id().clone(),
+            operation: crate::builtin::regexp_count::f10::RegexpOperation::Count,
+        };
+        assert!(
+            prepared_control_call(
+                Arc::clone(contract),
+                Some(&unexpected),
+                &CompileControl::default()
+            )
+            .is_err()
+        );
         assert!(Arc::ptr_eq(contract.selected_owner(), &selected));
         assert_eq!(contract.effects(), &frozen_facts);
         assert_eq!(contract.context(), context().into());

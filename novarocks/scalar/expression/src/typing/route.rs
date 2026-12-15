@@ -16,10 +16,9 @@
 // under the License.
 
 use super::{ChildTyping, TypingError};
-use arrow::datatypes::DataType;
-use novarocks_functions::FunctionBindingError;
-use novarocks_scalar_types::{
-    CharacterKind, FunctionOverloadId, ValueKind, trino_can_coerce_scalar,
+use novarocks_functions::{
+    FunctionBindingError,
+    authoring::{ScalarCallDiagnostic, diagnose_unmatched_scalar},
 };
 
 /// Project existing unavailable declarations after actual catalogue selection.
@@ -42,58 +41,47 @@ pub(super) fn selection_error(
     ) {
         return error.into();
     }
-    let text = |child: &ChildTyping| {
-        trino_can_coerce_scalar(child.value_type.value_type().kind(), &ValueKind::String)
-    };
-    let bigint = |child: &ChildTyping| {
-        trino_can_coerce_scalar(
-            child.value_type.value_type().kind(),
-            &ValueKind::Scalar(DataType::Int64),
-        )
-    };
-    let overload = match (name, children) {
-        ("format", [template, _, ..]) => {
-            let actual = template.value_type.value_type().kind();
-            let varchar = matches!(actual, ValueKind::String)
-                || matches!(actual, ValueKind::BoundedCharacter(character)
-                    if character.kind() == CharacterKind::Varchar);
-            if !varchar {
-                return TypingError::TypeMismatch(format!(
-                    "Type of first argument to format() must be VARCHAR (actual: {actual:?})"
-                ));
-            }
-            "builtin.scalar/format/trino-variadic-v1"
+    let arguments = children
+        .iter()
+        .map(|child| child.value_type.value_type().kind());
+    match diagnose_unmatched_scalar(name, arguments) {
+        Some(ScalarCallDiagnostic::Binding(error)) => error.into(),
+        Some(ScalarCallDiagnostic::TypeMismatch(message)) => TypingError::TypeMismatch(message),
+        None => error.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::typing::ChildForm;
+    use arrow::datatypes::DataType;
+    use novarocks_scalar_types::{CompileControlError, FunctionValueType};
+
+    #[test]
+    fn unavailable_shape_does_not_replace_other_selection_errors() {
+        let child = ChildTyping {
+            value_type: FunctionValueType::new(DataType::Utf8, false),
+            constant: None,
+            form: ChildForm::Other,
+        };
+        let children = [child.clone(), child];
+        for error in [
+            FunctionBindingError::HiddenFunction,
+            FunctionBindingError::InvalidBinding("selected binding".into()),
+        ] {
+            assert!(matches!(
+                selection_error("format", &children, error.clone()),
+                TypingError::Binding(actual) if actual == error
+            ));
         }
-        ("$overlay", [source, replacement, start])
-            if text(source) && text(replacement) && bigint(start) =>
-        {
-            "builtin.scalar/$overlay/trino-varchar-three-v1"
-        }
-        ("$overlay", [source, replacement, start, length])
-            if text(source) && text(replacement) && bigint(start) && bigint(length) =>
-        {
-            "builtin.scalar/$overlay/trino-varchar-four-v1"
-        }
-        ("trim" | "ltrim" | "rtrim", [source, characters]) if text(source) && text(characters) => {
-            let character = matches!(
-                source.value_type.value_type().kind(),
-                ValueKind::BoundedCharacter(source) if source.kind() == CharacterKind::Char
-            );
-            match (name, character) {
-                ("trim", false) => "builtin.scalar/trim/trino-varchar-codepoints-v1",
-                ("trim", true) => "builtin.scalar/trim/trino-char-codepoints-v1",
-                ("ltrim", false) => "builtin.scalar/ltrim/trino-varchar-codepoints-v1",
-                ("ltrim", true) => "builtin.scalar/ltrim/trino-char-codepoints-v1",
-                ("rtrim", false) => "builtin.scalar/rtrim/trino-varchar-codepoints-v1",
-                ("rtrim", true) => "builtin.scalar/rtrim/trino-char-codepoints-v1",
-                _ => unreachable!("checked trim name"),
-            }
-        }
-        ("format" | "$overlay", _) => return FunctionBindingError::NoMatchingOverload.into(),
-        _ => return error.into(),
-    };
-    FunctionBindingError::UnavailableImplementation(
-        FunctionOverloadId::try_new(overload).expect("valid unavailable string overload identity"),
-    )
-    .into()
+        assert!(matches!(
+            selection_error(
+                "format",
+                &children,
+                FunctionBindingError::Control(CompileControlError::Cancelled)
+            ),
+            TypingError::Control(CompileControlError::Cancelled)
+        ));
+    }
 }

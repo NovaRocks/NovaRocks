@@ -553,7 +553,7 @@ fn trim_shares_the_catalogue_binding_and_result_type() {
         &root.kind,
         ExprKind::FunctionCall { function, .. } if function.function_id.as_str() == "builtin.scalar/trim/v1"
     ));
-    // The original TRIM signature declares a conservatively nullable result.
+    // TRIM remains conservatively nullable and produces the canonical text layout.
     assert_eq!(root.ty, FunctionValueType::new(DataType::Utf8View, true));
 }
 

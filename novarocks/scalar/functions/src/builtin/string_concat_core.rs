@@ -35,20 +35,6 @@ pub enum ConcatLength {
     Value(usize),
 }
 
-impl ConcatLength {
-    pub(super) fn data_error(self, ordinal: usize) -> Option<crate::RowDataError> {
-        (self == Self::TooLong).then(|| {
-            crate::RowDataError::with_reason(
-                ordinal,
-                crate::DataFailureReason::Domain(
-                    novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT,
-                ),
-                "Concatenated string is too large",
-            )
-        })
-    }
-}
-
 /// Measure CONCAT, stopping row reads at the first NULL or exceeded byte cap.
 pub fn concat_length_observed<'s, T: AsRef<[u8]> + ?Sized + 's, C, E>(
     arguments: usize,

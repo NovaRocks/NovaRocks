@@ -20,9 +20,11 @@
 //! Selected Trino split_to_map with per-row parsing and failure attribution.
 use std::{collections::HashSet, sync::Arc};
 
-use super::string_case::{observe_view_work, view_write_failure};
-use super::string_measure::SelectedStrings;
 use crate::selected_copy::ByteViewOutputCharge;
+use crate::selected_copy::{
+    byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
+};
+use crate::selected_strings::SelectedStrings;
 use arrow_array::{
     ArrayRef, MapArray, StructArray,
     builder::{MapBuilder, MapFieldNames, StringBuilder},

@@ -22,7 +22,6 @@ mod byte_writer;
 mod cast;
 mod collection_functions;
 mod comparison;
-mod from_binary;
 mod inlist;
 mod kernel_control;
 mod legacy_catalogue;
