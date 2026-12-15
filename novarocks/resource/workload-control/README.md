@@ -46,7 +46,7 @@ cutover; it no longer implements `Clone`.
   replacement do not do so. A logical execution can start only once. Track its
   running work, unknown creates and cleanup until each original obligation
   settles or tracking ends with the remote outcome still unknown. See
-  [ADR-0328](../../../docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md).
+  [ADR-0329](../../../docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md).
 - Queue declarations count actual retained capacity once. Backing memory also
   needs a local allocation charge. Product object locks remain external: acquire
   one condition, try the other without waiting, and return the stage/requeue when

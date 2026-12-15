@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0328
+    scope: "FE prepayment per control or observation send. Ordinary admission, attempt decisions and custody through actual exit remain active."
+    link: "ADR-0328-isolate-frontend-control-sends-and-observation-connections.md"
   - id: ADR-0237
     scope: "The bridge between the asynchronous QA actor and the pure attempt core, including active-owner and drive interfaces. Pure attempt decisions, ordered observations, original transport custody and per-send-generation admission remain active."
     link: "ADR-0237-pure-logical-execution-and-original-host-custody.md"

@@ -48,76 +48,77 @@ fn expected(name: &str, ty: &DataType) -> i64 {
 }
 
 #[test]
-fn original_nine_frames_keep_fresh_values_and_always_bitmap_through_alias_last_free() {
+fn narrow_shift_frames_keep_values_and_required_validity_until_the_last_alias() {
     let _ = novarocks_server_application::memory_observation::snapshot();
     for ty in [DataType::Int8, DataType::Int16, DataType::Int32] {
         for name in NAMES {
-            let (memory, binding) = binding();
-            let (runtime, _pump) = runtime(memory);
-            let program = program_typed(name, &ty, &binding);
-            let input = batch(&program, false, 4096);
-            let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
-                program.clone(),
-                site(&program),
-                runtime.clone(),
-                task(&binding),
-                Some(binding.clone()),
-            )
-            .unwrap();
-            let output = attributed(&binding, || frame.evaluate(&input).unwrap());
-            assert_eq!(output.data_type(), &ty);
-            assert_eq!(result_rows(&output), vec![Some(expected(name, &ty)); 4096]);
-            let (values, bitmap) = result_backings(&output);
-            let bitmap = bitmap.expect("original safe unary_opt always creates validity");
-            assert_ne!(values.data_ptr(), bitmap.data_ptr());
-            assert_eq!(bitmap.capacity(), 512);
-            // SAFETY: both live allocations are the original standard narrow
-            // output born under this target's sole shipping GLOBAL.
-            let value_tag = unsafe { original_shift_tag(&values) };
-            let bitmap_tag = unsafe { original_shift_tag(&bitmap) };
-            assert_origin(value_tag, &binding);
-            assert_origin(bitmap_tag, &binding);
-            eprintln!(
-                "Frame source={name} width={ty:?} rows=4096 values_capacity={} bitmap_capacity={} values_record={value_tag:?} bitmap_record={bitmap_tag:?} scope={:?}",
-                values.capacity(),
-                bitmap.capacity(),
-                binding.memory_scope().unwrap().record_ref()
-            );
-            for argument in input.columns() {
-                let (source, _) = result_backings(argument);
-                assert_ne!(source.data_ptr(), values.data_ptr());
-                assert_ne!(source.data_ptr(), bitmap.data_ptr());
-                // SAFETY: input came from the shared fixture's standard Vec
-                // producer outside any query grant, under the same GLOBAL.
-                let input_tag = unsafe { original_shift_tag(&source) };
-                assert_ne!(input_tag, binding.memory_scope().unwrap().record_ref());
-            }
-            let slice = output.slice(11, 3000);
-            let (sliced_values, sliced_bitmap) = result_backings(&slice);
-            let sliced_bitmap = sliced_bitmap.unwrap();
-            assert_eq!(sliced_values.data_ptr(), values.data_ptr());
-            assert_eq!(sliced_values.capacity(), values.capacity());
-            assert_eq!(sliced_bitmap.data_ptr(), bitmap.data_ptr());
-            assert_eq!(sliced_bitmap.capacity(), bitmap.capacity());
-            // SAFETY: slicing retains both SAME original allocations. Tail
-            // address is their original base/capacity, not a visible offset.
-            assert_eq!(unsafe { original_shift_tag(&sliced_values) }, value_tag);
-            assert_eq!(unsafe { original_shift_tag(&sliced_bitmap) }, bitmap_tag);
-            drop(frame);
-            drop(program);
-            drop(input);
-            drop(output);
-            drop(slice);
-            drop(sliced_values);
-            drop(sliced_bitmap);
-            assert_origin(value_tag, &binding);
-            assert_origin(bitmap_tag, &binding);
-            runtime.shutdown_driver_execution().unwrap();
-            drop(runtime);
-            if ty == DataType::Int16 {
-                last_free(binding, vec![bitmap, values], vec![bitmap_tag, value_tag]);
-            } else {
-                last_free(binding, vec![values, bitmap], vec![value_tag, bitmap_tag]);
+            for nullable in [false, true] {
+                let (memory, binding) = binding();
+                let (runtime, _pump) = runtime(memory);
+                let program = program_typed(name, &ty, &binding);
+                let input = batch(&program, nullable, 4096);
+                let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+                    program.clone(),
+                    site(&program),
+                    runtime.clone(),
+                    task(&binding),
+                    Some(binding.clone()),
+                )
+                .unwrap();
+                let output = attributed(&binding, || frame.evaluate(&input).unwrap());
+                assert_eq!(output.data_type(), &ty);
+                let expected = (0..4096)
+                    .map(|row| (!nullable || row % 3 != 0).then(|| expected(name, &ty)))
+                    .collect::<Vec<_>>();
+                assert_eq!(result_rows(&output), expected);
+                let (values, bitmap) = result_backings(&output);
+                assert_eq!(bitmap.is_some(), nullable);
+                if let Some(validity) = &bitmap {
+                    assert_ne!(values.data_ptr(), validity.data_ptr());
+                    assert_eq!(validity.capacity(), 512);
+                }
+                let slice = output.slice(11, 3000);
+                let (sliced_values, sliced_bitmap) = result_backings(&slice);
+                assert_eq!(sliced_bitmap.is_some(), nullable);
+                let mut buffers = vec![values];
+                buffers.extend(bitmap);
+                let mut tags = Vec::new();
+                for (original, alias) in buffers
+                    .iter()
+                    .zip(std::iter::once(sliced_values).chain(sliced_bitmap))
+                {
+                    assert_eq!(alias.data_ptr(), original.data_ptr());
+                    assert_eq!(alias.capacity(), original.capacity());
+                    // SAFETY: the primitive builder allocated these live buffers
+                    // under this target's GLOBAL. Slicing keeps the same base.
+                    let tag = unsafe { original_shift_tag(original) };
+                    assert_origin(tag, &binding);
+                    // SAFETY: the alias retains that original allocation.
+                    assert_eq!(unsafe { original_shift_tag(&alias) }, tag);
+                    tags.push(tag);
+                }
+                for argument in input.columns() {
+                    let (source, _) = result_backings(argument);
+                    for buffer in &buffers {
+                        assert_ne!(source.data_ptr(), buffer.data_ptr());
+                    }
+                    // SAFETY: input came from the shared fixture's standard Vec
+                    // producer outside any query grant, under the same GLOBAL.
+                    let input_tag = unsafe { original_shift_tag(&source) };
+                    assert_ne!(input_tag, binding.memory_scope().unwrap().record_ref());
+                }
+                drop(frame);
+                drop(program);
+                drop(input);
+                drop(output);
+                drop(slice);
+                runtime.shutdown_driver_execution().unwrap();
+                drop(runtime);
+                if ty == DataType::Int16 {
+                    buffers.reverse();
+                    tags.reverse();
+                }
+                last_free(binding, buffers, tags);
             }
         }
     }
@@ -300,13 +301,19 @@ fn original_sparse_and_broadcast_wrappers_keep_selected_rows_with_original_argum
                         .collect::<Vec<_>>()
                 );
                 let (values, bitmap) = result_backings(&output);
-                let bitmap = bitmap.unwrap();
-                // SAFETY: original standard wrapper backings, same sole GLOBAL;
-                // sparse/broadcast arguments do not replace the output producer.
-                let value_tag = unsafe { original_shift_tag(&values) };
-                let bitmap_tag = unsafe { original_shift_tag(&bitmap) };
-                assert_origin(value_tag, &binding);
-                assert_origin(bitmap_tag, &binding);
+                assert_eq!(bitmap.is_some(), !scalar_source);
+                let mut buffers = vec![values];
+                buffers.extend(bitmap);
+                let tags = buffers
+                    .iter()
+                    .map(|buffer| {
+                        // SAFETY: the primitive builder created these buffers
+                        // under this target's GLOBAL for the selected rows.
+                        let tag = unsafe { original_shift_tag(buffer) };
+                        assert_origin(tag, &binding);
+                        tag
+                    })
+                    .collect();
                 drop(wrapper);
                 drop(output);
                 drop(source_scalar);
@@ -315,7 +322,7 @@ fn original_sparse_and_broadcast_wrappers_keep_selected_rows_with_original_argum
                 drop(program);
                 runtime.shutdown_driver_execution().unwrap();
                 drop(runtime);
-                last_free(binding, vec![values, bitmap], vec![value_tag, bitmap_tag]);
+                last_free(binding, buffers, tags);
             }
         }
     }

@@ -677,7 +677,7 @@ async fn run(domain_error: bool) {
     assert!(
         old_authority
             .action_source(joint::JointLane::Settlement, quote)
-            .is_ok()
+            .is_err()
     );
     tail.try_window_alias()
         .unwrap()

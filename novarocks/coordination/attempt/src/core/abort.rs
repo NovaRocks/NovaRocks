@@ -714,6 +714,8 @@ mod tests {
         ));
         assert!(!execution.participation_never_established(participation));
         assert!(Aborts::still_requires_abort(&execution, participation));
+        execution.stop_after_local_admission_refusal();
+        assert!(!Aborts::still_requires_abort(&execution, participation));
         assert_eq!(
             execution.prior_lifecycle_participation(&grant),
             Some(participation)
@@ -726,7 +728,7 @@ mod tests {
                 .unwrap()
                 .needs_admission_ticket()
         );
-        assert!(Aborts::still_requires_abort(&execution, participation));
+        assert!(!Aborts::still_requires_abort(&execution, participation));
     }
 
     #[test]

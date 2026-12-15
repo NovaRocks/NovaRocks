@@ -84,6 +84,7 @@ pub(crate) fn json_path_fixed_cast(
 }
 
 pub(crate) mod map_mode;
+mod round_cast_text;
 mod row_mode;
 #[path = "cast/selected.rs"]
 mod selected;
@@ -2355,7 +2356,7 @@ impl PreparedCastRecipe {
                     .value(row);
                 let value = match carrier_target {
                     Target::Signed(width) => {
-                        let parsed = crate::builtin::round_cast_text::parse_i64(text, &mut work)?;
+                        let parsed = round_cast_text::parse_i64(text, &mut work)?;
                         parsed
                             .and_then(|number| match width {
                                 SignedWidth::I8 => i8::try_from(number).ok().map(i64::from),
@@ -2371,9 +2372,8 @@ impl PreparedCastRecipe {
                             work.step()?;
                         }
                         let trimmed = text.trim();
-                        let integer =
-                            crate::builtin::round_cast_text::parse_i64(trimmed, &mut work)?
-                                .and_then(|value| i32::try_from(value).ok());
+                        let integer = round_cast_text::parse_i64(trimmed, &mut work)?
+                            .and_then(|value| i32::try_from(value).ok());
                         integer
                             .map(|value| value != 0)
                             .or_else(|| {

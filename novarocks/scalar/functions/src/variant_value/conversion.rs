@@ -41,6 +41,12 @@ fn duplicate_key() -> RowFailure {
     }
 }
 
+impl From<VariantError> for RowFailure {
+    fn from(value: VariantError) -> Self {
+        Self::Outer(KernelFailure::from_domain(value))
+    }
+}
+
 impl From<JsonError> for RowFailure {
     fn from(error: JsonError) -> Self {
         match error {

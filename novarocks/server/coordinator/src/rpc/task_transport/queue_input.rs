@@ -173,11 +173,7 @@ impl RpcTaskOperationSink {
             };
             // The original grant retains this actual creation/new-backing
             // quote; the process/target queue budget is reserved below.
-            let lane = if request.requires_control_progress() {
-                JointLane::Settlement
-            } else {
-                JointLane::Foreground
-            };
+            let lane = JointLane::Foreground;
             match self
                 .authority
                 .begin_queued_input_when_available(lane, quote)

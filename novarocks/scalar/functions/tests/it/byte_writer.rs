@@ -32,7 +32,8 @@ use novarocks_functions::{
     authoring::{
         CharacterWidth, FunctionNullBehavior, PureCompileControl, Signature, TypeSpec,
         row::{
-            BorrowedText, RowFailure, RowFunction, RowResult, RowWork, Text, TextValue, TextWriter,
+            BorrowedText, Integer, RowFailure, RowFunction, RowResult, RowWork, Text,
+            TextPreflight, TextValue, TextWriter, Variant, VariantWriter,
         },
     },
     testkit::CountingAllocator,
@@ -420,4 +421,421 @@ fn byte_output_capacity_refuses_the_first_growth_and_refunds_without_publication
     assert_eq!(calls.load(Ordering::Relaxed), 1);
     assert_eq!(host.reservation_totals(), (0, 0));
     assert_eq!(host.outstanding(), 0);
+}
+
+#[derive(Clone, Default)]
+struct Measured {
+    measurements: Arc<AtomicUsize>,
+    writes: Arc<AtomicUsize>,
+}
+
+impl RowFunction for Measured {
+    type Inputs = BorrowedText;
+    type Output = Text;
+    type State = ();
+    const TEXT_PREFLIGHT: TextPreflight = TextPreflight::Batch;
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn measure<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<&'batch str>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<usize>, RowFailure> {
+        self.measurements.fetch_add(1, Ordering::Relaxed);
+        match value.unwrap() {
+            "bad" => Err(RowFailure::Data(RowDataError::new(
+                0,
+                "measurement rejected",
+            ))),
+            "null" => Ok(RowResult::Null),
+            "huge" => Ok(RowResult::Value(i32::MAX as usize)),
+            "small" => Ok(RowResult::Value(1)),
+            text => Ok(RowResult::Value(text.len())),
+        }
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<&'batch str>,
+        writer: &mut TextWriter<'row, 'control>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        let text = value.unwrap();
+        if text == "bad" {
+            return Err(RowFailure::Data(RowDataError::new(0, "writer rejected")));
+        }
+        writer.append(text)?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn batch_preflight_measures_only_demanded_rows_and_skips_failed_payloads() {
+    let body = Measured::default();
+    let catalog = catalogue(
+        signature(true),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        body.clone(),
+    );
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Utf8, true)],
+        Some(host.clone()),
+    );
+    assert!(!instance.permits_selected_row_reuse());
+    assert!(instance.supports_scalar_broadcast(0));
+    assert!(!instance.supports_scalar_broadcast(1));
+    let input: ArrayRef = Arc::new(StringArray::from(vec![
+        Some("huge"),
+        Some("ok"),
+        Some("bad"),
+        None,
+        Some("null"),
+        Some("é"),
+    ]));
+    let args = [EvaluatedArgument::Column(&input)];
+    let rows = instance
+        .evaluate(
+            Selection::try_sparse(6, &[1, 2, 3, 4, 5]).unwrap(),
+            &args,
+            &Control,
+        )
+        .unwrap();
+    let values = rows
+        .values()
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(
+        values.iter().collect::<Vec<_>>(),
+        [Some("ok"), None, None, None, Some("é")]
+    );
+    let [error] = rows.errors() else {
+        panic!("one measured error")
+    };
+    assert_eq!(error.selected_ordinal(), 1);
+    assert_eq!(error.message(), "measurement rejected");
+    assert_eq!(body.measurements.load(Ordering::Relaxed), 4);
+    assert_eq!(body.writes.load(Ordering::Relaxed), 2);
+    assert!(host.outstanding() > 0);
+    drop(rows);
+    assert_eq!(host.outstanding(), 0);
+
+    let mut view = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Utf8View, true)],
+        Some(host.clone()),
+    );
+    assert!(view.permits_selected_row_reuse());
+    assert!(view.supports_scalar_broadcast(0));
+    let input: ArrayRef = Arc::new(StringViewArray::from(vec!["huge", "bad"]));
+    let args = [EvaluatedArgument::Column(&input)];
+    let rows = view.evaluate(Selection::all(2), &args, &Control).unwrap();
+    assert_eq!(body.measurements.load(Ordering::Relaxed), 4);
+    assert_eq!(body.writes.load(Ordering::Relaxed), 4);
+    assert_eq!(rows.errors()[0].message(), "writer rejected");
+    drop(rows);
+    assert_eq!(host.outstanding(), 0);
+}
+
+#[test]
+fn measured_offset_refusal_and_funding_precede_writing_and_roll_back_the_call() {
+    for (text, capacity, writes) in [
+        ("huge", 128 * 1024, 0),
+        ("ok", 2 * size_of::<Option<usize>>(), 0),
+        ("small", 128 * 1024, 1),
+    ] {
+        let body = Measured::default();
+        let catalog = catalogue(
+            signature(true),
+            FunctionNullBehavior::Strict,
+            FunctionIntrinsicRowError::MayRaise,
+            body.clone(),
+        );
+        let host = Arc::new(CountingAllocator::new(capacity));
+        let mut instance = instantiate(
+            &catalog,
+            &[FunctionValueType::new(DataType::Utf8, true)],
+            Some(host.clone()),
+        );
+        let actual: ArrayRef = Arc::new(StringArray::from(vec![text]));
+        let args = [EvaluatedArgument::Scalar(&actual)];
+        let error = instance
+            .evaluate(Selection::all(2), &args, &Control)
+            .unwrap_err();
+        if text == "small" {
+            assert!(matches!(error, KernelFailure::InvalidProgram(_)));
+        } else {
+            assert!(matches!(error, KernelFailure::ResourceExhausted));
+        }
+        assert_eq!(body.measurements.load(Ordering::Relaxed), 2);
+        assert_eq!(body.writes.load(Ordering::Relaxed), writes);
+        assert_eq!(host.outstanding(), 0);
+        assert!(matches!(
+            instance.evaluate(Selection::all(2), &args, &Control),
+            Err(KernelFailure::InstanceFailed)
+        ));
+    }
+}
+
+struct CheckExtent(Arc<AtomicUsize>);
+
+impl RowFunction for CheckExtent {
+    type Inputs = BorrowedText;
+    type Output = Text;
+    type State = ();
+    const TEXT_PREFLIGHT: TextPreflight = TextPreflight::Row;
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<&'batch str>,
+        writer: &mut TextWriter<'row, 'control>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let text = value.unwrap();
+        if writer.is_view() {
+            writer.check_lower_bound(if text == "huge" {
+                u32::MAX as usize + 1
+            } else {
+                1
+            })?;
+            writer.preflight(text.len())?;
+        } else {
+            writer.preflight(1)?;
+            writer.preflight(if text == "huge" {
+                i32::MAX as usize - 1
+            } else {
+                text.len() - 1
+            })?;
+        }
+        self.0.fetch_add(1, Ordering::Relaxed);
+        writer.append(text)?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn row_preflight_checks_the_committed_offset_or_one_view_before_expansion() {
+    for layout in [DataType::Utf8, DataType::Utf8View] {
+        let expanded = Arc::new(AtomicUsize::new(0));
+        let catalog = catalogue(
+            signature(true),
+            FunctionNullBehavior::Strict,
+            FunctionIntrinsicRowError::NoRowError,
+            CheckExtent(expanded.clone()),
+        );
+        let host = Arc::new(CountingAllocator::new(128 * 1024));
+        let mut instance = instantiate(
+            &catalog,
+            &[FunctionValueType::new(layout.clone(), true)],
+            Some(host.clone()),
+        );
+        assert_eq!(
+            instance.permits_selected_row_reuse(),
+            layout == DataType::Utf8View
+        );
+        assert!(instance.supports_scalar_broadcast(0));
+        let input: ArrayRef = if layout == DataType::Utf8 {
+            Arc::new(StringArray::from(vec!["ok", "huge"]))
+        } else {
+            Arc::new(StringViewArray::from(vec!["ok", "huge"]))
+        };
+        let args = [EvaluatedArgument::Column(&input)];
+        let error = instance
+            .evaluate(Selection::all(2), &args, &Control)
+            .unwrap_err();
+        assert!(matches!(error, KernelFailure::Source(_)), "{error:?}");
+        assert_eq!(expanded.load(Ordering::Relaxed), 1);
+        assert_eq!(host.outstanding(), 0);
+        let (reserved, refunded) = host.reservation_totals();
+        assert!(reserved > 0);
+        assert_eq!(reserved, refunded);
+    }
+}
+
+struct CopyVariant;
+
+impl RowFunction for CopyVariant {
+    type Inputs = Variant;
+    type Output = Variant;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<&'batch [u8]>,
+        writer: &mut VariantWriter<'row, 'control>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        writer.append(value.unwrap())?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn variant_output_requires_a_host_and_never_uses_the_plain_binary_domain() {
+    use novarocks_functions::{
+        FunctionArgument, PreparedPureKernel, ScalarEvaluationInstance,
+        testkit::{CallBinding, CallCase},
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::Variant], TypeSpec::Variant),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::NoRowError,
+        CopyVariant,
+    );
+    let value_type = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Variant,
+    )
+    .unwrap();
+    let args = [FunctionArgument::Value {
+        value_type,
+        constant: None,
+    }];
+    let name = "test_row_body";
+    let call = CallCase::scalar(name, &catalog, CallBinding::User(name), &args);
+    let bound = call.bind(&Control).unwrap();
+    let prepared = call.prepare_fresh(&bound, &Control).unwrap();
+    let PreparedPureKernel::Scalar(kernel) = prepared.into_prepared() else {
+        panic!("expected a scalar kernel")
+    };
+    assert!(matches!(
+        ScalarEvaluationInstance::instantiate(Arc::clone(&kernel)),
+        Err(KernelFailure::InvalidProgram(_))
+    ));
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let mut instance =
+        ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone())).unwrap();
+    let array: ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from(vec![
+        Some(&[5_u8, 0, 0, 0, 1, 0, 0, 12, 7][..]),
+        None,
+    ]));
+    let args = [EvaluatedArgument::Column(&array)];
+    let result = instance
+        .evaluate(Selection::all(2), &args, &Control)
+        .unwrap();
+    assert_eq!(result.values().to_data(), array.to_data());
+    assert!(host.outstanding() > 0);
+    drop(result);
+    assert_eq!(host.outstanding(), 0);
+
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::Binary], TypeSpec::Binary),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::NoRowError,
+        CopyVariant,
+    );
+    let args = [FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Binary, true),
+        constant: None,
+    }];
+    let call = CallCase::scalar(name, &catalog, CallBinding::User(name), &args);
+    let bound = call.bind(&Control).unwrap();
+    assert!(call.prepare_fresh(&bound, &Control).is_err());
+}
+
+struct WithDiagnostic;
+
+impl RowFunction for WithDiagnostic {
+    type Inputs = BorrowedText;
+    type Output = Integer;
+    type State = ();
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<&'batch str>,
+        _: &mut (),
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<i32>, RowFailure> {
+        match value.unwrap() {
+            "ok" => Ok(RowResult::Value(2)),
+            bad => Err(work.diagnostic(
+                DataFailureReason::InvalidValue,
+                format_args!("bad value: {bad}"),
+            )),
+        }
+    }
+}
+
+#[test]
+fn variable_diagnostics_and_fixed_output_retain_only_their_own_host_backing() {
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::Utf8], TypeSpec::Int32),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        WithDiagnostic,
+    );
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let ty = FunctionValueType::new(DataType::Utf8, true);
+    let mut instance = instantiate(&catalog, std::slice::from_ref(&ty), Some(host.clone()));
+    assert!(instance.invocation_resource_profile().is_none());
+    assert!(instance.permits_selected_row_reuse());
+    assert!(instance.supports_scalar_broadcast(0));
+    let input: ArrayRef = Arc::new(StringArray::from(vec!["ok", "failed", "ok"]));
+    let args = [EvaluatedArgument::Column(&input)];
+    let result = instance
+        .evaluate(Selection::all(3), &args, &Control)
+        .unwrap();
+    let error = result.errors()[0].clone();
+    assert_eq!(error.selected_ordinal(), 1);
+    assert_eq!(error.message(), "bad value: failed");
+    let alias = Arc::clone(result.values());
+    drop(result);
+    let both = host.outstanding();
+    drop(error);
+    assert!(host.outstanding() > 0 && host.outstanding() < both);
+    drop(alias);
+    assert_eq!(host.outstanding(), 0);
+    let refused = Arc::new(CountingAllocator::new(0));
+    let mut instance = instantiate(&catalog, &[ty], Some(refused.clone()));
+    assert!(matches!(
+        instance.evaluate(Selection::all(3), &args, &Control),
+        Err(KernelFailure::ResourceExhausted)
+    ));
+    assert_eq!(refused.outstanding(), 0);
 }

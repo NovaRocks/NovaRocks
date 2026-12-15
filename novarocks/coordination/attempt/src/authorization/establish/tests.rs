@@ -675,3 +675,36 @@ fn only_typed_budget_and_same_operation_unknown_history_author_replay_exhaustion
         }
     }
 }
+
+#[test]
+fn local_refusal_settles_only_the_unsent_replay() {
+    use crate::authorization::observations::{EstablishObservation, ObservedDispatch};
+    let mut g = gate(2);
+    authorize(&mut g, 1, false);
+    unknown(&mut g, 1);
+    authorize(&mut g, 2, true);
+    g.emitted(issue(2), send_generation(2)).unwrap();
+    g.begin_observed_settlement(EstablishObservation {
+        operation_id: g.operation_id,
+        result: ObservedDispatch::LocalAdmissionRefused,
+    })
+    .unwrap();
+    selected(&mut g, 10, 2, AttemptIssueSettlement::DefinitelyUnsent);
+    assert_eq!(
+        g.settled(token(10), issue(2), Ok(())).unwrap(),
+        SettlementReply::Complete {
+            failure: None,
+            retire_queued_authorization: true
+        }
+    );
+    assert_eq!(g.late.front(), Some(&issue(1)));
+    g.begin_settlement(worker()).unwrap();
+    selected(
+        &mut g,
+        11,
+        1,
+        AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
+    );
+    g.settled(token(11), issue(1), Ok(())).unwrap();
+    assert!(g.late.is_empty());
+}

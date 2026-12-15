@@ -1088,7 +1088,7 @@ mod tests {
             &mut work,
         )
         .unwrap();
-        let catalog = novarocks_functions::testkit::rng_subset();
+        let catalog = novarocks_builtin_functions::testkit::rng_subset();
         let key_unit = compile_expr_set_pure(
             &unit,
             EvaluationEnvironment {

@@ -27,6 +27,7 @@ use novarocks_native_adapter::management_http::{
 use novarocks_native_adapter::role_test_control;
 use std::sync::Arc;
 
+pub(crate) mod control_rpc;
 pub(crate) mod result_handoff;
 pub(crate) mod split_open;
 
@@ -76,6 +77,7 @@ impl CoordinatorTestSessionConfig {
             "statement-observation",
             "result-handoff",
             split_open::SplitOpenControl::DOMAIN,
+            control_rpc::ControlRpc::DOMAIN,
             "mv",
             "native",
             "execution-observation",
@@ -117,6 +119,12 @@ impl CoordinatorTestSessionConfig {
         )?;
         let result_handoff =
             result_handoff::ResultHandoffControl::from_grants(scope.grants_for("result-handoff"))?;
+        let control_rpc = control_rpc::ControlRpc::from_grants(
+            scope.grants_for(control_rpc::ControlRpc::DOMAIN),
+        )?;
+        if control_rpc.is_some() && statement.is_none() {
+            return Err("Control RPC actions require an exact statement nomination".into());
+        }
         let split_open = split_open::SplitOpenControl::from_grants(
             scope.grants_for(split_open::SplitOpenControl::DOMAIN),
         )?;
@@ -147,6 +155,7 @@ impl CoordinatorTestSessionConfig {
             result_handoff,
             management_response,
             split_open,
+            control_rpc,
 
             provider,
 
@@ -221,6 +230,7 @@ pub(crate) struct CoordinatorTestSession {
     pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,
+    pub(crate) control_rpc: Option<Arc<control_rpc::ControlRpc>>,
     pub(crate) split_open: Option<Arc<split_open::SplitOpenControl>>,
 
     provider: CoordinatorProviderTestBindings,
@@ -241,12 +251,16 @@ impl CoordinatorTestSession {
     ) -> Result<(), String> {
         let scope = self.role.scope().clone();
         let statement = self.statement.clone();
+        let control_rpc = self.control_rpc.clone();
         let close = self.provider.close.clone();
         let maintenance = self.maintenance.clone();
         self.cleanup = Some(
             std::thread::Builder::new()
                 .name("coordinator-test-provider-cleanup".into())
                 .spawn(move || {
+                    if let Some(control) = control_rpc {
+                        control.drive_probe(&scope);
+                    }
                     scope.wait_closed();
                     diagnostics.close_observation();
 

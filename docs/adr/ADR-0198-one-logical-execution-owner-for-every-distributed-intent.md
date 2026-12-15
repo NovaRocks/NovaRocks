@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0328
+  - id: ADR-0329
     scope: "Only the automatic recovery policy, replacement resources and handoff between attempts. Readiness, publication and cumulative effects remain active."
-    link: "ADR-0328-start-each-logical-execution-at-most-once.md"
+    link: "ADR-0329-start-each-logical-execution-at-most-once.md"
   - id: ADR-0317
     scope: "Fixed blocking capacity for coordinator synchronous work; original operation and actual-exit custody remain active."
     link: "ADR-0317-own-coordinator-executors-by-responsibility.md"

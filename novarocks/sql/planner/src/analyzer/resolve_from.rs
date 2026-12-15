@@ -689,21 +689,12 @@ impl<'a> super::AnalyzerContext<'a> {
                 .collect::<Result<Vec<_>, AnalyzeError>>()?;
         }
         self.describe_table_origin(&column_ids, &resolved_table.catalog.identity);
-        for field in &source.retired_read_fields {
-            self.check_control()?;
-            if let Some((ordinal, _)) = table_def
-                .columns
-                .iter()
-                .enumerate()
-                .find(|(_, column)| column.name == field.field_path[0])
-            {
-                self.factory.borrow_mut().register_retired_read_field(
-                    column_ids[ordinal],
-                    resolved_table.catalog.identity.fqn(),
-                    field.clone(),
-                );
-            }
-        }
+        self.register_retired_fields(
+            &column_ids,
+            &table_def.columns,
+            &resolved_table.catalog.identity,
+            &source.retired_read_fields,
+        )?;
         // Register Iceberg V3 row-lineage pseudo-columns (_row_id,
         // _last_updated_sequence_number) when the table carries them.
         // These are hidden from SELECT * but resolvable by explicit name.
@@ -737,6 +728,30 @@ impl<'a> super::AnalyzerContext<'a> {
         });
 
         Ok((relation, scope))
+    }
+
+    fn register_retired_fields(
+        &self,
+        column_ids: &[ColumnId],
+        columns: &[novarocks_catalog_types::schema::ColumnDef],
+        origin: &novarocks_catalog_types::naming::TableIdentity,
+        retired: &[novarocks_connector_types::ConnectorRetiredReadField],
+    ) -> Result<(), AnalyzeError> {
+        for field in retired {
+            self.check_control()?;
+            if let Some((ordinal, _)) = columns
+                .iter()
+                .enumerate()
+                .find(|(_, column)| column.name == field.field_path[0])
+            {
+                self.factory.borrow_mut().register_retired_read_field(
+                    column_ids[ordinal],
+                    origin.fqn(),
+                    field.clone(),
+                );
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn describe_table_origin(
@@ -1421,6 +1436,13 @@ impl<'a> super::AnalyzerContext<'a> {
             Some(qualifier),
             &resolved_table.catalog.columns,
             self.control,
+        )?;
+        let crate::planner::table::ScanSource::Sql(source) = &table_def.source;
+        self.register_retired_fields(
+            &column_ids,
+            &table_def.columns,
+            &resolved_table.catalog.identity,
+            &source.retired_read_fields,
         )?;
         let meta_ids = scope.add_iceberg_metadata_columns(
             qualifier,

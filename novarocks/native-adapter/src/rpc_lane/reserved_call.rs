@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A one-shot, non-waiting reservation of an original lane's local holders.
+//! One-shot reservations of an original channel, with separate waiting and
+//! nonholding modes.
 //!
-//! `Pending` retains no waiter or partial reservation. The original bounded
+//! For try_reserve, `Pending` retains no waiter or partial reservation. The original bounded
 //! service must reobserve its same request; it must not infer a durable wake
 //! registration from this one poll. No request is dispatched by reservation.
 
@@ -51,8 +52,8 @@ impl SelectedRpcCall {
 
     /// Keep this SAME Tonic clone/waiter through Pending and keep its actual
     /// Buffer qualification through Ready. This returns no sending authority,
-    /// acquires no stream/Class/dial position and polls no RPC. The caller may
-    /// only carry it between physical attempts of the SAME original WC ticket.
+    /// acquires no stream/Class/dial position and polls no RPC. Paid callers
+    /// may only carry it between attempts of the same original WC ticket.
     /// Cancellation must destroy this source before reporting DefinitelyUnsent.
     pub fn poll_sdk_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), StdError>> {
         if let Some(admission) = &self.channel.outgoing_admission {
@@ -117,6 +118,24 @@ impl SelectedRpcCall {
         });
         Poll::Ready(Ok(()))
     }
+    /// Retain one SDK instance through every wait. The subscription gate
+    /// is used for routing to an available long-lived socket and follows
+    /// the open body. Isolated short reads and control rely on peer SETTINGS.
+    pub async fn reserve(mut self, method: RpcMethod) -> Result<ReservedRpcCall, StdError> {
+        if !matches!(method.contract().traffic, RpcTrafficClass::Coordinator(lane) if RpcLane::coordinator(lane) == self.lane())
+        {
+            return Err("RPC method does not match Coordinator channel".into());
+        }
+        if uses_peer_stream_limit(method) {
+            std::future::poll_fn(|cx| self.poll_sdk_ready(cx)).await?;
+        } else {
+            std::future::poll_fn(|cx| Service::poll_ready(&mut self.channel, cx)).await?;
+        }
+        Ok(ReservedRpcCall {
+            channel: Some(self.channel),
+        })
+    }
+
     pub fn lane(&self) -> RpcLane {
         self.channel.lane()
     }
@@ -182,7 +201,7 @@ impl RpcLaneChannel {
     }
 }
 
-/// The exact stream+Buffer-ready Channel. MOVE this value into generated
+/// The exact Buffer-ready Channel and any required local stream holder. MOVE this value into generated
 /// Grpc/InterceptedService; cloning a Channel would lose its Buffer permit.
 /// One call transfers the stream holder to the existing response future/body.
 /// This carrier is not Clone and has no channel/permit extraction API.
@@ -195,6 +214,31 @@ impl fmt::Debug for ReservedRpcCall {
         f.debug_struct("ReservedRpcCall")
             .field("unconsumed", &self.channel.is_some())
             .finish_non_exhaustive()
+    }
+}
+
+impl ReservedRpcCall {
+    /// Consume the original ready instance. The caller checks its generation
+    /// and budget immediately before submission and observes the actual call.
+    pub fn submit(
+        &mut self,
+        request: hyper::http::Request<BoxBody>,
+        check: impl FnOnce(&mut hyper::http::Request<BoxBody>) -> Result<(), StdError>,
+        submitted: impl FnOnce(),
+    ) -> <Self as Service<hyper::http::Request<BoxBody>>>::Future {
+        let Some(mut channel) = self.channel.take() else {
+            return Box::pin(async { Err("RPC reserved call was already consumed".into()) });
+        };
+        let reserved = channel.reserved.take();
+        if reserved.is_none()
+            && !RpcMethod::from_path(request.uri().path()).is_some_and(|method| {
+                uses_peer_stream_limit(method)
+                    && RpcLane::of(method.contract().traffic) == Some(channel.lane())
+            })
+        {
+            return Box::pin(async { Err("RPC method requires a local stream position".into()) });
+        }
+        channel.submit(request, reserved, check, submitted)
     }
 }
 
@@ -221,11 +265,9 @@ impl Service<hyper::http::Request<BoxBody>> for ReservedRpcCall {
     }
 
     fn call(&mut self, request: hyper::http::Request<BoxBody>) -> Self::Future {
-        let Some(mut channel) = self.channel.take() else {
-            return Box::pin(async { Err("RPC reserved call was already consumed".into()) });
-        };
-        // This original author registers the real call, then transfers its
-        // original permit to RpcLaneResponseFuture/RpcLaneStreamBody.
-        Service::call(&mut channel, request)
+        self.submit(request, |_| Ok(()), || {})
     }
 }
+
+#[cfg(test)]
+mod tests;

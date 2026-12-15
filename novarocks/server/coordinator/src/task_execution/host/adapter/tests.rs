@@ -115,7 +115,6 @@ pub(crate) fn start() -> AttemptStart {
                 ordinary_request_max_bytes: 4096,
                 control_request_max_bytes: 4096,
                 ordinary_queued_max_bytes: 4096,
-                control_queued_max_bytes: 4096,
                 max_query_backend_queued_operations: 1024,
                 max_query_backend_queued_bytes: 1_048_576,
                 max_backend_queued_operations: 4096,
@@ -475,9 +474,7 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
         scope
             .reserve_next(
                 generation,
-                layout
-                    .queue_resources(backend, TransportCapacityLane::Ordinary, items, 32)
-                    .unwrap(),
+                layout.queue_resources(backend, items, 32).unwrap(),
                 WorkKind::Business,
                 WorkAdmission::External,
             )
@@ -499,10 +496,12 @@ fn original_runtime_wakes_capacity_and_projects_isolated_failure() {
 
     let process_target = occupy(target, 2);
     let process_other = occupy(other, 1);
+    let third = occupy(novarocks_cluster_types::testkit::worker_process_id(), 1);
     assert!(matches!(
         binding.reserve_queue(&scope, &layout, false, other, 1, 32),
         Err(QueueStage::ProcessFull)
     ));
+    drop(third);
     drop(process_other);
     drop(process_target);
     assert_eq!(capacity_source.input.in_flight().unwrap(), Some(first_wake));

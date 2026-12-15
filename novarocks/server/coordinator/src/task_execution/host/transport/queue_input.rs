@@ -190,18 +190,10 @@ impl AdmitQueuedInput {
     pub(crate) fn new(
         key: SendKey,
         authority: &RpcAsyncActionAuthority,
-        control: bool,
         quote: RpcQueuedInputQuote,
     ) -> Result<Self, WorkError> {
         let admission = authority
-            .begin_queued_input_when_available(
-                if control {
-                    JointLane::Settlement
-                } else {
-                    JointLane::Foreground
-                },
-                quote,
-            )
+            .begin_queued_input_when_available(JointLane::Foreground, quote)
             .map_err(|failure| failure.error)?;
         Ok(Self {
             key,
@@ -258,6 +250,20 @@ impl Drop for AdmitQueuedInput {
             });
         }
     }
+}
+
+/// Only the original workload admission boundary can identify a normal
+/// refusal. A missing transport row or inconsistent claim remains a fault.
+pub(super) fn is_local_rpc_refusal(error: &WorkError) -> bool {
+    matches!(
+        error,
+        WorkError::RpcAdmissionConflict
+            | WorkError::Cancelled(_)
+            | WorkError::Closed
+            | WorkError::Released
+            | WorkError::Capacity(_)
+            | WorkError::CapacityWaitTimeout
+    )
 }
 
 #[cfg(test)]

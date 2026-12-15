@@ -117,7 +117,7 @@ impl AdmissionDimensions {
         let fe_live = add(
             add(
                 value(g.transport_connections_per_coordinator_worker_result)?,
-                value(g.transport_connections_per_coordinator_worker_observation)?,
+                value(crate::rpc_lane::observation_connections(g)?)?,
             )?,
             value(g.transport_connections_per_coordinator_worker_submission)?,
         )?;
@@ -184,7 +184,7 @@ impl AdmissionDimensions {
         let data_live = add(
             add(
                 value(g.transport_connections_per_coordinator_worker_result)?,
-                value(g.transport_connections_per_coordinator_worker_observation)?,
+                value(crate::rpc_lane::observation_connections(g)?)?,
             )?,
             value(g.transport_connections_per_coordinator_worker_submission)?,
         )?;
@@ -283,8 +283,9 @@ struct Core {
     coordinator_outgoing_changed: Arc<Notify>,
 }
 
-/// Stream positions a Backend serves per lane: every legal connection of the
-/// lane times the per-connection stream limit H2 advertises.
+/// Local stream positions for Worker resources tied to a lane. Observation
+/// sizes the Worker subscription sources; unary reads go through the
+/// ordinary request gate and run on their own physical connections.
 pub fn incoming_lane_stream_limit(
     role: TransportRole,
     lane: RpcLane,
@@ -445,7 +446,7 @@ impl RpcTransportAdmission {
                     ClassState::new(dimensions.control_positions, dimensions.control_handshakes),
                 ],
                 connection_keys: RpcConnectionKeyCapacity::new()?,
-                incoming_keys: RpcIncomingKeyCapacity::new()?,
+                incoming_keys: RpcIncomingKeyCapacity::new(),
                 incoming_streams,
                 incoming_exchange_control,
                 root_result_ingress_owners,
@@ -636,6 +637,13 @@ impl RpcTransportAdmission {
         } else {
             self.incoming_streams(lane)
         };
+        // The H2 server already limits open streams per connection. Do
+        // not let a long subscription or an overlapping old connection
+        // consume a short unary's response position. RpcIngress still
+        // checks the request gate, deadline and method-specific limits.
+        if self.role() == TransportRole::Worker && crate::rpc_lane::uses_peer_stream_limit(method) {
+            return Some(Some(gate.response_holder()));
+        }
         gate.try_acquire().map(Some)
     }
 
@@ -747,6 +755,35 @@ impl RpcTransportAdmission {
             handshake: RpcHandshakePermit::new(handshake),
             lane,
         })
+    }
+
+    /// Wait for both physical resources before dialing. Retain no partial
+    /// probe across an await. A raced refusal releases its partial position
+    /// before the waiter is armed again. Root's dedicated path is unchanged.
+    pub(crate) async fn coordinator_dial(
+        &self,
+        lane: CoordinatorRpcLane,
+    ) -> io::Result<DialAdmission> {
+        if lane == CoordinatorRpcLane::ResultData {
+            return self.try_dial_lane(lane);
+        }
+        let class = RpcLane::coordinator(lane).class();
+        loop {
+            let changed = self.coordinator_outgoing_notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.coordinator_outgoing_is_closed() {
+                return Err(io::ErrorKind::ConnectionAborted.into());
+            }
+            if self.available_positions(class) == 0 || self.available_handshakes(class) == 0 {
+                changed.await;
+                continue;
+            }
+            match self.try_dial_lane(lane) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                result => return result,
+            }
+        }
     }
 
     /// Admit one Coordinator dial of `lane`, before any IO.

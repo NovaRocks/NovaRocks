@@ -118,25 +118,39 @@ impl BackendCoveredSubscriptionIo {
                 BackendSubscriptionFailure::WrongClient { expected, actual },
             ));
         }
+        // First poll is owned by OrderedObservationInput::poll_open. Keep the
+        // opening deadline off the long-lived response body.
+        let deadline = tokio::time::Instant::now()
+            + novarocks_attempt::observation::opening::COVERED_OPENING_BUDGET;
         let wire = encode_revision_status_subscription(request);
-        let (mut grpc, acquired) =
-            self.client
-                .grpc_for_covered_subscription()
-                .await
-                .map_err(|error| {
-                    retain(
-                        self.failures.as_ref(),
-                        self.key,
-                        BackendSubscriptionFailure::Channel(error),
-                    )
-                })?;
-        let stream = grpc
-            .subscribe_task_status(tonic::Request::new(wire))
+        let (mut grpc, acquired) = self
+            .client
+            .grpc_for_covered_subscription_until(deadline)
             .await
             .map_err(|error| {
-                let original = if status_subscription_refusing_process(&error)
-                    .is_some_and(|id| id != expected)
-                {
+                retain(
+                    self.failures.as_ref(),
+                    self.key,
+                    BackendSubscriptionFailure::Channel(error),
+                )
+            })?;
+        let stream = tokio::time::timeout_at(
+            deadline,
+            grpc.subscribe_task_status(tonic::Request::new(wire)),
+        )
+        .await
+        .map_err(|_| {
+            retain(
+                self.failures.as_ref(),
+                self.key,
+                BackendSubscriptionFailure::Open(tonic::Status::deadline_exceeded(
+                    "covered subscription opening expired",
+                )),
+            )
+        })?
+        .map_err(|error| {
+            let original =
+                if status_subscription_refusing_process(&error).is_some_and(|id| id != expected) {
                     // A transport reconnect can reach the replacement before
                     // the Control probe confirms it. Release the exact cached
                     // channel that occupied a position on the replacement.
@@ -146,9 +160,9 @@ impl BackendCoveredSubscriptionIo {
                 } else {
                     BackendSubscriptionFailure::Open(error)
                 };
-                retain(self.failures.as_ref(), self.key, original)
-            })?
-            .into_inner();
+            retain(self.failures.as_ref(), self.key, original)
+        })?
+        .into_inner();
         Ok(Box::new(BackendCoveredSubscriptionStream {
             stream,
             key: self.key,

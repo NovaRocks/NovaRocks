@@ -178,10 +178,12 @@ impl ControlExpansions {
             for id in record.branches {
                 let branch = definition(id).ok_or_else(|| invalid(record.root))?;
                 let valid = matches!(&branch.kind, ExprKind::FunctionCall { function, args }
-                    if function.kind == FunctionKind::Scalar
-                        && OperatorFunction::from_function_id(&function.function_id)
-                            .and_then(OperatorFunction::comparison_overload_text) == Some(function.overload.as_str())
+                    if function.selected_comparison().is_some()
+                        && function.result_type == branch.ty
                         && args.len() == 2
+                        && args.iter().zip(function.argument_types.iter()).all(|(arg, ty)|
+                            matches!(ty, novarocks_scalar_types::FunctionArgumentType::Value(actual)
+                                if definition(*arg).is_some_and(|node| &node.ty == actual)))
                         && args.iter().all(|arg| self.source_position(*arg) != Some(record.root)));
                 if !valid || branch.lambda_scope != root.lambda_scope {
                     return Err(invalid(record.root));

@@ -231,7 +231,27 @@ impl LogicalExecutionCore {
                         }
                     }
                 }
-                AttemptTerminal::Failed(failure) | AttemptTerminal::Stopped { failure, .. } => {
+                AttemptTerminal::Failed(failure) => {
+                    // Only this attempt's originating local admission failure
+                    // closes redemption without issuing new ticket-only Aborts.
+                    let input = failure.input();
+                    if !self.scope_cancellation_requested
+                        && self.state.require_running(activation).is_ok()
+                        && input.site()
+                            == novarocks_coordination_types::ExecutionFailureSite::Coordinator
+                        && input.fact().evidence()
+                            == novarocks_failure_types::FailureEvidence::Originating
+                        && input.fact().class() != novarocks_failure_types::FailureClass::Invariant
+                        && input.fact().reason().domain()
+                            == novarocks_failure_types::domain::WORKLOAD.get()
+                    {
+                        self.attempt_mut(activation)?
+                            .establish
+                            .close_after_local_refusal();
+                    }
+                    self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
+                }
+                AttemptTerminal::Stopped { failure, .. } => {
                     self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
                 }
             },

@@ -2129,6 +2129,7 @@ impl CoordinatorApplicationHost {
                 session.observation.clone(),
                 session.statement.as_ref().map(Arc::downgrade),
                 session.split_open.clone(),
+                session.control_rpc.clone(),
             ),
             None => backend_runtime,
         };

@@ -537,9 +537,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         control_runtime::membership::{
             AttemptMembershipSource, MembershipRegistry, MembershipTarget, membership_input,
         },
-        rpc::transport_capacity::{
-            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
-        },
+        rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
         task_execution::host::{
             adapter::AttemptCapacitySource, geometry::AttemptHostGeometry,
             startup::AttemptStartupSource,
@@ -918,7 +916,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 startup,
                 capacity: capacity_source,
                 membership,
-
                 local_exit: None,
                 ordered_observations: Some(
                     OrderedObservationHost::new(ingress.clone()).with_read_progress([progress]),
@@ -1060,11 +1057,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let mut wait_target = None;
     let ordinary_cut = if let Some((_, _, registrant, _)) = &ordinary {
         membership_registry.publish_for_test(1, &CurrentProcess(roster[0].clone()));
-        let resources = |items| {
-            layout
-                .queue_resources(backend, TransportCapacityLane::Ordinary, items, 1)
-                .unwrap()
-        };
+        let resources = |items| layout.queue_resources(backend, items, 1).unwrap();
         let blocker = scope
             .reserve_next(
                 generation,

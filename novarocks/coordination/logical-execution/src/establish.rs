@@ -44,6 +44,8 @@ use novarocks_execution_types::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum EstablishStandDownFact {
     NoGrant,
+    /// An unused or uncertain ticket can expire without a participation RPC.
+    TicketExpires,
     AbortRequired,
 }
 
@@ -400,6 +402,7 @@ pub(crate) struct EstablishIssueLedger {
     required: Arc<BTreeSet<ParticipationRef>>,
     withdrawn: BTreeSet<ParticipationRef>,
     authority_open: bool,
+    local_admission_failed: bool,
     admission_limit: NonZeroUsize,
     establish_limit: NonZeroUsize,
     admissions: BTreeMap<ParticipationRef, AdmissionIssueRecord>,
@@ -433,6 +436,7 @@ impl EstablishIssueLedger {
             required: Arc::new(required),
             withdrawn: BTreeSet::new(),
             authority_open: true,
+            local_admission_failed: false,
             admission_limit,
             establish_limit,
             admissions: BTreeMap::new(),
@@ -453,6 +457,10 @@ impl EstablishIssueLedger {
 
     pub(crate) fn authority_open(&self) -> bool {
         self.authority_open
+    }
+    pub(crate) fn close_after_local_refusal(&mut self) {
+        self.close_authority();
+        self.local_admission_failed = true;
     }
     pub(crate) fn close_authority(&mut self) {
         self.authority_open = false;
@@ -698,7 +706,8 @@ impl EstablishIssueLedger {
                     .first_sent_at
                     .saturating_add(ticket.valid_for().get());
                 match old {
-                    AdmissionIssueState::Pending => {
+                    AdmissionIssueState::Pending
+                    | AdmissionIssueState::PreWorkerRejectedAfterUnknown => {
                         if now.has_reached(expiry) {
                             (
                                 AdmissionIssueState::ExpiredGrant(ticket),
@@ -998,6 +1007,26 @@ impl EstablishIssueLedger {
         participation: ParticipationRef,
     ) -> Result<EstablishStandDownFact, EstablishIssueError> {
         self.check_participation(participation)?;
+        // Ticket expiry needs no participation address. A previous unknown
+        // Establish still counts even when its latest replay was unsent.
+        if self.local_admission_failed
+            && self.records.get(&participation).is_none_or(|record| {
+                matches!(
+                    record.operation_state(),
+                    EstablishIssueState::TicketHeld | EstablishIssueState::DefinitelyUnsent
+                )
+            })
+        {
+            return Ok(
+                if self.records.contains_key(&participation)
+                    || self.remote_admissions.contains_key(&participation)
+                {
+                    EstablishStandDownFact::TicketExpires
+                } else {
+                    EstablishStandDownFact::NoGrant
+                },
+            );
+        }
         Ok(
             if self.records.contains_key(&participation)
                 || self.remote_admissions.contains_key(&participation)

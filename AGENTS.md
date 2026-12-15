@@ -280,7 +280,12 @@ SQL client
   `novarocks/query/statements/src/cpu/bounded_worker.rs`、
   `novarocks/server/coordinator/src/rpc/transport_capacity.rs`
   分别拥有结果数据预算、实际 worker/队列和 FE 控制账本的传输 bytes/items 布局。
-  传输按进程和准确 BackendProcessId 计量，WC 继续提供原联合准入及载荷保管。scope、完整 D 与
+  普通发送按进程和准确 BackendProcessId 计量，WC 负责联合准入及载荷保管。
+  FE 控制及观察发送免于逐次预付。按 `attempt/effect.rs::requires_control_progress` 判定操作，
+  只有非空且全为关闭目的地的 Update 才走控制。普通本地拒绝交给原查询，按参与历史中止。
+  `rpc/data_runtime.rs` 与 `rpc/transport/dispatch.rs` 按目标和代次拨号，长订阅与短读分用物理连接。
+  保留 BE 入口、Worker 预付和原期限，见 [ADR-0328](docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)。
+  scope、完整 D 与
   factory 身份不能自行授予资源；普通 Full 沿原队列可取消等待，不当作资源失败。
   出队归还队列位置，已开始工作及结果析构仍按实际退出归还原运行资源。
   Client 复用原结果窗口，Internal 计算位置与保留数据分开，不与 worker 数绑定。
@@ -403,8 +408,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0245](docs/adr/ADR-0245-scalar-typing-finalizes-the-original-overload.md)。
   CAST/TRY_CAST 的转换语境和 TRY 的错误作用域见 [ADR-0252](docs/adr/ADR-0252-trino-casts-and-row-error-scopes.md)。
 
-- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，Functions 保管隐藏定义、
-  准确重载效应与整批 kernel。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
+- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，数值与时间算术按此身份共同选型。
+  `numeric-functions` 与 `temporal-functions` 顺序贡献重载，`value-functions` 提供比较和极值。
+  数据量解析越界按行报告，TRY 可捕获。内部 LARGEINT 不参与二元算术。见
+  [ADR-0328](docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
   取负沿普通调用参与折叠，错误行保留原式。迁移规则见 [ADR-0244](docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)，
   遗留面见 [表达式层遗留面](docs/guides/development/expression-layer-legacy.md)。
 
@@ -757,7 +764,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 每段逻辑执行最多启动原轮。原身份的协议重放、订阅重连和结果页重取继续有效。
 即使结果还不可见，也不得替换失败轮次或在同一语句内用新身份重算失败步骤。
 多段语句保留先前效果。MV 刷新遇到短缺失败后，显式新提交仍须核验原 Pending。
-见 [ADR-0328](docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md)。
+见 [ADR-0329](docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)。
 
 1. Query Application 的 `coordination/supervisor.rs` 保留原 query 身份来源与安装前准备；
    `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与原轮结论，FA installer

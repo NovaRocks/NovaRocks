@@ -104,7 +104,7 @@ pub use value_type::{
     ValueTypeStorageLifetime, ValueUnionField,
 };
 mod operator_function;
-pub use operator_function::OperatorFunction;
+pub use operator_function::{ComparisonDomain, OperatorFunction};
 mod value_arithmetic;
 mod value_projection;
 mod window;

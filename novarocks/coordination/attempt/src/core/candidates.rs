@@ -65,6 +65,9 @@ pub(super) struct Candidates {
     pub(super) participant_after: Option<ParticipationRef>,
     pub(super) maintaining: Option<Maintenance>,
     pub(super) task_after: Option<TaskId>,
+    // Keep the ordinary cursor intact until its exact result arrives.
+    // This cursor only advances cancellation and already ordered closes.
+    pub(super) control_after: Option<TaskId>,
     pub(super) creates: bool,
     pub(super) task_candidate: TaskCandidate,
     pub(super) authorization: Option<Authorization>,

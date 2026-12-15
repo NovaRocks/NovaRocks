@@ -24,11 +24,11 @@ fn variant_named_access_preserves_exact_null_and_absence() {
     // Name order a, b differs from physical payload order b, a.
     let object = [2, 2, 0, 1, 2, 0, 3, 12, 9, 0];
     let value = VariantRef::from_parts(&metadata, &object).unwrap();
-    let a = subscript(value, Key::Field("a"), |_| Ok(()))
+    let a = lookup(value, Key::Field("a"), |_| Ok(()))
         .ok()
         .flatten()
         .unwrap();
-    let b = subscript(value, Key::Field("b"), |_| Ok(()))
+    let b = lookup(value, Key::Field("b"), |_| Ok(()))
         .ok()
         .flatten()
         .unwrap();
@@ -38,14 +38,14 @@ fn variant_named_access_preserves_exact_null_and_absence() {
     ));
     assert_eq!(b.value().bytes(), &[12, 9]);
     assert!(
-        subscript(value, Key::Field("missing"), |_| Ok(()))
+        lookup(value, Key::Field("missing"), |_| Ok(()))
             .ok()
             .flatten()
             .is_none()
     );
     assert!(matches!(
-        subscript(value, Key::Index(0), |_| Ok(())),
-        Err(RowFailure::VariantSubscript(SubscriptError::ExpectedArray(
+        lookup(value, Key::Index(0), |_| Ok(())),
+        Err(AccessError::Subscript(SubscriptError::ExpectedArray(
             "object"
         )))
     ));
@@ -55,7 +55,7 @@ fn variant_named_access_preserves_exact_null_and_absence() {
 fn variant_array_access_uses_one_based_bigint_bounds() {
     let bytes = [3, 1, 0, 2, 12, 42];
     let value = VariantRef::from_parts(&EMPTY_METADATA, &bytes).unwrap();
-    let item = subscript(value, Key::Index(1), |_| Ok(()))
+    let item = lookup(value, Key::Index(1), |_| Ok(()))
         .ok()
         .flatten()
         .unwrap();
@@ -64,22 +64,22 @@ fn variant_array_access_uses_one_based_bigint_bounds() {
         ValueKind::Primitive(Primitive::Int8(42))
     ));
     assert!(matches!(
-        subscript(value, Key::Index(i64::MAX), |_| Ok(())),
-        Err(RowFailure::VariantSubscript(SubscriptError::OutOfBounds {
+        lookup(value, Key::Index(i64::MAX), |_| Ok(())),
+        Err(AccessError::Subscript(SubscriptError::OutOfBounds {
             index: i64::MAX,
             len: 1
         }))
     ));
     assert!(matches!(
-        subscript(value, Key::Index(0), |_| Ok(())),
-        Err(RowFailure::VariantSubscript(SubscriptError::Zero))
+        lookup(value, Key::Index(0), |_| Ok(())),
+        Err(AccessError::Subscript(SubscriptError::Zero))
     ));
     assert!(matches!(
-        subscript(value, Key::Index(-1), |_| Ok(())),
-        Err(RowFailure::VariantSubscript(SubscriptError::Negative(-1)))
+        lookup(value, Key::Index(-1), |_| Ok(())),
+        Err(AccessError::Subscript(SubscriptError::Negative(-1)))
     ));
     assert!(matches!(
-        subscript(value, Key::Index(1), |_| Err(KernelFailure::Cancelled)),
-        Err(RowFailure::Outer(KernelFailure::Cancelled))
+        lookup(value, Key::Index(1), |_| Err(KernelFailure::Cancelled)),
+        Err(AccessError::Outer(KernelFailure::Cancelled))
     ));
 }

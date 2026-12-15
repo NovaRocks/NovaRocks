@@ -292,6 +292,22 @@ impl ParticipationOwner {
             && !self.admission_cleanup_required
     }
 
+    /// Once a local refusal has stopped new issuance, an unredeemed ticket
+    /// can expire. An outstanding Establish or an uncertain prior attempt
+    /// still needs the original remote fence.
+    pub(crate) fn establish_excluded_after_refusal(&self, earlier_unknown: bool) -> bool {
+        !earlier_unknown
+            && !self.may_pipeline_first_create()
+            && match self.state {
+                ParticipationState::Absent => self.establish.is_none(),
+                ParticipationState::Establishing => self
+                    .establish
+                    .as_ref()
+                    .is_some_and(|row| !row.awaiting_outcome),
+                _ => false,
+            }
+    }
+
     /// Whether this owner must keep renewing.
     ///
     /// Renewal outlasts the client's end-of-stream: the read completes as soon
@@ -1080,6 +1096,12 @@ impl ParticipationOwner {
             return Ok(());
         }
         if is_establish {
+            if let Some(original) = ack.local_workload_refusal()
+                && self.quiesce_receipt.is_none()
+            {
+                // Keep the request available to an earlier unknown generation.
+                return Err(TaskExecutionError::Workload(original));
+            }
             self.establish = None;
             if self.quiesce_receipt.is_some() {
                 // The normal fence has already settled whether this Participation

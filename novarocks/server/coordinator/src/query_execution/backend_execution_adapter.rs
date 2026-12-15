@@ -219,7 +219,9 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>,
         >,
         split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
+        control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
     ) -> Self {
+        self.data_runtime.control_rpc = control_rpc;
         self.split_open_control = split_open_control;
         self.statement_observation = statement_observation;
         self.test_controls = Some(controls);
@@ -1636,6 +1638,15 @@ impl ProductionManifestAttemptProjection {
             .cloned();
         let initializing = self.pending_initializer.as_mut().unwrap();
         #[cfg(novarocks_dev_controls)]
+        if let Some(control) = &self.runtime.data_runtime.control_rpc
+            && let Some(nomination) = self
+                .split_open_observation
+                .as_ref()
+                .and_then(|owner| owner.nomination_for_exact_execution(execution))
+        {
+            control.bind(execution, &nomination);
+        }
+        #[cfg(novarocks_dev_controls)]
         if let Some(grant) = self
             .runtime
             .split_open_control
@@ -1849,10 +1860,13 @@ impl ProductionManifestAttemptProjection {
             .source_cohort
             .borrowed()
             .map_err(|error| projection_message(error.to_string()))?;
+        let result_runtime = self.runtime.data_runtime.clone();
+        #[cfg(novarocks_dev_controls)]
+        let result_runtime = result_runtime.for_observation(execution);
         let result_transport = Arc::new(
             RpcTaskResultTransport::new(
                 inputs.backends.clone(),
-                self.runtime.data_runtime.clone(),
+                result_runtime,
                 TaskReadGrace::new(
                     self.runtime
                         .transport_budget()

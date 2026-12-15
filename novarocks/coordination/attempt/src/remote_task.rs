@@ -1315,12 +1315,20 @@ impl RemoteTask {
             }
             _ => {
                 let Some(outcome) = ack.worker_outcome() else {
-                    // An earlier unknown generation may already have created
-                    // this Task. Preserve status and Abort responsibility in
-                    // that case; this ingress refusal proves only this send
-                    // did not reach Worker.
-                    if !self.create_remote_unknown {
-                        self.enter_terminal();
+                    // NonWorkerRejected also covers undecodable replies. Only
+                    // a typed local refusal proves this preparation was unsent.
+                    if ack.dispatch_result() == OperationDispatchResult::NonWorkerRejected
+                        && ack.local_workload_refusal().is_none()
+                    {
+                        self.create_remote_unknown = true;
+                    }
+                    if !self.create_ownership_proven {
+                        if self.create_remote_unknown {
+                            // Stop replay, but keep observing the original Task.
+                            self.close_creation();
+                        } else {
+                            self.enter_terminal();
+                        }
                     }
                     return Err(crate::error::dispatch_rejection(
                         ack,

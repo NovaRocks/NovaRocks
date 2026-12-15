@@ -22,6 +22,7 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
+use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression::{
     CompiledExprSet, CompiledExpressionInstance, CompiledFilterConjunctionInstance,
@@ -35,7 +36,6 @@ use novarocks_expression::{
 use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootOrdinal, RootScope};
 use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, SelectedValues, Selection,
-    testkit::rng_subset,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,

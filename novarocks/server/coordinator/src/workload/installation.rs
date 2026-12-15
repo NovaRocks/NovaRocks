@@ -60,7 +60,6 @@ impl CoordinatorWorkloadCapacityProfile {
                 || source.transport.process_items != budget.max_backend_queued_operations()
                 || source.transport.process_retained_bytes != budget.max_backend_queued_bytes()
                 || source.transport.target_items != budget.max_query_backend_queued_operations()
-                || source.transport.control_reserved_items != budget.max_batch_items()
                 || source.transport.batch_target_encoded_bytes
                     != budget.batch_target_encoded_bytes()
                 || source.transport.ordinary_request_max_bytes

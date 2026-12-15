@@ -45,11 +45,7 @@ fn implicit_signed_cast_nullability_preserves_complete_source_and_policy() {
                     DecimalOverflowPolicy::ReportError,
                 ] {
                     let input = source(FunctionValueType::new(carrier.clone(), nullable));
-                    let output = cast_null_preserving_target_type(input.clone(), target, policy);
-                    eprintln!(
-                        "signed constructor source={:?} target={target:?} policy={policy:?} actual={:?}",
-                        input.value_type, output.value_type
-                    );
+                    let output = coerce_function_argument(input.clone(), target, policy).unwrap();
                     assert_eq!(
                         output.value_type,
                         FunctionValueType::new(
@@ -100,17 +96,18 @@ fn same_carrier_keeps_nominal_and_nested_type_identity() {
     ];
     for ty in types {
         let input = source(ty);
-        let output = cast_null_preserving_target_type(
+        let output = coerce_function_argument(
             input.clone(),
             input.value_type.data_type(),
             DecimalOverflowPolicy::ReportError,
-        );
+        )
+        .unwrap();
         assert_eq!(format!("{output:?}"), format!("{input:?}"));
     }
 }
 
 #[test]
-fn non_signed_constructor_keeps_existing_nullability_and_target_metadata() {
+fn non_signed_coercion_respects_cast_nullability_and_target_metadata() {
     let nested = DataType::List(Arc::new(
         arrow::datatypes::Field::new("original_item", DataType::Int16, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
@@ -137,14 +134,17 @@ fn non_signed_constructor_keeps_existing_nullability_and_target_metadata() {
         ),
     ] {
         for nullable in [false, true] {
-            let output = cast_null_preserving_target_type(
+            let output = coerce_function_argument(
                 source(FunctionValueType::new(carrier.clone(), nullable)),
                 &target,
                 DecimalOverflowPolicy::OutputNull,
-            );
+            )
+            .unwrap();
+            // Numeric narrowing can itself yield NULL even on a non-null source.
+            let cast_nullable = matches!(carrier, DataType::Float64 | DataType::UInt64);
             assert_eq!(
                 output.value_type,
-                FunctionValueType::new(target.clone(), nullable)
+                FunctionValueType::new(target.clone(), nullable || cast_nullable)
             );
         }
     }

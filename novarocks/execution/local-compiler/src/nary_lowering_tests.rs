@@ -23,10 +23,8 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use super::*;
 use arrow_schema::DataType;
 use novarocks_functions::{
-    CallEffectInput, EngineFunctionCatalogBuilder, FunctionArgumentType, FunctionBindingRequest,
-    FunctionId, FunctionKind, FunctionOverloadId, InstalledPureKernel, PureCallPreparation,
-    PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-    ScopedExpressionEffects,
+    CallEffectInput, FunctionArgumentType, FunctionBindingRequest, FunctionKind,
+    PureCallPreparation, PureEngineFunctionCatalog, ScopedExpressionEffects,
 };
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
@@ -52,46 +50,7 @@ impl PureCompileControl for Control {
     }
 }
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("rand", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    // The catalogue requires a nonempty seal. This actual unused RAND subset
-    // grants no function-call identity to the intrinsic Boolean package.
-    builder
-        .seal_pure(
-            [
-                "()->f64;strict;legacy",
-                "(i8)->i8;strict;coerce",
-                "(i16)->i16;strict;coerce",
-                "(i32)->i32;strict;coerce",
-                "(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| InstalledPureKernel {
-                function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(format!(
-                        "builtin.scalar/rand/{overload}"
-                    ))
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new(
-                        "builtin.scalar/rand/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap()
+    novarocks_builtin_functions::testkit::rng_subset()
 }
 fn options() -> LocalCompileOptions {
     LocalCompileOptions {

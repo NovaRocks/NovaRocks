@@ -210,7 +210,7 @@ impl<'a> TextTyping<'a> {
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Minus => {
                 let child = self.lower(&unary.expression, work, next)?;
                 let form = negated_integer_form(&child.typing);
-                let operator = crate::typing::negation_operator(&child.typing.value_type);
+                let operator = OperatorFunction::Negation;
                 let mut node =
                     self.type_call(NodeShape::Operator(operator), vec![child], span, work)?;
                 node.typing.form = form;
@@ -234,21 +234,7 @@ impl<'a> TextTyping<'a> {
             ast::Expr::Binary(binary) => {
                 let left = self.lower(&binary.left, work, next)?;
                 let right = self.lower(&binary.right, work, next)?;
-                use novarocks_scalar_types::ArithmeticOperator as A;
-                let operation = match binary.operator {
-                    ast::BinaryOperator::Add => A::Add,
-                    ast::BinaryOperator::Subtract => A::Subtract,
-                    ast::BinaryOperator::Multiply => A::Multiply,
-                    ast::BinaryOperator::Divide => A::Divide,
-                    ast::BinaryOperator::Modulo => A::Modulo,
-                };
-                let operator = crate::typing::temporal_binary_operator(
-                    operation,
-                    &left.typing.value_type,
-                    &right.typing.value_type,
-                )
-                .map_err(|cause| typing_error(cause, span))?
-                .unwrap_or_else(|| syntax_arithmetic(binary.operator));
+                let operator = syntax_arithmetic(binary.operator);
                 self.type_call(NodeShape::Operator(operator), vec![left, right], span, work)
             }
             ast::Expr::AtLocal(node) => {
@@ -272,7 +258,7 @@ impl<'a> TextTyping<'a> {
                 let left = self.qualified_cast(left, left_type, node.left.span(), work)?;
                 let right = self.qualified_cast(right, right_type, node.right.span(), work)?;
                 let difference = self.type_call(
-                    NodeShape::Operator(OperatorFunction::TemporalSubtract),
+                    NodeShape::Operator(OperatorFunction::Subtract),
                     vec![left, right],
                     span,
                     work,

@@ -41,9 +41,7 @@ use crate::{
     },
     rpc::{
         data_runtime::CoordinatorDataRuntime,
-        transport_capacity::{
-            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
-        },
+        transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
     },
     task_execution::host::custody::TransportRetirements,
 };
@@ -1151,7 +1149,6 @@ impl AttemptActorRegistration {
                 startup: Some(startup_source),
                 capacity: Some(capacity),
                 membership: None,
-
                 local_exit: Some(local_exit),
                 ordered_observations: Some(ordered_host),
                 source: Box::new(source),
@@ -1990,13 +1987,13 @@ impl AttemptBinding {
         records: usize,
         queued_bytes: usize,
     ) -> Result<StepRegistration, QueueStage> {
-        let (lane, kind) = if control_progress {
-            (TransportCapacityLane::Control, WorkKind::Settlement)
-        } else {
-            (TransportCapacityLane::Ordinary, WorkKind::Business)
-        };
+        assert!(
+            !control_progress,
+            "control operations bypass the ordinary queue"
+        );
+        let kind = WorkKind::Business;
         let resources =
-            super::transport::send_queue_resources(capacity, target, lane, records, queued_bytes)
+            super::transport::send_queue_resources(capacity, target, records, queued_bytes)
                 .expect("Core queues only validated backend resources");
         match scope.reserve_child_next_or_wait(
             self.generation,
@@ -2023,6 +2020,10 @@ impl AttemptBinding {
 
 impl TurnContext<'_, '_> {
     fn emit(&mut self, effect: AttemptEffect) {
+        // A control preflight has no external grant to return.
+        if matches!(&effect.body, EffectBody::ReleaseQueuedInput {grant} if !grant.funded()) {
+            return;
+        }
         let (kind, author) = {
             let binding = self
                 .binding
@@ -2046,7 +2047,11 @@ impl TurnContext<'_, '_> {
             }
         };
         let id = effect.id.get();
-        if let EffectBody::SendBatch { reservation, .. } = &effect.body {
+        if let EffectBody::SendBatch {
+            reservation: Some(reservation),
+            ..
+        } = &effect.body
+        {
             let (token, work) = self
                 .queue_work
                 .take()

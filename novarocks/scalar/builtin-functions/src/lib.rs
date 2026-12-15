@@ -27,6 +27,7 @@ use novarocks_functions::{
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_string_functions::StringFunctions;
 use novarocks_temporal_functions::TemporalFunctions;
+use novarocks_value_functions::ValueFunctions;
 
 #[cfg(novarocks_dev_controls)]
 pub mod testkit;
@@ -34,11 +35,13 @@ pub mod testkit;
 pub fn contribute_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    // Design: ADR-0328 (docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)
     // The bundle and author order determines the candidate order for shared
     // names. Review the selected bindings when changing this order.
     NumericFunctions.contribute(builder)?;
     StringFunctions.contribute(builder)?;
     TemporalFunctions.contribute(builder)?;
+    ValueFunctions.contribute(builder)?;
     LegacyBuiltinFunctions.contribute(builder)?;
     builder.finish_partial_scalars()
 }

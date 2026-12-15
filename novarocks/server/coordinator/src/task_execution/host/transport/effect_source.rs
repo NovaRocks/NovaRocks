@@ -1154,6 +1154,7 @@ impl EffectSource for AttemptTransportSource {
                             let outcome = match &result.outcome {
                                 None => "None",
                                 Some(BodyOutcome::InputAdmitted { .. }) => "InputAdmitted",
+                                Some(BodyOutcome::ControlPrepared) => "ControlPrepared",
                                 Some(BodyOutcome::ReceiptsRecorded) => "ReceiptsRecorded",
                                 Some(BodyOutcome::Unused(_)) => "Unused",
                                 Some(BodyOutcome::LocalFailure(_)) => "LocalFailure",

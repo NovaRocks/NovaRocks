@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0328
+  - id: ADR-0329
     scope: "Only decisions and host custody for replacing an attempt. Pure decisions, original custody and cleanup remain active."
-    link: "ADR-0328-start-each-logical-execution-at-most-once.md"
+    link: "ADR-0329-start-each-logical-execution-at-most-once.md"
 partially-supersedes:
   - id: ADR-0198
     scope: "The compromise of an asynchronous imperative logical-execution actor and distributed authorization decisions. Logical identity, computation readiness, publication, recovery constraints and actual convergence remain active."

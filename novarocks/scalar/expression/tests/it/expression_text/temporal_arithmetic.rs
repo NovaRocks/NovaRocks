@@ -676,3 +676,167 @@ fn date_format_defaults_an_untyped_null_pattern_to_view_and_keeps_explicit_offse
         [Some("1970-01-02"), None]
     );
 }
+
+#[test]
+fn arithmetic_freezes_qualified_intervals_and_converts_only_selected_operands() {
+    use novarocks_functions::{FunctionArgumentType, signature::render_value_type};
+    use novarocks_scalar_types::OperatorFunction::{Add, Divide, Multiply};
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    // Written literals keep their leading width. Unknown operands and
+    // arithmetic results use the maximum leading precision of the start field.
+    let literal = "interval day(1)";
+    let day = "interval day(9)";
+    let ds = "interval day(9) to second(6)";
+    let ym = "interval year(9) to month";
+    for (sql, operator, formals, result, null) in [
+        (
+            "INTERVAL '1' DAY / NULL",
+            Divide,
+            [literal, "double"],
+            day,
+            true,
+        ),
+        (
+            "INTERVAL '1' DAY / CAST(NULL AS INTEGER)",
+            Divide,
+            [literal, "double"],
+            day,
+            true,
+        ),
+        (
+            "INTERVAL '1' DAY * DECIMAL '2.5'",
+            Multiply,
+            [literal, "double"],
+            day,
+            false,
+        ),
+        (
+            "DECIMAL '2.5' * INTERVAL '1' DAY",
+            Multiply,
+            ["double", literal],
+            day,
+            false,
+        ),
+        ("NULL + INTERVAL '1' DAY", Add, [ds, literal], ds, true),
+        ("INTERVAL '1' DAY + NULL", Add, [literal, ds], ds, true),
+        (
+            "NULL + INTERVAL '1' YEAR",
+            Add,
+            [ym, "interval year(1)"],
+            ym,
+            true,
+        ),
+        (
+            "INTERVAL '1' YEAR + NULL",
+            Add,
+            ["interval year(1)", ym],
+            ym,
+            true,
+        ),
+        (
+            "TIMESTAMP '2024-02-09 00:00:00.123' + INTERVAL '1' DAY",
+            Add,
+            ["timestamp(3)", "interval day(1) to second(0)"],
+            "timestamp(3)",
+            false,
+        ),
+        (
+            "TIMESTAMP '2024-02-09 00:00:00.123' + INTERVAL '1 00:00:00' DAY TO SECOND",
+            Add,
+            ["timestamp(3)", "interval day(1) to second(6)"],
+            "timestamp(6)",
+            false,
+        ),
+    ] {
+        let expr = compile(sql, &[], &context);
+        let root = expr
+            .unit()
+            .definition(expr.unit().roots()[0].definition)
+            .unwrap();
+        let ExprKind::FunctionCall { function, .. } = &root.kind else {
+            panic!("expected arithmetic call for {sql}")
+        };
+        assert_eq!(function.function_id, operator.function_id(), "{sql}");
+        let actual = function
+            .argument_types
+            .iter()
+            .map(|arg| {
+                let FunctionArgumentType::Value(ty) = arg else {
+                    panic!("expected value")
+                };
+                render_value_type(ty)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, formals, "{sql}");
+        assert_eq!(render_value_type(&root.ty), result, "{sql}");
+        let checked = evaluate(&expr, &batch(&[], vec![]));
+        assert!(checked.batch.errors.is_empty(), "{sql}");
+        assert_eq!(checked.batch.values.is_null(0), null, "{sql}");
+    }
+}
+
+#[test]
+fn ambiguous_temporal_arithmetic_reports_the_original_types_and_candidate_results() {
+    use novarocks_functions::FunctionBindingError;
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let ds = "interval day(1) to second(6)";
+    let ym = "interval year(1) to month";
+    for (sql, types, expected) in [
+        (
+            "NULL + INTERVAL '1 00:00:00' DAY TO SECOND",
+            ["unknown", ds],
+            ["date", "time(", "timestamp("].as_slice(),
+        ),
+        (
+            "INTERVAL '1 00:00:00' DAY TO SECOND + NULL",
+            [ds, "unknown"],
+            &["date", "time(", "timestamp("],
+        ),
+        (
+            "NULL + INTERVAL '1-0' YEAR TO MONTH",
+            ["unknown", ym],
+            &["date", "timestamp("],
+        ),
+        (
+            "INTERVAL '1-0' YEAR TO MONTH + NULL",
+            [ym, "unknown"],
+            &["date", "timestamp("],
+        ),
+        (
+            "TIMESTAMP '2024-02-09 00:00:00.123' + NULL",
+            ["timestamp(3)", "unknown"],
+            &["timestamp(3)", "timestamp(6)"],
+        ),
+    ] {
+        let Err(TextError::Typing {
+            cause:
+                TypingError::Binding(FunctionBindingError::AmbiguousOverload {
+                    arguments,
+                    candidates,
+                }),
+            span,
+        }) = type_expression_text(sql, &[], &context, &HarnessControl)
+        else {
+            panic!("expected ambiguity for {sql}")
+        };
+        assert_eq!(&sql[span.start()..span.end()], sql);
+        assert_eq!(&*arguments, types, "{sql}");
+        let results = candidates
+            .iter()
+            .map(|c| c.split_once(" -> ").unwrap().1)
+            .collect::<Vec<_>>();
+        for required in expected {
+            assert!(
+                results.iter().any(|r| r.starts_with(required)),
+                "{sql}: {candidates:?}"
+            );
+        }
+        if types.contains(&ym) {
+            assert!(!results.iter().any(|r| r.starts_with("time(")), "{sql}");
+        }
+    }
+}

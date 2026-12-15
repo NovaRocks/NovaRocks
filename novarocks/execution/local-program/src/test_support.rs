@@ -248,41 +248,7 @@ pub(crate) fn root(unit: usize, root: u32) -> crate::ProgramRootRef {
 }
 
 pub(crate) fn actual_rng_catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
-    use novarocks_functions::*;
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let definition = actual
-        .definition("rand", FunctionKind::Scalar)
-        .unwrap()
-        .clone();
-    // Retain the actual owner/resolver from production registration. These two
-    // independent installed records describe the real RNG CPU implementation,
-    // not declaration iteration masquerading as a Server installation seal.
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(definition).unwrap();
-    let function = FunctionId::try_new("builtin.scalar/rand/v1").unwrap();
-    let implementation = PureImplementationId::try_new("builtin.scalar/rand/selected-v1").unwrap();
-    builder
-        .seal_pure(
-            [
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| InstalledPureKernel {
-                function: function.clone(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: implementation.clone(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap()
+    novarocks_builtin_functions::testkit::rng_subset()
 }
 
 /// Materialize the real input roots used by relation-call fixtures.

@@ -627,7 +627,7 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, root_sink: bool) -> Ar
     Arc::new(
         compile_fragment(
             validated,
-            &novarocks_functions::testkit::rng_subset(),
+            &novarocks_builtin_functions::testkit::rng_subset(),
             LocalCompileOptions {
                 pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
                 root_sink_dop: root_sink.then(|| NonZeroUsize::new(1).unwrap()),
@@ -1522,11 +1522,12 @@ mod statistics {
         WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
     };
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
+    use novarocks_functions::FunctionBundleContributor;
     use novarocks_functions::{
         AggregateStateFormatIdentity, EngineFunctionCatalogBuilder, FunctionBindingRequest,
-        FunctionBundleContributor, FunctionId, FunctionKind, FunctionOverloadId,
-        FunctionResultType, InstalledPureKernel, PureEngineFunctionCatalog,
-        PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+        FunctionId, FunctionKind, FunctionOverloadId, FunctionResultType, InstalledPureKernel,
+        PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId,
+        PureKernelAbi,
     };
     use novarocks_iceberg_functions::{
         ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,

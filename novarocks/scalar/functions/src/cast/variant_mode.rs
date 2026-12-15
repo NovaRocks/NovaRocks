@@ -300,9 +300,6 @@ pub(super) fn evaluate_fixed(
         Err(RowFailure::Data { reason, message }) => Ok(CastRowResult::RowError(
             RowDataError::with_reason(ordinal, DataFailureReason::Domain(reason), message),
         )),
-        Err(RowFailure::VariantSubscript(_)) => {
-            Err(internal("Variant CAST returned a subscript failure"))
-        }
     }
 }
 

@@ -370,7 +370,8 @@ struct HostMachine {
     // purposes are Full and ready markers outnumber one host allowance.
     scan_remaining: Option<usize>,
     rescan_requested: bool,
-    pending: Option<PendingHandoff>,
+    pending: std::collections::VecDeque<PendingHandoff>,
+    deferred_handoffs: usize,
     local_source_handoffs_pending: usize,
     local_sources_closing: bool,
     failure_handed_off: bool,
@@ -754,7 +755,8 @@ impl HostRegistry {
                 funding,
                 scan_remaining: None,
                 rescan_requested: false,
-                pending: None,
+                pending: std::collections::VecDeque::new(),
+                deferred_handoffs: 0,
                 local_source_handoffs_pending: 0,
                 local_sources_closing: false,
                 failure_handed_off: false,
@@ -903,7 +905,10 @@ impl HostRegistry {
                 )
                 .ok_or(EffectObservationError::InventoryOverflow)?;
             claimed = claimed
-                .checked_add(u64::from(machine.pending.is_some()))
+                .checked_add(
+                    u64::try_from(machine.pending.len())
+                        .map_err(|_| EffectObservationError::InventoryOverflow)?,
+                )
                 .ok_or(EffectObservationError::InventoryOverflow)?;
             unindexed = unindexed
                 .checked_add(
@@ -968,7 +973,7 @@ impl HostRegistry {
             .host_turn(began, progress.units, progress.handoffs);
         if progress.retired {
             assert!(
-                machine.pending.is_none() && machine.dispatch.is_empty(),
+                machine.pending.is_empty() && machine.dispatch.is_empty(),
                 "retired Source has returned every original host object"
             );
             // Source progress already destroyed rich captures and retired all
@@ -1048,7 +1053,7 @@ impl HostRegistry {
             scan_remaining = ?machine.scan_remaining,
             rescan_requested = machine.rescan_requested,
             ready_positions = machine.dispatch.ready_positions(),
-            pending_handoff = machine.pending.is_some(),
+            pending_handoff = !machine.pending.is_empty(),
             "Host ready turn entered"
         );
         // Every dispatch observation can race the Core's real failure fence,
@@ -1081,8 +1086,10 @@ impl HostRegistry {
             machine.source.close_external();
             machine.external_closed = true;
         }
-        if failed && let Some(pending) = machine.pending.take() {
-            machine.source.owner_failed_pending(pending);
+        if failed {
+            while let Some(pending) = machine.pending.pop_front() {
+                machine.source.owner_failed_pending(pending);
+            }
         }
         if failed && !machine.failure_handed_off {
             let actor = entry.registration.actor();
@@ -1279,7 +1286,7 @@ impl HostRegistry {
                     && machine.capacity.is_none()
                     && machine.membership.is_none()
                     && machine.source.local_convergence_exited()
-                    && machine.pending.is_none()
+                    && machine.pending.is_empty()
                     && machine.dispatch.is_empty()
                     && machine
                         .transport
@@ -1428,7 +1435,7 @@ impl HostRegistry {
                 retired: false,
             });
         }
-        let mut handoff_refused = false;
+        let mut refused = std::mem::take(&mut machine.deferred_handoffs);
         let mut observation_advanced = false;
         let mut indexed_this_turn = false;
         if budget != 0 {
@@ -1488,7 +1495,7 @@ impl HostRegistry {
             machine.rescan_requested = false;
         }
         while budget != 0 {
-            if machine.pending.is_none() || handoff_refused {
+            if machine.pending.len() == refused {
                 let remaining = machine
                     .scan_remaining
                     .get_or_insert_with(|| machine.dispatch.ready_positions());
@@ -1643,7 +1650,10 @@ impl HostRegistry {
                     }
                     continue;
                 }
-                if machine.pending.is_some() || machine.source.result_admission_closed() {
+                let independent = matches!(metadata,CoordinatorEffect::Attempt(effect) if effect.independent_transport());
+                if (!machine.pending.is_empty() && !independent)
+                    || machine.source.result_admission_closed()
+                {
                     tracing::debug!(
                         target: "novarocks_original_wait",
                         process_id = std::process::id(),
@@ -1652,13 +1662,14 @@ impl HostRegistry {
                         action = ?original.action,
                         kind = host_effect_kind(metadata),
                         protocol_action = ?host_protocol_action(metadata),
-                        pending_handoff = machine.pending.is_some(),
+                        pending_handoff = !machine.pending.is_empty(),
                         "Host candidate deferred by pending handoff or closed Source"
                     );
                     original_dispatch!(machine.dispatch.defer_candidate(&candidate));
                     continue;
                 }
-                if matches!(metadata, CoordinatorEffect::Attempt(effect) if effect.uses_join_custody())
+                if !independent
+                    && matches!(metadata, CoordinatorEffect::Attempt(effect) if effect.uses_join_custody())
                     && machine
                         .transport
                         .as_ref()
@@ -1838,14 +1849,14 @@ impl HostRegistry {
                         std::panic::resume_unwind(Box::new((job, retirement)));
                     }
                 }
-                machine.pending = Some(PendingHandoff { ticket, job });
+                machine.pending.push_front(PendingHandoff { ticket, job });
                 if budget == 0 {
                     break;
                 }
             }
             let pending = machine
                 .pending
-                .take()
+                .pop_front()
                 .expect("one original prepared handoff");
             budget -= 1;
             match machine.executor.handoff(pending.job) {
@@ -1861,13 +1872,13 @@ impl HostRegistry {
                         budget,
                         "Host executor refused the same original handoff"
                     );
-                    machine.pending = Some(PendingHandoff {
+                    machine.pending.push_back(PendingHandoff {
                         ticket: pending.ticket,
                         job,
                     });
-                    // Preserve this single prepared carrier and give the
-                    // remaining bounded scan to host-local withdrawal.
-                    handoff_refused = true;
+                    // Keep the actual job and visit each refused handoff once
+                    // per pass. Unrelated control work may still be ready.
+                    refused += 1;
                 }
                 Ok(()) => {
                     tracing::debug!(
@@ -1942,7 +1953,12 @@ impl HostRegistry {
             || machine.dispatch.has_unindexed(&self.runtime)?
             || (budget == 0
                 && (machine.scan_remaining.is_some_and(|n| n != 0)
-                    || machine.pending.is_some() && !handoff_refused));
+                    || machine.pending.len() > refused));
+        // Continue a yielded pass past the originals that already refused.
+        // A later readiness notification starts a fresh pass after idle.
+        if budget == 0 && more && machine.scan_remaining.is_some() {
+            machine.deferred_handoffs = refused;
+        }
         tracing::debug!(
             actor = ?entry.registration.actor(),
             ?now,
@@ -1953,7 +1969,7 @@ impl HostRegistry {
             scan_remaining = ?machine.scan_remaining,
             rescan_requested = machine.rescan_requested,
             ready_positions = machine.dispatch.ready_positions(),
-            pending_handoff = machine.pending.is_some(),
+            pending_handoff = !machine.pending.is_empty(),
             source_progressed = retired.progressed,
             source_more = retired.more,
             indexed_this_turn,
@@ -2111,7 +2127,7 @@ mod tests {
                     queued_at: MonotonicInstant::from_origin(Duration::ZERO),
                     queued_inputs: Box::new([]),
                 },
-                reservation: ReservationToken(id),
+                reservation: Some(ReservationToken(id)),
             })
         };
         let first = novarocks_cluster_types::testkit::worker_process_id();
@@ -2333,7 +2349,6 @@ mod tests {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
         };
         let mut notification = Box::pin(host.changed.notified());
@@ -2460,7 +2475,6 @@ mod tests {
                 startup: None,
                 capacity: None,
                 membership: None,
-
                 local_exit: None,
             })
             .unwrap_or_else(|_| panic!("install original timer host"));
@@ -2583,7 +2597,6 @@ mod tests {
                 startup: Some(source),
                 capacity: None,
                 membership: None,
-
                 local_exit: None,
             })
             .unwrap_or_else(|_| panic!("install original host startup"));
@@ -3580,7 +3593,6 @@ mod tests {
                     registry.clone(),
                     membership.target.clone(),
                 )),
-
                 local_exit: None,
             })
             .unwrap_or_else(|_| panic!("install original membership host"));
@@ -3739,7 +3751,6 @@ mod tests {
                 startup: None,
                 capacity: Some(capacity),
                 membership: None,
-
                 local_exit: None,
             })
             .unwrap_or_else(|_| panic!("install original capacity Source"));
@@ -3875,7 +3886,6 @@ mod tests {
                 startup: None,
                 capacity: None,
                 membership: None,
-
                 local_exit: None,
                 ordered_observations: None,
             })
@@ -4262,7 +4272,6 @@ mod tests {
                 startup: None,
                 capacity: None,
                 membership: None,
-
                 local_exit: None,
                 ordered_observations: None,
             })
@@ -4514,7 +4523,6 @@ mod tests {
             .transport_capacity()
             .queue_resources(
                 novarocks_cluster_types::testkit::worker_process_id(),
-                crate::rpc::transport_capacity::TransportCapacityLane::Ordinary,
                 1,
                 256,
             )
@@ -4611,7 +4619,6 @@ mod tests {
                         startup: None,
                         capacity: None,
                         membership: None,
-
                         local_exit: None,
                         ordered_observations: None,
                     },

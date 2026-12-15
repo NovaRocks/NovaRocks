@@ -215,7 +215,7 @@ struct Action {
     exited: bool,
 }
 
-// Design: ADR-0328 (docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md)
+// Design: ADR-0329 (docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)
 /// Dynamic state is bounded by the original roster, participations, authorization
 /// budgets and the carrier's prepaid source positions. No independent queue or
 /// topology quota is introduced. Fanout is represented by resumable cursors.

@@ -16,7 +16,6 @@
 // under the License.
 
 //! Only this adapter knows Actor routing and its original paid causal result.
-//! Replacement qualification supplies its QA leg directly to the same kernel.
 use super::{
     ActorSendReports,
     call_source::{AttemptCallReply, BoundAttemptCall},
@@ -94,6 +93,7 @@ pub(crate) struct BoundActorTransport {
 )]
 pub(crate) enum ActorTransportWork {
     Send(Box<BoundSend>),
+    Control(Box<super::send::ControlSend>),
     Admit(Box<BoundQueue>),
     Call(BoundAttemptCall),
     Subscription(Box<BoundSubscription>),
@@ -105,6 +105,28 @@ pub(crate) enum ActorTransportWork {
 impl ActorTransportWork {
     fn matches(&self, effect: &Arc<AttemptEffectEnvelope>) -> bool {
         match (self, &effect.protocol.body) {
+            (
+                Self::Control(bound),
+                EffectBody::SendBatch {
+                    batch,
+                    reservation: None,
+                },
+            ) => {
+                batch.control_progress
+                    && bound.client.worker_process_id() == batch.backend
+                    && bound.reports.actor().is_some_and(|reports| {
+                        reports.matches(effect.protocol.id, &bound.keys, &bound.operations)
+                    })
+                    && batch.operations.len() == bound.operations.len()
+                    && batch
+                        .operations
+                        .iter()
+                        .zip(&bound.operations)
+                        .all(|(intent, request)| {
+                            intent.operation_id() == request.operation_id()
+                                && request.requires_control_progress()
+                        })
+            }
             (Self::Send(bound), EffectBody::SendBatch { batch, reservation }) => {
                 let items = batch.operations.len();
                 bound.resolved.matches_effect(effect)
@@ -116,9 +138,10 @@ impl ActorTransportWork {
                         )
                     })
                     && items != 0
-                    && bound.queue.parent_reservation().get() == reservation.0.get()
+                    && Some(bound.queue.parent_reservation().get())
+                        == reservation.map(|token| token.0.get())
                     && bound.backend == batch.backend
-                    && bound.control_progress == batch.control_progress
+                    && !batch.control_progress
                     && items == batch.queued_inputs.len()
                     && items == bound.resolved.keys.len()
                     && items == bound.resolved.operations.len()
@@ -145,6 +168,7 @@ impl ActorTransportWork {
 
     fn send_reports(&self) -> Option<Arc<ActorSendReports>> {
         match self {
+            Self::Control(send) => send.reports.actor().cloned(),
             Self::Send(send) => send.reports.actor().cloned(),
             Self::Admit(_) | Self::Call(_) | Self::Subscription(_) | Self::Pump { .. } => None,
         }
@@ -377,6 +401,9 @@ pub(crate) fn handoff_actor_transport(
     };
     // The original Source owns the launch error after this handoff.
     let _ = match work {
+        ActorTransportWork::Control(bound) => launch.spawn(runtime, exit, |exit, registration| {
+            bound.run(leg(exit, registration, panic))
+        }),
         ActorTransportWork::Send(bound) => launch.spawn(runtime, exit, |exit, registration| {
             run_send(SendJob {
                 leg: leg(exit, registration.clone(), panic),

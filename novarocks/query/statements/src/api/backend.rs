@@ -634,7 +634,7 @@ pub struct LogicalBackendSession {
     retiring: bool,
 }
 
-// Design: ADR-0328 (docs/adr/ADR-0328-start-each-logical-execution-at-most-once.md)
+// Design: ADR-0329 (docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PreparationPhase {
     Fresh,

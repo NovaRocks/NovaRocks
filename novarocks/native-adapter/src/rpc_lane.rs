@@ -17,12 +17,10 @@
 
 //! RPC lanes and the stream positions they hold.
 //!
-//! A lane is one physical transport owner from the frozen method manifest
-//! (spec v6 §5.4.5). Each HTTP/2 stream a lane opens or serves holds one
-//! NovaRocks stream position from before the request is dispatched until the
-//! response body's public exit: end of stream, an error/reset, or the drop of
-//! the NovaRocks body wrapper. Neither a returned unary handler nor a resolved
-//! Tonic response future returns the position (spec v6 §5.4.4).
+//! Each request has an exit holder through response end, error/reset or
+//! body drop. Subscription routing, paid work
+//! and BE-to-BE RPC also use local stream positions. Isolated FE unary
+//! requests use peer SETTINGS for HTTP/2 concurrency.
 //!
 //! Positions are counts. The bytes Hyper, H2 and Tonic keep per stream are
 //! bounded by their public configuration and verified by the transport
@@ -127,6 +125,18 @@ impl RpcLane {
             _ => TransportClass::Data,
         }
     }
+}
+
+/// Separate physical pools carry these unary methods. The peer's
+/// SETTINGS bound their open streams. The Worker still uses its ordinary
+/// or control request gate and response custody for each method.
+pub(crate) fn uses_peer_stream_limit(method: RpcMethod) -> bool {
+    matches!(
+        method,
+        RpcMethod::ApplyTaskControlOperations
+            | RpcMethod::GetFinalTaskInfo
+            | RpcMethod::FetchTaskDynamicFilters
+    )
 }
 
 /// Which side of a stream a position belongs to.
@@ -247,29 +257,37 @@ impl RpcLaneStreamGate {
     }
 
     fn permit(&self, permit: OwnedSemaphorePermit) -> RpcLaneStreamPermit {
-        self.permit_with_exit(permit, None)
+        self.permit_with_exit(Some(permit), None)
+    }
+
+    /// A Worker response holder independent of subscription positions.
+    pub(crate) fn response_holder(&self) -> RpcLaneStreamPermit {
+        self.permit_with_exit(None, None)
     }
 
     fn permit_with_exit(
         &self,
-        permit: OwnedSemaphorePermit,
+        permit: Option<OwnedSemaphorePermit>,
         outgoing_exit: Option<CoordinatorOutgoingCallExit>,
     ) -> RpcLaneStreamPermit {
-        if let Some(observer) = &self.observer {
+        // The metric counts local positions. SDK-queued requests are
+        // public-exit holders, not evidence of an open HTTP/2 stream.
+        let observer = self.observer.clone().filter(|_| permit.is_some());
+        if let Some(observer) = &observer {
             observer.lane_streams(self.lane, self.direction, 1);
         }
         RpcLaneStreamPermit {
-            permit: Some(permit),
+            permit,
             lane: self.lane,
             direction: self.direction,
-            observer: self.observer.clone(),
+            observer,
             _outgoing_exit: outgoing_exit,
             ready: Arc::clone(&self.ready),
         }
     }
 }
 
-/// One held stream position. Dropping it is the stream's exit.
+/// One request or response holder, including a local position when required.
 pub struct RpcLaneStreamPermit {
     permit: Option<OwnedSemaphorePermit>,
     ready: Arc<tokio::sync::Notify>,
@@ -291,8 +309,10 @@ impl fmt::Debug for RpcLaneStreamPermit {
 
 impl Drop for RpcLaneStreamPermit {
     fn drop(&mut self) {
-        drop(self.permit.take());
-        self.ready.notify_waiters();
+        if let Some(permit) = self.permit.take() {
+            drop(permit);
+            self.ready.notify_waiters();
+        }
         if let Some(observer) = &self.observer {
             observer.lane_streams(self.lane, self.direction, -1);
         }
@@ -415,12 +435,6 @@ struct RpcStreamDropFailure {
     _custody: Option<StreamCustody>,
 }
 
-/// One outgoing connection owner: a Tonic `Channel` over exactly one admitted
-/// connection, plus the stream positions of that connection.
-///
-/// `poll_ready` takes a position before the request reaches Tonic's queue,
-/// and the response body carries it to its exit. Clones share the positions;
-/// a position reserved by `poll_ready` belongs to that clone only.
 // This is the LAST field of RpcLaneChannel. Rust destroys struct fields in
 // declaration order: the real SDK clone/waiter, PollSemaphore assigned holder
 // and raw reserved stream all exit before this notification. It has no grant,
@@ -434,6 +448,9 @@ impl Drop for ChannelReleaseNotification {
     }
 }
 
+/// One admitted Tonic connection. The ordinary Service path reserves a
+/// local stream position before Tonic's queue and retains it to response
+/// exit. Selected FE calls can instead use the peer's stream limit.
 pub struct RpcLaneChannel {
     channel: Channel,
     gate: RpcLaneStreamGate,
@@ -605,10 +622,25 @@ impl Service<hyper::http::Request<BoxBody>> for RpcLaneChannel {
         Service::poll_ready(&mut self.channel, cx).map_err(Into::into)
     }
 
-    fn call(&mut self, mut request: hyper::http::Request<BoxBody>) -> Self::Future {
+    fn call(&mut self, request: hyper::http::Request<BoxBody>) -> Self::Future {
         let Some(reserved) = self.reserved.take() else {
             return Box::pin(async { Err("RPC lane request was not ready".into()) });
         };
+        self.submit(request, Some(reserved), |_| Ok(()), || {})
+    }
+}
+
+impl RpcLaneChannel {
+    /// Authentication, body setup and role registration all precede the
+    /// handoff. Tower accepting this exact clone makes the send uncertain,
+    /// even if the HTTP/2 peer has not yet permitted a new stream.
+    fn submit(
+        &mut self,
+        mut request: hyper::http::Request<BoxBody>,
+        reserved: Option<OwnedSemaphorePermit>,
+        check: impl FnOnce(&mut hyper::http::Request<BoxBody>) -> Result<(), StdError>,
+        submitted: impl FnOnce(),
+    ) -> <Self as Service<hyper::http::Request<BoxBody>>>::Future {
         // This check also covers a clone whose poll_ready succeeded before
         // role close. Registration and close share the original Core lock.
         let outgoing_exit = match self
@@ -625,7 +657,11 @@ impl Service<hyper::http::Request<BoxBody>> for RpcLaneChannel {
         };
         let permit = self.gate.permit_with_exit(reserved, outgoing_exit);
         let permit = StreamCustody::install(permit, &mut request);
+        if let Err(error) = check(&mut request) {
+            return Box::pin(async move { Err(error) });
+        }
         let response = Service::call(&mut self.channel, request);
+        submitted();
         Box::pin(RpcLaneResponseFuture {
             inner: Some(response),
             permit: Some(permit),
@@ -691,8 +727,8 @@ pub(crate) fn exchange_control_streams_per_connection() -> usize {
 }
 
 /// Public Tonic endpoint settings from the frozen geometry: connect deadline,
-/// fixed receive windows, header list size, the Tonic request queue and the
-/// per-connection request concurrency. Settings Tonic 0.12 does not expose
+/// fixed receive windows, header list size and the Tonic request queue.
+/// Peer SETTINGS govern HTTP/2 concurrency. Settings Tonic 0.12 does not expose
 /// keep the Hyper/H2 defaults recorded in `rpc_transport_geometry`.
 pub fn configure_rpc_endpoint(endpoint: tonic::transport::Endpoint) -> tonic::transport::Endpoint {
     let g = ResultSupportGeometry::V1;
@@ -716,7 +752,15 @@ pub fn configure_rpc_endpoint(endpoint: tonic::transport::Endpoint) -> tonic::tr
             usize::try_from(g.transport_tonic_pending_per_connection)
                 .expect("validated RPC pending queue fits the target"),
         )
-        .concurrency_limit(client_streams_per_connection())
+}
+
+/// The single short-read socket is the minimum for physical isolation
+/// without taking away any of the advertised subscription connections.
+/// It shares the observation endpoint and traffic class.
+pub(crate) fn observation_connections(g: &ResultSupportGeometry) -> std::io::Result<u64> {
+    g.transport_connections_per_coordinator_worker_observation
+        .checked_add(1)
+        .ok_or_else(|| std::io::ErrorKind::InvalidInput.into())
 }
 
 /// The connection count a Coordinator keeps per Backend process, endpoint and
@@ -773,14 +817,18 @@ pub(crate) fn admitted_connector_service(
         let connector = connector.clone();
         let admission = admission.clone();
         async move {
-            let dial = admission
-                .as_ref()
-                .map(|admission| match dial {
-                    RpcDial::Worker(class, key) => admission.try_dial(class, key),
-                    RpcDial::Coordinator(lane) => admission.try_dial_lane(lane),
-                })
-                .transpose()
-                .map_err(|error| std::io::Error::new(error.kind(), "RPC dial admission refused"))?;
+            let dial = match &admission {
+                Some(admission) => Some(
+                    match dial {
+                        RpcDial::Worker(class, key) => admission.try_dial(class, key),
+                        RpcDial::Coordinator(lane) => admission.coordinator_dial(lane).await,
+                    }
+                    .map_err(|error| {
+                        std::io::Error::new(error.kind(), "RPC dial admission refused")
+                    })?,
+                ),
+                None => None,
+            };
             let io = connector.connect().await.map_err(std::io::Error::other)?;
             let io: novarocks_transport_io::BoxedIo = match dial {
                 Some(dial) => Box::new(dial.established_io(io)?),

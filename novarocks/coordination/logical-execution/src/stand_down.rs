@@ -311,7 +311,9 @@ impl ParticipationStandDownLedger {
             return Err(ParticipationStandDownError::DuplicateParticipation);
         }
         let closure = match fact {
-            EstablishStandDownFact::NoGrant => ParticipationClosureState::NoRemoteResponsibility,
+            EstablishStandDownFact::NoGrant | EstablishStandDownFact::TicketExpires => {
+                ParticipationClosureState::NoRemoteResponsibility
+            }
             EstablishStandDownFact::AbortRequired => ParticipationClosureState::AbortPending,
         };
         self.records.insert(
@@ -340,7 +342,7 @@ impl ParticipationStandDownLedger {
         Ok(())
     }
 
-    /// NoGrant never erases prior possible Worker effects. Authoritative
+    /// NoGrant or ticket expiry never erases prior possible Worker effects. Authoritative
     /// registry fencing remains stronger than a late Establish projection.
     pub fn refresh_establish_fact(
         &mut self,

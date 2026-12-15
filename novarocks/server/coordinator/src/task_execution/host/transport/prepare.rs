@@ -27,7 +27,7 @@ use crate::rpc::{
     },
     task_transport::{RpcCallSource, RpcPhysicalOffer},
     transport::{ChannelAcquisitionError, Client, RpcChannelSource, RpcDialHandoff},
-    transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
+    transport_capacity::RpcTransportCapacity,
 };
 use crate::task_execution::host::custody::{
     CustodyError, EncodingBinding, EncodingJob, TransportJoinRegistration,
@@ -181,7 +181,6 @@ pub(crate) struct PrepareSend {
     generation: Generation,
     layout: RpcTransportCapacity,
     backend: WorkerProcessId,
-    lane: TransportCapacityLane,
     encoding_bytes: usize,
     method: RpcMethod,
     client: Client,
@@ -221,7 +220,6 @@ impl PrepareSend {
         generation: Generation,
         layout: RpcTransportCapacity,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         encoding_bytes: usize,
         method: RpcMethod,
         client: Client,
@@ -230,14 +228,7 @@ impl PrepareSend {
         registration: TransportJoinRegistration,
     ) -> Result<Self, PreparationFailure> {
         let admission = authority
-            .action_source(
-                if lane == TransportCapacityLane::Control {
-                    JointLane::Settlement
-                } else {
-                    JointLane::Foreground
-                },
-                quote,
-            )
+            .action_source(JointLane::Foreground, quote)
             .map_err(PreparationFailure::WorkloadAdmission)?
             .begin_when_available()
             .map_err(|failure| PreparationFailure::WorkloadAdmission(failure.error))?;
@@ -255,7 +246,6 @@ impl PrepareSend {
             generation,
             layout,
             backend,
-            lane,
             encoding_bytes,
             method,
             client,
@@ -375,36 +365,31 @@ impl Future for PrepareSend {
                 return Poll::Ready(Err(PreparationFailure::Role(failure)));
             }
         };
-        let mut requested =
-            match this
-                .layout
-                .encoding_resources(this.backend, this.lane, this.encoding_bytes)
-            {
-                Ok(value) => value,
-                Err(_) => {
-                    drop(slot);
-                    let notice = offer
-                        .reobserve_after_drop(&mut None::<RpcPhysicalOffer>)
-                        .map_err(PreparationFailure::Governance);
-                    drop(offer);
-                    match notice {
-                        Ok(notice) => notice.notify(),
-                        Err(error) => return Poll::Ready(Err(error)),
-                    };
-                    return Poll::Ready(Err(PreparationFailure::Governance(WorkError::Capacity(
-                        "Original encoding bytes",
-                    ))));
-                }
-            };
+        let mut requested = match this
+            .layout
+            .encoding_resources(this.backend, this.encoding_bytes)
+        {
+            Ok(value) => value,
+            Err(_) => {
+                drop(slot);
+                let notice = offer
+                    .reobserve_after_drop(&mut None::<RpcPhysicalOffer>)
+                    .map_err(PreparationFailure::Governance);
+                drop(offer);
+                match notice {
+                    Ok(notice) => notice.notify(),
+                    Err(error) => return Poll::Ready(Err(error)),
+                };
+                return Poll::Ready(Err(PreparationFailure::Governance(WorkError::Capacity(
+                    "Original encoding bytes",
+                ))));
+            }
+        };
         // These are the actual one child report and capture record, bound only
         // when the parent's start gate wins. No additional byte/queue quota.
         requested.owned_slots.completions = 1;
         requested.owned_slots.captures = 1;
-        let kind = if this.lane == TransportCapacityLane::Control {
-            WorkKind::Settlement
-        } else {
-            WorkKind::Business
-        };
+        let kind = WorkKind::Business;
         let encoding = match this.scope.reserve_child_next_or_wait(
             this.generation,
             this.parent,
@@ -603,7 +588,6 @@ impl Future for PrepareSend {
                 EncodingBinding {
                     layout: this.layout.clone(),
                     backend: this.backend,
-                    lane: this.lane,
                     quoted_bytes: this.encoding_bytes,
                 },
             )),

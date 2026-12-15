@@ -422,8 +422,7 @@ impl AttemptManifestProjection {
                     batch_target_encoded_bytes: transport.batch_target_encoded_bytes(),
                     ordinary_request_max_bytes: operation_bytes(false)?,
                     control_request_max_bytes: operation_bytes(true)?,
-                    ordinary_queued_max_bytes: windows.empty_queue_capacity(false),
-                    control_queued_max_bytes: windows.empty_queue_capacity(true),
+                    ordinary_queued_max_bytes: windows.empty_queue_capacity(),
                     max_query_backend_queued_operations: transport
                         .max_query_backend_queued_operations(),
                     max_query_backend_queued_bytes: transport.max_query_backend_queued_bytes(),

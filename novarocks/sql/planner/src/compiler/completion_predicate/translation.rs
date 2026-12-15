@@ -355,7 +355,12 @@ impl Resolver<'_> {
                 return Ok(Translated(None));
             };
             if operator.comparison().is_none()
-                || operator.comparison_overload_text() != Some(binding.selected.overload.as_str())
+                || !crate::common::binary_operator::matches_comparison(
+                    binding,
+                    operator,
+                    [&left.value_type, &right.value_type],
+                    &predicate.value_type,
+                )
                 || [left, right].iter().any(|operand| {
                     !permits_equality_substitution(&operand.value_type)
                         || (provider

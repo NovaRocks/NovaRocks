@@ -751,3 +751,71 @@ fn explicit_variant_leaf_keeps_nested_nulls_and_matchability_distinct() {
             .matchable
     );
 }
+
+#[test]
+fn checked_pair_preserves_each_coverage_and_skips_rechecking_wide_domains() {
+    let width = 320;
+    let fields = (0..width)
+        .map(|i| Field::new(format!("field_{i}"), DataType::Int32, false))
+        .collect::<Vec<_>>();
+    let shared_zeros: ArrayRef = Arc::new(Int32Array::from(vec![0, 0, 0]));
+    let mut columns = vec![shared_zeros; width];
+    columns[0] = Arc::new(Int32Array::from(vec![0, 1, 1]));
+    columns[width - 1] = Arc::new(Int32Array::from(vec![2, 2, 3]));
+    let values: ArrayRef = Arc::new(StructArray::new(fields.into(), columns, None));
+    let lhs = prepared(&values, KeyRelation::Equal);
+    let rhs = prepared(&values, KeyRelation::Equal);
+    let other = prepared(&values, KeyRelation::Identical);
+    let mut selection = SelectionSet::try_new(3).unwrap();
+    selection.insert(1).unwrap();
+    let mut phases = [0_usize; 3];
+    for _ in 0..2 {
+        let mut units = [0_usize; 3];
+        let left = lhs
+            .bind_observed(&values, KeyRows::Range(0..2), &mut |n| {
+                units[0] += n;
+                Ok::<_, Infallible>(())
+            })
+            .unwrap();
+        let right = rhs
+            .bind_observed(&values, KeyRows::Selected(&selection), &mut |n| {
+                units[1] += n;
+                Ok::<_, Infallible>(())
+            })
+            .unwrap();
+        assert!(
+            other
+                .pair_observed(left.clone(), right.clone(), &mut work)
+                .is_err()
+        );
+        let pair = lhs
+            .pair_observed(left, right, &mut |n| {
+                units[2] += n;
+                Ok::<_, Infallible>(())
+            })
+            .unwrap();
+        assert!(units.iter().all(|n| *n > 0));
+        if phases[0] != 0 {
+            assert_eq!(phases, units);
+        }
+        phases = units;
+        for (l, expected, fields) in [
+            (0, KeyComparison::False, 1),
+            (1, KeyComparison::True, width),
+        ] {
+            let mut visited = 0;
+            assert_eq!(
+                pair.compare_observed(l, 1, &mut growth, &mut |n| {
+                    visited += n;
+                    Ok(())
+                })
+                .unwrap(),
+                expected
+            );
+            // Each visited root and field contributes one read per side.
+            assert_eq!(visited, 2 * (1 + fields));
+        }
+        assert!(pair.compare_observed(2, 1, &mut growth, &mut work).is_err());
+        assert!(pair.compare_observed(1, 0, &mut growth, &mut work).is_err());
+    }
+}

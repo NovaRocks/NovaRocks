@@ -175,6 +175,14 @@ impl ScalarValueSignatureDecision<'_> {
         if let Some(result_type) = result_type {
             work.flush()?;
             let result = result_type(&self.argument_types, &self.checked_return_type, work)?;
+            if matches!(self.signature.ret, TypeSpec::DecimalResult(_))
+                && !matches!(result, ScalarResultType::Decimal128 { .. })
+            {
+                return Err(FunctionBindingError::InvalidBinding(
+                    "derived decimal result requires a decimal recipe".into(),
+                )
+                .into());
+            }
             self.checked_return_type = self.realize_authored_result(result, creation, work)?;
             binding_control::value_type(&self.checked_return_type, work)?;
         }
@@ -582,6 +590,7 @@ fn value_signature_decision_with_creation<'a, H>(
     } else {
         BindMode::Strict
     };
+    let preserve_arrays = signature.preserves_array_pair(arguments);
     let mut bindings = Bindings::default();
     if let Some(expected) = arguments.expected() {
         work.step()?;
@@ -591,6 +600,9 @@ fn value_signature_decision_with_creation<'a, H>(
         work.step()?;
         work.flush()?;
         bindings.observe_ordinary_view(actual);
+        if preserve_arrays {
+            continue;
+        }
         let spec = signature_spec_at(signature, index);
         if allow_coercion
             && index == 1
@@ -634,6 +646,7 @@ fn value_signature_decision_with_creation<'a, H>(
         // their opaque internal allocation work is not certified by this step.
         work.flush()?;
         let target = match signature_spec_at(signature, index) {
+            TypeSpec::Comparison(_) if preserve_arrays => actual.clone(),
             TypeSpec::AnyType => actual.clone(),
             TypeSpec::AnyDecimal128 if matches!(actual.data_type(), DataType::Decimal128(..)) => {
                 actual.clone()
@@ -643,7 +656,7 @@ fn value_signature_decision_with_creation<'a, H>(
                 super::signature::realize_value_with_construction(
                     spec,
                     &bindings,
-                    actual.nullable(),
+                    actual.nullable() || actual.data_type() == &DataType::Null,
                     creation,
                 )
             })?,
@@ -664,11 +677,27 @@ fn value_signature_decision_with_creation<'a, H>(
         }
         argument_types.push(target);
     }
+    if !signature.admits_pair_or_sequence(&argument_types, work)? {
+        return Ok(None);
+    }
     work.flush()?;
+    // A result hook computing a decimal shape receives the bound source
+    // declaration. No guessed precision or scale is published as the result.
+    let result_spec = if matches!(signature.ret, TypeSpec::DecimalResult(_)) {
+        &signature.args[0]
+    } else {
+        &signature.ret
+    };
+    let result_nullable = !matches!(signature.args.as_slice(), [TypeSpec::Extrema(_)])
+        || argument_types.iter().any(FunctionValueType::nullable);
     let checked_return_type =
         with_resolution_creation(borrow_creator(&mut creation), work, |creation| {
-            super::scalar_type_recipe::ScalarTypeRecipe::new(&signature.ret, &bindings, true)
-                .materialize_with_construction(creation)
+            super::scalar_type_recipe::ScalarTypeRecipe::new(
+                result_spec,
+                &bindings,
+                result_nullable,
+            )
+            .materialize_with_construction(creation)
         })?;
     binding_control::value_type(&checked_return_type, work).map_err(binding_to_resolution)?;
     Ok(Some(ScalarValueSignatureDecision {
@@ -683,7 +712,9 @@ fn check_arity(sig: &Signature, n_args: usize) -> bool {
     if sig.variadic {
         // At least the non-variadic prefix must be present; the last spec
         // covers all trailing positions.
-        !sig.args.is_empty() && n_args >= sig.args.len() - 1
+        !sig.args.is_empty()
+            && n_args >= sig.args.len() - 1
+            && (n_args > 0 || !matches!(sig.args.as_slice(), [TypeSpec::Extrema(_)]))
     } else {
         sig.args.len() == n_args
     }
@@ -825,6 +856,129 @@ mod tests {
                 &DataType::Date32
             );
         }
+    }
+
+    #[test]
+    fn unknown_preference_preserves_all_interval_fields_and_both_operand_orders() {
+        use crate::signature::IntervalPattern::*;
+        use novarocks_scalar_types::{IntervalField::*, IntervalQualifier, TemporalPrecision as P};
+        let null = FunctionValueType::new(DataType::Null, true);
+        for (start, end, independent, shift, short, full) in [
+            (
+                Day,
+                Second,
+                DayTime,
+                DayToSecond,
+                "interval day(9)",
+                "interval day(9) to second(6)",
+            ),
+            (
+                Year,
+                Month,
+                YearMonth,
+                YearToMonth,
+                "interval year(9)",
+                "interval year(9) to month",
+            ),
+        ] {
+            let interval = |end: novarocks_scalar_types::IntervalField| {
+                timestamp(TemporalType::Interval(
+                    IntervalQualifier::new(start, end, 9, end.default_fractional_precision())
+                        .unwrap(),
+                ))
+            };
+            let narrow = interval(start);
+            let wide = interval(end);
+            assert_eq!(render_type(&narrow), short);
+            assert_eq!(render_type(&wide), full);
+            for reverse in [false, true] {
+                let pair = |mut args: Vec<TypeSpec>, ret| {
+                    if reverse {
+                        args.reverse();
+                    }
+                    Signature::new(args, ret)
+                };
+                let input = |known: &FunctionValueType| {
+                    if reverse {
+                        [known.clone(), null.clone()]
+                    } else {
+                        [null.clone(), known.clone()]
+                    }
+                };
+                let delta = TypeSpec::Interval(independent, "u");
+                let sum = pair(
+                    vec![delta.clone(), TypeSpec::Interval(independent, "i")],
+                    delta,
+                );
+                let translate = pair(
+                    vec![TypeSpec::Date, TypeSpec::Interval(shift, "i")],
+                    TypeSpec::Date,
+                );
+                let (_, translated) =
+                    choose(std::slice::from_ref(&translate), &input(&narrow)).unwrap();
+                let known = usize::from(!reverse);
+                let target = &translated.argument_types[known];
+                let expected = TemporalType::Interval(
+                    IntervalQualifier::new(start, end, 9, P::WHOLE_SECONDS).unwrap(),
+                );
+                assert_eq!(target.value_type().temporal(), Some(expected));
+                assert_ne!(target, &narrow);
+                for signatures in [[sum.clone(), translate.clone()], [translate, sum]] {
+                    let (_, picked) = choose(&signatures, &input(&narrow)).unwrap();
+                    assert_eq!(picked.argument_types[known], narrow);
+                    assert_eq!(picked.return_type, wide);
+                    let ResolveError::AmbiguousSignature {
+                        arguments,
+                        candidates,
+                    } = choose(&signatures, &input(&wide)).unwrap_err()
+                    else {
+                        panic!("expected competing shift and interval sum")
+                    };
+                    assert_eq!(arguments[known], full);
+                    assert_eq!(arguments[1 - known], "unknown");
+                    assert_eq!(candidates.len(), 2);
+                    assert!(candidates.contains(&format!("({full}, {full}) -> {full}")));
+                    assert!(candidates.contains(&if reverse {
+                        format!("({full}, date) -> date")
+                    } else {
+                        format!("(date, {full}) -> date")
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn temporal_domains_and_shared_precision_survive_coercion() {
+        use novarocks_scalar_types::TemporalPrecision as P;
+        for (plain, zoned, target) in [
+            (
+                TemporalType::Time(P::PICOSECONDS),
+                TemporalType::TimeWithTimeZone(P::DEFAULT),
+                TypeSpec::TimeWithTimeZone("p"),
+            ),
+            (
+                TemporalType::Timestamp(P::PICOSECONDS),
+                TemporalType::TimestampWithTimeZone(P::DEFAULT),
+                TypeSpec::TimestampWithTimeZone("p"),
+            ),
+        ] {
+            let expected = timestamp(plain.common_type(zoned).unwrap());
+            let signature = Signature::new(vec![target.clone(), target.clone()], target);
+            let (_, bound) = choose(&[signature], &[timestamp(plain), timestamp(zoned)]).unwrap();
+            assert_eq!(bound.argument_types, [expected.clone(), expected.clone()]);
+            assert_eq!(bound.return_type, expected);
+        }
+        let stamp = TypeSpec::Timestamp("p");
+        let difference = Signature::new(vec![stamp.clone(), stamp.clone()], stamp);
+        let date = FunctionValueType::new(DataType::Date32, false);
+        let (_, bound) = choose(&[difference], &[date.clone(), date]).unwrap();
+        assert_eq!(
+            bound.return_type.value_type().temporal(),
+            Some(TemporalType::Timestamp(P::WHOLE_SECONDS))
+        );
+        let time = Signature::new(vec![TypeSpec::Time("p")], TypeSpec::Time("p"));
+        assert!(choose(&[time], &[FunctionValueType::new(DataType::Int64, false)]).is_err());
     }
 
     #[test]

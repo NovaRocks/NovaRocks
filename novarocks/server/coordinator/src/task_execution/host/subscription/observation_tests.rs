@@ -2859,9 +2859,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         metrics::CoordinatorHostObservations,
     };
     use crate::{
-        rpc::transport_capacity::{
-            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
-        },
+        rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
         task_execution::host::{
             adapter::{AttemptCapacitySource, descriptor},
             geometry::AttemptHostGeometry,
@@ -3257,7 +3255,6 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
             startup,
             capacity,
             membership,
-
             local_exit: None,
             ordered_observations: Some(
                 OrderedObservationHost::new(ingress.clone())
@@ -3453,10 +3450,7 @@ fn run_coordinator_ordered_control(scenario: Option<OrderedRootControl>) {
         membership_registry.publish_for_test(1, &membership_processes);
         let layout = layout.as_ref().unwrap();
         let registrant = capacity_wait.as_ref().unwrap();
-        let queue_resources = |items| {
-            send_queue_resources(layout, target, TransportCapacityLane::Ordinary, items, 32)
-                .unwrap()
-        };
+        let queue_resources = |items| send_queue_resources(layout, target, items, 32).unwrap();
         let blocker = scope
             .reserve_next(
                 generation,

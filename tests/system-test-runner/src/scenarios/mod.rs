@@ -5,6 +5,7 @@ mod catalog_planning;
 mod catalog_publication;
 mod catalog_state;
 mod connector;
+mod control_rpc_progress;
 mod coordinator_lifecycle;
 mod declarations;
 mod direct_execution_controls;
@@ -89,6 +90,7 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
     scenarios.extend(query_output::scenarios());
+    scenarios.extend(control_rpc_progress::scenarios());
     scenarios.extend(memory_attribution::scenarios());
     scenarios.push(Box::new(listing::CatalogListing::default()));
     scenarios.push(Box::new(listing_real_rest::RealRestListing::default()));

@@ -1115,7 +1115,6 @@ async fn publication_host_returns_original_result_and_typed_failure() {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -1360,7 +1359,6 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -2207,7 +2205,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -2928,7 +2925,6 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         startup: None,
         capacity: None,
         membership: None,
-
         local_exit: None,
         ordered_observations: None,
     })
@@ -3036,7 +3032,9 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
                     queued_at: MonotonicInstant::ORIGIN,
                     queued_inputs: Box::new([grant]),
                 },
-                reservation: novarocks_attempt::capacity::ReservationToken(NonZeroU64::MIN),
+                reservation: Some(novarocks_attempt::capacity::ReservationToken(
+                    NonZeroU64::MIN,
+                )),
             },
         })
     };

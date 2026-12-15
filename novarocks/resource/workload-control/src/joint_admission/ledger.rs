@@ -787,11 +787,7 @@ impl JointAdmissionHandle {
                     }
                 }
             }
-            if requires_business_active(
-                records,
-                prepared.backend_action.as_ref(),
-                prepared.root_payload,
-            ) {
+            if requires_business_active(records, prepared.root_payload) {
                 node.check(&state.cancellations)?;
                 if state.closed {
                     return Err(WorkError::Closed);
@@ -1843,26 +1839,20 @@ pub struct JointAdmission {
 }
 fn requires_business_active(
     changes: &[ChangeRecord],
-    backend_fence: Option<&BackendActionFence>,
     root_payload: Option<RootPayloadFence>,
 ) -> bool {
     root_payload.map_or_else(
         || {
-            !backend_fence.is_some_and(BackendActionFence::permits_original_settlement)
-                && changes
-                    .iter()
-                    .any(|change| change.claim.facts.lane != JointLane::Settlement)
+            changes
+                .iter()
+                .any(|change| change.claim.facts.lane != JointLane::Settlement)
         },
         RootPayloadFence::requires_business_active,
     )
 }
 impl RequestRecord {
     pub(super) fn requires_business_active(&self) -> bool {
-        requires_business_active(
-            &self.changes,
-            self.backend_action.as_ref(),
-            self.root_payload,
-        )
+        requires_business_active(&self.changes, self.root_payload)
     }
 }
 impl Future for JointAdmission {

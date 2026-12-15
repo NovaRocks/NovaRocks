@@ -313,19 +313,6 @@ fn source_type_resource_failure_is_typed_and_domain_is_never_inferred() {
         FunctionValueType::try_with_logical_type(DataType::Int64, false, ValueLogicalType::Json,)
             .is_err()
     );
-    let args = [value(FunctionValueType::new(
-        DataType::FixedSizeBinary(16),
-        false,
-    ))];
-    assert!(matches!(
-        catalog.resolve_bound_user(
-            "abs",
-            FunctionKind::Scalar,
-            request(&args),
-            crate::binding_test_control()
-        ),
-        Err(FunctionBindingError::NoMatchingOverload)
-    ));
 }
 
 #[test]

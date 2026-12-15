@@ -1545,15 +1545,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             "runtime.task_query_backend_max_queued_bytes must not exceed runtime.task_backend_max_queued_bytes"
         );
     }
-    let minimum_process_items = runtime
-        .task_operation_max_batch_items
-        .checked_mul(2)
-        .ok_or_else(|| anyhow::anyhow!("runtime.task_operation_max_batch_items overflows"))?;
-    if minimum_process_items > runtime.task_backend_max_queued_operations {
-        bail!(
-            "runtime.task_backend_max_queued_operations must fit one maximum ordinary batch and one maximum control batch"
-        );
-    }
     let transport = CoordinatorTaskTransportBudget::try_new(
         runtime.task_operation_max_batch_items,
         runtime.task_operation_batch_target_encoded_bytes,
@@ -3022,7 +3013,7 @@ password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
                 runtime.task_query_backend_max_queued_operations =
                     runtime.task_operation_max_batch_items;
                 runtime.task_backend_max_queued_operations =
-                    runtime.task_operation_max_batch_items * 2 - 1;
+                    runtime.task_operation_max_batch_items - 1;
             }),
             ("task_backend_max_queued_bytes", |runtime| {
                 runtime.task_query_backend_max_queued_bytes =

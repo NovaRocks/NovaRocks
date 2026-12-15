@@ -57,10 +57,8 @@ pub const OPERATION_FIXED_BYTES: usize = 256;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RequestWindows {
     pub ordinary_queued_max_bytes: usize,
-    pub control_queued_max_bytes: usize,
     pub ordinary_request_max_bytes: usize,
     pub control_request_max_bytes: usize,
-    pub control_reserved_bytes: usize,
     pub process_retained_bytes: usize,
     pub target_retained_bytes: usize,
 }
@@ -91,43 +89,30 @@ impl RequestWindows {
                 .ok_or_else(overflow)
         };
         let ordinary_queued_max_bytes = quote(limits.ordinary_request_max_bytes, open.max(close))?;
-        // The closed control grammar carries destination closes, never edge opens.
-        let control_queued_max_bytes = quote(limits.control_request_max_bytes, close)?;
-        let control_reserved_bytes = control_queued_max_bytes
-            .checked_add(limits.control_request_max_bytes)
-            .ok_or_else(overflow)?;
         let ordinary = ordinary_queued_max_bytes
             .checked_add(limits.ordinary_request_max_bytes)
             .ok_or_else(overflow)?;
-        let process = ordinary
-            .checked_add(control_reserved_bytes)
-            .ok_or_else(overflow)?;
-        if transport.max_backend_queued_bytes() < process
+        if transport.max_backend_queued_bytes() < ordinary
             || transport.max_query_backend_queued_bytes() < ordinary
         {
-            return Err("Request windows must fit queued and encoded forms of one maximum ordinary request and one reserved control request".to_owned());
+            return Err(
+                "Request windows must fit queued and encoded forms of one maximum ordinary request"
+                    .to_owned(),
+            );
         }
         Ok(Self {
             ordinary_queued_max_bytes,
-            control_queued_max_bytes,
             ordinary_request_max_bytes: limits.ordinary_request_max_bytes,
             control_request_max_bytes: limits.control_request_max_bytes,
-            control_reserved_bytes,
             process_retained_bytes: transport.max_backend_queued_bytes(),
             target_retained_bytes: transport.max_query_backend_queued_bytes(),
         })
     }
 
     /// A permanently impossible operation fails; an occupied window waits.
-    pub fn empty_queue_capacity(self, control: bool) -> usize {
-        if control {
-            self.control_reserved_bytes - self.control_request_max_bytes
-        } else {
-            (self.process_retained_bytes
-                - self.control_reserved_bytes
-                - self.ordinary_request_max_bytes)
-                .min(self.target_retained_bytes - self.ordinary_request_max_bytes)
-        }
+    pub fn empty_queue_capacity(self) -> usize {
+        self.process_retained_bytes.min(self.target_retained_bytes)
+            - self.ordinary_request_max_bytes
     }
 }
 
@@ -188,7 +173,11 @@ impl OperationIntent {
     }
 
     pub fn lane(&self) -> DispatchLane {
-        DispatchBudget::lane_of(self.shape())
+        if self.requires_control_progress() {
+            DispatchLane::Control
+        } else {
+            DispatchBudget::lane_of(self.shape())
+        }
     }
 
     pub fn shape(&self) -> OperationShape {
@@ -938,7 +927,6 @@ pub struct DispatchBatch {
     lane: DispatchLane,
     operations: Vec<OperationIntent>,
     queue_permits: Vec<Box<dyn TaskOperationQueuePermit>>,
-    queued_bytes: usize,
 }
 
 #[cfg(test)]
@@ -971,13 +959,12 @@ impl DispatchBatch {
         backend: WorkerProcessId,
         lane: DispatchLane,
         operations: Vec<OperationIntent>,
-        queued_bytes: usize,
     ) -> Self {
         let queue_permits = operations
             .iter()
             .map(|_| Box::new(TestQueuePermit) as Box<dyn TaskOperationQueuePermit>)
             .collect();
-        Self::with_queue_permits(backend, lane, operations, queue_permits, queued_bytes)
+        Self::with_queue_permits(backend, lane, operations, queue_permits)
     }
 
     pub(crate) fn with_queue_permits(
@@ -985,7 +972,6 @@ impl DispatchBatch {
         lane: DispatchLane,
         operations: Vec<OperationIntent>,
         queue_permits: Vec<Box<dyn TaskOperationQueuePermit>>,
-        queued_bytes: usize,
     ) -> Self {
         assert_eq!(
             operations.len(),
@@ -1003,7 +989,6 @@ impl DispatchBatch {
             backend_pending: None,
             operations,
             queue_permits,
-            queued_bytes,
         };
         batch.assert_exact_queued_capacity();
         batch
@@ -1031,10 +1016,6 @@ impl DispatchBatch {
 
     pub fn operations(&self) -> &[OperationIntent] {
         &self.operations
-    }
-
-    pub const fn queued_bytes(&self) -> usize {
-        self.queued_bytes
     }
 
     /// Transfers every queue reservation into accepted RPC I/O ownership.
