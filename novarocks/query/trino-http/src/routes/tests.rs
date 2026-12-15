@@ -584,3 +584,138 @@ async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
     assert_eq!(detail["state"], "QUEUED");
     assert!(control.withdraw_client_query(&registration));
 }
+
+#[tokio::test]
+async fn management_routes_use_the_original_query_without_opening_a_session() {
+    use novarocks_query::query_control::{ClientQueryHistoryConfig, QueryApplicationControl};
+
+    let control = QueryControlService::new(Arc::new(
+        QueryApplicationControl::with_client_query_history(
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            ClientQueryHistoryConfig::default(),
+        ),
+    ));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = TrinoQueryRegistry::new(
+        Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
+        control.clone(),
+        "root".into(),
+        Duration::from_secs(60),
+    );
+    let access = HttpAccess::local_client(ForwardedPolicy::Reject);
+    let local = access.finish(routes(
+        Arc::clone(&registry),
+        QueryTextLimit::default(),
+        access,
+    ));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
+    let primary = access.finish(primary_statement_refusals(access));
+    let other = control
+        .register_client_query(
+            control.mint_client_query_id(),
+            "other".into(),
+            None,
+            None,
+            ClientQueryTime::now(),
+        )
+        .unwrap();
+    for (method, code, name, accepted) in [
+        (
+            Method::PUT,
+            38,
+            "ADMINISTRATIVELY_KILLED",
+            StatusCode::ACCEPTED,
+        ),
+        (Method::DELETE, 3, "USER_CANCELED", StatusCode::NO_CONTENT),
+    ] {
+        let submission = Request::post(STATEMENT)
+            .header(HOST, "localhost:18080")
+            .header("x-trino-user", "root")
+            .body(Body::from("SELECT 1"))
+            .unwrap();
+        let page = json(local.clone().oneshot(submission).await.unwrap()).await;
+        let id = page["id"].as_str().unwrap();
+        let request = |target: &str, host: &str, user: &str| {
+            let suffix = if method == Method::PUT { "/killed" } else { "" };
+            Request::builder()
+                .method(method.clone())
+                .uri(format!("/v1/query/{target}{suffix}"))
+                .header(HOST, host)
+                .header("x-trino-user", user)
+                .body(Body::from("  stop π\n"))
+                .unwrap()
+        };
+        for (router, target, host, user, expected) in [
+            (&primary, id, "localhost", "root", StatusCode::FORBIDDEN),
+            (&local, id, "bad.example", "root", StatusCode::FORBIDDEN),
+            (&local, id, "wrong-host", "wrong", StatusCode::FORBIDDEN),
+            (&local, id, "localhost", "wrong", StatusCode::UNAUTHORIZED),
+            (
+                &local,
+                "Bad_ID",
+                "localhost",
+                "root",
+                StatusCode::BAD_REQUEST,
+            ),
+            (
+                &local,
+                other.id().as_str(),
+                "localhost",
+                "root",
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                &local,
+                "missing",
+                "localhost",
+                "root",
+                if method == Method::PUT {
+                    StatusCode::GONE
+                } else {
+                    StatusCode::NO_CONTENT
+                },
+            ),
+            (&local, id, "localhost", "root", accepted),
+        ] {
+            let response = router
+                .clone()
+                .oneshot(request(target, host, user))
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                expected,
+                "{method} {target} {host} {user}"
+            );
+        }
+        let get = Request::get(page["nextUri"].as_str().unwrap())
+            .header(HOST, "localhost:18080")
+            .body(Body::empty())
+            .unwrap();
+        let terminal = json(local.clone().oneshot(get).await.unwrap()).await;
+        assert_eq!(terminal["id"], id);
+        assert_eq!(terminal["error"]["errorCode"], code);
+        assert_eq!(terminal["error"]["errorName"], name);
+        let message = terminal["error"]["message"].as_str().unwrap();
+        assert!(message.contains("root"), "{message}");
+        if method == Method::PUT {
+            assert!(message.ends_with("Message:   stop π\n"), "{message:?}");
+        }
+        let repeated = local
+            .clone()
+            .oneshot(request(id, "localhost", "root"))
+            .await
+            .unwrap();
+        assert_eq!(
+            repeated.status(),
+            if method == Method::PUT {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::NO_CONTENT
+            }
+        );
+    }
+    assert!(control.withdraw_client_query(&other));
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}

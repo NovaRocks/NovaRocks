@@ -42,9 +42,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 use crate::rpc_connection_key_capacity::{RpcConnectionKeyCapacity, RpcConnectionKeySlot};
-use crate::rpc_incoming_key_capacity::{
-    RpcIncomingKey, RpcIncomingKeyCapacity, RpcIncomingKeySlot,
-};
+use crate::rpc_incoming_key_capacity::RpcIncomingKey;
 use crate::rpc_lane::{
     PositionKind, RpcLane, RpcLaneStreamGate, RpcLaneStreamPermit, RpcTransportObserver,
     SharedObserver, StreamDirection, exchange_control_streams_per_connection,
@@ -274,7 +272,6 @@ struct Core {
     dimensions: AdmissionDimensions,
     classes: [ClassState; 2],
     connection_keys: RpcConnectionKeyCapacity,
-    incoming_keys: RpcIncomingKeyCapacity,
     incoming_streams: [RpcLaneStreamGate; RpcLane::COUNT],
     incoming_exchange_control: RpcLaneStreamGate,
     root_result_ingress_owners: usize,
@@ -446,7 +443,6 @@ impl RpcTransportAdmission {
                     ClassState::new(dimensions.control_positions, dimensions.control_handshakes),
                 ],
                 connection_keys: RpcConnectionKeyCapacity::new()?,
-                incoming_keys: RpcIncomingKeyCapacity::new(),
                 incoming_streams,
                 incoming_exchange_control,
                 root_result_ingress_owners,
@@ -706,7 +702,7 @@ impl RpcTransportAdmission {
     pub(crate) fn try_accept(&self, class: TransportClass) -> io::Result<AcceptedConnection> {
         let (physical, handshake) = self.try_positions(class)?;
         let seal = Arc::new(IncomingSeal {
-            admission: self.clone(),
+            observer: self.observer(),
             state: Mutex::new(SealState::Open),
         });
         Ok(AcceptedConnection {
@@ -985,12 +981,12 @@ impl RpcHandshakePermit {
 
 enum SealState {
     Open,
-    Sealed(RpcIncomingKey, RpcIncomingKeySlot, Option<RpcLane>),
+    Sealed(RpcIncomingKey),
     Closed,
 }
 
 struct IncomingSeal {
-    admission: RpcTransportAdmission,
+    observer: SharedObserver,
     state: Mutex<SealState>,
 }
 
@@ -1000,14 +996,10 @@ impl IncomingSeal {
             &mut *self.state.lock().expect("incoming seal lock"),
             SealState::Closed,
         );
-        if let SealState::Sealed(_, token, lane) = previous {
-            let keys = &self.admission.core.incoming_keys;
-            let _ = keys.retire(token);
-            keys.exit(token)
-                .expect("exact original incoming key exits once");
-            if let (Some(lane), Some(observer)) = (lane, &self.admission.core.observer) {
-                observer.lane_connections(lane, -1);
-            }
+        if let SealState::Sealed(key) = previous
+            && let (Some(lane), Some(observer)) = (RpcLane::of(key.traffic()), &self.observer)
+        {
+            observer.lane_connections(lane, -1);
         }
     }
 }
@@ -1029,13 +1021,13 @@ impl RpcIncomingConnectionBinding {
             .map_err(|_| io::ErrorKind::InvalidData)?;
         match &*state {
             SealState::Closed => Err(io::ErrorKind::ConnectionAborted.into()),
-            SealState::Sealed(existing, ..) if *existing == key => Ok(()),
-            SealState::Sealed(..) => Err(io::ErrorKind::ConnectionAborted.into()),
+            SealState::Sealed(existing) if *existing == key => Ok(()),
+            SealState::Sealed(_) => Err(io::ErrorKind::ConnectionAborted.into()),
             SealState::Open => {
-                let token = self.seal.admission.core.incoming_keys.claim(key)?;
-                let lane = RpcLane::of(key.traffic());
-                *state = SealState::Sealed(key, token, lane);
-                if let (Some(lane), Some(observer)) = (lane, &self.seal.admission.core.observer) {
+                *state = SealState::Sealed(key);
+                if let (Some(lane), Some(observer)) =
+                    (RpcLane::of(key.traffic()), &self.seal.observer)
+                {
                     observer.lane_connections(lane, 1);
                 }
                 Ok(())

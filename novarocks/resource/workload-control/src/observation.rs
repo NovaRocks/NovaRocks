@@ -140,6 +140,9 @@ pub struct WorkloadSnapshot {
     pub businesses: usize,
     /// Logical queries that currently hold the warehouse concurrency permit.
     pub admitted_queries: usize,
+    /// Statements in the default resource group's FIFO, excluding unclaimed
+    /// submissions, grants awaiting delivery and executor/resource waits.
+    pub queued_queries: usize,
     pub preparation: usize,
     pub execution: usize,
     /// Includes grants not yet received; their future still owns queue memory.
@@ -229,6 +232,7 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
         root_responsibilities: state.roots,
         businesses: state.businesses,
         admitted_queries: state.admitted_queries,
+        queued_queries: state.query_queue.len(),
         preparation: state.preparation,
         execution: state.execution,
         admission_records: state.requests.len(),

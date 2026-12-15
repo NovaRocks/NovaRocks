@@ -33,6 +33,10 @@ struct Fixture {
 
 impl Fixture {
     fn new(history: Option<ClientQueryHistoryConfig>) -> Self {
+        Self::with_workload(history, WorkloadConfig::default())
+    }
+
+    fn with_workload(history: Option<ClientQueryHistoryConfig>, config: WorkloadConfig) -> Self {
         let process = novarocks_cluster_types::testkit::coordinator_process_id();
         let control = Arc::new(match history {
             Some(history) => QueryApplicationControl::with_client_query_history(process, history),
@@ -40,7 +44,7 @@ impl Fixture {
         });
         let service = QueryControlService::new(Arc::clone(&control) as Arc<dyn QueryControlPort>);
         let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
+            config,
             ResourceConfig {
                 total_bytes: 1024,
                 control_bytes: 128,
@@ -231,7 +235,7 @@ async fn client_query_lifecycle_queued_kill_one_winner_and_original_receipt() {
     assert_eq!(receipt.cut(), ManagementCancellationCut::Registered);
     assert_eq!(receipt.query_id(), registration.id());
     assert_eq!(receipt.user(), "root");
-    assert_eq!(receipt.requester(), requester);
+    assert_eq!(receipt.requester(), Some(requester));
     assert_eq!(receipt.message(), Some("cancel test"));
     registration.cancellation_requested().await;
     assert!(matches!(
@@ -256,7 +260,7 @@ async fn client_query_lifecycle_queued_kill_one_winner_and_original_receipt() {
         fixture
             .service
             .settle_client_query(&registration, user_canceled(), fixture.at(6)),
-        Some(ClientQueryConclusion::AdministrativelyKilled(receipt))
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
     );
 }
 
@@ -325,7 +329,7 @@ async fn client_query_lifecycle_work_stop_and_management_receipt_stay_together()
         fixture
             .service
             .settle_client_query(&registration, user_canceled(), fixture.at(3)),
-        Some(ClientQueryConclusion::AdministrativelyKilled(receipt))
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
     );
 }
 
@@ -697,3 +701,200 @@ fn client_query_lifecycle_retired_registration_cannot_install_work_in_its_old_se
 }
 
 mod statement_execution;
+
+#[test]
+fn management_cancel_after_claim_prevents_session_installation_and_preserves_the_actor() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
+        max_history: 0,
+        min_expire_age: Duration::from_millis(9),
+    }));
+    let registration = fixture.post(None);
+    let claim = fixture.claim(&registration);
+    let cancel = |user: &str, at| {
+        fixture.service.request_query_cancellation(
+            registration.id().as_str(),
+            ManagementCancellationRequest::Cancel { user: user.into() },
+            fixture.at(at),
+        )
+    };
+    assert_eq!(
+        cancel("another", 2),
+        Err(KillClientQueryError::PermissionDenied)
+    );
+    let receipt = cancel("root", 3).unwrap().unwrap();
+    assert_eq!(receipt.cut(), ManagementCancellationCut::Claimed);
+    assert_eq!(receipt.requester(), None);
+    assert_eq!(receipt.user(), "root");
+    assert!(receipt.is_user_cancel());
+    assert_eq!(cancel("root", 4), Ok(None));
+    assert!(matches!(
+        fixture.service.register_claimed_session(
+            SessionIdentity::client_statement(registration.id().clone(), "root"),
+            claim
+        ),
+        Err(QueryControlError::ClientQueryCancelled)
+    ));
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &registration,
+            ClientQueryConclusion::Finished,
+            fixture.at(5)
+        ),
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
+    );
+    assert_eq!(fixture.observe(&registration, 6).error, Some(USER_CANCELED));
+    assert_eq!(
+        cancel("another", 6),
+        Err(KillClientQueryError::PermissionDenied)
+    );
+    assert_eq!(cancel("root", 6), Err(KillClientQueryError::NotRunning));
+    fixture
+        .service
+        .evict_client_query_history(fixture.at(14).monotonic);
+    assert_eq!(cancel("root", 15), Err(KillClientQueryError::NotFound));
+}
+
+#[test]
+fn management_kill_checks_the_original_work_and_cannot_override_sealed_success() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let registration = fixture.post(None);
+    let lease = fixture.session(&registration);
+    let statement = fixture.begin(lease.token()).unwrap();
+    let kill = |id: &ClientQueryId, user: &str, at| {
+        fixture.service.request_query_cancellation(
+            id.as_str(),
+            ManagementCancellationRequest::Kill {
+                user: user.into(),
+                message: "original message".into(),
+            },
+            fixture.at(at),
+        )
+    };
+    assert_eq!(
+        kill(registration.id(), "another", 2),
+        Err(KillClientQueryError::PermissionDenied)
+    );
+    assert!(statement.cancellation().reason().is_none());
+    let receipt = kill(registration.id(), "root", 3).unwrap().unwrap();
+    assert_eq!(
+        receipt.cut(),
+        ManagementCancellationCut::Statement(statement.token())
+    );
+    assert_eq!(receipt.requester(), None);
+    assert_eq!(receipt.user(), "root");
+    assert_eq!(receipt.message(), Some("original message"));
+    assert_eq!(
+        statement.cancellation().reason(),
+        Some(CancellationReason::Requested)
+    );
+    drop(statement);
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&registration, user_canceled(), fixture.at(4)),
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
+    );
+    assert_eq!(
+        fixture.observe(&registration, 5).error,
+        Some(ADMINISTRATIVELY_KILLED)
+    );
+
+    let second = fixture.post(None);
+    let second_lease = fixture.session(&second);
+    let second_work = fixture.begin(second_lease.token()).unwrap();
+    assert_eq!(
+        kill(registration.id(), "root", 6),
+        Err(KillClientQueryError::NotRunning)
+    );
+    assert_eq!(
+        fixture
+            .control
+            .seal_governed_statement_visibility(second_work.token()),
+        GovernedStatementVisibilitySealOutcome::Sealed
+    );
+    assert_eq!(kill(second.id(), "root", 7), Ok(None));
+    assert!(second_work.cancellation().reason().is_none());
+    assert_eq!(
+        fixture.service.settle_client_query(
+            &second,
+            ClientQueryConclusion::Finished,
+            fixture.at(8)
+        ),
+        Some(ClientQueryConclusion::Finished)
+    );
+    assert_eq!(
+        kill(second.id(), "root", 9),
+        Err(KillClientQueryError::NotRunning)
+    );
+    assert_eq!(
+        fixture.observe(&second, 10).state,
+        ClientQueryState::Finished
+    );
+}
+
+#[tokio::test]
+async fn management_cancel_withdraws_only_the_target_waiting_for_admission() {
+    let fixture = Fixture::with_workload(
+        None,
+        WorkloadConfig {
+            query_concurrency_limit: 1,
+            ..WorkloadConfig::default()
+        },
+    );
+    let first = fixture.post(None);
+    let first_session = fixture.session(&first);
+    let second = fixture.post(None);
+    let second_session = fixture.session(&second);
+    let admission = fixture.workload.root_admission();
+    let mut running = fixture
+        .service
+        .begin_queued_governed_query_statement(first_session.token(), &admission, None, None, None)
+        .await
+        .unwrap();
+    let mut waiting = Box::pin(fixture.service.begin_queued_governed_query_statement(
+        second_session.token(),
+        &admission,
+        None,
+        None,
+        None,
+    ));
+    assert!(futures::poll!(&mut waiting).is_pending());
+    let receipt = fixture
+        .service
+        .request_query_cancellation(
+            second.id().as_str(),
+            ManagementCancellationRequest::Cancel {
+                user: "root".into(),
+            },
+            fixture.at(2),
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        matches!(receipt.cut(), ManagementCancellationCut::Statement(token) if token.session() == second_session.token())
+    );
+    assert!(matches!(
+        waiting.await,
+        Err(GovernedQueryStatementBeginError::Admission(
+            WorkError::Cancelled(CancellationReason::ClientCancelRequested)
+        ))
+    ));
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&second, user_canceled(), fixture.at(3)),
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
+    );
+    assert!(running.cancellation().reason().is_none());
+    running.take_execution_owner().unwrap().complete();
+    assert_eq!(
+        running.finish(),
+        crate::session_control::GovernedStatementFinishOutcome::Completed
+    );
+    assert_eq!(
+        fixture
+            .service
+            .settle_client_query(&first, ClientQueryConclusion::Finished, fixture.at(4)),
+        Some(ClientQueryConclusion::Finished)
+    );
+}

@@ -17,7 +17,17 @@
 
 use super::fixtures::{config, key, resources, root};
 use novarocks_workload_control::*;
-use std::time::Duration;
+use std::{
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll, Waker},
+    time::Duration,
+};
+use tokio::time::{Instant, advance};
+
+fn poll<F: Future + Unpin>(future: &mut F) -> Poll<F::Output> {
+    Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
+}
 
 #[test]
 fn configuration_rejects_invalid_bounds_without_an_extra_queue_limit() {
@@ -219,4 +229,298 @@ fn finite_remote_tracking_retirement_returns_governance_capacity_without_claimin
     assert_eq!(snapshot.unknown_creates, 0);
     assert_eq!(snapshot.obligation_endings.settled_with_evidence, 2);
     assert_eq!(snapshot.obligation_endings.tracking_ended_remote_unknown, 2);
+}
+
+fn pending_query(control: &WorkloadControl) -> PendingQueryRoot {
+    control
+        .begin_query_root(WorkRequest::new(WorkClass::Query))
+        .unwrap()
+}
+#[tokio::test]
+async fn query_concurrency_stays_held_after_preparation_and_wakes_the_next_query() {
+    let mut limits = config();
+    limits.query_concurrency_limit = 1;
+    let control = WorkloadControl::try_new_split(limits, resources())
+        .unwrap()
+        .owner;
+    control.mark_ready().unwrap();
+
+    let first = pending_query(&control);
+    let first_scope = first.owner.scope();
+    let first_permit = first_scope.admit_query().unwrap().await.unwrap();
+    assert_eq!(control.snapshot().admitted_queries, 1);
+
+    let second = pending_query(&control);
+    let second_scope = second.owner.scope();
+    let mut second_wait = Box::pin(second_scope.admit_query().unwrap());
+    assert!(poll(&mut second_wait).is_pending());
+    assert_eq!(control.snapshot().admission_records, 1);
+
+    // Completing preparation is represented by the absence of a stage permit;
+    // the query slot remains with the logical query until its terminal owner
+    // releases it.
+    drop(first_permit);
+    let second_permit = second_wait.await.unwrap();
+    assert_eq!(control.snapshot().admitted_queries, 1);
+    assert_eq!(control.snapshot().admission_records, 0);
+
+    first.owner.complete();
+    second.owner.complete();
+    drop(second_permit);
+    assert_eq!(control.snapshot().root_responsibilities, 0);
+}
+
+#[tokio::test]
+async fn compute_background_roots_share_the_warehouse_query_queue() {
+    let mut limits = config();
+    limits.query_concurrency_limit = 1;
+    let control = WorkloadControl::try_new_split(limits, resources())
+        .unwrap()
+        .owner;
+    control.mark_ready().unwrap();
+
+    let foreground = pending_query(&control);
+    let foreground_permit = foreground
+        .owner
+        .scope()
+        .admit_query()
+        .unwrap()
+        .await
+        .unwrap();
+    let refresh = control
+        .begin_warehouse_root(WorkRequest::new(WorkClass::MaterializedView))
+        .unwrap();
+    let mut refresh_admission = Box::pin(refresh.owner.scope().admit_query().unwrap());
+    assert!(poll(&mut refresh_admission).is_pending());
+
+    drop(foreground_permit);
+    let refresh_permit = refresh_admission.await.unwrap();
+    assert_eq!(control.snapshot().admitted_queries, 1);
+    drop(refresh_permit);
+    foreground.owner.complete();
+    refresh.owner.complete();
+    assert_eq!(control.snapshot().admitted_queries, 0);
+}
+
+#[tokio::test]
+async fn cancelled_queued_query_never_consumes_concurrency_or_leaks_its_root() {
+    let mut limits = config();
+    limits.query_concurrency_limit = 1;
+    let control = WorkloadControl::try_new_split(limits, resources())
+        .unwrap()
+        .owner;
+    control.mark_ready().unwrap();
+
+    let first = pending_query(&control);
+    let first_permit = first.owner.scope().admit_query().unwrap().await.unwrap();
+    let second = pending_query(&control);
+    let mut second_wait = Box::pin(second.owner.scope().admit_query().unwrap());
+    assert!(poll(&mut second_wait).is_pending());
+
+    second.owner.cancel(CancellationReason::Requested);
+    assert!(matches!(second_wait.await, Err(WorkError::Cancelled(_))));
+    assert_eq!(control.snapshot().admitted_queries, 1);
+    assert_eq!(control.snapshot().admission_records, 0);
+
+    second.owner.complete_after_terminal_cancel_settled();
+    first.owner.complete();
+    drop(first_permit);
+    assert_eq!(control.snapshot().root_responsibilities, 0);
+}
+
+fn statement_control(running: usize, waiting: usize) -> WorkloadControl {
+    let control = WorkloadControl::try_new_counted(WorkloadConfig {
+        query_concurrency_limit: running,
+        waiting_limit: waiting,
+        ..WorkloadConfig::default()
+    })
+    .unwrap()
+    .owner;
+    control.mark_ready().unwrap();
+    control
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_live_waiters_take_queue_space_and_their_elapsed_time_freezes() {
+    let control = statement_control(1, 1);
+    let first = pending_query(&control);
+    let second = pending_query(&control);
+    let refused = pending_query(&control);
+    let replacement = pending_query(&control);
+    let first_scope = first.owner.scope();
+    let second_scope = second.owner.scope();
+    assert!(second_scope.statement_admission().is_none());
+    let grant = first_scope.admit_statement(ResourceGroup::Global).unwrap();
+    assert_eq!(control.snapshot().queued_queries, 0);
+    assert_eq!(first_scope.statement_admission().unwrap().queued_at(), None);
+    // Even an unreceived grant occupies a running place, not a queue place.
+    advance(Duration::from_secs(7)).await;
+    let queued = second_scope.admit_statement(ResourceGroup::Global).unwrap();
+    let history = second_scope.statement_admission().unwrap();
+    assert_eq!(history.group().as_str(), "global");
+    assert_eq!(history.queued_at(), Some(Instant::now()));
+    assert_eq!(history.dequeued_at(), None);
+    assert_eq!(control.snapshot().queued_queries, 1);
+    let third_scope = refused.owner.scope();
+    assert!(matches!(
+        third_scope.admit_query(),
+        Err(WorkError::QueryQueueFull(ResourceGroup::Global))
+    ));
+    let refusal = third_scope.statement_admission().unwrap();
+    assert_eq!(refusal.group(), ResourceGroup::Global);
+    assert_eq!(refusal.queued_at(), None);
+    assert_eq!(refusal.granted_at(), None);
+    assert_eq!(control.snapshot().queued_queries, 1);
+    advance(Duration::from_secs(31)).await;
+    let grant = grant.await.unwrap();
+    assert_eq!(
+        history.wait_duration(Instant::now()),
+        Duration::from_secs(31)
+    );
+    assert_eq!(control.deadline_expiry_handle().next_deadline(), None);
+    second.owner.cancel(CancellationReason::Requested);
+    assert_eq!(control.snapshot().queued_queries, 0);
+    let next = replacement.owner.scope().admit_query().unwrap();
+    assert_eq!(control.snapshot().queued_queries, 1);
+    grant.release();
+    assert_eq!(control.snapshot().queued_queries, 0);
+    let next = next.await.unwrap();
+    assert!(next.is_for_scope(&replacement.owner.scope()));
+    assert!(matches!(
+        queued.await,
+        Err(WorkError::Cancelled(CancellationReason::Requested))
+    ));
+    drop(next);
+    first.owner.complete();
+    refused.owner.complete();
+    replacement.owner.complete();
+    second.owner.complete_after_terminal_cancel_settled();
+    advance(Duration::from_secs(20)).await;
+    assert_eq!(
+        history.wait_duration(Instant::now()),
+        Duration::from_secs(31)
+    );
+    assert_eq!(history.granted_at(), None);
+    assert_eq!(control.snapshot().root_responsibilities, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn fifo_grants_before_waking_even_when_receipt_is_delayed_or_withdrawn() {
+    let control = statement_control(1, 3);
+    let first = pending_query(&control);
+    let grant = first.owner.scope().admit_query().unwrap().await.unwrap();
+    // Registration order and polling order are both different from enqueue.
+    let fourth = pending_query(&control);
+    let third = pending_query(&control);
+    let second = pending_query(&control);
+    let late = pending_query(&control);
+    let second_wait = second.owner.scope().admit_query().unwrap();
+    let observation = second.owner.scope().statement_admission().unwrap();
+    let third_wait = third.owner.scope().admit_query().unwrap();
+    let mut fourth_wait = fourth.owner.scope().admit_query().unwrap();
+    assert!(poll(&mut fourth_wait).is_pending());
+    advance(Duration::from_secs(45)).await;
+    grant.release();
+    assert_eq!(observation.granted_at(), Some(Instant::now()));
+    assert_eq!(control.snapshot().queued_queries, 2);
+    assert_eq!(control.snapshot().admitted_queries, 1);
+    let mut late_wait = late.owner.scope().admit_query().unwrap();
+    assert!(poll(&mut late_wait).is_pending());
+    drop(second_wait);
+    assert!(poll(&mut fourth_wait).is_pending());
+    let third_grant = third_wait.await.unwrap();
+    assert!(third_grant.is_for_scope(&third.owner.scope()));
+    drop(fourth_wait);
+    third_grant.release();
+    let last = late_wait.await.unwrap();
+    assert!(last.is_for_scope(&late.owner.scope()));
+    last.release();
+    for root in [first, second, third, fourth, late] {
+        root.owner.complete();
+    }
+    advance(Duration::from_secs(5)).await;
+    assert_eq!(
+        observation.wait_duration(Instant::now()),
+        Duration::from_secs(45)
+    );
+    assert_eq!(control.snapshot().root_responsibilities, 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn original_deadline_frees_the_waiting_place_without_a_client_poll() {
+    let control = statement_control(1, 1);
+    let first = pending_query(&control);
+    let grant = first.owner.scope().admit_query().unwrap().await.unwrap();
+    let second = control
+        .begin_query_root(WorkRequest {
+            class: WorkClass::Query,
+            deadline: Some(Instant::now() + Duration::from_secs(5)),
+        })
+        .unwrap();
+    let expired = second.owner.scope().admit_query().unwrap();
+    let history = second.owner.scope().statement_admission().unwrap();
+    let next = pending_query(&control);
+    advance(Duration::from_secs(5)).await;
+    control.deadline_expiry_handle().expire_deadlines();
+    assert_eq!(control.snapshot().queued_queries, 0);
+    let waiting = next.owner.scope().admit_query().unwrap();
+    drop(grant);
+    waiting.await.unwrap().release();
+    assert_eq!(history.granted_at(), None);
+    assert_eq!(
+        history.wait_duration(Instant::now()),
+        Duration::from_secs(5)
+    );
+    assert!(matches!(
+        expired.await,
+        Err(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
+    ));
+    first.owner.complete();
+    second.owner.complete_after_terminal_cancel_settled();
+    next.owner.complete();
+    assert_eq!(control.snapshot().root_responsibilities, 0);
+}
+
+#[tokio::test]
+async fn draining_rejects_waiters_and_new_claims_without_revoking_running_work() {
+    let control = statement_control(1, 1);
+    let first = pending_query(&control);
+    let second = pending_query(&control);
+    let untouched = pending_query(&control);
+    let grant = first.owner.scope().admit_query().unwrap().await.unwrap();
+    let mut waiting = second.owner.scope().admit_query().unwrap();
+    assert!(poll(&mut waiting).is_pending());
+    control.close_root_admission();
+    assert_eq!(control.snapshot().queued_queries, 0);
+    assert_eq!(control.snapshot().admitted_queries, 1);
+    assert!(matches!(waiting.await, Err(WorkError::Closed)));
+    drop(grant);
+    assert!(matches!(
+        untouched.owner.scope().admit_query(),
+        Err(WorkError::Closed)
+    ));
+    for root in [first, second, untouched] {
+        root.owner.complete();
+    }
+    assert_eq!(control.snapshot().admitted_queries, 0);
+}
+
+#[tokio::test]
+async fn all_257_original_statements_can_hold_a_real_grant() {
+    let control = statement_control(257, 1);
+    let mut running = Vec::new();
+    for _ in 0..257 {
+        let root = pending_query(&control);
+        let grant = root.owner.scope().admit_query().unwrap().await.unwrap();
+        assert!(grant.is_for_scope(&root.owner.scope()));
+        running.push((root, grant));
+    }
+    assert_eq!(control.snapshot().admitted_queries, 257);
+    assert_eq!(control.snapshot().queued_queries, 0);
+    for (root, grant) in running {
+        grant.release();
+        root.owner.complete();
+    }
+    assert_eq!(control.snapshot().admitted_queries, 0);
+    assert_eq!(control.snapshot().root_responsibilities, 0);
 }

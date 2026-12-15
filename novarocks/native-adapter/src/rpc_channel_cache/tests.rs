@@ -95,23 +95,19 @@ fn counting_waker(panic: bool) -> (Waker, Arc<WakeCount>) {
 }
 
 #[tokio::test]
-async fn one_leader_eight_waiters_and_ninth_refusal_publish_one_result() {
+async fn concurrent_waiters_share_one_dial_and_observe_the_same_publication() {
     let (cache, _factory, _budget, _) = fixture();
     let key = identity(1, 9000, RpcMethod::DeliverExchangeUnit);
     let leader = elect(&cache, key);
     let (waker, count) = counting_waker(false);
-    let mut waiting: Vec<_> = (0..8).map(|_| cache.acquire(key)).collect();
+    let mut waiting: Vec<_> = (0..17).map(|_| cache.acquire(key)).collect();
     for waiter in &mut waiting {
         assert!(poll(waiter, &waker).is_pending());
     }
-    assert_error(
-        poll(&mut cache.acquire(key), &waker),
-        io::ErrorKind::WouldBlock,
-    );
     assert_eq!(count.calls.load(Ordering::SeqCst), 0);
     let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
     leader.publish(channel).unwrap();
-    assert_eq!(count.calls.load(Ordering::SeqCst), 8);
+    assert_eq!(count.calls.load(Ordering::SeqCst), waiting.len());
     for waiter in &mut waiting {
         assert!(matches!(
             poll(waiter, &waker),
@@ -122,6 +118,32 @@ async fn one_leader_eight_waiters_and_ninth_refusal_publish_one_result() {
         poll(&mut cache.acquire(key), &waker),
         Poll::Ready(Ok(Election::Ready(_)))
     ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_waiter_deadline_withdraws_only_that_shared_dial_registration() {
+    let (cache, _, _, _) = fixture();
+    let key = identity(1, 9000, RpcMethod::DeliverExchangeUnit);
+    let leader = elect(&cache, key);
+    let (waker, count) = counting_waker(false);
+    let mut retained = cache.acquire(key);
+    assert!(poll(&mut retained, &waker).is_pending());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    assert!(
+        tokio::time::timeout_at(deadline, cache.acquire(key))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        cache.core().state.lock().unwrap()[leader.entry]
+            .waiters
+            .len(),
+        1
+    );
+    let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
+    leader.publish(channel).unwrap();
+    assert_eq!(count.calls.load(Ordering::SeqCst), 1);
+    assert!(matches!(retained.await, Ok(Election::Ready(_))));
 }
 
 #[test]
@@ -202,22 +224,9 @@ async fn stale_election_cannot_publish_or_cancel_the_replacement_generation() {
 }
 
 #[test]
-fn exhausted_entry_and_waiter_generations_refuse_without_wrapping() {
+fn exhausted_entry_generations_refuse_without_wrapping() {
     let (cache, _factory, _budget, _) = fixture();
     let key = identity(1, 9000, RpcMethod::DeliverExchangeUnit);
-    let leader = elect(&cache, key);
-    {
-        let mut state = cache.core().state.lock().unwrap();
-        let entries = &mut *state;
-        for waiter in &mut entries[leader.entry].waiters {
-            waiter.generation = u64::MAX;
-        }
-    }
-    assert_error(
-        poll(&mut cache.acquire(key), Waker::noop()),
-        io::ErrorKind::WouldBlock,
-    );
-    drop(leader);
     {
         let mut state = cache.core().state.lock().unwrap();
         let entries = &mut *state;

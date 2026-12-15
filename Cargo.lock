@@ -4710,6 +4710,7 @@ dependencies = [
  "futures",
  "hyper",
  "hyper-util",
+ "loom",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -4771,6 +4772,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "loom",
  "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-api",
@@ -4811,6 +4813,7 @@ dependencies = [
 name = "novarocks-workload-control"
 version = "0.1.0"
 dependencies = [
+ "loom",
  "novarocks-failure-types",
  "novarocks-resource-api",
  "tokio",

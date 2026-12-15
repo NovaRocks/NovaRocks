@@ -820,7 +820,7 @@ fn settle_client_result(
         {
             original_error
         }
-        Some(ClientQueryConclusion::AdministrativelyKilled(receipt)) => {
+        Some(ClientQueryConclusion::ManagementCancellation(receipt)) => {
             Some(query_error_for_query_with_effect(
                 entry.id.as_str(),
                 TrinoErrorSource::ManagementCancellation(&receipt),

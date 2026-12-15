@@ -393,6 +393,9 @@ impl fmt::Display for PublicMessage<'_> {
                 }
                 formatter.write_str(message)
             }
+            Self::ManagementCancellation(receipt) if receipt.is_user_cancel() => {
+                write!(formatter, "Query canceled by user '{}'", receipt.user())
+            }
             Self::ManagementCancellation(receipt) => {
                 write!(formatter, "Query killed by user '{}'. ", receipt.user())?;
                 match receipt.message().filter(|message| !message.is_empty()) {
@@ -530,7 +533,11 @@ fn project_source(
             );
         }
         TrinoErrorSource::ManagementCancellation(receipt) => (
-            Code::AdministrativelyKilled,
+            if receipt.is_user_cancel() {
+                Code::UserCanceled
+            } else {
+                Code::AdministrativelyKilled
+            },
             PublicMessage::ManagementCancellation(receipt),
             None,
         ),

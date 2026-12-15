@@ -144,6 +144,7 @@ pub(crate) struct ListenerAdmission {
 /// shutdown, and supervision mechanics.
 pub struct RpcListener {
     bound_addr: SocketAddr,
+    runtime: tokio::runtime::Handle,
     shutdown_tx: Option<watch::Sender<bool>>,
     failure_rx: mpsc::Receiver<String>,
     join_handle: Option<JoinHandle<()>>,
@@ -320,6 +321,7 @@ impl RpcListener {
             .map_err(|error| format!("read {role_label} gRPC bound address: {error}"))?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (failure_tx, failure_rx) = mpsc::channel();
+        let (started, startup) = mpsc::channel();
         let stop_requested = Arc::new(AtomicBool::new(false));
         let thread_stop_requested = Arc::clone(&stop_requested);
         let authentication_failure = Arc::new(on_authentication_failure);
@@ -329,19 +331,6 @@ impl RpcListener {
             .spawn(move || {
                 novarocks_memory::attribution::roles::enter_registered_thread_role("rpc");
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // The ordinary gate is bounded by max_blocking_threads.
-                    // Add the independently bounded Exchange control work so
-                    // ordinary handlers cannot occupy its blocking positions.
-                    let max_blocking_threads = if domain == RpcEndpointDomain::WorkerData {
-                        ingress_config
-                            .max_blocking_threads
-                            .checked_add(ingress_config.control_running)
-                            .ok_or_else(|| {
-                                format!("{role_label} RPC blocking capacity overflows")
-                            })?
-                    } else {
-                        ingress_config.max_blocking_threads
-                    };
                     let runtime = tokio::runtime::Builder::new_multi_thread()
                         .enable_all()
                         .worker_threads(match domain {
@@ -350,7 +339,7 @@ impl RpcListener {
                             }
                             _ => ingress_config.worker_threads,
                         })
-                        .max_blocking_threads(max_blocking_threads)
+                        .max_blocking_threads(ingress_config.max_blocking_threads)
                         .thread_stack_size(WORKER_STACK_SIZE_BYTES)
                         .on_thread_start(|| {
                             novarocks_memory::attribution::roles::enter_registered_thread_role(
@@ -431,6 +420,12 @@ impl RpcListener {
                                 .listener_layer()
                                 .with_authentication_failure_observer(authentication_failure)
                                 .layer(app);
+                            // Only publish the entry once listener setup succeeded. The
+                            // thread owns the runtime and joins its blocking operations
+                            // even when their original caller has already gone away.
+                            started
+                                .send(tokio::runtime::Handle::current())
+                                .map_err(|_| format!("{role_label} RPC startup was abandoned"))?;
                             serve_rpc_listener(
                                 listener,
                                 app,
@@ -468,13 +463,29 @@ impl RpcListener {
                 let _ = failure_tx.send(error);
             })
             .map_err(|error| format!("spawn {role_label} gRPC server: {error}"))?;
+        let runtime = match startup.recv() {
+            Ok(runtime) => runtime,
+            Err(_) => {
+                join_handle
+                    .join()
+                    .map_err(|_| format!("{role_label} gRPC startup panicked"))?;
+                return Err(failure_rx.try_recv().unwrap_or_else(|_| {
+                    format!("{role_label} gRPC listener exited during startup")
+                }));
+            }
+        };
         Ok(Self {
             bound_addr,
+            runtime,
             shutdown_tx: Some(shutdown_tx),
             failure_rx,
             join_handle: Some(join_handle),
             stop_requested,
         })
+    }
+
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.clone()
     }
 
     pub const fn bound_addr(&self) -> SocketAddr {

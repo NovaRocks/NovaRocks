@@ -76,7 +76,8 @@ mod result_window;
 mod scope;
 
 pub use admission::{
-    QueryAdmission, ResultQueryAdmission, Stage, StageAdmission, StagePermit, StageRequest,
+    QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StageAdmission, StagePermit,
+    StageRequest, StatementAdmission,
 };
 pub use cancellation::{CancellationReason, CancellationView};
 pub use joint_admission::ResponsibilityConfig;
@@ -117,6 +118,7 @@ pub enum WorkError {
     ForeignAuthority,
     Cancelled(CancellationReason),
     Capacity(&'static str),
+    QueryQueueFull(ResourceGroup),
     /// Only this capacity wait expired; the logical work remains active.
     CapacityWaitTimeout,
     AlreadyAdmitted,
@@ -138,6 +140,11 @@ impl std::fmt::Display for WorkError {
             Self::ForeignAuthority => f.write_str("Scope belongs to a different local authority"),
             Self::Cancelled(reason) => write!(f, "Work is cancelled: {reason:?}"),
             Self::Capacity(resource) => write!(f, "Work capacity exhausted: {resource}"),
+            Self::QueryQueueFull(group) => write!(
+                f,
+                "Too many queued queries for resource group '{}'",
+                group.as_str()
+            ),
             Self::CapacityWaitTimeout => f.write_str("Capacity wait deadline exceeded"),
             Self::AlreadyAdmitted => f.write_str("Work already holds or awaits this stage"),
             Self::AlreadyWaitingForResource(class) => {

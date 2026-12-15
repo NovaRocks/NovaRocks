@@ -50,6 +50,7 @@ use crate::query_control::{
     ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
     ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryText,
     ClientQueryTime, KillClientQueryError, ManagementCancellationReceipt,
+    ManagementCancellationRequest,
 };
 use novarocks_workload_control::{
     BusinessPermit, CancellationReason, CancellationView, PendingQueryRoot, QueryConcurrencyPermit,
@@ -598,9 +599,28 @@ impl QueryControlService {
         message: Option<&str>,
         now: ClientQueryTime,
     ) -> Result<Arc<ManagementCancellationReceipt>, KillClientQueryError> {
+        self.request_query_cancellation(
+            target,
+            ManagementCancellationRequest::SqlKill {
+                requester,
+                message: message.map(Box::from),
+            },
+            now,
+        )?
+        .ok_or(KillClientQueryError::NotRunning)
+    }
+
+    /// A successful request without a receipt found an authorized live target
+    /// but did not win cancellation. A terminal target returns NotRunning.
+    pub fn request_query_cancellation(
+        &self,
+        target: &str,
+        request: ManagementCancellationRequest,
+        now: ClientQueryTime,
+    ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError> {
         self.client_query_lifecycle()
             .map_err(|_| KillClientQueryError::UnknownRequester)?
-            .kill_client_query(requester, target, message, now)
+            .request_query_cancellation(target, request, now)
     }
 
     pub fn observe_client_query(

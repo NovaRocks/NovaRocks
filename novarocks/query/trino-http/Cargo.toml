@@ -34,6 +34,7 @@ prometheus.workspace = true
 zstd-safe = "8.2"
 
 [dev-dependencies]
+loom.workspace = true
 novarocks-cluster-types.workspace = true
 async-trait.workspace = true
 novarocks-failure-types.workspace = true

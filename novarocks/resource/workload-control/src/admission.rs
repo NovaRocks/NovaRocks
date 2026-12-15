@@ -25,13 +25,82 @@ use std::{
     future::Future,
     ops::Bound::{Excluded, Unbounded},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll, Waker},
+    time::Duration,
 };
 use tokio::time::Instant;
 
 mod delivery;
 pub(crate) use delivery::{drain_wakes, has_pending_wakes};
+
+/// Selected by the coordinator before planning the original statement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceGroup {
+    Global,
+}
+
+impl ResourceGroup {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+        }
+    }
+}
+
+/// Read-only admission facts. History may retain these without keeping a root,
+/// a permit or a wake target alive. The authority writes the decision once,
+/// under the same lock that transfers the running place.
+#[derive(Clone, Debug)]
+pub struct StatementAdmission {
+    group: ResourceGroup,
+    queued_at: Option<Instant>,
+    decision: Arc<OnceLock<Decision>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Decision {
+    Granted(Instant),
+    Rejected(Instant),
+}
+
+impl StatementAdmission {
+    pub fn group(&self) -> ResourceGroup {
+        self.group
+    }
+
+    pub fn queued_at(&self) -> Option<Instant> {
+        self.queued_at
+    }
+
+    pub fn dequeued_at(&self) -> Option<Instant> {
+        self.queued_at?;
+        match *self.decision.get()? {
+            Decision::Granted(at) | Decision::Rejected(at) => Some(at),
+        }
+    }
+
+    pub fn granted_at(&self) -> Option<Instant> {
+        match *self.decision.get()? {
+            Decision::Granted(at) => Some(at),
+            Decision::Rejected(_) => None,
+        }
+    }
+
+    pub fn wait_duration(&self, now: Instant) -> Duration {
+        self.queued_at.map_or(Duration::ZERO, |start| {
+            self.dequeued_at()
+                .unwrap_or(now)
+                .saturating_duration_since(start)
+        })
+    }
+
+    fn decide(&self, decision: Decision) {
+        self.decision
+            .set(decision)
+            .expect("one statement admission decision");
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Stage {
@@ -66,7 +135,7 @@ pub(crate) struct PendingAdmission {
     pub root: WorkId,
     pub kind: AdmissionKind,
     pub bytes: u64,
-    pub wait_deadline: Instant,
+    pub wait_deadline: Option<Instant>,
     pub state: AdmissionState,
     pub waker: Option<Waker>,
     // Logical receipt does not reclaim a row whose callback is still alive.
@@ -94,7 +163,12 @@ fn grant(state: &mut State, root: WorkId, kind: AdmissionKind) {
     match kind {
         AdmissionKind::Query => {
             state.admitted_queries += 1;
-            state.nodes.get_mut(&root).unwrap().query_admitted = true;
+            let node = state.nodes.get_mut(&root).unwrap();
+            node.query_admitted = true;
+            node.statement_admission
+                .as_ref()
+                .unwrap()
+                .decide(Decision::Granted(Instant::now()));
         }
         AdmissionKind::Stage(Stage::Preparation) => state.preparation += 1,
         AdmissionKind::Stage(Stage::Execution) => {
@@ -123,7 +197,15 @@ fn release(state: &mut State, work: WorkId, root: WorkId, kind: AdmissionKind) {
 
 fn remove_queue(state: &mut State, root: WorkId, id: u64, kind: AdmissionKind) {
     match kind {
-        AdmissionKind::Query => state.query_queue.remove(root, id),
+        AdmissionKind::Query => {
+            if state.query_queue.remove(&id) {
+                state.nodes[&root]
+                    .statement_admission
+                    .as_ref()
+                    .unwrap()
+                    .decide(Decision::Rejected(Instant::now()));
+            }
+        }
         AdmissionKind::Stage(Stage::Preparation) => state.preparation_queue.remove(root, id),
         AdmissionKind::Stage(Stage::Execution) => state.execution_queue.remove(root, id),
     }
@@ -142,7 +224,16 @@ pub(crate) fn dispatch(state: &mut State, config: &WorkloadConfig) {
             .check(&state.cancellations)
             .err()
             .or_else(|| {
-                (Instant::now() >= request.wait_deadline).then_some(WorkError::CapacityWaitTimeout)
+                (request.kind == AdmissionKind::Query
+                    && matches!(request.state, AdmissionState::Waiting)
+                    && state.root_admission_is_closed())
+                .then_some(WorkError::Closed)
+            })
+            .or_else(|| {
+                request
+                    .wait_deadline
+                    .filter(|deadline| Instant::now() >= *deadline)
+                    .map(|_| WorkError::CapacityWaitTimeout)
             })
         else {
             continue;
@@ -168,57 +259,55 @@ pub(crate) fn dispatch(state: &mut State, config: &WorkloadConfig) {
         let request = state.requests.get_mut(&id).unwrap();
         request.state = AdmissionState::Rejected(error);
     }
-    for kind in [
-        AdmissionKind::Query,
-        AdmissionKind::Stage(Stage::Preparation),
-        AdmissionKind::Stage(Stage::Execution),
-    ] {
-        loop {
-            let available = match kind {
-                AdmissionKind::Query => state.admitted_queries < config.query_concurrency_limit,
-                AdmissionKind::Stage(Stage::Preparation) => {
-                    state.preparation < config.preparation_limit
-                }
-                AdmissionKind::Stage(Stage::Execution) => state.execution < config.execution_limit,
-            };
-            if !available {
-                break;
-            }
-            let nodes = &state.nodes;
-            let capacity = (&state.result_capacity, &state.result_windows);
-            // A query whose result window class is full stays queued without
-            // taking the permit; others behind it may still proceed.
-            let ready = |root: WorkId| match kind {
-                AdmissionKind::Query => nodes[&root]
-                    .pending_query_window
-                    .is_none_or(|class| window_room(capacity.0, capacity.1, class)),
-                AdmissionKind::Stage(Stage::Execution) => {
-                    nodes[&root].root_executions < config.executions_per_root
-                }
-                AdmissionKind::Stage(Stage::Preparation) => true,
-            };
-            let next = match kind {
-                AdmissionKind::Query => state.query_queue.pop_runnable(ready),
-                AdmissionKind::Stage(Stage::Preparation) => {
-                    state.preparation_queue.pop_runnable(ready)
-                }
-                AdmissionKind::Stage(Stage::Execution) => state.execution_queue.pop_runnable(ready),
-            };
-            let Some(id) = next else {
-                break;
-            };
-            let root = state.requests[&id].root;
-            grant(state, root, kind);
-            // Permit and complete window are one transaction: room was
-            // checked by `ready` under this same authority lock.
-            if let Some(class) = state.requests[&id].window {
-                count_window(state, root, class).expect("ready checked complete window room");
-                state.requests.get_mut(&id).unwrap().window_counted = true;
-            }
-            let request = state.requests.get_mut(&id).unwrap();
-            request.state = AdmissionState::Granted;
-        }
+    while !state.root_admission_is_closed()
+        && state.admitted_queries < config.query_concurrency_limit
+    {
+        let Some(id) = state
+            .query_queue
+            .iter()
+            .copied()
+            .find(|id| query_window_ready(state, state.requests[id].window))
+        else {
+            break;
+        };
+        state.query_queue.remove(&id);
+        grant_query(state, id);
     }
+    while state.preparation < config.preparation_limit {
+        let Some(id) = state.preparation_queue.pop_runnable(|_| true) else {
+            break;
+        };
+        grant_stage(state, id);
+    }
+    while state.execution < config.execution_limit {
+        let Some(id) = state
+            .execution_queue
+            .pop_runnable(|root| state.nodes[&root].root_executions < config.executions_per_root)
+        else {
+            break;
+        };
+        grant_stage(state, id);
+    }
+}
+
+fn grant_stage(state: &mut State, id: u64) {
+    let (root, kind) = (state.requests[&id].root, state.requests[&id].kind);
+    grant(state, root, kind);
+    state.requests.get_mut(&id).unwrap().state = AdmissionState::Granted;
+}
+
+fn query_window_ready(state: &State, window: Option<ResultWindowClass>) -> bool {
+    window.is_none_or(|class| window_room(&state.result_capacity, &state.result_windows, class))
+}
+
+fn grant_query(state: &mut State, id: u64) {
+    let root = state.requests[&id].root;
+    grant(state, root, AdmissionKind::Query);
+    if let Some(class) = state.requests[&id].window {
+        count_window(state, root, class).expect("checked complete window room");
+        state.requests.get_mut(&id).unwrap().window_counted = true;
+    }
+    state.requests.get_mut(&id).unwrap().state = AdmissionState::Granted;
 }
 
 fn take_request(state: &mut State, id: u64, receive: bool) {
@@ -235,7 +324,6 @@ fn take_request(state: &mut State, id: u64, receive: bool) {
     let node = state.nodes.get_mut(&work).unwrap();
     if kind == AdmissionKind::Query {
         node.pending_query = false;
-        node.pending_query_window = None;
     }
     match admission {
         AdmissionState::Granted if !receive => {
@@ -335,7 +423,7 @@ impl WorkScope {
                     root,
                     kind: AdmissionKind::Stage(request.stage),
                     bytes: request.retained_bytes,
-                    wait_deadline,
+                    wait_deadline: Some(wait_deadline),
                     state: AdmissionState::Waiting,
                     waker: None,
                     retired: false,
@@ -438,7 +526,10 @@ impl Future for StageAdmission {
             }
             .and_then(|grant| {
                 state.nodes[&self.scope.id].check(&state.cancellations)?;
-                if Instant::now() >= state.requests[&id].wait_deadline {
+                if state.requests[&id]
+                    .wait_deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
                     return Err(WorkError::CapacityWaitTimeout);
                 }
                 Ok(grant)
@@ -459,11 +550,25 @@ impl Future for StageAdmission {
 }
 
 impl WorkScope {
-    /// Await the warehouse-wide slot for this registered compute-producing
-    /// root. The scope must be the root, so scalar children and preparation
-    /// steps cannot create a nested queue entry while their parent is running.
     pub fn admit_query(&self) -> Result<QueryAdmission, WorkError> {
-        self.queue_query(None)
+        self.admit_statement(ResourceGroup::Global)
+    }
+
+    /// Only an original statement root can queue. Child work inherits its
+    /// parent's grant, including while the parent is waiting on that work.
+    pub fn admit_statement(&self, group: ResourceGroup) -> Result<QueryAdmission, WorkError> {
+        self.queue_query(group, None)
+    }
+
+    pub fn statement_admission(&self) -> Option<StatementAdmission> {
+        self.inner
+            .state
+            .lock()
+            .unwrap()
+            .nodes
+            .get(&self.id)?
+            .statement_admission
+            .clone()
     }
 
     /// Await the warehouse slot together with one complete result window of
@@ -477,24 +582,25 @@ impl WorkScope {
             return Err(WorkError::Conflict);
         }
         Ok(ResultQueryAdmission {
-            inner: self.queue_query(Some(class))?,
+            inner: self.queue_query(ResourceGroup::Global, Some(class))?,
         })
     }
 
-    fn queue_query(&self, window: Option<ResultWindowClass>) -> Result<QueryAdmission, WorkError> {
+    fn queue_query(
+        &self,
+        group: ResourceGroup,
+        window: Option<ResultWindowClass>,
+    ) -> Result<QueryAdmission, WorkError> {
         let cancellation = self.cancellation()?;
-        let wait_deadline = Instant::now()
-            .checked_add(self.inner.config.capacity_wait_timeout)
-            .ok_or(WorkError::ArithmeticOverflow)?;
         let mut pending = QueryAdmission {
             scope: self.clone(),
             id: None,
             cancelled: Box::pin(async move { cancellation.cancelled().await }),
-            capacity_timeout: Box::pin(
-                async move { tokio::time::sleep_until(wait_deadline).await },
-            ),
         };
         self.inner.update(|state| {
+            // Expiry can precede the timer's poll. Transfer available places
+            // to older live waiters before considering this new statement.
+            dispatch(state, &self.inner.config);
             let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
             node.check(&state.cancellations)?;
             if node.parent.is_some()
@@ -519,8 +625,25 @@ impl WorkScope {
             if window.is_some() && state.result_capacity.is_none() {
                 return Err(WorkError::NotReady);
             }
-            if state.waiting_records() >= self.inner.config.waiting_limit {
-                return Err(WorkError::Capacity("waiting entries"));
+            let config = &self.inner.config;
+            let runnable = capacity(state, config, self.id, AdmissionKind::Query)
+                && query_window_ready(state, window);
+            let refusal = if state.root_admission_is_closed() {
+                Some(WorkError::Closed)
+            } else if !runnable && state.query_queue.len() >= config.waiting_limit {
+                Some(WorkError::QueryQueueFull(group))
+            } else {
+                None
+            };
+            let admission = StatementAdmission {
+                group,
+                queued_at: (!runnable && refusal.is_none()).then(Instant::now),
+                decision: Arc::new(OnceLock::new()),
+            };
+            if let Some(error) = refusal {
+                admission.decide(Decision::Rejected(Instant::now()));
+                state.nodes.get_mut(&self.id).unwrap().statement_admission = Some(admission);
+                return Err(error);
             }
             let id = state.next_id()?;
             state.requests.insert(
@@ -530,7 +653,7 @@ impl WorkScope {
                     root: self.id,
                     kind: AdmissionKind::Query,
                     bytes: 0,
-                    wait_deadline,
+                    wait_deadline: None,
                     state: AdmissionState::Waiting,
                     waker: None,
                     retired: false,
@@ -541,28 +664,29 @@ impl WorkScope {
                 },
             );
             state.peak_waiting = state.peak_waiting.max(state.requests.len());
-            state.record_waiting_peak();
             let node = state.nodes.get_mut(&self.id).unwrap();
             node.pending_admissions += 1;
             node.pending_query = true;
-            node.pending_query_window = window;
-            state.query_queue.push(self.id, id);
+            node.statement_admission = Some(admission);
             pending.id = Some(id);
+            if runnable {
+                grant_query(state, id);
+            } else {
+                state.query_queue.insert(id);
+            }
             Ok(())
         })?;
         Ok(pending)
     }
 }
 
-/// A pending warehouse query admission. Its cancellation and timeout rules
-/// match stage admission, but it grants a lifetime permit rather than a stage
-/// permit.
+/// A pending statement observes the original cancellation and deadline.
+/// Withdrawal returns a waiting place or an unreceived grant exactly once.
 #[must_use = "A query admission must be awaited or dropped"]
 pub struct QueryAdmission {
     scope: WorkScope,
     id: Option<u64>,
     cancelled: Pin<Box<dyn Future<Output = CancellationReason> + Send>>,
-    capacity_timeout: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
 
 impl Future for QueryAdmission {
@@ -616,13 +740,6 @@ impl QueryAdmission {
             });
             return Poll::Ready(Err(WorkError::Cancelled(reason)));
         }
-        if self.capacity_timeout.as_mut().poll(cx).is_ready() {
-            self.id = None;
-            self.scope.inner.update(|state| {
-                take_request(state, id, false);
-            });
-            return Poll::Ready(Err(WorkError::CapacityWaitTimeout));
-        }
         let inner = Arc::clone(&self.scope.inner);
         let mut registration = delivery::Registration::new(&inner, id, cx.waker());
         let mut receipt = None;
@@ -637,13 +754,7 @@ impl QueryAdmission {
                 AdmissionState::Granted => Ok(()),
                 AdmissionState::Rejected(error) => Err(error.clone()),
             }
-            .and_then(|grant| {
-                state.nodes[&self.scope.id].check(&state.cancellations)?;
-                if Instant::now() >= state.requests[&id].wait_deadline {
-                    return Err(WorkError::CapacityWaitTimeout);
-                }
-                Ok(grant)
-            });
+            .and_then(|()| state.nodes[&self.scope.id].check(&state.cancellations));
             take_request(state, id, result.is_ok());
             self.id = None;
             receipt = Some(result.map(|()| AdmittedQuery {
@@ -731,47 +842,7 @@ impl Drop for StagePermit {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
-
-    #[tokio::test]
-    async fn a_query_without_a_result_window_has_one_pending_request_and_reply() {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        control.mark_ready().unwrap();
-        let blocker = control
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let blocker_permit = blocker.owner.scope().admit_query().unwrap().await.unwrap();
-        let queued = control
-            .begin_query_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = queued.owner.scope();
-        let pending = scope.admit_query().unwrap();
-        assert!(matches!(scope.admit_query(), Err(WorkError::Conflict)));
-        assert_eq!(control.snapshot().admission_records, 1);
-        drop(pending);
-        assert_eq!(control.snapshot().admission_records, 0);
-        let replacement = scope.admit_query().unwrap();
-        assert!(matches!(scope.admit_query(), Err(WorkError::Conflict)));
-        drop(blocker_permit);
-        let admitted = replacement.await.unwrap();
-        assert!(matches!(
-            scope.admit_query(),
-            Err(WorkError::AlreadyAdmitted)
-        ));
-        assert_eq!(control.snapshot().admission_records, 0);
-        blocker.owner.complete();
-        queued.owner.complete();
-        drop(admitted);
-        assert_eq!(control.snapshot().root_responsibilities, 0);
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod delivery_tests;

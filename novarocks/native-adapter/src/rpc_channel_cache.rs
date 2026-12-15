@@ -14,11 +14,12 @@
 //! Bounded single-flight cache of outgoing RPC channels.
 //!
 //! One row per peer process, endpoint and method lane. The first caller for a
-//! key becomes the leader that dials; at most `WAITERS` other callers wait for
-//! it, and the next one is refused rather than queued. A Ready row may be
+//! key dials, and callers for the same generation register until their
+//! original deadline, cancellation, or publication. A Ready row may be
 //! evicted only when nobody waits on it; eviction drops the cache's Channel
 //! alias, while escaped Channels and their connections keep their own owners.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -30,8 +31,6 @@ use novarocks_execution_types::result_support::ResultSupportGeometry;
 
 use crate::rpc_channel_identity::InlineRpcChannelIdentity;
 use crate::rpc_lane::RpcLaneChannel;
-
-const WAITERS: usize = ResultSupportGeometry::V1.transport_tonic_pending_per_connection as usize;
 
 /// Rows cover every legal peer lane with its connecting and closing headroom.
 pub(crate) fn entry_positions() -> io::Result<usize> {
@@ -65,12 +64,6 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
 
-struct Waiter {
-    generation: u64,
-    occupied: bool,
-    waker: Option<Waker>,
-}
-
 enum Phase<C> {
     Vacant,
     Connecting,
@@ -82,7 +75,7 @@ struct Entry<C> {
     identity: Option<InlineRpcChannelIdentity>,
     generation: u64,
     phase: Phase<C>,
-    waiters: [Waiter; WAITERS],
+    waiters: BTreeMap<u64, Option<Waker>>,
 }
 
 impl<C> Entry<C> {
@@ -91,20 +84,16 @@ impl<C> Entry<C> {
             identity: None,
             generation: 0,
             phase: Phase::Vacant,
-            waiters: std::array::from_fn(|_| Waiter {
-                generation: 0,
-                occupied: false,
-                waker: None,
-            }),
+            waiters: BTreeMap::new(),
         }
     }
     fn reusable(&self) -> bool {
         matches!(self.phase, Phase::Vacant | Phase::Failed)
             && self.generation != u64::MAX
-            && self.waiters.iter().all(|w| !w.occupied)
+            && self.waiters.is_empty()
     }
-    fn notifications(&mut self) -> [Option<Waker>; WAITERS] {
-        std::array::from_fn(|index| self.waiters[index].waker.take())
+    fn notifications(&mut self) -> Vec<Waker> {
+        self.waiters.values_mut().filter_map(Option::take).collect()
     }
 }
 
@@ -178,8 +167,7 @@ impl<C: Clone> RpcChannelCache<C> {
 struct Registration {
     entry: usize,
     entry_generation: u64,
-    waiter: usize,
-    waiter_generation: u64,
+    waiter: u64,
 }
 
 pub(crate) enum Election<C = RpcLaneChannel> {
@@ -193,42 +181,25 @@ pub(crate) struct Acquire<C = RpcLaneChannel> {
     registration: Option<Registration>,
 }
 
-impl<C: Clone> Acquire<C> {
+impl<C> Acquire<C> {
     fn unregister(&mut self) {
         let Some(registration) = self.registration.take() else {
             return;
         };
         let retired = {
-            let mut state = self.cache.core().state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            let waiter = &mut entries[registration.entry].waiters[registration.waiter];
-            if waiter.occupied && waiter.generation == registration.waiter_generation {
-                waiter.occupied = false;
-                waiter.waker.take()
-            } else {
-                None
+            let mut state = self.cache.core.state.lock().expect("channel-cache lock");
+            let entry = &mut state[registration.entry];
+            if entry.generation != registration.entry_generation {
+                return;
             }
+            entry.waiters.remove(&registration.waiter)
         };
         drop(retired);
     }
 }
 impl<C> Drop for Acquire<C> {
     fn drop(&mut self) {
-        let Some(registration) = self.registration.take() else {
-            return;
-        };
-        let retired = {
-            let mut state = self.cache.core.state.lock().expect("channel-cache lock");
-            let entries = &mut *state;
-            let waiter = &mut entries[registration.entry].waiters[registration.waiter];
-            if waiter.occupied && waiter.generation == registration.waiter_generation {
-                waiter.occupied = false;
-                waiter.waker.take()
-            } else {
-                None
-            }
-        };
-        drop(retired);
+        self.unregister();
     }
 }
 
@@ -253,7 +224,10 @@ impl<C: Clone> Future for Acquire<C> {
                         Phase::Ready(channel) => Poll::Ready(Ok(Election::Ready(channel.clone()))),
                         Phase::Connecting => {
                             retired = std::mem::replace(
-                                &mut entry.waiters[registration.waiter].waker,
+                                entry
+                                    .waiters
+                                    .get_mut(&registration.waiter)
+                                    .expect("live dial registration"),
                                 incoming.take(),
                             );
                             Poll::Pending
@@ -266,32 +240,26 @@ impl<C: Clone> Future for Acquire<C> {
             } else if let Some(index) = entries.iter().position(|e| {
                 e.identity == Some(me.identity)
                     && (matches!(e.phase, Phase::Connecting | Phase::Ready(_))
-                        || e.waiters.iter().any(|w| w.occupied))
+                        || !e.waiters.is_empty())
             }) {
                 let entry = &mut entries[index];
                 match &entry.phase {
                     Phase::Ready(channel) => Poll::Ready(Ok(Election::Ready(channel.clone()))),
                     Phase::Connecting => {
-                        match entry
-                            .waiters
-                            .iter()
-                            .position(|w| !w.occupied && w.generation != u64::MAX)
-                        {
-                            Some(waiter_index) => {
-                                let waiter = &mut entry.waiters[waiter_index];
-                                waiter.generation += 1;
-                                waiter.occupied = true;
-                                waiter.waker = incoming.take();
-                                me.registration = Some(Registration {
-                                    entry: index,
-                                    entry_generation: entry.generation,
-                                    waiter: waiter_index,
-                                    waiter_generation: waiter.generation,
-                                });
-                                Poll::Pending
-                            }
-                            None => Poll::Ready(Err(io::ErrorKind::WouldBlock.into())),
-                        }
+                        // A registration owns its slot until it observes the
+                        // result or drops. Entries with registrations cannot
+                        // be reused, even after notification took the waker.
+                        let waiter = match entry.waiters.last_key_value() {
+                            Some((&last, _)) => last.checked_add(1).ok_or_else(invalid)?,
+                            None => 0,
+                        };
+                        entry.waiters.insert(waiter, incoming.take());
+                        me.registration = Some(Registration {
+                            entry: index,
+                            entry_generation: entry.generation,
+                            waiter,
+                        });
+                        Poll::Pending
                     }
                     Phase::Vacant | Phase::Failed => {
                         Poll::Ready(Err(io::ErrorKind::ConnectionAborted.into()))
@@ -307,7 +275,7 @@ impl<C: Clone> Future for Acquire<C> {
                             let entry = &entries[index];
                             matches!(entry.phase, Phase::Ready(_))
                                 && entry.generation != u64::MAX
-                                && entry.waiters.iter().all(|w| !w.occupied)
+                                && entry.waiters.is_empty()
                         })
                 });
                 match index {
@@ -349,7 +317,6 @@ impl<C: Clone> Future for Acquire<C> {
 }
 
 #[cfg(test)]
-#[path = "rpc_channel_cache_tests.rs"]
 mod tests;
 
 pub(crate) struct Leader<C = RpcLaneChannel> {
@@ -396,10 +363,10 @@ impl<C> Drop for Leader<C> {
     }
 }
 
-fn notify(notifications: [Option<Waker>; WAITERS]) {
+fn notify(notifications: Vec<Waker>) {
     let unwinding = std::thread::panicking();
     let mut first_panic = None;
-    for waker in notifications.into_iter().flatten() {
+    for waker in notifications {
         if let Err(payload) =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| waker.wake()))
             && first_panic.is_none()

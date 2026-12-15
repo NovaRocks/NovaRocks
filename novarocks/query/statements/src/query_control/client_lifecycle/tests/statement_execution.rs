@@ -971,7 +971,7 @@ async fn administrator_can_win_before_client_success_and_read_the_original_error
             ClientQueryConclusion::Finished,
             fixture.at(4)
         ),
-        Some(ClientQueryConclusion::AdministrativelyKilled(receipt))
+        Some(ClientQueryConclusion::ManagementCancellation(receipt))
     );
     assert!(registration.finished_execution_snapshot().await.is_none());
     let page = registration.execution_snapshot();

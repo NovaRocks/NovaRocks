@@ -276,7 +276,7 @@ impl DeadlineExpiryHandle {
                                 crate::admission::AdmissionState::Rejected(_)
                             )
                     })
-                    .map(|request| request.wait_deadline),
+                    .filter_map(|request| request.wait_deadline),
             )
             .min()
     }

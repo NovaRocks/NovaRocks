@@ -215,9 +215,9 @@ pub(crate) struct Node {
     /// The original root has one queued or not-yet-received query admission,
     /// including admissions that request no result window.
     pub pending_query: bool,
-    /// The result window class a queued query admission must take together
-    /// with its computation permit; `None` when it is not queued or takes none.
-    pub pending_query_window: Option<crate::ResultWindowClass>,
+    /// Recorded separately from the live permit so history can retain the
+    /// original statement's group and queue times after the root exits.
+    pub statement_admission: Option<crate::StatementAdmission>,
     pub control_pending: ControlIntents,
     pub cancellation_signalled: bool,
     cancellation_notification: cancellation_delivery::Notification,
@@ -251,7 +251,7 @@ impl Node {
             used_bytes: 0,
             result_windows: crate::ResultCapacitySnapshot::default(),
             pending_query: false,
-            pending_query_window: None,
+            statement_admission: None,
             control_pending: ControlIntents::empty(),
             cancellation_signalled: false,
             cancellation_notification: cancellation_delivery::Notification::Idle,
@@ -292,7 +292,8 @@ pub(crate) struct State {
     pub resource_waiters: BTreeSet<(WorkId, ResourceClass)>,
     pub preparation_queue: FairQueue,
     pub execution_queue: FairQueue,
-    pub query_queue: FairQueue,
+    /// Monotonic request IDs order statements by enqueue, not root creation.
+    pub query_queue: BTreeSet<u64>,
     pub waiting_bytes: u64,
     pub unknown_creates: usize,
     pub obligations: usize,
@@ -413,7 +414,11 @@ impl State {
     }
 
     pub(crate) fn waiting_records(&self) -> usize {
-        self.requests.len() + self.resource_waiters.len()
+        self.requests
+            .values()
+            .filter(|request| matches!(request.kind, crate::admission::AdmissionKind::Stage(_)))
+            .count()
+            + self.resource_waiters.len()
     }
 
     pub(crate) fn record_waiting_peak(&mut self) {
