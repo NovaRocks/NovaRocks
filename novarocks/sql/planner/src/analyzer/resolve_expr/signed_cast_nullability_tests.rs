@@ -263,7 +263,7 @@ fn primitive_null_fact_does_not_redeclare_a_nominal_largeint_conversion() {
     };
     assert_eq!(
         binding.function_id.as_str(),
-        "builtin.scalar/value_domain_conversion/v1"
+        "builtin.scalar/__value_domain_conversion/v1"
     );
     assert_eq!(args.len(), 1);
     assert_eq!(format!("{:?}", args[0]), format!("{input:?}"));

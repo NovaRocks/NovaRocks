@@ -1170,8 +1170,12 @@ impl TextNode {
                     );
                     widened_target.as_ref()
                 } else if changed
-                    && binding.selected.overload.as_str()
-                        == novarocks_functions::value_conversion::OPERATOR_DECIMAL_FLOAT_COERCION
+                    && binding.selected.overload
+                        == novarocks_functions::authoring::ExactPattern::Conversion(
+                            novarocks_functions::value_conversion::Conversion::OperatorDecimalFloat,
+                        )
+                        .identity()
+                        .expect("valid builtin operator conversion")
                 {
                     let [FunctionArgument::Value { value_type, .. }] = &request_args[..] else {
                         return Err(typing_error(

@@ -48,7 +48,7 @@ pub fn select_temporal_cast(
             catalog.select_value_conversion(argument, target, control)?,
         ));
     } else {
-        owner::temporal_cast_overload(value_type, target, safe).ok_or_else(|| {
+        owner::Conversion::temporal(value_type, target, safe).ok_or_else(|| {
             TypingError::TypeMismatch(format!(
                 "cannot cast {:?} to {:?}",
                 value_type.value_type().kind(),
@@ -56,9 +56,12 @@ pub fn select_temporal_cast(
             ))
         })?
     };
-    let function = novarocks_scalar_types::FunctionId::try_new(owner::VALUE_CONVERSION_FUNCTION_ID)
+    let pattern = novarocks_functions::authoring::ExactPattern::Conversion(overload);
+    let function = pattern
+        .function_id()
         .map_err(|_| TypingError::InvalidShape("invalid temporal CAST function identity"))?;
-    let overload = novarocks_scalar_types::FunctionOverloadId::try_new(overload)
+    let overload = pattern
+        .identity()
         .map_err(|_| TypingError::InvalidShape("invalid temporal CAST overload identity"))?;
     Ok(Some(catalog.select_exact_scalar(
         &function,

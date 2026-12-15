@@ -7105,7 +7105,7 @@ mod tests {
             };
             assert_eq!(
                 binding.function_id.as_str(),
-                "builtin.scalar/value_domain_conversion/v1"
+                "builtin.scalar/__value_domain_conversion/v1"
             );
             assert!(
                 matches!(&args[0].kind, ExprKind::Literal(LiteralValue::String(text)) if text == &value.to_string())

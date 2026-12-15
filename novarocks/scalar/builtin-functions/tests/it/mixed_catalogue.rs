@@ -937,3 +937,64 @@ fn anonymous_map_roles_are_normalized_at_the_binding_boundary() {
         &map("entries", "key", "value")
     );
 }
+
+#[test]
+fn hidden_conversions_install_each_exact_purpose_once() {
+    use novarocks_functions::{
+        authoring::ExactPattern,
+        value_conversion::{Conversion::*, VALUE_CONVERSION_NAME},
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let purposes = [
+        OpaqueBinary,
+        SignedLargeInt,
+        BooleanLargeInt,
+        Decimal128LargeInt,
+        Decimal256LargeInt,
+        Float32LargeInt,
+        Float64LargeInt,
+        LargeIntSigned,
+        LargeIntDecimal,
+        LargeIntFloat,
+        LargeIntText,
+        TextLargeInt,
+        NullLift,
+        Temporal,
+        TemporalWiden,
+        TemporalZone,
+        TemporalClock,
+        TryTemporal,
+        TryTemporalZone,
+        TryTemporalClock,
+        ArrayCommon,
+        TemporalWriteAssignment,
+        OperatorDecimalFloat,
+    ];
+    assert!(
+        !catalogue
+            .public_function_overloads()
+            .any(|row| row.name == VALUE_CONVERSION_NAME)
+    );
+    let function = ExactPattern::Conversion(Temporal).function_id().unwrap();
+    assert_eq!(
+        catalogue
+            .metadata()
+            .checked_pure_installations()
+            .filter(|entry| entry.identity().function == function)
+            .count(),
+        purposes.len()
+    );
+    for purpose in purposes {
+        let overload = ExactPattern::Conversion(purpose).identity().unwrap();
+        let installed = catalogue
+            .installed_overload_observed(&function, FunctionKind::Scalar, &overload, &control)
+            .unwrap();
+        let (kernel, support) = installed.checked_installation().unwrap();
+        assert_eq!(support, "value-conversion-profile-v2");
+        assert_eq!(
+            kernel.implementation.implementation.as_str(),
+            "builtin.scalar/__value_domain_conversion/selected-v2"
+        );
+    }
+}

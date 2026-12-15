@@ -116,7 +116,7 @@ impl FunctionBundleContributor for ConversionFunctions {
                         environment_dependencies: signature.dependencies().into(),
                     },
                     implementation_id: PureImplementationId::try_new(
-                        "builtin.scalar/value_domain_conversion/selected-v2",
+                        "builtin.scalar/__value_domain_conversion/selected-v2",
                     )?,
                     support_version: "value-conversion-profile-v2",
                     result_type: None,

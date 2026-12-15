@@ -264,10 +264,14 @@ pub(super) fn coerce_array_common_argument(
         .catalog
         .resolve_array_common_coercion_binding(&argument, target, control)
         .map_err(AnalyzeError::function_binding)?;
-    if bound.function_id.as_str()
-        != novarocks_functions::value_conversion::VALUE_CONVERSION_FUNCTION_ID
-        || bound.selected.overload.as_str()
-            != novarocks_functions::value_conversion::ARRAY_COMMON_COERCION
+    let pattern = novarocks_functions::authoring::ExactPattern::Conversion(
+        novarocks_functions::value_conversion::Conversion::ArrayCommon,
+    );
+    if bound.function_id
+        != pattern
+            .function_id()
+            .map_err(AnalyzeError::function_binding)?
+        || bound.selected.overload != pattern.identity().map_err(AnalyzeError::function_binding)?
         || !matches!(&bound.selected.result_type, novarocks_functions::FunctionResultType::Scalar(actual) if actual == target)
     {
         return Err(AnalyzeError::internal(

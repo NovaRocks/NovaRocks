@@ -19,85 +19,37 @@
 //! Shared-buffer metadata reconstruction and Arrow copy remain opaque library
 //! work bracketed by the original control. No allocation grant is claimed.
 
-use super::value_conversion_temporal as temporal;
 use crate::temporal_output::extent;
 use crate::{PreparedScalarKernel, ScalarKernelInstance};
 #[path = "temporal_assignment.rs"]
 pub(crate) mod temporal_assignment;
 
-use super::value_conversion::{Conversion, operator_decimal_float_types};
+use super::value_conversion::Conversion;
 use crate::{
     EvaluatedArgument, FunctionArgumentType, FunctionBindingSelection, KernelEvaluationControl,
     KernelFailure, ScalarCallContract, ScalarCallInput, SelectedValues, Selection,
-    cast::{TrinoFloatWidth, decimal_overflow_error, trino_decimal_to_float_bits},
     kernel_control::{compile_failure, internal, invalid},
     kernel_input::{EvaluationCheckpoints, validate_argument_observed, validate_type_observed},
-    largeint::{LARGEINT_BYTE_WIDTH, i128_to_be_bytes},
     selected_copy::{self, CopyError},
 };
 use arrow_array::{
-    Array, ArrayRef, BooleanArray, Decimal128Array, FixedSizeBinaryArray, FixedSizeListArray,
-    LargeListArray, ListArray, MapArray, PrimitiveArray, StructArray, UInt64Array,
-    builder::{FixedSizeBinaryBuilder, PrimitiveBuilder},
-    new_empty_array,
-    types::*,
+    Array, ArrayRef, FixedSizeBinaryArray, FixedSizeListArray, LargeListArray, ListArray, MapArray,
+    PrimitiveArray, StructArray, UInt64Array, new_empty_array, types::*,
 };
-use arrow_buffer::i256;
 use arrow_schema::DataType;
 use arrow_select::take::{TakeOptions, take};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, ExpressionEffectContext,
     PureCompileControl, arrow_data_types_exact_observed,
 };
-use num_traits::ToPrimitive;
 use std::{ops::Range, sync::Arc};
 
 #[derive(Clone, Copy, Debug)]
-enum Signed {
-    I8,
-    I16,
-    I32,
-    I64,
-}
-impl Signed {
-    fn from_type(ty: &DataType) -> Result<Self, KernelFailure> {
-        match ty {
-            DataType::Int8 => Ok(Self::I8),
-            DataType::Int16 => Ok(Self::I16),
-            DataType::Int32 => Ok(Self::I32),
-            DataType::Int64 => Ok(Self::I64),
-            _ => Err(invalid("conversion has a foreign frozen signed carrier")),
-        }
-    }
-}
-#[derive(Clone, Copy, Debug)]
 enum Operation {
     SameShape,
-    SignedLargeInt(Signed),
-    NumericLargeInt(NumericLargeIntSource),
-    LargeIntSigned(Signed),
-    LargeIntDecimal(super::value_conversion::DecimalRecipe),
-    LargeIntF32,
-    LargeIntF64,
-    LargeIntText,
-    Utf8LargeInt,
     NullLift,
     ArrayCommon,
-    Temporal(temporal::PreparedTemporalCast),
     TemporalWriteAssignment,
-    OperatorDecimalFloat {
-        precision_limit: u128,
-        scale: u8,
-        width: TrinoFloatWidth,
-    },
-}
-#[derive(Clone, Copy, Debug)]
-enum NumericLargeIntSource {
-    Decimal128(i8),
-    Decimal256(i8),
-    Float32,
-    Float64,
-    Boolean,
 }
 #[derive(Clone, Copy, Debug)]
 enum SameShapeKind {
@@ -117,7 +69,7 @@ struct SameShapeNode {
 /// Algorithms and changed paths belong to the same canonical selected owner.
 /// Shared selection backing remains owned by the immutable scalar contract.
 #[derive(Debug)]
-pub(super) struct ConversionRecipe {
+struct ConversionRecipe {
     selected: Arc<FunctionBindingSelection>,
     context: ExpressionEffectContext,
     policy: DecimalOverflowPolicy,
@@ -140,17 +92,13 @@ struct PreparedConversion {
 }
 impl PreparedConversion {
     fn uses_host_allocator(&self) -> bool {
-        self.contract.result_type().data_type() == &arrow_schema::DataType::Utf8View
-            || self.recipe.uses_hosted_array_conversion()
+        self.recipe.uses_hosted_array_conversion()
     }
 }
 
 impl PreparedScalarKernel for PreparedConversion {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
-    }
-    fn invocation_resource_profile(&self) -> Option<crate::ScalarInvocationResourceProfile> {
-        self.recipe.operator_decimal_float_resource_profile()
     }
     fn instance_retained_upper_bound(&self) -> usize {
         // Shared immutable preparation backing belongs to its preparation owner,
@@ -183,7 +131,7 @@ impl PreparedScalarKernel for PreparedConversion {
     }
 }
 
-pub(crate) struct ConversionInstance {
+struct ConversionInstance {
     recipe: Arc<ConversionRecipe>,
 }
 impl ScalarKernelInstance for ConversionInstance {
@@ -214,14 +162,6 @@ impl ScalarKernelInstance for ScopedConversionInstance {
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
     }
-}
-
-pub(crate) fn prepare(
-    contract: Arc<ScalarCallContract>,
-    control: &dyn PureCompileControl,
-) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-    let recipe = ConversionRecipe::try_new(&contract, control)?;
-    finish_recipe(contract, recipe)
 }
 
 /// The selected relation is checked by the authored binder. Only the four
@@ -268,16 +208,6 @@ fn finish_recipe(
 }
 
 impl ConversionRecipe {
-    pub(super) fn try_new(
-        contract: &ScalarCallContract,
-        control: &dyn PureCompileControl,
-    ) -> Result<Self, KernelFailure> {
-        Self::prepare_relation(contract, control, || {
-            crate::value_conversion::legacy_conversion(contract.selected().overload.as_str())
-                .ok_or_else(|| invalid("conversion has an unknown canonical overload"))
-        })
-    }
-
     fn prepare_relation(
         contract: &ScalarCallContract,
         control: &dyn PureCompileControl,
@@ -295,56 +225,8 @@ impl ConversionRecipe {
             validate_type_observed(target, &mut work)?;
             let operation = match selected_relation()? {
                 Conversion::OpaqueBinary => Operation::SameShape,
-                Conversion::SignedLargeInt => {
-                    Operation::SignedLargeInt(Signed::from_type(source.data_type())?)
-                }
-                Conversion::Decimal128LargeInt | Conversion::Decimal256LargeInt => {
-                    match source.data_type() {
-                        DataType::Decimal128(_, scale) => {
-                            Operation::NumericLargeInt(NumericLargeIntSource::Decimal128(*scale))
-                        }
-                        DataType::Decimal256(_, scale) => {
-                            Operation::NumericLargeInt(NumericLargeIntSource::Decimal256(*scale))
-                        }
-                        _ => return Err(invalid("conversion has a foreign frozen Decimal source")),
-                    }
-                }
-                Conversion::Float32LargeInt => {
-                    Operation::NumericLargeInt(NumericLargeIntSource::Float32)
-                }
-                Conversion::Float64LargeInt => {
-                    Operation::NumericLargeInt(NumericLargeIntSource::Float64)
-                }
-                Conversion::BooleanLargeInt => {
-                    Operation::NumericLargeInt(NumericLargeIntSource::Boolean)
-                }
-                Conversion::LargeIntSigned => {
-                    Operation::LargeIntSigned(Signed::from_type(target.data_type())?)
-                }
-                Conversion::LargeIntDecimal => Operation::LargeIntDecimal(
-                    super::value_conversion::DecimalRecipe::try_new(target.data_type())
-                        .ok_or_else(|| invalid("conversion has a foreign frozen Decimal target"))?,
-                ),
-                Conversion::LargeIntFloat => match target.data_type() {
-                    DataType::Float32 => Operation::LargeIntF32,
-                    DataType::Float64 => Operation::LargeIntF64,
-                    _ => return Err(invalid("conversion has a foreign frozen float target")),
-                },
-                Conversion::LargeIntText => Operation::LargeIntText,
-                Conversion::TextLargeInt => Operation::Utf8LargeInt,
                 Conversion::NullLift => Operation::NullLift,
                 Conversion::TemporalWriteAssignment => Operation::TemporalWriteAssignment,
-                Conversion::OperatorDecimalFloat => {
-                    let (precision, scale, width) = operator_decimal_float_types(source, target)
-                        .ok_or_else(|| {
-                            invalid("Operator decimal conversion has foreign carriers")
-                        })?;
-                    Operation::OperatorDecimalFloat {
-                        precision_limit: 10_u128.pow(u32::from(precision)),
-                        scale,
-                        width,
-                    }
-                }
                 Conversion::ArrayCommon => {
                     // Pure identity and NULL-promise widening reuse the original
                     // metadata reconstruction author, including UNKNOWN children.
@@ -360,9 +242,6 @@ impl ConversionRecipe {
                         Operation::ArrayCommon
                     }
                 }
-                op if op.temporal_mode().is_some() => {
-                    Operation::Temporal(temporal::PreparedTemporalCast::new(contract, source)?)
-                }
                 _ => return Err(invalid("conversion has an unknown canonical overload")),
             };
             work.step().map_err(compile_failure)?;
@@ -377,7 +256,7 @@ impl ConversionRecipe {
                 retained: 0,
             };
             if matches!(operation, Operation::SameShape) {
-                recipe.prepare_json(source.data_type(), target.data_type(), &mut work)?;
+                recipe.prepare_same_shape(source.data_type(), target.data_type(), &mut work)?;
             }
             if matches!(operation, Operation::ArrayCommon) {
                 work.flush().map_err(compile_failure)?;
@@ -419,26 +298,11 @@ impl ConversionRecipe {
         })();
         work.finish_result(outcome, compile_failure)
     }
-    pub(super) fn retained_bytes(&self) -> usize {
+    fn retained_bytes(&self) -> usize {
         self.retained
     }
 
-    pub(super) fn operator_decimal_float_resource_profile(
-        &self,
-    ) -> Option<crate::ScalarInvocationResourceProfile> {
-        use crate::scalar_resources::PrimitiveBuilderOutput;
-        let Operation::OperatorDecimalFloat { width, .. } = self.operation else {
-            return None;
-        };
-        let output = match width {
-            TrinoFloatWidth::F32 => PrimitiveBuilderOutput::Real,
-            TrinoFloatWidth::F64 => PrimitiveBuilderOutput::Double,
-        };
-        Some(crate::ScalarInvocationResourceProfile::primitive_builder(
-            output, false,
-        ))
-    }
-    fn prepare_json(
+    fn prepare_same_shape(
         &mut self,
         source: &DataType,
         target: &DataType,
@@ -505,7 +369,7 @@ impl ConversionRecipe {
             work.step().map_err(compile_failure)?;
         }
         for ordinal in 0..count {
-            let child = self.prepare_json(
+            let child = self.prepare_same_shape(
                 child_type(source, ordinal)?,
                 child_type(target, ordinal)?,
                 work,
@@ -515,13 +379,13 @@ impl ConversionRecipe {
         }
         Ok(node)
     }
-    pub(super) fn uses_hosted_array_conversion(&self) -> bool {
+    fn uses_hosted_array_conversion(&self) -> bool {
         self.array_common
             .as_ref()
             .is_some_and(crate::PreparedCastRecipe::uses_hosted_value_conversion)
     }
 
-    pub(super) fn evaluate<'a>(
+    fn evaluate<'a>(
         &self,
         input: ScalarCallInput<'_, 'a>,
         host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
@@ -606,48 +470,6 @@ impl ConversionRecipe {
                         let compact = compact(*argument, selection, &mut work)?;
                         self.rebind(0, &compact, target.data_type(), &mut work)?
                     }
-                    Operation::SignedLargeInt(width) => {
-                        signed_largeint(width, *argument, selection, &mut work)?
-                    }
-                    Operation::NumericLargeInt(source) => numeric_largeint(
-                        source,
-                        self.policy,
-                        *argument,
-                        selection,
-                        &mut errors,
-                        &mut work,
-                    )?,
-                    Operation::LargeIntSigned(width) => {
-                        largeint_signed(width, *argument, selection, &mut work)?
-                    }
-                    Operation::LargeIntDecimal(recipe) => largeint_decimal(
-                        recipe,
-                        self.policy,
-                        *argument,
-                        selection,
-                        &mut errors,
-                        &mut work,
-                    )?,
-                    Operation::LargeIntF32 => {
-                        largeint_float::<Float32Type>(*argument, selection, &mut work, |value| {
-                            value as f32
-                        })?
-                    }
-                    Operation::LargeIntF64 => {
-                        largeint_float::<Float64Type>(*argument, selection, &mut work, |value| {
-                            value as f64
-                        })?
-                    }
-                    Operation::LargeIntText => largeint_text(*argument, selection, &mut work)?,
-                    Operation::Utf8LargeInt => utf8_largeint(*argument, selection, &mut work)?,
-                    Operation::Temporal(recipe) => recipe.evaluate(
-                        *argument,
-                        selection,
-                        source.nullable(),
-                        &mut errors,
-                        &mut work,
-                        host,
-                    )?,
                     Operation::TemporalWriteAssignment => {
                         let compact = compact(*argument, selection, &mut work)?;
                         temporal_assignment::convert(
@@ -665,43 +487,6 @@ impl ConversionRecipe {
                         return Err(internal(
                             "ARRAY common conversion bypassed its prepared selected port",
                         ));
-                    }
-                    Operation::OperatorDecimalFloat {
-                        precision_limit,
-                        scale,
-                        width,
-                    } => {
-                        let source = argument
-                            .array()
-                            .as_any()
-                            .downcast_ref::<Decimal128Array>()
-                            .ok_or_else(|| {
-                                internal("Operator decimal source cannot be downcast")
-                            })?;
-                        let bits = |coefficient: i128| {
-                            if coefficient.unsigned_abs() >= precision_limit {
-                                return Err(internal(
-                                    "Operator decimal coefficient exceeds its declared precision",
-                                ));
-                            }
-                            Ok(trino_decimal_to_float_bits(coefficient, scale, width))
-                        };
-                        match width {
-                            TrinoFloatWidth::F32 => build_decimal_float::<Float32Type>(
-                                *argument,
-                                source,
-                                selection,
-                                &mut work,
-                                |value| bits(value).map(|value| f32::from_bits(value as u32)),
-                            )?,
-                            TrinoFloatWidth::F64 => build_decimal_float::<Float64Type>(
-                                *argument,
-                                source,
-                                selection,
-                                &mut work,
-                                |value| bits(value).map(f64::from_bits),
-                            )?,
-                        }
                     }
                 }
             };
@@ -907,340 +692,6 @@ fn compact(
     result
 }
 
-fn large_source<'a>(
-    argument: EvaluatedArgument<'a>,
-) -> Result<&'a FixedSizeBinaryArray, KernelFailure> {
-    let source: &FixedSizeBinaryArray = downcast(argument.array())?;
-    if source.value_length() != 16 {
-        return Err(internal("conversion LargeInt has a foreign fixed width"));
-    }
-    Ok(source)
-}
-fn large_value(source: &FixedSizeBinaryArray, row: usize) -> Result<i128, KernelFailure> {
-    let bytes = source
-        .value(row)
-        .try_into()
-        .map_err(|_| internal("conversion LargeInt value has a foreign fixed width"))?;
-    Ok(i128::from_be_bytes(bytes))
-}
-fn signed_largeint(
-    width: Signed,
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    extent(selection.len(), 16)?;
-    macro_rules! run {
-        ($ty:ty) => {{
-            let source: &PrimitiveArray<$ty> = downcast(argument.array())?;
-            let mut output = FixedSizeBinaryBuilder::with_capacity(selection.len(), 16);
-            for (ordinal, row) in selection.iter().enumerate() {
-                let row = argument.value_row(ordinal, row);
-                if source.is_null(row) {
-                    output.append_null();
-                } else {
-                    output
-                        .append_value(i128::from(source.value(row)).to_be_bytes())
-                        .map_err(|_| {
-                            internal("conversion LargeInt append violated its fixed width")
-                        })?;
-                }
-                work.step()?;
-            }
-            Ok(Arc::new(output.finish()) as ArrayRef)
-        }};
-    }
-    match width {
-        Signed::I8 => run!(Int8Type),
-        Signed::I16 => run!(Int16Type),
-        Signed::I32 => run!(Int32Type),
-        Signed::I64 => run!(Int64Type),
-    }
-}
-fn numeric_largeint(
-    source: NumericLargeIntSource,
-    policy: DecimalOverflowPolicy,
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    errors: &mut Vec<crate::RowDataError>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    let report_decimal_overflow = matches!(
-        source,
-        NumericLargeIntSource::Decimal128(_) | NumericLargeIntSource::Decimal256(_)
-    ) && policy == DecimalOverflowPolicy::ReportError;
-    macro_rules! convert {
-        ($value:expr) => {
-            convert_numeric_largeint(
-                argument,
-                selection,
-                report_decimal_overflow,
-                errors,
-                work,
-                $value,
-            )
-        };
-    }
-    // Only decimal conversions consult the frozen SQL decimal overflow policy.
-    match source {
-        NumericLargeIntSource::Decimal128(scale) => {
-            convert!(|array: &arrow_array::Decimal128Array, row, work| {
-                decimal_largeint(i256::from_i128(array.value(row)), scale, work)
-            })
-        }
-        NumericLargeIntSource::Decimal256(scale) => {
-            convert!(|array: &arrow_array::Decimal256Array, row, work| {
-                decimal_largeint(array.value(row), scale, work)
-            })
-        }
-        NumericLargeIntSource::Float32 => {
-            convert!(|array: &arrow_array::Float32Array, row, _| Ok(array.value(row).to_i128()))
-        }
-        NumericLargeIntSource::Float64 => {
-            convert!(|array: &arrow_array::Float64Array, row, _| Ok(array.value(row).to_i128()))
-        }
-        NumericLargeIntSource::Boolean => {
-            convert!(|array: &BooleanArray, row, _| Ok(Some(i128::from(array.value(row)))))
-        }
-    }
-}
-
-fn decimal_largeint(
-    value: i256,
-    scale: i8,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Option<i128>, KernelFailure> {
-    crate::value_conversion::decimal_to_largeint(value, scale, || work.step())
-}
-
-fn convert_numeric_largeint<A: Array + 'static>(
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    report_decimal_overflow: bool,
-    errors: &mut Vec<crate::RowDataError>,
-    work: &mut EvaluationCheckpoints<'_>,
-    value: impl Fn(&A, usize, &mut EvaluationCheckpoints<'_>) -> Result<Option<i128>, KernelFailure>,
-) -> Result<ArrayRef, KernelFailure> {
-    let source: &A = downcast(argument.array())?;
-    extent(selection.len(), LARGEINT_BYTE_WIDTH as usize)?;
-    work.flush()?;
-    let mut output = FixedSizeBinaryBuilder::with_capacity(selection.len(), LARGEINT_BYTE_WIDTH);
-    work.flush()?;
-    for (ordinal, logical_row) in selection.iter().enumerate() {
-        let row = argument.value_row(ordinal, logical_row);
-        work.step()?;
-        if source.is_null(row) {
-            output.append_null();
-            continue;
-        }
-        if let Some(value) = value(source, row, work)? {
-            output
-                .append_value(i128_to_be_bytes(value))
-                .map_err(|_| internal("conversion LargeInt append violated its fixed width"))?;
-        } else {
-            output.append_null();
-            if report_decimal_overflow {
-                errors.push(decimal_overflow_error(ordinal, work)?);
-                work.flush()?;
-            }
-        }
-    }
-    work.flush()?;
-    let output = Arc::new(output.finish()) as ArrayRef;
-    work.flush()?;
-    Ok(output)
-}
-
-fn largeint_decimal(
-    recipe: super::value_conversion::DecimalRecipe,
-    policy: DecimalOverflowPolicy,
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    errors: &mut Vec<crate::RowDataError>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    let source = large_source(argument)?;
-    extent(
-        selection.len(),
-        if recipe.is_decimal128() { 16 } else { 32 },
-    )?;
-    macro_rules! convert {
-        ($ty:ty, $extract:expr) => {{
-            work.flush()?;
-            let mut output = PrimitiveBuilder::<$ty>::with_capacity(selection.len())
-                .with_precision_and_scale(recipe.precision(), recipe.scale())
-                .map_err(|_| invalid("conversion Decimal output differs from its frozen parameters"))?;
-            work.flush()?;
-            for (ordinal, logical_row) in selection.iter().enumerate() {
-                let row = argument.value_row(ordinal, logical_row);
-                work.step()?;
-                if source.is_null(row) {
-                    output.append_null();
-                    continue;
-                }
-                let value = recipe.convert(large_value(source, row)?);
-                if let Some(value) = value {
-                    output.append_value(($extract)(value)?);
-                } else {
-                    output.append_null();
-                    if policy == DecimalOverflowPolicy::ReportError {
-                        work.flush()?;
-                        errors.push(crate::RowDataError::new(ordinal,
-                            "Expr evaluate meet error: The numeric type cast involving decimal overflows"));
-                        work.flush()?;
-                    }
-                }
-                work.step()?;
-            }
-            work.flush()?;
-            let output = Arc::new(output.finish()) as ArrayRef;
-            work.flush()?;
-            Ok(output)
-        }};
-    }
-    if recipe.is_decimal128() {
-        convert!(Decimal128Type, |value: arrow_buffer::i256| value
-            .to_i128()
-            .ok_or_else(|| internal(
-                "conversion Decimal128 coefficient escaped its precision"
-            )))
-    } else {
-        convert!(Decimal256Type, Ok::<_, KernelFailure>)
-    }
-}
-
-fn utf8_largeint(
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    let source = crate::builtin::string_measure::SelectedStrings::bind(argument.array())?;
-    extent(selection.len(), 16)?;
-    work.flush()?;
-    let mut output = FixedSizeBinaryBuilder::with_capacity(selection.len(), 16);
-    work.flush()?;
-    for (ordinal, row) in selection.iter().enumerate() {
-        let row = argument.value_row(ordinal, row);
-        work.step()?;
-        let value = if source.is_null(row) {
-            None
-        } else {
-            work.flush()?;
-            let value = crate::largeint_text::parse_utf8(source.value(row));
-            work.flush()?;
-            value
-        };
-        if let Some(value) = value {
-            output
-                .append_value(value.to_be_bytes())
-                .map_err(|_| internal("conversion LargeInt append violated its fixed width"))?;
-        } else {
-            output.append_null();
-        }
-        work.step()?;
-    }
-    work.flush()?;
-    let output = Arc::new(output.finish()) as ArrayRef;
-    work.flush()?;
-    Ok(output)
-}
-
-fn largeint_text(
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    let source = large_source(argument)?;
-    // Offset slots follow the exact selected rows. Text bytes are counted from
-    // the ONE formatted result below, without a conservative per-row type cap.
-    extent(
-        selection
-            .len()
-            .checked_add(1)
-            .ok_or(KernelFailure::ResourceExhausted)?,
-        4,
-    )?;
-    let mut bytes = 0usize;
-    work.flush()?;
-    let mut output = arrow_array::builder::StringBuilder::new();
-    work.flush()?;
-    for (ordinal, row) in selection.iter().enumerate() {
-        let row = argument.value_row(ordinal, row);
-        work.step()?;
-        if source.is_null(row) {
-            output.append_null();
-        } else {
-            work.flush()?;
-            let text = crate::largeint_text::value_text(source, row)
-                .map_err(KernelFailure::from_domain)?;
-            work.flush()?;
-            bytes = bytes
-                .checked_add(text.len())
-                .ok_or(KernelFailure::ResourceExhausted)?;
-            i32::try_from(bytes).map_err(|_| KernelFailure::ResourceExhausted)?;
-            output.append_value(text);
-        }
-        work.step()?;
-    }
-    work.flush()?;
-    let result = Arc::new(output.finish()) as ArrayRef;
-    work.flush()?;
-    Ok(result)
-}
-
-fn largeint_signed(
-    width: Signed,
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    let source = large_source(argument)?;
-    macro_rules! run {
-        ($ty:ty,$native:ty) => {{
-            extent(selection.len(), std::mem::size_of::<$native>())?;
-            let mut output = PrimitiveBuilder::<$ty>::with_capacity(selection.len());
-            for (ordinal, row) in selection.iter().enumerate() {
-                let row = argument.value_row(ordinal, row);
-                if source.is_null(row) {
-                    output.append_null();
-                } else {
-                    output.append_option(<$native>::try_from(large_value(source, row)?).ok());
-                }
-                work.step()?;
-            }
-            Ok(Arc::new(output.finish()) as ArrayRef)
-        }};
-    }
-    match width {
-        Signed::I8 => run!(Int8Type, i8),
-        Signed::I16 => run!(Int16Type, i16),
-        Signed::I32 => run!(Int32Type, i32),
-        Signed::I64 => run!(Int64Type, i64),
-    }
-}
-fn largeint_float<T: ArrowPrimitiveType>(
-    argument: EvaluatedArgument<'_>,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-    cast: impl Fn(i128) -> T::Native,
-) -> Result<ArrayRef, KernelFailure> {
-    let source = large_source(argument)?;
-    extent(selection.len(), std::mem::size_of::<T::Native>())?;
-    let mut output = PrimitiveBuilder::<T>::with_capacity(selection.len());
-    for (ordinal, row) in selection.iter().enumerate() {
-        let row = argument.value_row(ordinal, row);
-        if source.is_null(row) {
-            output.append_null();
-        } else {
-            output.append_value(cast(large_value(source, row)?));
-        }
-        work.step()?;
-    }
-    Ok(Arc::new(output.finish()))
-}
-
-/// Opaque Arrow take may downcast every touched child. Check canonical concrete
-/// classes without reading row payloads, including unchanged encoded siblings.
 fn check_classes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
@@ -1412,9 +863,6 @@ fn check_classes(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Preserve the actual preparation author's stable Unsupported/Invariant fact
 /// and source chain. Existing Kernel/control failures stay exactly original.
 #[derive(Debug)]
@@ -1435,33 +883,6 @@ impl novarocks_failure_types::FailureProjection for CommonPreparationFailure {
     }
 }
 impl novarocks_failure_types::OuterFailureProjection for CommonPreparationFailure {}
-fn build_decimal_float<T: ArrowPrimitiveType>(
-    argument: EvaluatedArgument<'_>,
-    source: &Decimal128Array,
-    selection: Selection<'_>,
-    work: &mut EvaluationCheckpoints<'_>,
-    convert: impl Fn(i128) -> Result<T::Native, KernelFailure>,
-) -> Result<ArrayRef, KernelFailure> {
-    selection
-        .len()
-        .checked_mul(std::mem::size_of::<T::Native>())
-        .filter(|bytes| *bytes <= isize::MAX as usize)
-        .ok_or(KernelFailure::ResourceExhausted)?;
-    work.flush()?;
-    let mut output = PrimitiveBuilder::<T>::with_capacity(selection.len());
-    for (ordinal, row) in selection.iter().enumerate() {
-        work.step()?;
-        let row = argument.value_row(ordinal, row);
-        if source.is_null(row) {
-            output.append_null();
-        } else {
-            output.append_value(convert(source.value(row))?);
-        }
-    }
-    work.flush()?;
-    Ok(Arc::new(output.finish()))
-}
-
 fn common_preparation_failure(cause: crate::CastPrepareError) -> KernelFailure {
     match cause {
         crate::CastPrepareError::Control(source) => compile_failure(source),

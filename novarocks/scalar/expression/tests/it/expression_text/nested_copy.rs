@@ -40,7 +40,6 @@ use novarocks_functions::{
     },
     testkit::{CallBinding, CallCase},
     validate_installed_operator_functions,
-    value_conversion::ARRAY_COMMON_COERCION,
 };
 use novarocks_scalar_types::{TrinoCastMode, ValueTypeStorageLifetime};
 use std::sync::LazyLock;
@@ -202,7 +201,14 @@ fn check_orders(
                     },
                 ) => unit.definition(*expr).unwrap(),
                 (0, "concat", ExprKind::FunctionCall { function, args }) => {
-                    assert_eq!(function.overload.as_str(), ARRAY_COMMON_COERCION);
+                    assert_eq!(
+                        function.overload,
+                        novarocks_functions::authoring::ExactPattern::Conversion(
+                            novarocks_functions::value_conversion::Conversion::ArrayCommon
+                        )
+                        .identity()
+                        .unwrap()
+                    );
                     assert_eq!(args.len(), 1);
                     unit.definition(args[0]).unwrap()
                 }

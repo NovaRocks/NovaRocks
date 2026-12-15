@@ -3575,7 +3575,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     super::array_structure_owner::register_reverse(builder)?;
-    builder.register(super::value_conversion::value_conversion_definition()?)?;
     super::temporal_context::register(builder)?;
     for &operation in super::date_shift_owner::FUNCTIONS {
         builder.register(super::date_shift_owner::definition(operation)?)?;

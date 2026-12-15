@@ -126,17 +126,17 @@ pub(super) fn array_common(
     target: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Conversion, TypingError> {
-    use novarocks_functions::value_conversion::{
-        ARRAY_COMMON_COERCION, VALUE_CONVERSION_FUNCTION_ID,
-    };
-    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
-
     if same_type(&child.value_type, target, work)? {
         return Ok(Conversion::Keep);
     }
-    let function = FunctionId::try_new(VALUE_CONVERSION_FUNCTION_ID)
+    let pattern = novarocks_functions::authoring::ExactPattern::Conversion(
+        novarocks_functions::value_conversion::Conversion::ArrayCommon,
+    );
+    let function = pattern
+        .function_id()
         .expect("valid builtin value conversion identity");
-    let overload = FunctionOverloadId::try_new(ARRAY_COMMON_COERCION)
+    let overload = pattern
+        .identity()
         .expect("valid ARRAY common conversion overload identity");
     let arguments = [child.argument()];
     work.flush()?;
@@ -171,14 +171,14 @@ pub fn operator_decimal_float(
     target: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Conversion, TypingError> {
-    use novarocks_functions::value_conversion::{
-        OPERATOR_DECIMAL_FLOAT_COERCION, VALUE_CONVERSION_FUNCTION_ID,
-    };
-    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
-
-    let function = FunctionId::try_new(VALUE_CONVERSION_FUNCTION_ID)
+    let pattern = novarocks_functions::authoring::ExactPattern::Conversion(
+        novarocks_functions::value_conversion::Conversion::OperatorDecimalFloat,
+    );
+    let function = pattern
+        .function_id()
         .expect("valid builtin value conversion identity");
-    let overload = FunctionOverloadId::try_new(OPERATOR_DECIMAL_FLOAT_COERCION)
+    let overload = pattern
+        .identity()
         .expect("valid operator coercion overload identity");
     let arguments = [child.argument()];
     work.flush()?;

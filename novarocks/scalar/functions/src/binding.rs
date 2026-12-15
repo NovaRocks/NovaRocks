@@ -708,7 +708,6 @@ enum BindingResolverOwnerKind {
     BorrowedMvSignedExtremum(Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>),
     BorrowedMvSketch(Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>),
     BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
-    BorrowedConversion(Arc<crate::value_conversion::ValueConversionResolver>),
     BorrowedDateShift(Arc<crate::builtin::date_shift_owner::DateShiftResolver>),
     BorrowedArraySequence(Arc<crate::builtin::array_generation_owner::SequenceResolver>),
     BorrowedTemporalContext(Arc<crate::builtin::temporal_context::TemporalContextResolver>),
@@ -774,11 +773,6 @@ impl FunctionBindingResolverOwner {
         owner: Arc<crate::builtin::approximate_owner::ApproximateBinding>,
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedApproximate(owner))
-    }
-    pub(crate) fn borrowed_conversion(
-        owner: Arc<crate::value_conversion::ValueConversionResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedConversion(owner))
     }
     pub(crate) fn borrowed_date_shift(
         owner: Arc<crate::builtin::date_shift_owner::DateShiftResolver>,
@@ -874,9 +868,6 @@ impl FunctionBindingResolverOwner {
                     BindingResolverOwnerKind::BorrowedApproximate(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedConversion(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedDateShift(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
@@ -915,7 +906,6 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedConversion(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedDateShift(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedArraySequence(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedTemporalContext(owner) => owner.as_ref(),

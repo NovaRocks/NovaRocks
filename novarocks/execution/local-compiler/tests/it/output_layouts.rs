@@ -23,12 +23,8 @@ use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, add_call, checked_constants, register_constant,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
-use novarocks_functions::value_conversion::{VALUE_CONVERSION_NAME, value_conversion_definition};
-use novarocks_functions::{
-    ConstantValue, EngineFunctionCatalogBuilder, FunctionArgument, FunctionId, FunctionKind,
-    FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-};
+use novarocks_functions::value_conversion::VALUE_CONVERSION_NAME;
+use novarocks_functions::{ConstantValue, FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_local_program::{ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId};
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, NodeId, ResultField, ResultValueDomain, ValueDef, ValueId,
@@ -272,65 +268,12 @@ fn literal_project_outputs_keep_declared_carrier_nullability_and_nominal_type() 
 }
 
 fn conversion_catalogue() -> PureEngineFunctionCatalog {
-    let selected =
-        novarocks_builtin_functions::testkit::scalar_subset(&["if", "coalesce", "round"]);
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in selected.metadata().definitions() {
-        builder.register(definition.clone()).unwrap();
-    }
-    let mut manifest = selected
-        .metadata()
-        .checked_pure_installations()
-        .map(|entry| entry.identity().clone())
-        .collect::<Vec<_>>();
-    builder
-        .register(value_conversion_definition().unwrap())
-        .unwrap();
-    // This independent installed manifest covers every implementation
-    // of the original hidden definition, without claiming a Server catalogue.
-    for stem in [
-        "opaque_to_binary_same_structure",
-        "signed_to_largeint",
-        "boolean_to_largeint",
-        "decimal128_to_largeint",
-        "decimal256_to_largeint",
-        "float32_to_largeint_null_invalid",
-        "float64_to_largeint_null_invalid",
-        "largeint_to_signed_null_overflow",
-        "largeint_to_decimal_exact",
-        "largeint_to_float_round",
-        "largeint_to_utf8_text",
-        "utf8_to_largeint_null_invalid",
-        "null_to_typed_nullable",
-        "array_common_coercion",
-        "nested_temporal_write_assignment",
-        "temporal",
-        "temporal_clock",
-        "temporal_widen",
-        "temporal_zone",
-        "try_temporal",
-        "try_temporal_clock",
-        "try_temporal_zone",
-        "operator_decimal_float_coercion",
-    ] {
-        manifest.push(InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/value_domain_conversion/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(format!(
-                    "builtin.scalar/value_domain_conversion/{stem}/v1"
-                ))
-                .unwrap(),
-                implementation: PureImplementationId::try_new(format!(
-                    "builtin.scalar/value_domain_conversion/{stem}/selected-v1"
-                ))
-                .unwrap(),
-                abi: PureKernelAbi::ScalarV1,
-            },
-            aggregate_state_format: None,
-        });
-    }
-    builder.seal_pure(manifest).unwrap()
+    novarocks_builtin_functions::testkit::scalar_subset(&[
+        "if",
+        "coalesce",
+        "round",
+        VALUE_CONVERSION_NAME,
+    ])
 }
 
 #[test]

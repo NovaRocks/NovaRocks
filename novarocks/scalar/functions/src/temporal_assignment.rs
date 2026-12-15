@@ -28,12 +28,12 @@ use novarocks_value_arrays::{
     ValueFailure, decode::PreparedTemporalArray, visit_reachable_child_rows_observed,
 };
 
-use super::{extent, temporal::CastFailure};
 use crate::cast::map_mode::{converted_keys_have_duplicate, duplicate_map_key_error};
 use crate::kernel_control::{internal, invalid};
 use crate::kernel_input::EvaluationCheckpoints;
-use crate::temporal_cast::Type;
+use crate::temporal_cast::{CastFailure, Type};
 use crate::temporal_output::TemporalOutputBuilder;
+use crate::temporal_output::extent;
 use crate::temporal_value::{LiteralError, ParsedTemporal, cast_precision};
 use crate::{KernelFailure, RowDataError};
 

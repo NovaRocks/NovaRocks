@@ -217,11 +217,12 @@ fn lower_column(
         let original = source.value_type.value_type().temporal()?;
         let widened = expression.value_type.value_type().temporal()?;
         use novarocks_functions::value_conversion as owner;
-        if !original.is_lossless_widening_to(widened)
-            || binding.function_id.as_str() != owner::VALUE_CONVERSION_FUNCTION_ID
-            || owner::temporal_cast_overload(&source.value_type, &expression.value_type, false)
-                != Some(binding.selected.overload.as_str())
-        {
+        if !owner::is_lossless_temporal_widening(
+            &binding.function_id,
+            &binding.selected,
+            &source.value_type,
+            &expression.value_type,
+        ) {
             return None;
         }
         (resolve(source, env)?.0, Some((original, widened)))

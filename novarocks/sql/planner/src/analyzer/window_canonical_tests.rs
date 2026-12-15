@@ -421,8 +421,12 @@ fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
                 panic!("expected array layout conversion");
             };
             assert_eq!(
-                binding.selected.overload.as_str(),
-                novarocks_functions::value_conversion::ARRAY_COMMON_COERCION
+                binding.selected.overload,
+                novarocks_functions::authoring::ExactPattern::Conversion(
+                    novarocks_functions::value_conversion::Conversion::ArrayCommon
+                )
+                .identity()
+                .unwrap()
             );
             assert_eq!(args.len(), 1);
             assert_eq!(

@@ -3265,6 +3265,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "novarocks-conversion-functions",
  "novarocks-functions",
  "novarocks-numeric-functions",
  "novarocks-scalar-types",

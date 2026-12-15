@@ -46,21 +46,11 @@ fn largeint_datetime_intermediate_is_only_exact_nullable_i64_and_existing_frozen
             .unwrap()
             .unwrap();
         assert_eq!(intermediate, FunctionValueType::new(DataType::Int64, true));
-        let selected =
-            resolve_value_conversion(&source, &intermediate, crate::binding_test_control())
-                .unwrap();
-        assert_eq!(selected.overload.as_str(), LARGEINT_SIGNED);
         assert_eq!(
-            selected.argument_types.as_ref(),
-            &[FunctionArgumentType::Value(source.clone())]
+            recipe_family(&source, &intermediate),
+            Ok(Conversion::LargeIntSigned)
         );
-        assert_eq!(
-            selected.result_type,
-            FunctionResultType::Scalar(intermediate.clone())
-        );
-        // No invented direct LARGEINT->Timestamp implementation is installed.
-        assert!(resolve_value_conversion(&source, &target, crate::binding_test_control()).is_err());
-        assert!(is_default_scalar_carrier_cast_overload(&selected.overload));
+        assert!(recipe_family(&source, &target).is_err());
         crate::PreparedCastRecipe::try_new(
             crate::CastOperation::Carrier,
             &intermediate,

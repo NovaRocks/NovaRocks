@@ -208,13 +208,17 @@ fn bind_nested_temporal_assignment(
     use crate::analysis::{ExprKind, function_argument};
     use novarocks_functions::FunctionBindingRequest;
     use novarocks_functions::value_conversion as owner;
-    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
 
     let argument = function_argument(&source, constant_policy, control)
         .map_err(AnalyzeError::function_binding)?;
-    let function = FunctionId::try_new(owner::VALUE_CONVERSION_FUNCTION_ID)
+    let pattern = novarocks_functions::authoring::ExactPattern::Conversion(
+        owner::Conversion::TemporalWriteAssignment,
+    );
+    let function = pattern
+        .function_id()
         .map_err(|error| AnalyzeError::internal(error.to_string()))?;
-    let overload = FunctionOverloadId::try_new(owner::TEMPORAL_WRITE_ASSIGNMENT)
+    let overload = pattern
+        .identity()
         .map_err(|error| AnalyzeError::internal(error.to_string()))?;
     let resolved = finalizer
         .catalog

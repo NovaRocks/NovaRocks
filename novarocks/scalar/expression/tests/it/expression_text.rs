@@ -1474,10 +1474,14 @@ fn standard_mixed_arithmetic_rounds_decimals_directly_to_the_selected_ieee_width
         .with_precision_and_scale(38, 37)
         .unwrap();
     let typed = compile("r + d", &columns, &context);
-    let coercion = novarocks_functions::value_conversion::OPERATOR_DECIMAL_FLOAT_COERCION;
+    let coercion = novarocks_functions::authoring::ExactPattern::Conversion(
+        novarocks_functions::value_conversion::Conversion::OperatorDecimalFloat,
+    )
+    .identity()
+    .unwrap();
     assert!(typed.unit().definitions().iter().any(|definition| matches!(
         &definition.kind,
-        ExprKind::FunctionCall { function, .. } if function.overload.as_str() == coercion
+        ExprKind::FunctionCall { function, .. } if function.overload == coercion
     )));
     let input = batch(
         &columns,

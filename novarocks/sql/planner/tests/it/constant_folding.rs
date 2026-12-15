@@ -538,7 +538,7 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     let receipts = probe.receipts.lock().unwrap();
     let receipt = receipts.iter().find(|receipt| {
         matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/value_domain_conversion/temporal_zone/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Conversion(novarocks_functions::value_conversion::Conversion::TemporalZone).identity().unwrap())
     }).expect("the original SQL fold observes the selected local timestamp conversion");
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
