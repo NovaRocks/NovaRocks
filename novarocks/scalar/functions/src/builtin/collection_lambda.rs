@@ -316,33 +316,41 @@ pub(super) fn register(
         "any_match",
         "all_match",
     ] {
-        let signature = signature(name).expect("registered collection lambda signature");
-        let declaration = FunctionBindingDeclaration::try_new(
-            signature.function(),
-            FunctionKind::Scalar,
-            [signature.declaration()],
-        )
-        .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-            subject: "collection lambda binding declaration",
-            value: error.to_string().into(),
-        })?
-        .with_public_signatures([(signature.overload(), vec![signature.public_signature()])])
-        .map_err(super::catalogue::public_signature_error)?;
-        let owner = Arc::new(CollectionLambdaOwner {
-            signature,
-            implementations: Box::new([signature.implementation()?]),
-            declaration,
-            prepare,
-        });
-        let definition =
-            FunctionDefinition::try_new_pure_higher_order(name, FunctionVisibility::Public, owner)
-                .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
-                    subject: "builtin collection lambda pure owner",
-                    value: error.to_string().into(),
-                })?;
-        builder.register(definition)?;
+        register_one(builder, name, prepare)?;
     }
     Ok(())
+}
+
+fn register_one(
+    builder: &mut EngineFunctionCatalogBuilder,
+    name: &'static str,
+    prepare: Option<PrepareCollectionLambda>,
+) -> Result<(), FunctionCatalogError> {
+    let signature = signature(name).expect("registered collection lambda signature");
+    let declaration = FunctionBindingDeclaration::try_new(
+        signature.function(),
+        FunctionKind::Scalar,
+        [signature.declaration()],
+    )
+    .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+        subject: "collection lambda binding declaration",
+        value: error.to_string().into(),
+    })?
+    .with_public_signatures([(signature.overload(), vec![signature.public_signature()])])
+    .map_err(super::catalogue::public_signature_error)?;
+    let owner = Arc::new(CollectionLambdaOwner {
+        signature,
+        implementations: Box::new([signature.implementation()?]),
+        declaration,
+        prepare,
+    });
+    let definition =
+        FunctionDefinition::try_new_pure_higher_order(name, FunctionVisibility::Public, owner)
+            .map_err(|error| FunctionCatalogError::InvalidStableIdentity {
+                subject: "builtin collection lambda pure owner",
+                value: error.to_string().into(),
+            })?;
+    builder.register(definition)
 }
 
 type BoundLambdaArguments<'a> = (

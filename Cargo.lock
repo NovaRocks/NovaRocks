@@ -3265,6 +3265,7 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "novarocks-collection-functions",
  "novarocks-conversion-functions",
  "novarocks-functions",
  "novarocks-json-functions",
@@ -3363,14 +3364,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-config-declaration"
-version = "0.1.0"
-
-[[package]]
-name = "novarocks-config-value"
-version = "0.1.0"
-
-[[package]]
 name = "novarocks-collection-functions"
 version = "0.1.0"
 dependencies = [
@@ -3381,6 +3374,14 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
 ]
+
+[[package]]
+name = "novarocks-config-declaration"
+version = "0.1.0"
+
+[[package]]
+name = "novarocks-config-value"
+version = "0.1.0"
 
 [[package]]
 name = "novarocks-connector-api"

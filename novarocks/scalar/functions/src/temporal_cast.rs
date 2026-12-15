@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::FunctionBindingError;
 pub use crate::value_conversion_temporal::CastFailure;
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_scalar_types::{
     FunctionValueType, IntervalField, PICOS_PER_DAY, PICOS_PER_MINUTE, PICOS_PER_SECOND,
     SemanticParameterKey, StatementStartUtc, TemporalMicros, TemporalPrecision, TemporalType,
-    TemporalValue, TimeZoneKey, ValueKind, ValueLogicalType,
+    TemporalValue, TimeZoneKey, ValueLogicalType,
 };
 
 use crate::temporal_value::{
@@ -31,32 +30,6 @@ use crate::temporal_value::{
 use crate::temporal_zone_rules::{
     TemporalZoneSource, joda_local_to_utc, offset_seconds, utc_to_local,
 };
-
-pub(crate) fn temporal_argument(
-    original: &FunctionValueType,
-    kind: &ValueKind,
-) -> Result<FunctionValueType, FunctionBindingError> {
-    use novarocks_scalar_types::{ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
-    if original.value_type().kind() == kind {
-        return Ok(original.clone());
-    }
-    if *kind == ValueKind::Scalar(DataType::Date32) {
-        return Ok(FunctionValueType::new(
-            DataType::Date32,
-            original.nullable(),
-        ));
-    }
-    let ValueKind::Temporal(temporal) = kind else {
-        return Err(FunctionBindingError::NoMatchingOverload);
-    };
-    let storage = ValueTypeStorageLifetime::pure();
-    let value = ValueTypeRef::try_new(kind.clone(), original.nullable(), storage.clone())
-        .map_err(|error| FunctionBindingError::InvalidBinding(error.to_string().into()))?;
-    let layout = ValueLayout::try_new(&temporal.carrier(), storage)
-        .map_err(|error| FunctionBindingError::InvalidBinding(error.to_string().into()))?;
-    FunctionValueType::try_from_value(value, layout)
-        .map_err(|error| FunctionBindingError::InvalidBinding(error.to_string().into()))
-}
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const MICROS_PER_DAY: i64 = SECONDS_PER_DAY * 1_000_000;

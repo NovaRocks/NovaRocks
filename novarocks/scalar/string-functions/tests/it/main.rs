@@ -49,9 +49,6 @@ fn catalogue() -> &'static PureEngineFunctionCatalog {
     static CATALOG: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
         let mut builder = EngineFunctionCatalogBuilder::new();
         StringFunctions.contribute(&mut builder).unwrap();
-        novarocks_string_functions::SplitToMap
-            .contribute(&mut builder)
-            .unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         for definition in metadata

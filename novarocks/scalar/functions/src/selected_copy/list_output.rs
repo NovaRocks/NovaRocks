@@ -20,7 +20,7 @@ use std::sync::Arc;
 use arrow_array::{Array, ArrayRef, ListArray, MapArray, StructArray, make_array};
 use arrow_buffer::{NullBuffer, NullBufferBuilder, OffsetBuffer};
 use arrow_data::{ArrayData, transform::MutableArrayData};
-use arrow_schema::{DataType, FieldRef, Fields};
+use arrow_schema::{DataType, FieldRef};
 
 use super::{
     ChildScratchVec, CopyError, CopyLayout, CopyObservation, ExtendSegment, ScratchCoverage,
@@ -121,14 +121,6 @@ pub(crate) fn empty_array_in(
         work,
     )?
     .values)
-}
-
-/// Preflight the outer List before producing any of its child values.
-pub(crate) fn list_child_count(
-    row_lengths: &[Option<usize>],
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<usize, KernelFailure> {
-    Ok(list_geometry(row_lengths, work)?.0)
 }
 
 fn list_geometry(
@@ -250,62 +242,6 @@ fn observe_sources(
         backing.try_push(Arc::clone(source)).map_err(copy)?;
     }
     Ok((Sources(backing), metadata))
-}
-
-/// Build zip's anonymous, all-valid ROW carrier from independently funded fields.
-/// Only the two outer nodes invest new backing; every selected field is a source.
-pub(crate) fn list_from_struct_children_in(
-    item: &FieldRef,
-    fields: &Fields,
-    children: &[ArrayRef],
-    row_lengths: &[Option<usize>],
-    host: &Arc<dyn AggregateStateAllocator>,
-    allocator: &HostAggregateAllocator,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<ArrayRef, KernelFailure> {
-    let copy = CopyError::into_kernel;
-    let layout = ListOutput::prepare(item, row_lengths, work)?;
-    let (backing, metadata) = observe_sources(children, allocator, work)?;
-    let mut invoice = CopyInvoiceTotals::default();
-    layout.invoice(&mut invoice).map_err(copy)?;
-    invoice
-        .original_comparator_scratch(
-            result_node_metadata_upper(item.data_type(), 0, false, children.len()).map_err(copy)?,
-        )
-        .map_err(copy)?;
-    invoice
-        .original_comparator_scratch(metadata)
-        .map_err(copy)?;
-    let mut facts = invoice
-        .finish(mul(metadata, 2).map_err(copy)?)
-        .map_err(copy)?;
-    let charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;
-    work.flush()?;
-    let mut reservation = charge.reserve_operation(facts.operation_peak_bytes())?;
-    work.flush()?;
-    let mut fields_copy = Vec::new();
-    fields_copy
-        .try_reserve_exact(children.len())
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    for child in children {
-        work.step()?;
-        fields_copy.push(Arc::clone(child));
-    }
-    work.flush()?;
-    let child = StructArray::try_new_with_length(fields.clone(), fields_copy, None, layout.total)
-        .map_err(arrow_failure)?;
-    let output = layout.build(Arc::new(child), work)?;
-    facts.bind_original_copy(&output);
-    Ok(retain_copied_result_backing(
-        output,
-        backing,
-        charge,
-        &mut reservation,
-        allocator.clone(),
-        &facts,
-        work,
-    )?
-    .values)
 }
 
 /// Assemble compact MAP rows from the original, already funded entry columns.

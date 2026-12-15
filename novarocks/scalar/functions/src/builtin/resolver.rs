@@ -143,9 +143,8 @@ pub(crate) fn resolve_scalar_value_signature_at_overload(
 mod tests {
     use super::*;
     use novarocks_scalar_types::CompilePhase;
-    use std::sync::Arc;
 
-    use arrow_schema::{DataType, Field, TimeUnit};
+    use arrow_schema::{DataType, TimeUnit};
 
     fn resolve_scalar_function_signature(
         name: &str,
@@ -173,10 +172,6 @@ mod tests {
 
     fn resolve_scalar_function(name: &str, types: &[DataType]) -> Result<DataType, ResolveError> {
         resolve_scalar_function_signature(name, types).map(|signature| signature.return_type)
-    }
-
-    fn list_of(item: DataType) -> DataType {
-        DataType::List(Arc::new(Field::new("item", item, true)))
     }
 
     #[test]
@@ -215,37 +210,6 @@ mod tests {
                     plain.clone(),
                 ],
             ),
-            (
-                "slice",
-                vec![
-                    FunctionValueType::new(list_of(DataType::Int32), true),
-                    FunctionValueType::new(DataType::Int32, false),
-                    FunctionValueType::new(DataType::Int64, true),
-                ],
-            ),
-            (
-                "__map_element_at",
-                vec![
-                    FunctionValueType::new(
-                        DataType::Map(
-                            Arc::new(Field::new(
-                                "entries",
-                                DataType::Struct(
-                                    vec![
-                                        Field::new("key", DataType::Int64, false),
-                                        Field::new("value", DataType::Utf8View, true),
-                                    ]
-                                    .into(),
-                                ),
-                                false,
-                            )),
-                            false,
-                        ),
-                        true,
-                    ),
-                    FunctionValueType::new(DataType::Int32, true),
-                ],
-            ),
         ] {
             let (index, resolved) =
                 resolve_scalar_value_signature_with_overload(name, &arguments, &Control).unwrap();
@@ -274,32 +238,6 @@ mod tests {
                 resolved
             );
         }
-        let narrow_map = FunctionValueType::new(
-            DataType::Map(
-                Arc::new(Field::new(
-                    "entries",
-                    DataType::Struct(
-                        vec![
-                            Field::new("key", DataType::Int32, false),
-                            Field::new("value", DataType::Utf8, true),
-                        ]
-                        .into(),
-                    ),
-                    false,
-                )),
-                false,
-            ),
-            true,
-        );
-        assert!(
-            resolve_scalar_value_signature_with_overload(
-                "__map_element_at",
-                &[narrow_map, FunctionValueType::new(DataType::Int64, false)],
-                &Control,
-            )
-            .is_err(),
-            "a MAP lookup may coerce only its probe to the original key type",
-        );
         assert!(
             resolve_scalar_value_signature_with_overload(
                 "lead",

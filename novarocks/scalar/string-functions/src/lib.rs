@@ -44,18 +44,6 @@ mod trim;
 mod unicode;
 mod url;
 
-/// Independent contribution used before the builtin catalogue switch.
-pub struct SplitToMap;
-
-impl FunctionBundleContributor for SplitToMap {
-    fn contribute(
-        &self,
-        builder: &mut EngineFunctionCatalogBuilder,
-    ) -> Result<(), FunctionCatalogError> {
-        split_to_map::register(builder)
-    }
-}
-
 pub struct StringFunctions;
 
 impl FunctionBundleContributor for StringFunctions {
@@ -65,6 +53,7 @@ impl FunctionBundleContributor for StringFunctions {
     ) -> Result<(), FunctionCatalogError> {
         builder.register_partial_scalar("string-functions", reverse::definition()?)?;
         builder.register_partial_scalar("string-functions", split::definition()?)?;
+        split_to_map::register(builder)?;
         text::register(builder)?;
         slices::register(builder)?;
         predicate::register(builder)?;

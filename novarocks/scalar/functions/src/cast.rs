@@ -1413,10 +1413,6 @@ impl PreparedCastRecipe {
         }
     }
 
-    pub(crate) fn uses_hosted_value_conversion(&self) -> bool {
-        self.requires_hosted_value_conversion() || self.projects_layout()
-    }
-
     fn requires_hosted_value_conversion(&self) -> bool {
         match &self.children {
             CastChildren::None => {

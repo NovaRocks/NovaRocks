@@ -1812,4 +1812,26 @@ mod tests {
         let spec = TypeSpec::Any("T");
         assert!(realize(&spec, &b).is_err());
     }
+
+    #[test]
+    fn uninhabited_map_key_carrier_constraint_refuses_nullable_key_and_entries() {
+        for (key_nullable, entries_nullable) in [(true, false), (false, true), (true, true)] {
+            let carrier = DataType::Map(
+                Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Field::new("key", DataType::Null, key_nullable),
+                            Field::new("value", DataType::Int32, true),
+                        ]
+                        .into(),
+                    ),
+                    entries_nullable,
+                )),
+                false,
+            );
+            assert!(!has_uninhabited_map_key_carrier(&carrier));
+        }
+        assert!(!has_uninhabited_map_key_carrier(&DataType::Null));
+    }
 }

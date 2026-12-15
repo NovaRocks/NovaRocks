@@ -254,13 +254,7 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let storage = self.storage();
         source.child_at_with_construction(index, storage, self.observer())
     }
-    pub(crate) fn wider(
-        &mut self,
-        left: &DataType,
-        right: &DataType,
-    ) -> Result<DataType, Failure<E>> {
-        novarocks_scalar_types::wider_type_with_construction(left, right, self.observer())
-    }
+
     pub(crate) fn trino_common(
         &mut self,
         left: &FunctionValueType,

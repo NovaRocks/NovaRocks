@@ -31,18 +31,6 @@ pub enum MapProjectionFailure {
     Contract(novarocks_failure_types::BoundedDetail),
     UnsupportedKey(novarocks_failure_types::BoundedDetail),
     LargeIntWidth(std::array::TryFromSliceError),
-    Index {
-        index: usize,
-        source: std::num::TryFromIntError,
-    },
-    Offsets {
-        required: u128,
-        minimum_unit: bool,
-    },
-    Backing {
-        required: u128,
-    },
-    Arrow(arrow_schema::ArrowError),
 }
 impl MapProjectionFailure {
     fn contract(detail: impl std::fmt::Display) -> Self {
@@ -56,20 +44,6 @@ impl std::fmt::Display for MapProjectionFailure {
         match self {
             Self::Contract(detail) | Self::UnsupportedKey(detail) => f.write_str(detail.as_str()),
             Self::LargeIntWidth(cause) => write!(f, "map key LARGEINT decode failed: {cause}"),
-            Self::Index { index, .. } => {
-                write!(f, "map entry index {index} exceeds u32 take addressing")
-            }
-            Self::Offsets {
-                required,
-                minimum_unit,
-            } => write!(
-                f,
-                "map {} requires {required} child positions, i32 offset maximum {}",
-                if *minimum_unit { "row" } else { "output" },
-                i32::MAX
-            ),
-            Self::Backing { required } => write!(f, "map offsets require {required} backing bytes"),
-            Self::Arrow(source) => write!(f, "map projection Arrow operation: {source}"),
         }
     }
 }
@@ -77,91 +51,24 @@ impl std::error::Error for MapProjectionFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::LargeIntWidth(source) => Some(source),
-            Self::Index { source, .. } => Some(source),
-            Self::Arrow(source) => Some(source),
             _ => None,
         }
     }
 }
 impl novarocks_failure_types::FailureProjection for MapProjectionFailure {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use arrow_schema::ArrowError;
-        use novarocks_failure_types::{
-            FailureClass, FailureFact, FailureReason, RepresentationBoundary, RepresentationFacts,
-            RepresentationLayout, domain,
-        };
-        if matches!(self, Self::UnsupportedKey(_)) {
-            return crate::DataFailureReason::InvalidValue.failure_fact();
-        }
-        let (class, code) = match self {
-            Self::Contract(_) => (FailureClass::Invariant, 225),
-            Self::UnsupportedKey(_) => unreachable!("data returned above"),
-            Self::LargeIntWidth(_) => (FailureClass::Invariant, 226),
-            Self::Index { .. }
-            | Self::Offsets { .. }
-            | Self::Arrow(ArrowError::OffsetOverflowError(_)) => {
-                (FailureClass::Representation, 227)
+        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
+        let code = match self {
+            Self::Contract(_) => 225,
+            Self::LargeIntWidth(_) => 226,
+            Self::UnsupportedKey(_) => {
+                return crate::DataFailureReason::InvalidValue.failure_fact();
             }
-            Self::Backing { .. } => (FailureClass::Representation, 401),
-            Self::Arrow(ArrowError::MemoryError(_) | ArrowError::ArithmeticOverflow(_)) => {
-                (FailureClass::Resource, 228)
-            }
-            Self::Arrow(ArrowError::IoError(..)) => (FailureClass::Unexpected, 229),
-            Self::Arrow(_) => (FailureClass::Invariant, 230),
         };
-        let fact = FailureFact::new(
-            class,
+        FailureFact::new(
+            FailureClass::Invariant,
             FailureReason::new(domain::KERNEL, std::num::NonZeroU16::new(code).unwrap()),
-        );
-        match self {
-            Self::Offsets {
-                required,
-                minimum_unit,
-            } => fact.with_representation(RepresentationFacts {
-                boundary: if *minimum_unit {
-                    RepresentationBoundary::MinimumUnit
-                } else {
-                    RepresentationBoundary::SingleOutput
-                },
-                layout: RepresentationLayout {
-                    domain: domain::KERNEL,
-                    code: std::num::NonZeroU16::new(36).unwrap(),
-                },
-                required: u64::try_from(*required).ok(),
-                extent_limit: Some(i32::MAX as u64),
-                representable_prefix: None,
-            }),
-            Self::Index { index, .. } => fact.with_representation(RepresentationFacts {
-                boundary: RepresentationBoundary::SingleOutput,
-                layout: RepresentationLayout {
-                    domain: domain::KERNEL,
-                    code: std::num::NonZeroU16::new(37).unwrap(),
-                },
-                required: u64::try_from(*index as u128 + 1).ok(),
-                extent_limit: Some(u32::MAX as u64 + 1),
-                representable_prefix: None,
-            }),
-            Self::Arrow(ArrowError::OffsetOverflowError(_)) => {
-                fact.with_representation(RepresentationFacts {
-                    boundary: RepresentationBoundary::SingleOutput,
-                    layout: RepresentationLayout {
-                        domain: domain::KERNEL,
-                        code: std::num::NonZeroU16::new(36).unwrap(),
-                    },
-                    required: None,
-                    extent_limit: None,
-                    representable_prefix: None,
-                })
-            }
-            Self::Backing { required } => {
-                crate::allocation_failure::rust_array_backing_failure_fact(
-                    fact.reason(),
-                    *required,
-                    RepresentationBoundary::SingleOutput,
-                )
-            }
-            _ => fact,
-        }
+        )
     }
 }
 impl novarocks_failure_types::OuterFailureProjection for MapProjectionFailure {}

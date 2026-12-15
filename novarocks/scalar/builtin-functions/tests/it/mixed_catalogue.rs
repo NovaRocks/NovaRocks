@@ -813,12 +813,8 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         };
         assert!(kernel.permits_selected_row_reuse());
         for position in 0..types.len() {
-            let broadcast = implementation == "array-selected-v1"
-                || (implementation == "selected-v1"
-                    && !types.iter().any(|ty| matches!(ty, DataType::List(_))));
-            assert_eq!(
+            assert!(
                 kernel.supports_scalar_broadcast(position),
-                broadcast,
                 "{name} {types:?}"
             );
         }
@@ -1286,8 +1282,8 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             let PreparedPureKernel::Scalar(k) = prepared.prepared() else {
                 panic!("expected scalar")
             };
-            let migrated = name != "reverse";
-            let suffix = if migrated {
+            let is_array_reverse = name == "reverse";
+            let suffix = if !is_array_reverse {
                 "selected-v1"
             } else {
                 "array-selected-v1"
@@ -1301,7 +1297,7 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
             assert_eq!(
                 effects.own_row_error,
-                if migrated {
+                if !is_array_reverse {
                     FunctionIntrinsicRowError::MayRaise
                 } else {
                     FunctionIntrinsicRowError::NoRowError
@@ -1312,9 +1308,9 @@ fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
             assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
             assert_eq!(effects.instance_state, FunctionInstanceState::None);
             assert!(effects.observable_effects.is_empty() && effects.environment.is_empty());
-            assert_eq!(k.permits_selected_row_reuse(), migrated);
+            assert!(k.permits_selected_row_reuse());
             for ordinal in 0..args.len() {
-                assert_eq!(k.supports_scalar_broadcast(ordinal), migrated);
+                assert!(k.supports_scalar_broadcast(ordinal));
             }
         }
     };
@@ -1729,11 +1725,7 @@ fn prepared_comparisons_respect_json_reuse_restrictions() {
                 };
                 assert_eq!(kernel.permits_selected_row_reuse(), reuse, "{name}");
                 for pos in 0..2 {
-                    assert_eq!(
-                        kernel.supports_scalar_broadcast(pos),
-                        name != "arrays_overlap",
-                        "{name}"
-                    );
+                    assert_eq!(kernel.supports_scalar_broadcast(pos), reuse, "{name}");
                 }
             }
         }
@@ -2082,5 +2074,76 @@ fn map_lookup_merge_and_projection_replay_on_selected_rows() {
         &[text(&["x=1;y=2"]), text(&[";"]), text(&["="])],
         maps(text(&["x", "y"]), text(&["1", "2"]), 2),
         true,
+    );
+}
+
+#[test]
+fn slice_and_map_lookup_replay_the_original_source_and_coerced_probe() {
+    use novarocks_functions::FunctionArgumentType;
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let value = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let typed = |ty, nullable| FunctionValueType::new(ty, nullable);
+    let map = |key, item| {
+        super::collection_binding::declared_map(&typed(key, false), &typed(item, true), true)
+            .unwrap()
+    };
+    for (name, source, nullable) in [
+        (
+            "slice",
+            FunctionValueType::new(
+                DataType::List(Arc::new(Field::new_list_field(DataType::Int32, true))),
+                true,
+            ),
+            false,
+        ),
+        (
+            "__map_element_at",
+            map(DataType::Int64, DataType::Utf8View),
+            true,
+        ),
+    ] {
+        let mut args = vec![
+            value(source.clone()),
+            value(typed(DataType::Int32, nullable)),
+        ];
+        let mut expected = vec![
+            FunctionArgumentType::Value(source),
+            FunctionArgumentType::Value(typed(DataType::Int64, nullable)),
+        ];
+        if name == "slice" {
+            let length = typed(DataType::Int64, true);
+            args.push(value(length.clone()));
+            expected.push(FunctionArgumentType::Value(length));
+        }
+        let bound = CallCase::scalar(name, &catalog, CallBinding::User(name), &args)
+            .bind(&control)
+            .unwrap();
+        assert_eq!(bound.selected.argument_types, expected.into());
+        args[1] = value(typed(DataType::Int64, nullable));
+        let exact = CallBinding::Exact {
+            function: &bound.function_id,
+            overload: &bound.selected.overload,
+        };
+        assert_eq!(
+            CallCase::scalar(name, &catalog, exact, &args)
+                .bind(&control)
+                .unwrap()
+                .selected,
+            bound.selected
+        );
+    }
+    let name = "__map_element_at";
+    let args = [
+        value(map(DataType::Int32, DataType::Utf8)),
+        value(typed(DataType::Int64, false)),
+    ];
+    assert!(
+        CallCase::scalar(name, &catalog, CallBinding::User(name), &args)
+            .bind(&control)
+            .is_err()
     );
 }

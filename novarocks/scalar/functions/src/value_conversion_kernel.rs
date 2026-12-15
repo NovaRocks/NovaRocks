@@ -90,12 +90,6 @@ struct PreparedConversion {
     // allocation grant and final-free integration remains a separate obligation.
     _recipe_retained_bytes: usize,
 }
-impl PreparedConversion {
-    fn uses_host_allocator(&self) -> bool {
-        self.recipe.uses_hosted_array_conversion()
-    }
-}
-
 impl PreparedScalarKernel for PreparedConversion {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
@@ -104,30 +98,12 @@ impl PreparedScalarKernel for PreparedConversion {
         // Shared immutable preparation backing belongs to its preparation owner,
         // as for ScalarKernelInstanceHandle. This is the boxed instance handle,
         // not a MEM charge, allocation authorization or recipe backing invoice.
-        if self.uses_host_allocator() {
-            std::mem::size_of::<ScopedConversionInstance>()
-        } else {
-            std::mem::size_of::<ConversionInstance>()
-        }
+        std::mem::size_of::<ConversionInstance>()
     }
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        self.create_instance_with_allocator(None)
-    }
-
-    fn create_instance_with_allocator(
-        &self,
-        host: Option<Arc<dyn crate::AggregateStateAllocator>>,
-    ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if self.uses_host_allocator() {
-            Ok(Box::new(ScopedConversionInstance {
-                recipe: Arc::clone(&self.recipe),
-                host,
-            }))
-        } else {
-            Ok(Box::new(ConversionInstance {
-                recipe: Arc::clone(&self.recipe),
-            }))
-        }
+        Ok(Box::new(ConversionInstance {
+            recipe: Arc::clone(&self.recipe),
+        }))
     }
 }
 
@@ -140,32 +116,14 @@ impl ScalarKernelInstance for ConversionInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        self.recipe.evaluate(input, None, control)
+        self.recipe.evaluate(input, control)
     }
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
     }
 }
 
-struct ScopedConversionInstance {
-    recipe: Arc<ConversionRecipe>,
-    host: Option<Arc<dyn crate::AggregateStateAllocator>>,
-}
-impl ScalarKernelInstance for ScopedConversionInstance {
-    fn evaluate<'a>(
-        &mut self,
-        input: ScalarCallInput<'_, 'a>,
-        control: &dyn KernelEvaluationControl,
-    ) -> Result<SelectedValues<'a>, KernelFailure> {
-        self.recipe.evaluate(input, self.host.as_ref(), control)
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-}
-
-/// The selected relation is checked by the authored binder. Only the four
-/// structural or strict protocols may enter this preparation path.
+/// Recursive conversions enter through the authored nested factory.
 impl crate::authoring::BatchScalarFactory for Conversion {
     fn prepare(
         &self,
@@ -173,16 +131,11 @@ impl crate::authoring::BatchScalarFactory for Conversion {
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
         let recipe = ConversionRecipe::prepare_relation(&contract, control, || {
-            if !matches!(
-                self,
-                Self::OpaqueBinary
-                    | Self::NullLift
-                    | Self::ArrayCommon
-                    | Self::TemporalWriteAssignment
-            ) || crate::authoring::ExactPattern::Conversion(*self)
-                .identity()
-                .map_err(|_| invalid("invalid conversion pattern"))?
-                != contract.selected().overload
+            if !matches!(self, Self::OpaqueBinary | Self::NullLift)
+                || crate::authoring::ExactPattern::Conversion(*self)
+                    .identity()
+                    .map_err(|_| invalid("invalid conversion pattern"))?
+                    != contract.selected().overload
             {
                 return Err(invalid("expected the selected structural conversion"));
             }
@@ -379,16 +332,9 @@ impl ConversionRecipe {
         }
         Ok(node)
     }
-    fn uses_hosted_array_conversion(&self) -> bool {
-        self.array_common
-            .as_ref()
-            .is_some_and(crate::PreparedCastRecipe::uses_hosted_value_conversion)
-    }
-
     fn evaluate<'a>(
         &self,
         input: ScalarCallInput<'_, 'a>,
-        host: Option<&Arc<dyn crate::AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
         control.checkpoint(0)?;
@@ -415,37 +361,6 @@ impl ConversionRecipe {
         // refusal directly; never add a tail callback after its error.
         work.flush()?;
         validate_argument_observed(*argument, input.selection(), source, control)?;
-        if matches!(self.operation, Operation::ArrayCommon) {
-            let result = (|| {
-                let recipe = self.array_common.as_ref().ok_or_else(|| {
-                    internal("ARRAY common conversion lost its prepared strict recipe")
-                })?;
-                let inherited = match argument {
-                    EvaluatedArgument::SelectedColumn(values) => values.errors(),
-                    _ => &[],
-                };
-                // The original eager/strict host has already excluded source
-                // errors. Retain this exact slice identity, even when empty.
-                if !inherited.is_empty() {
-                    return Err(invalid(
-                        "ARRAY common conversion received an unresolved source journal",
-                    ));
-                }
-                work.flush()?;
-                let output = recipe.evaluate_selected_scoped(
-                    *argument,
-                    input.selection(),
-                    inherited,
-                    control,
-                    host,
-                )?;
-                work.flush()?;
-                Ok(output)
-            })();
-            // All originating Outer failures stop here with no new footer.
-            // Row Data remains the recipe's original successful journal value.
-            return work.finish_result(result);
-        }
         let outcome = (|| {
             let target = input.contract().result_type();
             let selection = input.selection();
@@ -456,7 +371,6 @@ impl ConversionRecipe {
                     "strict NULL lift received a nonempty active call domain",
                 ));
             }
-            let mut errors = Vec::new();
             let output = if selection.is_empty() {
                 work.flush()?;
                 let output = new_empty_array(target.data_type());
@@ -470,23 +384,11 @@ impl ConversionRecipe {
                         let compact = compact(*argument, selection, &mut work)?;
                         self.rebind(0, &compact, target.data_type(), &mut work)?
                     }
-                    Operation::TemporalWriteAssignment => {
-                        let compact = compact(*argument, selection, &mut work)?;
-                        temporal_assignment::convert(
-                            &compact,
-                            source,
-                            target,
-                            &mut errors,
-                            &mut work,
-                        )?
-                    }
                     Operation::NullLift => {
                         return Err(internal("NULL lift active domain was not excluded"));
                     }
-                    Operation::ArrayCommon => {
-                        return Err(internal(
-                            "ARRAY common conversion bypassed its prepared selected port",
-                        ));
+                    Operation::ArrayCommon | Operation::TemporalWriteAssignment => {
+                        return Err(internal("recursive conversion reached a batch instance"));
                     }
                 }
             };
@@ -494,7 +396,7 @@ impl ConversionRecipe {
                 selection,
                 target.data_type(),
                 output,
-                errors.into_boxed_slice(),
+                Box::default(),
                 || work.step(),
             )
         })();
