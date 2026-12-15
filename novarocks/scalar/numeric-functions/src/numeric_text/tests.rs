@@ -169,10 +169,7 @@ fn setup<F: RowFunction<Output = Text, State = ()>>(
         instance.contract().result_type().data_type(),
         inputs[0].array().data_type()
     );
-    assert_eq!(
-        instance.permits_selected_row_reuse(),
-        inputs[0].array().data_type() == &DataType::Utf8View
-    );
+    assert!(instance.permits_selected_row_reuse());
     for index in 0..inputs.len() {
         assert!(instance.supports_scalar_broadcast(index))
     }
@@ -223,12 +220,15 @@ fn offset_bar_checks_the_committed_prefix_before_padding() {
     let refusal = kernel
         .evaluate(Selection::all(2), &inputs, &control)
         .unwrap_err();
-    assert_eq!(
-        refusal.failure_fact(),
-        checked_utf8_output_offset(8, i32::MAX as usize - 4)
-            .unwrap_err()
-            .failure_fact()
-    );
+    let actual = refusal.failure_fact().representation().unwrap();
+    let expected = checked_utf8_output_offset(8, i32::MAX as usize - 4)
+        .unwrap_err()
+        .failure_fact()
+        .representation()
+        .unwrap();
+    assert_eq!(actual.boundary, expected.boundary);
+    assert_eq!(actual.required, expected.required);
+    assert_eq!(actual.extent_limit, expected.extent_limit);
     assert_eq!(probe.emitted.load(Relaxed), 1);
     assert_eq!(host.outstanding(), 0);
 }
@@ -258,10 +258,16 @@ fn selected_format_payload_counts_each_occurrence_and_funds_before_writing() {
             let result = kernel.evaluate(selection, &inputs, &control);
             assert_eq!(probe.measured.load(Relaxed), if view { 0 } else { 18 });
             if budget == plan_size || (!view && repetitions == many) {
-                assert!(
-                    matches!(result, Err(KernelFailure::ResourceExhausted)),
-                    "{result:?}"
-                );
+                if budget == plan_size {
+                    assert!(
+                        matches!(result, Err(KernelFailure::ResourceExhausted)),
+                        "{result:?}"
+                    );
+                } else {
+                    let extent = result.unwrap_err().failure_fact().representation().unwrap();
+                    assert_eq!(extent.required, Some((18 * many) as u64));
+                    assert_eq!(extent.extent_limit, Some(i32::MAX as u64));
+                }
                 if !view {
                     assert_eq!(probe.emitted.load(Relaxed), 0);
                 }

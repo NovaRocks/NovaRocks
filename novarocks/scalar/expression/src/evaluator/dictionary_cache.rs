@@ -1385,7 +1385,10 @@ mod tests {
         };
         let mut frozen = None;
         let expected_bottom = ["OLSO", "SIRAP", "EMOR"];
-        for (round, keys) in [[2, 0], [0, 1], [2, 0], [1, 2]].into_iter().enumerate() {
+        for (round, keys) in [[2, 0, 2], [0, 1, 1], [2, 0, 2], [1, 2, 1]]
+            .into_iter()
+            .enumerate()
+        {
             let array =
                 DictionaryArray::try_new(Int32Array::from(keys.to_vec()), values.clone()).unwrap();
             let schema = Arc::new(Schema::new(vec![
@@ -1400,7 +1403,7 @@ mod tests {
                 batch: &batch,
                 source: None,
             });
-            let all = Selection::all(2);
+            let all = Selection::all(keys.len());
             let calls = host.calls;
             let previous_reads = reads.load(Ordering::Relaxed);
             let result = evaluator
@@ -1425,7 +1428,7 @@ mod tests {
                 EvaluatedProjection::Ordinary(result) => {
                     assert!(round < 2);
                     let text = ScalarValues::try_new(result.values()).unwrap();
-                    assert_eq!([text.text(0), text.text(1)], expected);
+                    assert_eq!(std::array::from_fn(|i| text.text(i)), expected);
                     assert!(result.errors().is_empty());
                 }
                 EvaluatedProjection::Dictionary(array) => {
@@ -1436,10 +1439,7 @@ mod tests {
                         .unwrap();
                     let text = ScalarValues::try_new(array.values()).unwrap();
                     assert_eq!(array.keys().values().as_ref(), &keys);
-                    assert_eq!(
-                        [text.text(keys[0] as usize), text.text(keys[1] as usize)],
-                        expected
-                    );
+                    assert_eq!(keys.map(|key| text.text(key as usize)), expected);
                     if let Some(previous) = frozen.replace(array.values().clone()) {
                         assert!(Arc::ptr_eq(&previous, array.values()));
                     }
@@ -1535,6 +1535,138 @@ mod tests {
         drop(dictionaries);
         std::thread::scope(|scope| scope.spawn(move || drop(tail)).join().unwrap());
         assert_eq!(tracking.live.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn frozen_key_only_hits_the_offset_limit_when_actually_expanded() {
+        use novarocks_failure_types::{
+            FailureClass, FailureProjection, RepresentationBoundary, domain,
+        };
+        let source = input(vec![Some("source")]);
+        let tracking = Arc::new(TrackingAllocator::default());
+        let mut cache = DictionaryCache::default();
+        cache.install(tracking.clone());
+        let control = observed();
+        let mut work = work(&control);
+        let ordinary = Arc::new(crate::testkit::CountingAllocator::new(0));
+        let host: Arc<dyn novarocks_functions::AggregateStateAllocator> = ordinary.clone();
+        let output = FunctionValueType::new(DataType::Utf8, false);
+        let first = Arc::new(());
+        assert!(
+            cache
+                .probe(
+                    use_id(),
+                    Arc::downgrade(&source),
+                    1,
+                    &Arc::downgrade(&first),
+                    &[0],
+                    |_| Ok(Some(0)),
+                    true,
+                    &mut work,
+                )
+                .unwrap()
+                .is_none()
+        );
+
+        // One 1 MiB bottom value, 2048 equal keys. Keeping the dictionary
+        // needs no ordinary allocation, while expansion would need 2 GiB.
+        let payload = "a".repeat(1024 * 1024);
+        let rows: Vec<_> = (0..2048).collect();
+        for publish in [true, false] {
+            let batch = Arc::new(());
+            let probe = cache
+                .probe(
+                    use_id(),
+                    Arc::downgrade(&source),
+                    1,
+                    &Arc::downgrade(&batch),
+                    &rows,
+                    |_| Ok(Some(0)),
+                    true,
+                    &mut work,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(probe.first_ordinals().len(), usize::from(publish));
+            let computed = if publish {
+                input(vec![Some(&payload)])
+            } else {
+                input(vec![])
+            };
+            let result = cache.finish(
+                probe,
+                &computed,
+                &[],
+                &output,
+                publish,
+                Some(&host),
+                &mut work,
+            );
+            match result {
+                Ok(Completed::Dictionary(array)) if publish => {
+                    let array = array
+                        .as_any()
+                        .downcast_ref::<DictionaryArray<Int32Type>>()
+                        .unwrap();
+                    assert_eq!(array.len(), rows.len());
+                    assert_eq!(array.values().len(), 1);
+                    assert!(array.keys().values().iter().all(|&key| key == 0));
+                    assert_eq!(
+                        ScalarValues::try_new(array.values()).unwrap().text(0),
+                        Some(payload.as_str())
+                    );
+                }
+                Err(error) if !publish => {
+                    let fact = error.failure_fact();
+                    assert_eq!(fact.class(), FailureClass::Representation);
+                    let shape = fact.representation().unwrap();
+                    assert_eq!(shape.layout.domain, domain::VALUE_ARRAYS);
+                    assert_eq!(shape.layout.code.get(), 1); // Utf8
+                    assert_eq!(shape.boundary, RepresentationBoundary::SingleOutput);
+                    assert_eq!(shape.required, Some(1 << 31));
+                    assert_eq!(shape.extent_limit, Some(i32::MAX as u64));
+                    assert_eq!(shape.representable_prefix, None);
+                }
+                _ => panic!("unexpected output for publish={publish}"),
+            }
+        }
+        cache.clear();
+        assert_eq!(tracking.live.load(Ordering::Relaxed), 0);
+        assert_eq!(ordinary.reservation_totals(), (0, 0));
+    }
+
+    #[test]
+    fn ordinary_expansion_preserves_host_refusal_and_charges_until_last_slice() {
+        let control = observed();
+        let mut work = work(&control);
+        let payload = vec![b'q'; 128 * 1024];
+        let rows = [Some(payload.as_slice()), None, Some(payload.as_slice())];
+        for carrier in [
+            DataType::Utf8,
+            DataType::LargeUtf8,
+            DataType::Utf8View,
+            DataType::Binary,
+            DataType::LargeBinary,
+            DataType::BinaryView,
+        ] {
+            for limit in [4096, usize::MAX] {
+                let ordinary = Arc::new(crate::testkit::CountingAllocator::new(limit));
+                let host: Arc<dyn novarocks_functions::AggregateStateAllocator> = ordinary.clone();
+                let result = materialize_values(&carrier, rows.into_iter(), Some(&host), &mut work);
+                if limit == usize::MAX {
+                    let values = result.unwrap();
+                    let slice = values.slice(2, 1);
+                    drop(values);
+                    assert!(ordinary.outstanding() >= payload.len());
+                    assert_eq!(ScalarValues::try_new(&slice).unwrap().bytes(0), rows[2]);
+                    drop(slice);
+                } else {
+                    assert!(matches!(result, Err(KernelFailure::ResourceExhausted)));
+                }
+                assert!(ordinary.reservation_totals().0 > 0);
+                assert_eq!(ordinary.outstanding(), 0);
+            }
+        }
     }
 
     #[test]

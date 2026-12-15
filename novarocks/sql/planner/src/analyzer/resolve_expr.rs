@@ -4189,6 +4189,20 @@ mod tests {
         }
     }
 
+    fn unavailable_message(name: &str, arguments: &[novarocks_scalar_types::ValueKind]) -> String {
+        use novarocks_functions::{
+            FunctionBindingError,
+            authoring::{ScalarCallDiagnostic, diagnose_unmatched_scalar},
+        };
+        let Some(ScalarCallDiagnostic::Binding(
+            error @ FunctionBindingError::UnavailableImplementation(_),
+        )) = diagnose_unmatched_scalar(name, arguments.iter())
+        else {
+            panic!("expected unavailable declaration for {name}");
+        };
+        error.to_string()
+    }
+
     #[test]
     fn dedicated_trim_profiles_keep_original_binding_and_name_unavailable_overloads() {
         let control = crate::compiler::SqlCompileControl::unbounded();
@@ -4231,10 +4245,10 @@ mod tests {
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnavailableImplementation
             );
-            assert!(
-                error
-                    .message()
-                    .contains(&format!("/{name}/trino-varchar-codepoints-v1"))
+            use novarocks_scalar_types::ValueKind;
+            assert_eq!(
+                error.message(),
+                unavailable_message(name, &[ValueKind::String, ValueKind::String])
             );
         }
         let leaf = ast::Expr::CurrentTimestamp(ast::CurrentTimestamp {
@@ -5370,33 +5384,59 @@ mod tests {
     #[test]
     fn recognized_unsupported_string_profiles_report_named_capability() {
         use crate::analyze_error::AnalyzeErrorKind;
-        for (expression, overload) in [
-            ("format('%s', 7)", "/format/trino-variadic-v1"),
+        use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+        let text = ValueKind::String;
+        let number = ValueKind::Scalar(DataType::Int64);
+        let character =
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 4).unwrap());
+        for (expression, name, arguments) in [
+            (
+                "format('%s', 7)",
+                "format",
+                vec![text.clone(), number.clone()],
+            ),
             (
                 "overlay('abcd' PLACING 'xy' FROM 2)",
-                "/$overlay/trino-varchar-three-v1",
+                "$overlay",
+                vec![text.clone(), text.clone(), number.clone()],
             ),
             (
                 "overlay('abcd' PLACING 'xy' FROM 2 FOR 1)",
-                "/$overlay/trino-varchar-four-v1",
+                "$overlay",
+                vec![text.clone(), text.clone(), number.clone(), number],
             ),
-            ("ltrim('abcd', 'a')", "/ltrim/trino-varchar-codepoints-v1"),
+            (
+                "ltrim('abcd', 'a')",
+                "ltrim",
+                vec![text.clone(), text.clone()],
+            ),
             (
                 "TRIM(TRAILING 'd' FROM CAST('abcd' AS CHAR(4)))",
-                "/rtrim/trino-char-codepoints-v1",
+                "rtrim",
+                vec![character, text],
             ),
         ] {
             let query =
                 novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).unwrap();
             let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-            assert!(error.message().contains(overload), "{error}");
+            assert_eq!(
+                error.message(),
+                unavailable_message(name, &arguments),
+                "{expression}"
+            );
+        }
+        for expression in ["format()", "format('abc')"] {
+            assert!(
+                novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).is_err()
+            );
         }
         for expression in [
             "overlay('abcd' PLACING 'xy' FROM 'not a number')",
             "overlay('abcd' PLACING 7 FROM 1)",
             "\"$overlay\"('abcd', 'xy', 2)",
             "ltrim('abcd', 7)",
+            "rtrim('abcd', 'x', 'y')",
             "trim(7 FROM 'abcd')",
             "translate('x', 'y')",
             "lower(7)",
@@ -5422,6 +5462,11 @@ mod tests {
                 error.kind(),
                 AnalyzeErrorKind::TypeMismatch,
                 "{expression}: {error}"
+            );
+            assert!(
+                error
+                    .message()
+                    .contains("Type of first argument to format() must be VARCHAR")
             );
         }
     }

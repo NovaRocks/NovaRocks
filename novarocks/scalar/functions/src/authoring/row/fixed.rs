@@ -141,7 +141,11 @@ impl<T: FixedValue> Inputs for T {
         validate_input(types, work, T::accepts)
     }
 
-    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        work: &super::RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()

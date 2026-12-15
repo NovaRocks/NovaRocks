@@ -25,6 +25,7 @@ use std::{
 
 use arrow_array::{Array, ArrayRef, StringArray, StringViewArray};
 use arrow_schema::DataType;
+use novarocks_failure_types::FailureProjection;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionBindingRequest, FunctionIntrinsicRowError,
     FunctionValueType, KernelEvaluationControl, KernelFailure, RowDataError, ScalarCallContract,
@@ -479,7 +480,7 @@ fn batch_preflight_measures_only_demanded_rows_and_skips_failed_payloads() {
         &[FunctionValueType::new(DataType::Utf8, true)],
         Some(host.clone()),
     );
-    assert!(!instance.permits_selected_row_reuse());
+    assert!(instance.permits_selected_row_reuse());
     assert!(instance.supports_scalar_broadcast(0));
     assert!(!instance.supports_scalar_broadcast(1));
     let input: ArrayRef = Arc::new(StringArray::from(vec![
@@ -561,6 +562,13 @@ fn measured_offset_refusal_and_funding_precede_writing_and_roll_back_the_call() 
             .unwrap_err();
         if text == "small" {
             assert!(matches!(error, KernelFailure::InvalidProgram(_)));
+        } else if text == "huge" {
+            let extent = error.failure_fact().representation().unwrap();
+            assert_eq!(
+                extent.boundary,
+                novarocks_failure_types::RepresentationBoundary::SingleOutput
+            );
+            assert_eq!(extent.required, Some(2 * i32::MAX as u64));
         } else {
             assert!(matches!(error, KernelFailure::ResourceExhausted));
         }
@@ -635,10 +643,7 @@ fn row_preflight_checks_the_committed_offset_or_one_view_before_expansion() {
             &[FunctionValueType::new(layout.clone(), true)],
             Some(host.clone()),
         );
-        assert_eq!(
-            instance.permits_selected_row_reuse(),
-            layout == DataType::Utf8View
-        );
+        assert!(instance.permits_selected_row_reuse());
         assert!(instance.supports_scalar_broadcast(0));
         let input: ArrayRef = if layout == DataType::Utf8 {
             Arc::new(StringArray::from(vec!["ok", "huge"]))
@@ -820,4 +825,268 @@ fn variable_diagnostics_and_fixed_output_retain_only_their_own_host_backing() {
         Err(KernelFailure::ResourceExhausted)
     ));
     assert_eq!(refused.outstanding(), 0);
+}
+
+use novarocks_functions::authoring::row::{
+    Boolean, ByteValue, ByteWord, ByteWriter, Bytes, LikePattern,
+};
+
+struct CopyMeasured;
+impl RowFunction for CopyMeasured {
+    type Inputs = Bytes;
+    type Output = Bytes;
+    type State = ();
+    const TEXT_PREFLIGHT: TextPreflight = TextPreflight::Total;
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn measure<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<ByteValue<'batch, 'row, 'control>>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<usize>, RowFailure> {
+        let len = value.unwrap().byte_len();
+        if len == 3 {
+            return Err(RowFailure::Data(RowDataError::new(0, "invalid length")));
+        }
+        Ok(RowResult::Value(len))
+    }
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<ByteValue<'batch, 'row, 'control>>,
+        out: &mut ByteWriter<'row, 'control>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        let value = value.unwrap();
+        assert_ne!(value.byte_len(), 3);
+        out.append(value.as_bytes()?)?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn binary_preflight_tracks_only_total_and_skipped_ordinals() {
+    let catalog = text_catalogue(
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        CopyMeasured,
+    );
+    let input: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![
+        Some(b"bad".as_slice()),
+        None,
+        Some(b"bad"),
+        Some(b"good"),
+    ]));
+    let host = Arc::new(CountingAllocator::new(64 * 1024));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Binary, true)],
+        Some(host.clone()),
+    );
+    let args = [EvaluatedArgument::Column(&input)];
+    let rows = instance
+        .evaluate(
+            Selection::try_sparse(4, &[1, 2, 3]).unwrap(),
+            &args,
+            &Control,
+        )
+        .unwrap();
+    assert_eq!(rows.errors()[0].selected_ordinal(), 1);
+    let alias = rows.values().clone();
+    drop(rows);
+    assert!(host.outstanding() > 0);
+    assert_eq!(
+        alias
+            .as_any()
+            .downcast_ref::<arrow_array::BinaryArray>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [None, None, Some(b"good".as_slice())]
+    );
+    drop(alias);
+    assert_eq!(host.outstanding(), 0);
+}
+
+struct Decode;
+impl RowFunction for Decode {
+    type Inputs = ByteWord<4>;
+    type Output = Integer;
+    type State = ();
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        value: Option<Result<[u8; 4], std::array::TryFromSliceError>>,
+        _: &mut (),
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<i32>, RowFailure> {
+        let value = value
+            .unwrap()
+            .map_err(|_| RowFailure::Data(RowDataError::new(0, "invalid width")))?;
+        Ok(RowResult::Value(i32::from_be_bytes(value)))
+    }
+}
+
+#[test]
+fn decoder_funds_only_selected_width_errors() {
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::Binary], TypeSpec::Int32),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::MayRaise,
+        Decode,
+    );
+    let mut totals = Vec::new();
+    for count in 0..=2 {
+        let host = Arc::new(CountingAllocator::new(64 * 1024));
+        let mut instance = instantiate(
+            &catalog,
+            &[FunctionValueType::new(DataType::Binary, true)],
+            Some(host.clone()),
+        );
+        let input: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![
+            Some(b"bad".as_slice()),
+            Some(b"bad"),
+            Some(b"good"),
+            Some(b"good"),
+            None,
+        ]));
+        let args = [EvaluatedArgument::Column(&input)];
+        let selection = [2 - count, 3 - count, 4];
+        let rows = instance
+            .evaluate(
+                Selection::try_sparse(5, &selection).unwrap(),
+                &args,
+                &Control,
+            )
+            .unwrap();
+        assert_eq!(rows.errors().len(), count);
+        totals.push(host.reservation_totals());
+        drop(rows);
+        assert_eq!(host.outstanding(), 0);
+    }
+    let host = Arc::new(CountingAllocator::new(totals[0].0));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Binary, true)],
+        Some(host.clone()),
+    );
+    let input: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![b"bad".as_slice()]));
+    assert!(matches!(
+        instance.evaluate(
+            Selection::all(3),
+            &[EvaluatedArgument::Scalar(&input)],
+            &Control
+        ),
+        Err(KernelFailure::ResourceExhausted)
+    ));
+    assert_eq!(host.outstanding(), 0);
+    assert!(
+        totals[0].0 < totals[1].0 && totals[1].0 < totals[2].0,
+        "{totals:?}"
+    );
+}
+
+struct Matches;
+impl RowFunction for Matches {
+    type Inputs = (Text, LikePattern);
+    type Output = Boolean;
+    type State = ();
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        (value, pattern): (
+            Option<TextValue<'batch, 'row, 'control>>,
+            Option<TextValue<'batch, 'row, 'control>>,
+        ),
+        _: &mut (),
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<bool>, RowFailure> {
+        Ok(RowResult::Value(work.like_match(
+            value.unwrap().as_str()?,
+            pattern.unwrap().as_str()?,
+            None,
+        )?))
+    }
+}
+
+#[test]
+fn like_tokens_are_funded_on_demand_and_reused_until_instance_drop() {
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::Utf8, TypeSpec::Utf8], TypeSpec::Boolean),
+        FunctionNullBehavior::Strict,
+        FunctionIntrinsicRowError::NoRowError,
+        Matches,
+    );
+    let host = Arc::new(CountingAllocator::new(64 * 1024));
+    let mut instance = instantiate(
+        &catalog,
+        &[
+            FunctionValueType::new(DataType::Utf8, true),
+            FunctionValueType::new(DataType::Utf8, true),
+        ],
+        Some(host.clone()),
+    );
+    let input: ArrayRef = Arc::new(StringArray::from(vec![None, Some("test%")]));
+    let args = [EvaluatedArgument::Column(&input); 2];
+    let initial = host.outstanding();
+    drop(
+        instance
+            .evaluate(Selection::try_sparse(2, &[0]).unwrap(), &args, &Control)
+            .unwrap(),
+    );
+    assert_eq!(host.outstanding(), initial);
+    drop(
+        instance
+            .evaluate(Selection::all(2), &args, &Control)
+            .unwrap(),
+    );
+    let retained = host.outstanding();
+    assert!(retained > initial);
+    drop(
+        instance
+            .evaluate(Selection::all(2), &args, &Control)
+            .unwrap(),
+    );
+    assert_eq!(host.outstanding(), retained);
+    drop(instance);
+    assert_eq!(host.outstanding(), 0);
+    let denied = Arc::new(CountingAllocator::new(0));
+    let types = [
+        FunctionValueType::new(DataType::Utf8, true),
+        FunctionValueType::new(DataType::Utf8, true),
+    ];
+    let mut instance = instantiate(&catalog, &types, Some(denied.clone()));
+    assert!(matches!(
+        instance.evaluate(Selection::all(2), &args, &Control),
+        Err(KernelFailure::ResourceExhausted)
+    ));
+    assert!(matches!(
+        instance.evaluate(Selection::all(2), &args, &Control),
+        Err(KernelFailure::InstanceFailed)
+    ));
+    drop(instance);
+    assert_eq!(denied.outstanding(), 0);
 }
