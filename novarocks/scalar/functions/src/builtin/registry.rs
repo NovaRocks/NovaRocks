@@ -21,22 +21,9 @@
 //! candidates. Resolution iterates candidates in registration order
 //! (strict-match first, then polymorphic — see [`super::resolver`]).
 //!
-//! Coverage today is approximately the full set of NovaRocks scalar
-//! built-ins. A handful of functions whose return type depends on:
-//!
-//! - cross-argument type widening (`if`, `ifnull`, `coalesce`, `case`),
-//! - complex composite-type construction (`struct`, `named_struct`,
-//!   `map`, `map_from_arrays`, `map_entries`, `arrays_zip`,
-//!   `map_concat`, `array_generate`, `array_sum`, `array_avg`,
-//!   `array_flatten`, `array_intersect`, `array_repeat`,
-//!   `array_difference`, `array_cum_sum`, `str_to_map`,
-//!   `approx_top_k`),
-//!
-//! intentionally **not** registered here. Resolution returns
-//! `UnknownFunction` (or `NoMatchingSignature`) for those, and the
-//! caller falls back to the legacy hand-written `infer_*` path. Step B's
-//! cast-match pass (TBD) plus a dedicated decimal-aware return-type
-//! deriver will cover the cases above.
+//! This inventory covers the legacy contributor only. Authored overloads
+//! (including mixed scalar and collection lambda names) are registered by
+//! their bundles and resolved through the assembled function catalogue.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

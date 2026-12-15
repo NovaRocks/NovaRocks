@@ -631,3 +631,26 @@ fn nested_scalar_folds_preserve_the_original_error_scope() {
         }
     }
 }
+
+#[test]
+fn nested_operations_on_constant_arrays_require_the_original_evaluation_host() {
+    for (name, arguments) in [
+        ("contains", "ARRAY[1, 2, 3], 2"),
+        ("array_position", "ARRAY[1, 2, 3], 3"),
+        ("array_sort", "ARRAY[3, 1, 2, NULL]"),
+        ("array_join", "ARRAY['a', 'b', NULL], ','"),
+        ("array_distinct", "ARRAY[1, 2]"),
+        ("array_max", "ARRAY[1, 2]"),
+    ] {
+        let probe = Arc::new(FoldProbe::default());
+        let owner = compile(&format!("SELECT {name}({arguments})"), &probe);
+        let id = format!("builtin.scalar/{name}/v1");
+        assert!(
+            expression_sources(&owner).any(|(_, _, node)| matches!(
+                &node.kind, ExprKind::FunctionCall { function, .. }
+                    if function.function_id.as_str() == id
+            )),
+            "{name}"
+        );
+    }
+}

@@ -389,6 +389,13 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         }
     }
 
+    fn requires_opaque_allocation_host(&self) -> bool {
+        self.operations.is_some()
+            || F::Inputs::JSON
+            || F::Output::REQUIRES_HOST
+            || self.instance_inline_allocation_bytes() != 0
+    }
+
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
         self.create_instance_with_allocator(None)
     }
@@ -397,7 +404,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         &self,
         host: Option<Arc<dyn AggregateStateAllocator>>,
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        if (self.operations.is_some() || F::Inputs::JSON || F::Output::REQUIRES_HOST)
+        if self.requires_opaque_allocation_host()
             && host
                 .as_ref()
                 .and_then(|host| host.opaque_allocation_host())

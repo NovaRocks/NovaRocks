@@ -159,6 +159,11 @@ fn check_selected(
         .map(EvaluatedArgument::Column)
         .collect::<Vec<_>>();
     for k in kernels(&pair) {
+        assert!(k.requires_opaque_allocation_host());
+        assert!(matches!(
+            k.create_instance(),
+            Err(KernelFailure::InvalidProgram(_))
+        ));
         let host = Arc::new(CountingAllocator::new(1 << 20));
         let mut call =
             ScalarEvaluationInstance::instantiate_with_allocator(k.clone(), Some(host.clone()))

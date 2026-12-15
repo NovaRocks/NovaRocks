@@ -309,6 +309,7 @@ struct AuthoredOverload {
     definition: ScalarOverload<ScalarPattern>,
 }
 
+// Design: ADR-0333 (docs/adr/ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md)
 pub(crate) struct AuthoredScalar {
     lambda: Option<LambdaContribution>,
     #[cfg(any(test, novarocks_dev_controls))]

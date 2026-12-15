@@ -195,6 +195,11 @@ pub trait PreparedScalarKernel: Send + Sync + fmt::Debug {
     fn instance_inline_allocation_bytes(&self) -> usize {
         0
     }
+    /// Optional folding has no evaluation host. An operation can require one
+    /// for temporary storage even when its instance has no inline charge.
+    fn requires_opaque_allocation_host(&self) -> bool {
+        self.instance_inline_allocation_bytes() != 0
+    }
     /// Borrow a real host capability. Existing fixed instances preserve their
     /// original construction; owners requiring backing refuse a missing host.
     fn create_instance_with_allocator(
