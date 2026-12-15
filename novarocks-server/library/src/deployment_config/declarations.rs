@@ -1087,11 +1087,15 @@ mod binding_tests {
             Err(RegistryError::DuplicateDeclaration(_))
         ));
 
+        const NODE_DATA: &[PropertyDeclaration] = role_inputs! {
+            Node, "node.data-dir", Both, Supported(NonEmptyText), Unavailable,
+                "Launcher data directory";
+        };
         const WRONG_DOMAIN: DeclarationSet = DeclarationSet {
             owner: SERVER,
             properties: &[PropertyDeclaration {
                 purpose: Server,
-                ..DECLARATIONS.properties[0]
+                ..NODE_DATA[0]
             }],
         };
         assert!(matches!(
@@ -1104,7 +1108,7 @@ mod binding_tests {
             properties: &[PropertyDeclaration {
                 policy: Policy::Unsupported(Impact::Security),
                 recovery: None,
-                ..DECLARATIONS.properties[0]
+                ..NODE_DATA[0]
             }],
         };
         assert!(matches!(

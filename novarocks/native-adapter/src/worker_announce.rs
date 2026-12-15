@@ -45,8 +45,18 @@ pub struct WorkerAnnounceConfig {
 
 impl WorkerAnnounceConfig {
     pub fn prepare(urls: &[Url]) -> Result<Self, String> {
+        Self::prepare_with_root(urls, None)
+    }
+
+    pub fn prepare_with_root(urls: &[Url], automatic_root: Option<&[u8]>) -> Result<Self, String> {
         let https = urls.iter().any(|url| url.scheme() == "https");
-        let tls = if https {
+        let tls = if https && let Some(root) = automatic_root {
+            let mut roots = rustls::RootCertStore::empty();
+            roots
+                .add(root.to_vec().into())
+                .map_err(|e| format!("automatic worker announcement trust root: {e}"))?;
+            Some(announce_tls(roots)?)
+        } else if https {
             match load_announce_tls() {
                 Ok(config) => Some(config),
                 Err(error) if urls.iter().any(|url| url.scheme() == "http") => {
@@ -116,6 +126,10 @@ fn announce_tls_from_roots(
             "no usable worker announcement TLS roots in {source}"
         ));
     }
+    announce_tls(roots)
+}
+
+fn announce_tls(roots: rustls::RootCertStore) -> Result<rustls::ClientConfig, String> {
     Ok(rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

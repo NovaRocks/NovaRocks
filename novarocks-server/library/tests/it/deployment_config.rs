@@ -221,7 +221,7 @@ fn coordinator_rejects_both_spellings_of_retired_automatic_restart_settings() {
                 Some(&key),
             );
             assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
-            assert_eq!(refusal.source.line, Some(2));
+            assert_eq!(refusal.source.line, Some(original.lines().count() + 1));
             assert!(
                 refusal.to_string().contains(
                     "Remove this key. Failed statements are no longer restarted automatically."

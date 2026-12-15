@@ -480,7 +480,7 @@ struct RuntimeFilterConsumerTotalsWire {
 }
 
 fn query_lifecycle_structured_snapshot_from_fe(
-    port: u16,
+    socket: &str,
     bearer: Option<&str>,
     deadline: Instant,
 ) -> Result<Option<QueryLifecycleStructuredSnapshot>> {
@@ -492,11 +492,12 @@ fn query_lifecycle_structured_snapshot_from_fe(
         "FE lifecycle snapshot original deadline expired"
     );
     let request = reqwest::blocking::Client::builder()
+        .unix_socket(std::path::PathBuf::from(socket))
         .timeout(timeout)
         .build()
         .context("build FE lifecycle snapshot client")?
         .get(format!(
-            "http://127.0.0.1:{port}{LIFECYCLE_CONVERGENCE_DEBUG_PATH}"
+            "http://localhost{LIFECYCLE_CONVERGENCE_DEBUG_PATH}"
         ));
     let request = match bearer {
         Some(secret) => request.bearer_auth(secret),
@@ -3806,13 +3807,23 @@ impl CrossProcessCluster {
             !timeout.is_zero(),
             "statement observation control deadline expired"
         );
+        let socket = self
+            .test_sessions
+            .as_ref()
+            .context("missing role session")?
+            .domain_secret(
+                RoleSlot::Coordinator,
+                "statement-observation",
+                "diagnostic_socket",
+            )?
+            .context("missing private diagnostics transport")?;
         let response = reqwest::blocking::Client::builder()
+            .unix_socket(std::path::PathBuf::from(socket))
             .timeout(timeout)
             .build()
             .context("build statement observation client")?
             .post(format!(
-                "http://127.0.0.1:{}/v1/diagnostics/preparation/statement/{operation}",
-                self.runtime.fe_trino_port
+                "http://localhost/v1/diagnostics/preparation/statement/{operation}"
             ))
             .bearer_auth(secret)
             .json(request)
@@ -5471,11 +5482,18 @@ impl TestClusterOwner for CrossProcessCluster {
             ),
             None => (None, Instant::now() + TOPOLOGY_IO_TIMEOUT_CAP),
         };
-        query_lifecycle_structured_snapshot_from_fe(
-            self.runtime.fe_trino_port,
-            bearer.as_deref(),
-            deadline,
-        )
+        let Some(plan) = self.test_sessions.as_ref() else {
+            return Ok(None);
+        };
+        let Some(socket) = plan.domain_secret(
+            RoleSlot::Coordinator,
+            "statement-observation",
+            "diagnostic_socket",
+        )?
+        else {
+            return Ok(None);
+        };
+        query_lifecycle_structured_snapshot_from_fe(&socket, bearer.as_deref(), deadline)
     }
 
     fn arm_selected_statement_observation_for_client_query(

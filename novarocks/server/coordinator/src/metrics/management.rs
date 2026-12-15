@@ -661,7 +661,6 @@ mod tests {
         HttpAccess::primary(
             novarocks_http_access::HttpRole::Coordinator,
             novarocks_http_access::ForwardedPolicy::Reject,
-            true,
         )
     }
 
@@ -688,6 +687,11 @@ mod tests {
             #[cfg(novarocks_dev_controls)]
             None,
         )
+        .layer(axum::Extension(crate::metrics::test_auth(true)))
+        .layer(axum::Extension(novarocks_http_access::PublicOrigin {
+            secure: false,
+            base: "http://localhost".into(),
+        }))
     }
 
     #[test]
@@ -712,7 +716,12 @@ mod tests {
             test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
-        );
+        )
+        .layer(axum::Extension(crate::metrics::test_auth(true)))
+        .layer(axum::Extension(novarocks_http_access::PublicOrigin {
+            secure: false,
+            base: "http://localhost".into(),
+        }));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -754,28 +763,12 @@ mod tests {
 
     #[tokio::test]
     async fn topology_identity_uses_management_read_access_on_each_listener() {
-        for (access, authorized, expected) in [
-            (test_access(), false, StatusCode::UNAUTHORIZED),
-            (
-                HttpAccess::primary(
-                    novarocks_http_access::HttpRole::Coordinator,
-                    novarocks_http_access::ForwardedPolicy::Reject,
-                    false,
-                ),
-                true,
-                StatusCode::FORBIDDEN,
-            ),
-            (
-                HttpAccess::local_client(novarocks_http_access::ForwardedPolicy::Reject),
-                false,
-                StatusCode::UNAUTHORIZED,
-            ),
-            (
-                HttpAccess::local_client(novarocks_http_access::ForwardedPolicy::Reject),
-                true,
-                StatusCode::OK,
-            ),
+        for (allowed, authorized, expected) in [
+            (true, false, StatusCode::UNAUTHORIZED),
+            (true, true, StatusCode::OK),
+            (false, true, StatusCode::FORBIDDEN),
         ] {
+            let access = test_access();
             let app = coordinator_management_router_with_readers(
                 CoordinatorMetricsRegistry::new().unwrap(),
                 ManagementWork::default(),
@@ -789,7 +782,12 @@ mod tests {
                 access,
                 #[cfg(novarocks_dev_controls)]
                 None,
-            );
+            )
+            .layer(axum::Extension(crate::metrics::test_auth(allowed)))
+            .layer(axum::Extension(novarocks_http_access::PublicOrigin {
+                secure: false,
+                base: "http://localhost".into(),
+            }));
             for path in [CLUSTER_PATH, WORKERS_PATH] {
                 let mut request = Request::builder().uri(path);
                 if authorized {
@@ -833,22 +831,25 @@ mod tests {
                 Ok(Vec::new())
             }
         }
-        let server = MetricsHttpServer::start(
-            "127.0.0.1:0".parse().unwrap(),
-            HttpAccess::primary(
-                novarocks_http_access::HttpRole::Worker,
-                novarocks_http_access::ForwardedPolicy::Reject,
-                true,
-            ),
+        let access = HttpAccess::primary(
+            novarocks_http_access::HttpRole::Worker,
+            novarocks_http_access::ForwardedPolicy::Reject,
+        );
+        let work = ManagementWork::default();
+        let app = MetricsHttpServer::metrics_router(
+            access,
             Arc::new(BackendMetrics),
             Router::new(),
-            ManagementWork::default(),
-            #[cfg(novarocks_dev_controls)]
-            None,
-            #[cfg(novarocks_dev_controls)]
-            None,
+            work.clone(),
         )
-        .expect("backend management listener");
+        .layer(axum::Extension(crate::metrics::test_auth(true)));
+        let server = MetricsHttpServer::start_router_with_work(
+            "worker-topology-test",
+            "127.0.0.1:0".parse().unwrap(),
+            app,
+            work,
+        )
+        .unwrap();
         let response = (|| -> std::io::Result<String> {
             let mut stream =
                 TcpStream::connect_timeout(&server.bound_addr(), Duration::from_secs(5))?;
@@ -884,7 +885,12 @@ mod tests {
             test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
-        );
+        )
+        .layer(axum::Extension(crate::metrics::test_auth(true)))
+        .layer(axum::Extension(novarocks_http_access::PublicOrigin {
+            secure: false,
+            base: "http://localhost".into(),
+        }));
         let mutation = app
             .clone()
             .oneshot(
@@ -1053,7 +1059,12 @@ mod tests {
             test_access(),
             #[cfg(novarocks_dev_controls)]
             None,
-        );
+        )
+        .layer(axum::Extension(crate::metrics::test_auth(true)))
+        .layer(axum::Extension(novarocks_http_access::PublicOrigin {
+            secure: false,
+            base: "http://localhost".into(),
+        }));
         assert_eq!(
             Arc::strong_count(&owner),
             1,
@@ -1221,6 +1232,11 @@ mod tests {
             #[cfg(novarocks_dev_controls)]
             None,
         )
+        .layer(axum::Extension(crate::metrics::test_auth(true)))
+        .layer(axum::Extension(novarocks_http_access::PublicOrigin {
+            secure: false,
+            base: "http://localhost".into(),
+        }))
         .oneshot(
             Request::builder()
                 .uri(MEMORY_AUTHORITY_PATH)

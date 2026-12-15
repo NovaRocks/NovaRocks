@@ -403,6 +403,7 @@ impl StatementObservers {
 /// The role composition passes this owner explicitly to HTTP and statement callers.
 /// A closed session invalidates every old handle and releases the bounded journal.
 pub(crate) struct StatementObservationOwner {
+    diagnostic_socket: Option<std::path::PathBuf>,
     authorization: DiagnosticAuthorization,
     cancellation: ControlCancellation,
     claim: Mutex<ActionClaim>,
@@ -420,10 +421,17 @@ impl std::fmt::Debug for StatementObservationOwner {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ObservationGrant {
+    diagnostic_socket: Option<std::path::PathBuf>,
     action: String,
     bearer_secret: String,
 }
 impl StatementObservationOwner {
+    pub(crate) fn diagnostic_socket(&self) -> Result<&std::path::Path, String> {
+        self.diagnostic_socket
+            .as_deref()
+            .ok_or_else(|| "statement observation requires a private socket".into())
+    }
+
     pub(crate) const DOMAIN: &'static str = "statement-observation";
     pub(crate) fn from_grants(grants: Vec<GrantHandle>) -> Result<Option<Arc<Self>>, String> {
         if grants.is_empty() {
@@ -453,6 +461,7 @@ impl StatementObservationOwner {
             .claim_once(cancellation.process())
             .map_err(|_| "statement observation claim refused".to_owned())?;
         Ok(Some(Arc::new(Self {
+            diagnostic_socket: parameters.diagnostic_socket,
             authorization,
             cancellation,
             claim: Mutex::new(claim),

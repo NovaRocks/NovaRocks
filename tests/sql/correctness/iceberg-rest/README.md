@@ -106,4 +106,4 @@ not collide.
 
 普通 `--mode record` 从目标端录制；已有旧期望的协议迁移使用受等价约束的 `--convert-legacy`，不能靠直接重录覆盖 mismatch。格式与转换规则见 [SQL README](../../README.md#golden-格式)。
 
-SQL runner 配置使用 `[cluster].trino_port`（生成环境为 `NOVA_ENV_TRINO_PORT`），命令行覆盖使用 `--trino-port`。就绪行中的 `trino_port` 是本机 SQL 端口，`http_port` 是主监听。核对 READY 的 PID 与本次进程一致。
+SQL runner 配置使用 `[cluster].trino_port`（生成环境为 `NOVA_ENV_TRINO_PORT`），命令行覆盖使用 `--trino-port`。默认夹具使用 coordinator 主 HTTP，连接端口应与就绪行的 `http_port` 一致。核对 READY 的 PID 与本次进程一致。

@@ -256,10 +256,29 @@ impl ClusterTestSessionPlan {
     pub fn authorize_launch(
         &mut self,
         reference: &RoleLaunchReference,
-        grants: Vec<DomainGrant>,
+        mut grants: Vec<DomainGrant>,
         required_capabilities: Vec<(String, String)>,
     ) -> Result<()> {
         ensure!(!self.frozen, "cannot change grants after launch");
+        for grant in grants
+            .iter_mut()
+            .filter(|grant| grant.domain == "statement-observation")
+        {
+            let dir = self.reserve_transport("diagnostics")?;
+            let socket = dir
+                .join(
+                    reference
+                        .process_receipt
+                        .file_stem()
+                        .context("missing launch identifier")?,
+                )
+                .with_extension("sock");
+            grant
+                .parameters
+                .as_object_mut()
+                .context("invalid statement observation grant")?
+                .insert("diagnostic_socket".into(), serde_json::to_value(socket)?);
+        }
         let intent = self
             .intents
             .values_mut()

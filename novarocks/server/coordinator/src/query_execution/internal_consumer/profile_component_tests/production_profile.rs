@@ -567,6 +567,9 @@ async fn run_original(scenario: Scenario) {
     .with_original_install_probe(probe.clone());
     let launcher =
         CoordinatorBackendLogicalExecutionLauncher::new(original.bootstrap.client.clone(), runtime);
+    // This fixture starts at the launcher, below governed statement admission.
+    original.start.operation_identity =
+        Some(novarocks_connector_types::testkit::statement_operation_identity());
     launcher
         .start_computation_in(
             &mut original.prepared,

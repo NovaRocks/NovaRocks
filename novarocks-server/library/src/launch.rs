@@ -500,8 +500,7 @@ fn prepare_role_config(
     };
     let endpoints = role_bind_endpoints(
         expected,
-        &config,
-        role_addresses.http.bind_ip,
+        &role_addresses.http,
         worker_rpc_listeners.as_ref(),
     )?;
     apply_runtime_and_state(&mut input, &mut config)?;
@@ -640,15 +639,22 @@ impl BindEndpoint {
 
 fn role_bind_endpoints(
     role: ClusterRole,
-    config: &NovaRocksConfig,
-    http_bind: IpAddr,
+    http: &RoleHttpConfig,
     worker_rpc: Option<&WorkerRpcListeners>,
 ) -> Result<Vec<BindEndpoint>> {
-    let mut endpoints = vec![BindEndpoint::observe(
-        role,
-        "primary HTTP",
-        SocketAddr::new(http_bind, config.server.http_port),
-    )?];
+    let mut endpoints = vec![];
+    for (kind, port) in [
+        ("primary HTTP", http.http_port),
+        ("primary HTTPS", http.https_port),
+    ] {
+        if let Some(port) = port {
+            endpoints.push(BindEndpoint::observe(
+                role,
+                kind,
+                SocketAddr::new(http.bind_ip, port),
+            )?);
+        }
+    }
     if let Some(worker) = worker_rpc {
         for (kind, port) in [
             ("Data gRPC", worker.data_port),
@@ -660,13 +666,6 @@ fn role_bind_endpoints(
                 SocketAddr::new(worker.bind_ip, port),
             )?);
         }
-    }
-    if let Some(local) = &config.standalone_server {
-        endpoints.push(BindEndpoint::observe(
-            role,
-            "loopback SQL HTTP",
-            SocketAddr::new(Ipv4Addr::LOCALHOST.into(), local.trino_port),
-        )?);
     }
     Ok(endpoints)
 }
@@ -739,7 +738,7 @@ mod tests {
         )
         .unwrap();
         let ports = if coordinator {
-            format!("novarocks.local-client.port={secondary}\n")
+            String::new()
         } else {
             format!(
                 "novarocks.internal-communication.port={rpc_port}\nnovarocks.internal-communication.control-port={secondary}\n"
@@ -917,9 +916,17 @@ mod tests {
         let fixture = tempfile::tempdir().unwrap();
         let fe = fixture.path().join("fe");
         let be = fixture.path().join("be");
-        write_config(&fe, true, "127.0.0.1", (19080, 19030, 19030), "", "");
+        write_config(
+            &fe,
+            true,
+            "127.0.0.1",
+            (19080, 19030, 19030),
+            "http-server.https.enabled=true\nhttp-server.https.port=19030\ninternal-communication.https.required=true\n",
+            "",
+        );
         assert!(
-            launch_error(single(ClusterRole::Coordinator, &fe)).contains("bind endpoint conflict")
+            launch_error(single(ClusterRole::Coordinator, &fe))
+                .contains("cannot share a fixed port")
         );
 
         write_config(&fe, true, "0.0.0.0", (19080, 19080, 19030), "", "");
@@ -1081,7 +1088,7 @@ mod tests {
         assert!(role.discovery_announce_urls.is_empty());
         assert!(role.worker_rpc_listeners.is_none());
         assert!(role.rpc_trust.worker().is_none());
-        assert_eq!(role.endpoints.len(), 2);
+        assert_eq!(role.endpoints.len(), 1);
         let config_path = root.join("config.properties");
         let original = fs::read_to_string(&config_path).unwrap();
         fs::write(&config_path, format!("{original}{DEFAULT_DISCOVERY}")).unwrap();
@@ -1107,7 +1114,7 @@ mod tests {
         ] {
             fs::write(
                 root.join("novarocks.properties"),
-                format!("novarocks.local-client.port=19030\n{key}=value-canary\n"),
+                format!("{key}=value-canary\n"),
             )
             .unwrap();
             let diagnostic = launch_error(single(ClusterRole::Coordinator, root));

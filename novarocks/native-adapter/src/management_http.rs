@@ -36,7 +36,13 @@ use novarocks_http_security::transport::ListenerOptions;
 use tokio::net::TcpListener as TokioTcpListener;
 use tokio::sync::watch;
 
+#[cfg(novarocks_dev_controls)]
+mod diagnostic;
+pub(crate) mod listeners;
 mod metrics;
+#[cfg(novarocks_dev_controls)]
+pub use diagnostic::DiagnosticServer;
+pub use listeners::{PrimaryHttpConfig, PrimaryHttpServers};
 mod transport;
 
 pub use metrics::ManagementWork;
@@ -65,45 +71,12 @@ pub struct MetricsHttpServer {
 }
 
 impl MetricsHttpServer {
-    pub fn start(
-        bind_addr: SocketAddr,
+    pub fn metrics_router(
         access: novarocks_http_access::HttpAccess,
         metrics: Arc<dyn RoleMetricsRenderer>,
         additional_routes: Router,
         work: ManagementWork,
-        #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
-        #[cfg(novarocks_dev_controls)] test_scope: Option<
-            novarocks_dev_controls::scope::SessionScope,
-        >,
-    ) -> Result<Self, String> {
-        Self::start_with_options(
-            bind_addr,
-            access,
-            metrics,
-            additional_routes,
-            work,
-            #[cfg(novarocks_dev_controls)]
-            observation,
-            #[cfg(novarocks_dev_controls)]
-            test_scope,
-            ListenerOptions::default(),
-        )
-    }
-
-    pub fn start_with_options(
-        bind_addr: SocketAddr,
-        access: novarocks_http_access::HttpAccess,
-        metrics: Arc<dyn RoleMetricsRenderer>,
-        additional_routes: Router,
-        work: ManagementWork,
-        #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
-        #[cfg(novarocks_dev_controls)] test_scope: Option<
-            novarocks_dev_controls::scope::SessionScope,
-        >,
-        options: ListenerOptions,
-    ) -> Result<Self, String> {
-        #[cfg(novarocks_dev_controls)]
-        let work = work.with_test_scope(test_scope);
+    ) -> Router {
         let app = access
             .route(
                 Router::new(),
@@ -111,17 +84,8 @@ impl MetricsHttpServer {
                 novarocks_http_access::AccessLevel::ManagementRead,
                 get(handle_metrics),
             )
-            .with_state((metrics, work.clone()));
-        let app = access.finish(app.merge(additional_routes));
-        #[cfg(novarocks_dev_controls)]
-        let app = ManagementResponseObservation::install(observation, app);
-        Self::start_router_with_work_and_options(
-            "backend-management-http",
-            bind_addr,
-            app,
-            work,
-            options,
-        )
+            .with_state((metrics, work));
+        access.finish(app.merge(additional_routes))
     }
 
     pub fn start_router_with_work(
@@ -130,12 +94,14 @@ impl MetricsHttpServer {
         app: Router,
         work: ManagementWork,
     ) -> Result<Self, String> {
-        Self::start_router_with_work_and_options(
+        Self::bind(
             thread_name,
             bind_addr,
             app,
             work,
             ListenerOptions::default(),
+            None,
+            None,
         )
     }
 
@@ -143,12 +109,14 @@ impl MetricsHttpServer {
         clippy::disallowed_methods,
         reason = "The management listener joins its dedicated service worker."
     )]
-    pub fn start_router_with_work_and_options(
+    fn bind(
         thread_name: &'static str,
         bind_addr: SocketAddr,
         app: Router,
         work: ManagementWork,
         options: ListenerOptions,
+        files: Option<Arc<novarocks_http_security::files::FileTasks>>,
+        observation: Option<novarocks_memory::LaneShards>,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(bind_addr).map_err(|error| {
             format!("bind metrics HTTP listener on {bind_addr} failed: {error}")
@@ -185,11 +153,20 @@ impl MetricsHttpServer {
                         .map_err(|error| {
                             format!("build backend management HTTP runtime: {error}")
                         })?;
-                    runtime.block_on(async move {
+                    let serve_listener = || runtime.block_on(async move {
                         let listener = TokioTcpListener::from_std(listener).map_err(|error| {
                             format!("create Tokio backend management HTTP listener: {error}")
                         })?;
                         let _ = ready_success_tx.send(Ok(()));
+                        let stop = tokio_util::sync::CancellationToken::new();
+                        let refresh = if let (Some(tls), Some(files)) = (options.tls.clone(), files) {
+                            let stop = stop.clone();
+                            Some(tokio::spawn(async move {
+                                tls.refresh_until_stopped(stop, files).await
+                            }))
+                        } else {
+                            None
+                        };
                         let serve = transport::serve(listener, app, shutdown_rx, options);
                         tokio::pin!(serve);
                         let result = tokio::select! {
@@ -200,6 +177,10 @@ impl MetricsHttpServer {
                             }
                             result = &mut serve => result,
                         };
+                        stop.cancel();
+                        if let Some(refresh) = refresh {
+                            refresh.await.map_err(|error| format!("join HTTPS refresh: {error}"))?;
+                        }
                         thread_work.close();
                         let deadline = final_deadline.borrow().write_deadline;
                         let work_result = settle_management_work(&thread_work, deadline).await;
@@ -212,7 +193,11 @@ impl MetricsHttpServer {
                                 Err(format!("management HTTP serve failed: {error}; {cleanup}"))
                             }
                         }
-                    })
+                    });
+                    match observation {
+                        Some(owner) => owner.run_service(serve_listener),
+                        None => serve_listener(),
+                    }
                 }));
                 let error = match outcome {
                     Ok(Ok(())) if thread_stop.borrow().closing => return,
