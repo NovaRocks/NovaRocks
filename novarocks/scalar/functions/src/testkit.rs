@@ -137,6 +137,93 @@ pub fn identity_scalar(
     )
 }
 
+/// A strict scalar for framework tests that need both offset and View carriers.
+#[cfg(test)]
+pub(crate) fn catalog_with_text_identity() -> crate::EngineFunctionCatalog {
+    use crate::{
+        FunctionBindingRequest, FunctionFailureBehavior, FunctionIntrinsicRowError,
+        FunctionVolatility, KernelFailure, PureImplementationId, ScalarCallContract,
+        authoring::{
+            ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState,
+            FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
+            ScalarImplementation, ScalarOverload, ScalarPartialDefinition, Signature, TypeSpec,
+            registration::AuthoredScalar,
+            row::{
+                RowFailure, RowFunction, RowKernelFactory, RowResult, RowWork, Text, TextValue,
+                TextWriter,
+            },
+        },
+    };
+
+    struct Identity;
+    impl RowFunction for Identity {
+        type Inputs = Text;
+        type Output = Text;
+        type State = ();
+
+        fn prepare(
+            &self,
+            _: &ScalarCallContract,
+            _: FunctionBindingRequest<'_>,
+            _: &dyn PureCompileControl,
+        ) -> Result<(), KernelFailure> {
+            Ok(())
+        }
+
+        fn evaluate<'batch, 'row, 'control: 'row>(
+            &self,
+            _: &(),
+            input: Option<TextValue<'batch, 'row, 'control>>,
+            out: &mut TextWriter<'row, 'control>,
+            _: &'row RowWork<'control>,
+        ) -> Result<RowResult<()>, RowFailure> {
+            let Some(value) = input else {
+                return Ok(RowResult::Null);
+            };
+            out.append(value.as_str()?)?;
+            Ok(RowResult::Value(()))
+        }
+    }
+
+    let definition = AuthoredScalar::fixture(
+        ScalarPartialDefinition {
+            facts: ScalarFunctionFacts {
+                name: "test_text_identity",
+                visibility: crate::FunctionVisibility::Public,
+                description: "",
+            },
+            overloads: vec![ScalarOverload {
+                signature: Signature::new(vec![TypeSpec::Utf8], TypeSpec::Utf8),
+                effects: FunctionEffectDeclaration {
+                    value_stability: FunctionVolatility::Immutable,
+                    own_row_error: FunctionIntrinsicRowError::NoRowError,
+                    failure_behavior: FunctionFailureBehavior::Propagate,
+                    null_behavior: FunctionNullBehavior::Strict,
+                    argument_control: ArgumentControl::OrderedNull,
+                    instance_state: FunctionInstanceState::None,
+                    observable_effects: ObservableEffects::NONE,
+                    environment_dependencies: Box::new([]),
+                },
+                implementation_id: PureImplementationId::try_new("test/text_identity/v1").unwrap(),
+                support_version: "text-identity-v1",
+                result_type: Some(|arguments, _, _| {
+                    Ok(crate::authoring::ScalarResultType::Declared {
+                        nullable: arguments[0].nullable(),
+                    })
+                }),
+                static_row_error: None,
+                refine_effects: None,
+                implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
+            }],
+        },
+        false,
+    );
+    let mut builder = crate::EngineFunctionCatalogBuilder::new();
+    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
+    builder.register(definition).unwrap();
+    builder.seal_bound().unwrap()
+}
+
 /// Provide a real prepared contract for tests of invocation storage.
 #[cfg(test)]
 pub(crate) fn identity_contract() -> std::sync::Arc<crate::ScalarCallContract> {

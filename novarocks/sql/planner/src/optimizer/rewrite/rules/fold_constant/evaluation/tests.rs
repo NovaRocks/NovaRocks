@@ -614,6 +614,5 @@ fn optional_fold_output_classification_distinguishes_original_control() {
         KernelFailure::InvalidProgram(KernelDiagnostic::new("invalid output carrier")),
     ] {
         assert!(!is_fold_output_extent(&error));
-        assert!(!error.is_local_output_allocation_failure());
     }
 }

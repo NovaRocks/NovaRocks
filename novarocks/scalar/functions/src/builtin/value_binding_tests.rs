@@ -205,7 +205,6 @@ fn user_binding_refuses_retired_nominal_family_conversions() {
     let catalog = builtin_engine_function_catalog();
     let largeint = || logical(DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt);
     let cases = [
-        ("upper", vec![value(json())]),
         (
             "coalesce",
             vec![value(json()), value(physical(DataType::Utf8))],
@@ -311,34 +310,6 @@ fn nested_common_domain_and_null_variable_targets_keep_exact_conversion_recipes(
         resolve_with_materialized_assignments("coalesce", &[value(null), value(nullable_json)]);
     assert_eq!(output(&binding).logical_type(), ValueLogicalType::Json);
     assert!(binding.selected.argument_types.iter().all(|argument| matches!(argument, FunctionArgumentType::Value(value) if value.logical_type() == ValueLogicalType::Json)));
-}
-
-#[test]
-fn actual_ordinary_integer_widening_keeps_physical_targets() {
-    let arguments = [
-        value(physical(DataType::Utf8)),
-        value(physical(DataType::Int16)),
-    ];
-    let binding = builtin_engine_function_catalog()
-        .resolve_bound_user(
-            "substring",
-            FunctionKind::Scalar,
-            request(&arguments),
-            crate::binding_test_control(),
-        )
-        .unwrap();
-    assert_eq!(
-        binding.selected.argument_types[1],
-        FunctionArgumentType::Value(physical(DataType::Int64))
-    );
-    let materialized = [arguments[0].clone(), value(physical(DataType::Int64))];
-    builtin_engine_function_catalog()
-        .validate_bound(
-            &binding,
-            request(&materialized),
-            crate::binding_test_control(),
-        )
-        .unwrap();
 }
 
 #[test]

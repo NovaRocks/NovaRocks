@@ -479,7 +479,7 @@ mod keyed_publication_trace_tests {
             binding,
             tokio::runtime::Handle::current(),
         );
-        // Record only a real prepared dispatch after its journal grant.
+        // Record only a real prepared send after its journal grant.
         // SDK reads and fixture setup never count as publication.
         // Exercise controlled publication faults under the original REST owner.
         let load_modes = Arc::new(Mutex::new(Vec::new()));
@@ -491,12 +491,12 @@ mod keyed_publication_trace_tests {
         );
         use crate::catalog::admission_test_support::{
             all_admitted_recording_with_lost_reply,
-            all_admitted_recording_with_snapshot_trace_and_dispatch_fault,
+            all_admitted_recording_with_snapshot_trace_and_send_fault,
         };
         let owner = if lose_reply {
             all_admitted_recording_with_lost_reply(owner, record)
         } else {
-            all_admitted_recording_with_snapshot_trace_and_dispatch_fault(
+            all_admitted_recording_with_snapshot_trace_and_send_fault(
                 owner,
                 record,
                 Arc::clone(&load_modes),
@@ -729,11 +729,7 @@ mod keyed_publication_trace_tests {
         committed_snapshot_id: i64,
     ) {
         let commits = fixture.catalog.commits();
-        assert_eq!(
-            commits.len(),
-            1,
-            "publication must dispatch one frozen request"
-        );
+        assert_eq!(commits.len(), 1, "publication must send one frozen request");
         assert_eq!(
             commits[0].uuid_requirements,
             vec![fixture.table.metadata().uuid()]
@@ -750,7 +746,7 @@ mod keyed_publication_trace_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn ordinary_zero_row_append_preserves_live_data_and_dispatches_no_commit() {
+    async fn ordinary_zero_row_append_preserves_live_data_and_sends_no_commit() {
         let fixture = fixture().await;
         append_snapshot_for_test(
             fixture.provider.clone(),

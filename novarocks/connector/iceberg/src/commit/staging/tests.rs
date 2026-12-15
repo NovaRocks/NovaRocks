@@ -1286,7 +1286,7 @@ fn artifactless_preparation_stop_preserves_original_typed_reason() {
     )
     .unwrap_err();
     assert_eq!(
-        crate::commit::attempt::before_dispatch_failure(&error).kind(),
+        crate::commit::attempt::before_send_failure(&error).kind(),
         ConnectorMutationFailureKind::Cancelled
     );
 }

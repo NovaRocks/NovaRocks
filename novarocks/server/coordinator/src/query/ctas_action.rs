@@ -473,9 +473,9 @@ impl CtasSource {
             false
         }
     }
-    fn pre_dispatch_terminal(&mut self) {
+    fn initial_terminal(&mut self) {
         if self.attempt.terminal().is_none() {
-            if self.attempt.terminal_pre_dispatch_uncommitted().is_err() {
+            if self.attempt.terminal_initial_uncommitted().is_err() {
                 self.close_failure = Some(self.health.clone());
             }
             self.disposition = Some(LakePublicationDisposition::KnownUncommitted);
@@ -483,7 +483,7 @@ impl CtasSource {
     }
     fn receive_publication_boundary(&mut self) -> bool {
         if !self.publication_boundary_received {
-            if self.attempt.mark_dispatch_possible().is_err() {
+            if self.attempt.mark_publication_possible().is_err() {
                 self.close_failure = Some(self.health.clone());
                 return false;
             }
@@ -1101,10 +1101,10 @@ impl CtasSource {
                         ));
                     }
                     let polled = self.publish.poll_settled(cx);
-                    // Observe the original journal's actual dispatch cut even
+                    // Observe the original journal's send start even
                     // while its necessary finalization child remains Pending.
                     let observation = self.controls.publication_original.observation();
-                    if observation.dispatch_started() {
+                    if observation.catalog_send_started() {
                         if !self.receive_publication_boundary() {
                             return Poll::Pending;
                         }
@@ -1119,8 +1119,7 @@ impl CtasSource {
                         Ok(StandardCtasPublishOutcome::Applied { .. }
                             | StandardCtasPublishOutcome::NoOp { .. }
                             | StandardCtasPublishOutcome::CommitUnknown { .. })
-                    ) || (outcome.is_err()
-                        && !self.controls.publication_confirmed_not_dispatched())
+                    ) || (outcome.is_err() && !self.controls.publication_confirmed_not_sent())
                     {
                         // A typed positive/Unknown terminal is authoritative
                         // even for a no-RPC NoOp. Never infer it from absence.
@@ -1167,7 +1166,7 @@ impl CtasSource {
                             }));
                             self.phase = Phase::Adjudicate;
                         }
-                        Err(error) if self.controls.publication_confirmed_not_dispatched() => {
+                        Err(error) if self.controls.publication_confirmed_not_sent() => {
                             if self.attempt.terminal_known_uncommitted().is_err() {
                                 self.close_failure = Some(self.health.clone());
                                 return Poll::Pending;
@@ -1295,7 +1294,7 @@ impl CtasSource {
                         // Cleanup failures cannot replace the primary cancel,
                         // and only Provider disposal can release the target.
                     }
-                    self.pre_dispatch_terminal();
+                    self.initial_terminal();
                     if self.close_failure.is_some() {
                         return Poll::Pending;
                     }
@@ -1460,10 +1459,10 @@ impl GovernedStatementAction for CtasAction {
             {
                 return None;
             }
-            if source.controls.publication_confirmed_not_dispatched() {
+            if source.controls.publication_confirmed_not_sent() {
                 return Some(LakePublicationDisposition::KnownUncommitted);
             }
-            if observation.dispatch_started() && source.disposition.is_none() {
+            if observation.catalog_send_started() && source.disposition.is_none() {
                 return Some(LakePublicationDisposition::CommitUnknown);
             }
             if source.publish.started
@@ -1742,7 +1741,7 @@ mod tests {
                 .unwrap(),
                 None,
             );
-            attempt.mark_dispatch_possible().unwrap();
+            attempt.mark_publication_possible().unwrap();
             if committed {
                 attempt
                     .terminal_known_committed(DmlPublicationFinalization::Failed)

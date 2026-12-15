@@ -304,7 +304,7 @@ impl StatisticsPublicationSource {
             None => {
                 // The same local borrowing future has exited before this &mut
                 // borrow is possible. The original journal decides whether it
-                // never dispatched, committed, or retained Unknown. This is
+                // never sent, committed, or retained Unknown. This is
                 // recovery observation only, never another publication run.
                 self.progress.started = true;
                 self.journal
@@ -431,7 +431,7 @@ pub(super) fn geometry(
 
 /// Same original prepared publisher, with only its Statistics recovery phase
 /// delegated to the scoped CPU. The fixed slot owns each FrozenRequest across
-/// borrowed wait cancellation and worker unwind, before any dispatch callback.
+/// borrowed wait cancellation and worker unwind, before any send callback.
 struct ScopedStatisticsPublisher {
     inner: Arc<dyn crate::commit::attempt::prepared::PublicationPreparer>,
     projection: Projection,
@@ -476,17 +476,17 @@ impl crate::commit::attempt::prepared::PublicationPreparer for ScopedStatisticsP
     fn evidence_policy(&self) -> crate::catalog::publication::CatalogEvidencePolicy {
         self.inner.evidence_policy()
     }
-    async fn prepare_dispatch(
+    async fn prepare_send(
         self: Arc<Self>,
         request: crate::commit::model::FrozenRequest,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: ConnectorRequestContext,
-    ) -> crate::catalog::publication_dispatch::PreparationResult<
-        crate::catalog::publication_dispatch::PreparedPublication,
+    ) -> crate::catalog::publication_send::PreparationResult<
+        crate::catalog::publication_send::PreparedPublication,
     > {
         Arc::clone(&self.inner)
-            .prepare_dispatch(request, descriptor, generation, preparation)
+            .prepare_send(request, descriptor, generation, preparation)
             .await
     }
 }

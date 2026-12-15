@@ -46,3 +46,28 @@ SELECT concat(ARRAY['a'], ARRAY[1]);
 -- query 11
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT concat(ARRAY['a'], MAP(ARRAY[1], ARRAY[2]));
+
+-- query 12
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.concat_sources (v VARCHAR) WITH (format_version = 3);
+
+-- query 13
+-- @skip_result_check=true
+INSERT INTO ${case_db}.concat_sources VALUES ('value');
+
+-- query 14
+WITH pairs AS (
+    SELECT t._file AS path_value, t.v,
+           concat(ARRAY[t._file], ARRAY[t.v]) AS forward_values,
+           concat(ARRAY[t.v], ARRAY[t._file]) AS reverse_values
+    FROM ${case_db}.concat_sources t
+)
+SELECT count(*) AS rows_seen,
+       count_if(cardinality(forward_values) = 2 AND cardinality(reverse_values) = 2
+                AND forward_values[1] = path_value AND forward_values[2] = v
+                AND reverse_values[1] = v AND reverse_values[2] = path_value) AS matching
+FROM pairs;
+
+-- query 15
+-- @skip_result_check=true
+DROP TABLE ${case_db}.concat_sources;

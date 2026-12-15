@@ -121,7 +121,7 @@ impl TemporalSyntax {
     }
 }
 
-// Design: ADR-0331 (docs/adr/ADR-0331-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md)
+// Design: ADR-0332 (docs/adr/ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExactPattern {
     Conversion(Conversion),

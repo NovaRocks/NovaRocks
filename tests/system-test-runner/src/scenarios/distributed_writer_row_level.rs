@@ -54,7 +54,35 @@ pub(super) const MULTI_FILE_DV_OBSERVATION: usize = 4;
 pub(super) const V2_POSITION_OBSERVATION: usize = 5;
 pub(super) const INITIAL_DELETE_DOP: i32 = 4;
 const MIXED_MERGE_OBSERVATION_START: usize = 6;
-pub(super) const OBSERVATION_COUNT: usize = 8;
+const DUPLICATE_START: usize = MIXED_MERGE_OBSERVATION_START + 2;
+const DUPLICATES_PER_DOP: usize = 5;
+pub(super) const OBSERVATION_COUNT: usize = DUPLICATE_START + 2 * DUPLICATES_PER_DOP;
+
+fn insert_only_sql(table: &str, source: &str) -> String {
+    format!(
+        "MERGE INTO {table} t USING {source} s ON t.id=s.id WHEN NOT MATCHED AND s.selected THEN INSERT (id,v) VALUES(s.id,s.v)"
+    )
+}
+
+fn duplicate_observations(dop: i32) -> impl Iterator<Item = StatementSpec> {
+    let actions = [MatchedAction::Update, MatchedAction::Delete]
+        .into_iter()
+        .flat_map(move |action| {
+            let label = action.label();
+            let table = format!("{CATALOG}.{DATABASE}.selected_{label}_{dop}");
+            let source = format!("{CATALOG}.{DATABASE}.selected_source_{label}_{dop}");
+            [3, 4].map(|case| selected_action_sql(&table, &source, action, case))
+        });
+    let insert = insert_only_sql(
+        &format!("{CATALOG}.{DATABASE}.unmatched_target_{dop}"),
+        &format!("{CATALOG}.{DATABASE}.unmatched_source_{dop}"),
+    );
+    actions.chain([insert]).map(|sql| StatementSpec {
+        sql,
+        faults: vec![],
+        observations: vec![],
+    })
+}
 
 pub(super) fn initial_delete_sql(v3: bool) -> String {
     let target = if v3 {
@@ -92,6 +120,7 @@ pub(super) fn observation_specs(cluster_size: usize) -> Vec<StatementSpec> {
                 writer_observation(mixed_merge_sql(CATALOG, DATABASE, dop), cluster_size)
             }),
         )
+        .chain([1, 4].into_iter().flat_map(duplicate_observations))
         .collect()
 }
 
@@ -202,7 +231,11 @@ pub(super) fn run(
             "check old-file/current-spec Replace routing and COW peer retention with DOP {dop}"
         ));
         partition_replacement_after_spec_evolution(control, catalog, database, dop)?;
-        for action in [MatchedAction::Update, MatchedAction::Delete] {
+        let offset = DUPLICATE_START + index * DUPLICATES_PER_DOP;
+        for (pair, action) in [MatchedAction::Update, MatchedAction::Delete]
+            .into_iter()
+            .enumerate()
+        {
             selected_actions(
                 context,
                 control,
@@ -210,6 +243,10 @@ pub(super) fn run(
                 database,
                 dop,
                 action,
+                [
+                    observations.take(offset + 2 * pair)?,
+                    observations.take(offset + 2 * pair + 1)?,
+                ],
                 selected_update_diagnostic
                     .as_ref()
                     .filter(|_| dop == 1 && matches!(action, MatchedAction::Update)),
@@ -222,6 +259,7 @@ pub(super) fn run(
             database,
             dop,
             observations.take(index)?,
+            observations.take(offset + 4)?,
         )?;
         same_file::run(
             context,
@@ -407,6 +445,7 @@ fn selected_actions(
     database: &str,
     dop: i32,
     action: MatchedAction,
+    duplicates: [SelectedStatement; 2],
     diagnostic: Option<&SelectedStatement>,
 ) -> Result<()> {
     let label = action.label();
@@ -479,6 +518,7 @@ fn selected_actions(
         context,
         control,
         &table,
+        &duplicates[0],
         &sql(3),
         &format!("{label} FALSE+NULL"),
     )?;
@@ -490,6 +530,7 @@ fn selected_actions(
         context,
         control,
         &table,
+        &duplicates[1],
         &sql(4),
         &format!("{label} TRUE+TRUE"),
     )?;
@@ -506,29 +547,52 @@ fn reject_duplicate_matches(
     context: &mut ScenarioContext,
     control: &mut SqlSession,
     table: &str,
+    selected: &SelectedStatement,
     statement: &str,
     label: &str,
 ) -> Result<()> {
     let before = snapshot_count(control, table)?;
     let before_terminals = publication_terminals(context, MUTATION_FAMILY)?;
-    match control.execute(statement) {
-        Err(StatementFailure::Trino(error)) => anyhow::ensure!(
-            error.error_code == 119
-                && error.error_name == "MERGE_TARGET_ROW_MULTIPLE_MATCHES"
-                && error.error_type == "USER_ERROR"
-                && error.message == "One MERGE target table row matched more than one source row",
-            "{label} returned the wrong public failure: {error:?}"
-        ),
-        other => bail!("{label} must reject duplicate physical target matches, got {other:?}"),
-    }
-    let after_terminals = publication_terminals(context, MUTATION_FAMILY)?;
-    assert_commit_never_invoked(before_terminals, after_terminals, label)?;
-    super::writer_statement_actor::require_public_error_reentry(control)?;
-    anyhow::ensure!(
-        snapshot_count(control, table)? == before,
-        "{label} partially committed"
-    );
-    Ok(())
+    let pending = control.submit(statement)?;
+    let cancel = pending.cancel_handle();
+    let (pending, observation) = selected.arm_pending(context, pending, statement)?;
+    let primary = (|| -> Result<()> {
+        match control.run_pending(pending) {
+            Err(StatementFailure::Trino(error)) => anyhow::ensure!(
+                error.error_code == 119
+                    && error.error_name == "MERGE_TARGET_ROW_MULTIPLE_MATCHES"
+                    && error.error_type == "USER_ERROR"
+                    && error.message
+                        == "One MERGE target table row matched more than one source row",
+                "{label} returned the wrong public failure: {error:?}"
+            ),
+            Err(error) => {
+                return writer_statement_actor::combine(
+                    Err(error.into()),
+                    cancel.delete(selected.deadline).map_err(Into::into),
+                );
+            }
+            other => bail!("{label} must reject duplicate physical target matches, got {other:?}"),
+        }
+        let after_terminals = publication_terminals(context, MUTATION_FAMILY)?;
+        assert_initial_uncommitted(before_terminals, after_terminals, label)?;
+        assert_no_finish(
+            context
+                .handle()
+                .statement_finish_invocations(&observation, selected.deadline)?,
+            label,
+        )?;
+        super::writer_statement_actor::require_public_error_reentry(control)?;
+        anyhow::ensure!(
+            snapshot_count(control, table)? == before,
+            "{label} partially committed"
+        );
+        Ok(())
+    })();
+    let drain = context
+        .handle()
+        .drain_query_lifecycle_statement_binding(&observation, selected.deadline);
+    writer_statement_actor::combine(primary, drain)
 }
 
 fn unmatched_inserts(
@@ -538,6 +602,7 @@ fn unmatched_inserts(
     database: &str,
     dop: i32,
     selected: SelectedStatement,
+    duplicate: SelectedStatement,
 ) -> Result<()> {
     let table = format!("{catalog}.{database}.unmatched_target_{dop}");
     let source = format!("{catalog}.{database}.unmatched_source_{dop}");
@@ -610,10 +675,8 @@ fn unmatched_inserts(
         context,
         control,
         &table,
-        &format!(
-            "MERGE INTO {table} t USING {source} s ON t.id=s.id \
-         WHEN NOT MATCHED AND s.selected THEN INSERT (id,v) VALUES(s.id,s.v)"
-        ),
+        &duplicate,
+        &insert_only_sql(&table, &source),
         "insert-only matched duplicate targets",
     )?;
     assert_rows(

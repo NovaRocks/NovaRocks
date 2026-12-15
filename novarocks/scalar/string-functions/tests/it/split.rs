@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::reverse::{catalogue, character_type};
+use super::{catalogue, character_type};
 use arrow_array::{
     Array, ArrayRef, Int64Array, LargeStringArray, ListArray, StringArray, StringViewArray,
     builder::{ListBuilder, StringViewBuilder},
@@ -101,7 +101,7 @@ fn split_preserves_fields_limits_and_selected_errors() {
             .collect::<Vec<_>>();
         let mut mixed = original.clone();
         mixed[1] = EvaluatedArgument::SelectedColumn(&compact);
-        let call = CallCase::scalar("split", &catalogue, CallBinding::User("split"), &args);
+        let call = CallCase::scalar("split", catalogue, CallBinding::User("split"), &args);
         let mut builder = ListBuilder::new(StringViewBuilder::new());
         let mut rows = Vec::new();
         for pieces in [
@@ -203,7 +203,7 @@ fn split_rejects_wrong_arity_and_non_character_sources() {
         vec![json, text],
     ] {
         let args = values.into_iter().map(argument).collect::<Vec<_>>();
-        let call = CallCase::scalar("split", &catalogue, CallBinding::User("split"), &args);
+        let call = CallCase::scalar("split", catalogue, CallBinding::User("split"), &args);
         assert!(call.bind(&control).is_err());
     }
 }
@@ -261,7 +261,7 @@ fn split_keeps_source_width_and_projects_the_selected_carrier() {
                 args.push(argument(FunctionValueType::new(DataType::Int64, false)));
                 runtime.push(EvaluatedArgument::Column(&limits));
             }
-            let call = CallCase::scalar("split", &catalogue, CallBinding::User("split"), &args);
+            let call = CallCase::scalar("split", catalogue, CallBinding::User("split"), &args);
             let bound = call.bind(&control).unwrap();
             assert_eq!(
                 bound.selected.argument_types[0],
@@ -273,7 +273,7 @@ fn split_keeps_source_width_and_projects_the_selected_carrier() {
                 overload: &bound.selected.overload,
             };
             args[0] = argument(target.clone());
-            let selected = CallCase::scalar("split", &catalogue, exact, &args);
+            let selected = CallCase::scalar("split", catalogue, exact, &args);
             let rebound = selected.bind(&control).unwrap();
             assert_eq!(rebound.selected, bound.selected);
             let fresh = selected.prepare_fresh(&rebound, &control).unwrap();

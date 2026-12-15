@@ -80,7 +80,7 @@ impl From<TargetResolutionError> for novarocks_query::api::CommandError {
 impl From<TargetResolutionError> for novarocks_table_maintenance::runtime::TerminalError {
     fn from(error: TargetResolutionError) -> Self {
         match error {
-            TargetResolutionError::Message(message) => Self::pre_dispatch_failed(message),
+            TargetResolutionError::Message(message) => Self::pre_effect_failed(message),
             TargetResolutionError::Unsupported(error) => Self::from_original_cause(error),
         }
     }

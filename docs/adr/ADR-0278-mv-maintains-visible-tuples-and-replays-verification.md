@@ -43,7 +43,7 @@ code-anchors:
   - "novarocks/frontend-application/src/mv/domain/refresh/decision.rs (verify_native_refresh)"
   - "novarocks/frontend-application/src/mv/domain/refresh/recovery.rs (prove_strict_recovery)"
   - "novarocks/mv-application/src/management/name_lifecycle.rs (NameStartupGrace, NameLifecycle)"
-  - "novarocks/connector/iceberg/src/commit/mv_dispatch.rs (FullRefreshStageWitness, require_full_refresh_marker_keys)"
+  - "novarocks/connector/iceberg/src/commit/mv_send.rs (FullRefreshStageWitness, require_full_refresh_marker_keys)"
   - "novarocks/connector/iceberg/src/commit/retirement.rs (RetirementPreparer)"
 ---
 

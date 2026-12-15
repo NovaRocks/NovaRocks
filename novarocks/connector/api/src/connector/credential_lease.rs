@@ -365,26 +365,26 @@ impl VendedS3CredentialLeaseRefresh {
     }
 }
 
-/// Secret-free observation used immediately before a provider refresh dispatch.
+/// Secret-free observation used immediately before a provider refresh send.
 ///
 /// This is intentionally a process-local capability rather than a serialized
 /// cancellation token. The provider only learns whether another external
 /// request remains permitted; it cannot obtain an attempt identity, a
 /// credential, or a runtime registry from this port.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VendedS3CredentialRefreshDispatch {
+pub enum VendedS3CredentialRefreshSend {
     Permitted,
     Fenced,
 }
 
-/// Attempt-local authority over provider credential-refresh dispatches.
+/// Attempt-local authority over provider credential-refresh sends.
 ///
-/// Providers must check this before every external dispatch, including a
+/// Providers must check this before every external send, including a
 /// retry after a retryable response. A `Fenced` result means that no new
 /// request may be started; it never claims that an already-issued request was
 /// forcibly cancelled.
-pub trait VendedS3CredentialRefreshDispatchGuard: Send + Sync {
-    fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch;
+pub trait VendedS3CredentialRefreshSendGuard: Send + Sync {
+    fn provider_send(&self) -> VendedS3CredentialRefreshSend;
 }
 
 /// Secret-free, FE-local bound for one provider credential-refresh call.
@@ -399,7 +399,7 @@ pub struct VendedS3CredentialRefreshCallPolicy {
     remaining: Duration,
     max_attempts: NonZeroU8,
     retry_backoff: Duration,
-    dispatch_guard: Arc<dyn VendedS3CredentialRefreshDispatchGuard>,
+    send_guard: Arc<dyn VendedS3CredentialRefreshSendGuard>,
 }
 
 impl std::fmt::Debug for VendedS3CredentialRefreshCallPolicy {
@@ -409,7 +409,7 @@ impl std::fmt::Debug for VendedS3CredentialRefreshCallPolicy {
             .field("remaining", &self.remaining)
             .field("max_attempts", &self.max_attempts)
             .field("retry_backoff", &self.retry_backoff)
-            .field("dispatch_guard", &"<process-local>")
+            .field("send_guard", &"<process-local>")
             .finish()
     }
 }
@@ -419,7 +419,7 @@ impl VendedS3CredentialRefreshCallPolicy {
         remaining: Duration,
         max_attempts: NonZeroU8,
         retry_backoff: Duration,
-        dispatch_guard: Arc<dyn VendedS3CredentialRefreshDispatchGuard>,
+        send_guard: Arc<dyn VendedS3CredentialRefreshSendGuard>,
     ) -> Result<Self, ConnectorError> {
         if remaining.is_zero() {
             return Err(invalid("vended S3 credential refresh remaining budget"));
@@ -431,7 +431,7 @@ impl VendedS3CredentialRefreshCallPolicy {
             remaining,
             max_attempts,
             retry_backoff,
-            dispatch_guard,
+            send_guard,
         })
     }
 
@@ -447,10 +447,10 @@ impl VendedS3CredentialRefreshCallPolicy {
         self.retry_backoff
     }
 
-    /// Reads the same attempt-local dispatch authority used by the caller.
+    /// Reads the same attempt-local send authority used by the caller.
     /// The result must be checked at each actual provider request boundary.
-    pub fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch {
-        self.dispatch_guard.provider_dispatch()
+    pub fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+        self.send_guard.provider_send()
     }
 }
 
@@ -1013,8 +1013,8 @@ mod tests {
         MAX_CREDENTIAL_ROUTING_HEADER_BYTES, MAX_CREDENTIAL_ROUTING_HEADERS,
         MAX_CREDENTIALS_ENDPOINT_BYTES, VendedS3CredentialLeaseContribution,
         VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
-        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
-        VendedS3CredentialRefreshDispatchGuard,
+        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshSend,
+        VendedS3CredentialRefreshSendGuard,
     };
     use crate::connector::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
@@ -1037,11 +1037,11 @@ mod tests {
 
     struct ProviderLocalRefresher;
 
-    struct PermittedDispatch;
+    struct PermittedSend;
 
-    impl VendedS3CredentialRefreshDispatchGuard for PermittedDispatch {
-        fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch {
-            VendedS3CredentialRefreshDispatch::Permitted
+    impl VendedS3CredentialRefreshSendGuard for PermittedSend {
+        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+            VendedS3CredentialRefreshSend::Permitted
         }
     }
 
@@ -1079,7 +1079,7 @@ mod tests {
                 Duration::ZERO,
                 NonZeroU8::new(1).expect("nonzero attempts"),
                 Duration::ZERO,
-                Arc::new(PermittedDispatch),
+                Arc::new(PermittedSend),
             )
             .is_err()
         );
@@ -1088,7 +1088,7 @@ mod tests {
                 Duration::from_millis(1),
                 NonZeroU8::new(2).expect("nonzero attempts"),
                 Duration::ZERO,
-                Arc::new(PermittedDispatch),
+                Arc::new(PermittedSend),
             )
             .is_err()
         );
@@ -1097,7 +1097,7 @@ mod tests {
             Duration::from_millis(20),
             NonZeroU8::new(2).expect("nonzero attempts"),
             Duration::from_millis(1),
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("valid bounded policy");
         assert_eq!(policy.max_attempts().get(), 2);

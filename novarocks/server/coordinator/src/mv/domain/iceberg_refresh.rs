@@ -600,19 +600,19 @@ fn create_apply_key_source_property(
 pub(crate) fn configuration_effect_disposition(
     resolved: &crate::connector::mutation::ResolvedCatalogMutation,
 ) -> novarocks_mv::management::EffectDisposition {
-    use crate::connector::mutation::{MutationDispatchState, ResolvedCatalogMutation};
+    use crate::connector::mutation::{MutationSendState, ResolvedCatalogMutation};
     use novarocks_mv::management::EffectDisposition;
 
     match resolved {
         ResolvedCatalogMutation::KnownCommitted(_) => EffectDisposition::KnownCommitted,
         ResolvedCatalogMutation::KnownUncommitted { .. }
         | ResolvedCatalogMutation::ContractFailure {
-            dispatch: MutationDispatchState::ConfirmedNotDispatched,
+            send_state: MutationSendState::ConfirmedNotSent,
             ..
         } => EffectDisposition::KnownUncommitted,
         ResolvedCatalogMutation::CommitUnknown { .. }
         | ResolvedCatalogMutation::ContractFailure {
-            dispatch: MutationDispatchState::PossiblyDispatched,
+            send_state: MutationSendState::PossiblySent,
             ..
         } => EffectDisposition::CommitUnknown,
     }
@@ -759,7 +759,7 @@ mod tests {
                 ConnectorErrorKind::Unavailable,
                 "transport outcome unavailable",
             ),
-            dispatch: crate::connector::mutation::MutationDispatchState::PossiblyDispatched,
+            send_state: crate::connector::mutation::MutationSendState::PossiblySent,
         };
         assert_eq!(
             configuration_effect_disposition(&failure),

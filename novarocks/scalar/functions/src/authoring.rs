@@ -39,8 +39,18 @@ pub use novarocks_scalar_types::{
 
 mod exact;
 pub use exact::{ExactPattern, TEMPORAL_SYNTAX_NAME, TemporalSyntax};
+mod diagnostic;
 pub(crate) mod registration;
 pub mod row;
+
+pub use diagnostic::{ScalarCallDiagnostic, diagnose_unmatched_scalar};
+
+fn scalar_overload_id(
+    name: &str,
+    canonical: &str,
+) -> Result<crate::FunctionOverloadId, novarocks_scalar_types::FunctionIdentityError> {
+    crate::FunctionOverloadId::try_new(format!("builtin.scalar/{name}/{canonical}"))
+}
 
 /// Facts that belong to the scalar name and are shared by all its authors.
 #[derive(Clone, Debug, Eq, PartialEq)]

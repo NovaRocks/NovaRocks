@@ -665,8 +665,8 @@ fn mysql_cross_process_suite() {
 }
 
 #[test]
-fn mysql_helper_response_loss_predispatch_terminal_is_bounded() {
-    predispatch_response_loss_case();
+fn mysql_helper_response_loss_before_commit_call_terminal_is_bounded() {
+    before_commit_call_response_loss_case();
 }
 
 struct TestDatabase {
@@ -992,7 +992,7 @@ fn redact_test_material(raw: &str) -> String {
 }
 
 fn run_mysql_cross_process_suite() {
-    predispatch_response_loss_case();
+    before_commit_call_response_loss_case();
     same_key_cas_case();
     write_skew_case();
     range_phantom_case();
@@ -1002,14 +1002,14 @@ fn run_mysql_cross_process_suite() {
     request_identifier_case();
 }
 
-/// A commit whose response is lost before dispatch must not publish, and the
-/// store must stay usable afterwards.
+/// When a commit fails before the data COMMIT call, losing the response must
+/// leave the store usable without publishing data.
 ///
 /// The old version opened by asking a second process to resolve an identifier
 /// nobody had issued yet, and expected "NotCommitted". That question cannot be
 /// posed any more -- an attempt identity is minted by one open instance and is
 /// meaningless to another -- so only the physical half of the case remains.
-fn predispatch_response_loss_case() {
+fn before_commit_call_response_loss_case() {
     let (_database, mut left, right) = open_pair("predispatch-loss");
     let handle = Uuid::now_v7();
     begin(&mut left, handle, "predispatch response loss");
@@ -1029,7 +1029,7 @@ fn predispatch_response_loss_case() {
             }),
             Duration::from_secs(2),
         )
-        .expect("predispatch terminal commit must return before hook deadline");
+        .expect("attempt closed before COMMIT must return before hook deadline");
     assert_eq!(response["event"], "Commit");
     assert_ne!(response["outcome"], "Committed");
     seed(&mut left, &[(b"predispatch/next", b"committed")]);

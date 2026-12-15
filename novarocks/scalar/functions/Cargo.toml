@@ -36,12 +36,9 @@ datasketches = { workspace = true, features = ["hll"] }
 arrow-arith.workspace = true
 arrow-ord.workspace = true
 regex.workspace = true
-regex-syntax = "=0.8.8"
 # Reuse the locked Unicode property author for Trino's BMP decimal digits.
 icu_properties.workspace = true
-icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data", "utf8_iter"] }
 num-bigint.workspace = true
-icu_casemap = "=2.1.1"
 roaring.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -60,16 +57,12 @@ arrow-schema.workspace = true
 arrow-select.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
-hmac.workspace = true
-md-5.workspace = true
-mur3.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
 novarocks-function-types.workspace = true
 novarocks-constant-types.workspace = true
 num-traits.workspace = true
 ryu.workspace = true
-sha1.workspace = true
 sha2.workspace = true
 
 [package.metadata.novarocks.test]

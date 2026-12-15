@@ -658,8 +658,10 @@ mod tests {
             CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
             ExpressionEffectContext, ExpressionUseId, SemanticParameters,
         };
-        let catalog = crate::builtin::catalogue::builtin_engine_function_catalog();
-        let definition = catalog.definition("upper", FunctionKind::Scalar).unwrap();
+        let catalog = crate::testkit::catalog_with_text_identity();
+        let definition = catalog
+            .definition("test_text_identity", FunctionKind::Scalar)
+            .unwrap();
         let arguments = [FunctionArgument::Value {
             value_type: ty(DataType::Utf8, true),
             constant: None,
@@ -706,7 +708,7 @@ mod tests {
             .unwrap()
             .into_prepared();
         let PreparedPureKernel::Scalar(prepared) = prepared else {
-            panic!("installed UPPER must provide a selected scalar contract");
+            panic!("installed text identity must provide a selected scalar contract");
         };
         Arc::new_cyclic(|owner: &std::sync::Weak<ProfileFixture>| ProfileFixture {
             prepared,
@@ -897,7 +899,7 @@ mod tests {
             .as_any()
             .downcast_ref::<arrow_array::StringViewArray>()
             .unwrap();
-        assert_eq!(text.value(0), "KEY");
+        assert_eq!(text.value(0), "key");
         drop(output);
         drop(instance);
         assert_eq!(host.typed.load(Ordering::Relaxed), 0);

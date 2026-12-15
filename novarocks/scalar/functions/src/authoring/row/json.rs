@@ -26,7 +26,7 @@ use arrow_schema::DataType;
 use novarocks_scalar_types::{
     CompileCheckpoints, NumberRef, TemporalType, ValueKind, ValueLogicalType,
 };
-use novarocks_value_arrays::decode::PreparedTemporalArray;
+use novarocks_value_arrays::{ByteLayout, access::BoundByteSource, decode::PreparedTemporalArray};
 
 use crate::{
     FunctionValueType, KernelFailure,
@@ -38,9 +38,7 @@ use crate::{
 };
 
 use super::{
-    RowInputs, RowWork,
-    bytes::TextCarrier,
-    private,
+    RowInputs, RowWork, private,
     runtime::{Arguments, InputStorage, Inputs, Located, next_argument, validate_input},
     values::scratch,
 };
@@ -121,7 +119,7 @@ fn downcast<T: Array + 'static>(array: &dyn Array) -> Result<&T, KernelFailure> 
 
 pub enum Reader<'a> {
     Unknown,
-    Text(TextCarrier<'a>),
+    Text(BoundByteSource<'a>),
     Bytes(&'a BinaryArray),
     View(&'a BinaryViewArray),
     Document(&'a LargeBinaryArray),
@@ -169,7 +167,14 @@ impl<'a> Reader<'a> {
                     .map_err(|_| invalid("invalid JSON temporal input carrier"))?,
                 *temporal,
             ),
-            _ if is_text(ty) => Self::Text(TextCarrier::bind(array)?),
+            _ if is_text(ty) => Self::Text(
+                BoundByteSource::bind(
+                    arg.array(),
+                    ByteLayout::from_data_type(ty.data_type())
+                        .ok_or_else(|| invalid("invalid JSON text layout"))?,
+                )
+                .map_err(KernelFailure::from_domain)?,
+            ),
             _ if binary(ty) && ty.data_type() == &DataType::BinaryView => {
                 Self::View(downcast(array)?)
             }
@@ -182,7 +187,7 @@ impl<'a> Reader<'a> {
     fn text(&self, row: usize) -> Result<Option<&'a str>, KernelFailure> {
         match self {
             Self::Unknown => Ok(None),
-            Self::Text(array) => Ok(array.row(row)),
+            Self::Text(array) => array.text(row).map_err(KernelFailure::from_domain),
             _ => Err(invalid("expected JSON text input")),
         }
     }
@@ -200,7 +205,10 @@ impl<'a> Reader<'a> {
     fn scalar(&self, row: usize) -> Result<Option<JsonScalarValue<'a>>, KernelFailure> {
         let scalar = match self {
             Self::Unknown => return Ok(None),
-            Self::Text(array) => array.row(row).map(Scalar::String),
+            Self::Text(array) => array
+                .text(row)
+                .map_err(KernelFailure::from_domain)?
+                .map(Scalar::String),
             Self::Number(array) => {
                 return array
                     .is_valid(row)

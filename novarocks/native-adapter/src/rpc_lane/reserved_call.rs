@@ -20,7 +20,7 @@
 //!
 //! For try_reserve, `Pending` retains no waiter or partial reservation. The original bounded
 //! service must reobserve its same request; it must not infer a durable wake
-//! registration from this one poll. No request is dispatched by reservation.
+//! registration from this one poll. Reservation does not submit a request.
 
 use super::*;
 
@@ -44,7 +44,7 @@ impl fmt::Debug for SelectedRpcCall {
 
 impl SelectedRpcCall {
     /// Attempt the same original stream and Tonic queue positions exactly
-    /// once, without dispatch or an await. Call outside every ledger/cache/
+    /// once, without submission or an await. Call outside every ledger/cache/
     /// owner lock: Tonic readiness and temporary-holder Drop are foreign code.
     pub fn try_reserve(&self, cx: &mut Context<'_>) -> Poll<Result<ReservedRpcCall, StdError>> {
         self.channel.try_reserve_local(cx)

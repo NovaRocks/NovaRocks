@@ -26,7 +26,7 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use novarocks_scalar_types::{CompileCheckpoints, ValueKind};
-use novarocks_value_arrays::{ByteLayout, access::ByteSource, decode::PreparedTemporalArray};
+use novarocks_value_arrays::{ByteLayout, access::BoundByteSource, decode::PreparedTemporalArray};
 
 use super::super::{
     Boolean, BorrowedBytes, BorrowedText, Bytes, Primitive, Temporal, Text, Variant,
@@ -65,8 +65,7 @@ enum Reader<'a> {
     Offsets(&'a [i32]),
     Large(&'a [i64]),
     Fixed(usize),
-    Bytes(ByteSource<'a>),
-    Text(bytes::TextReader<'a>),
+    Bytes(BoundByteSource<'a>),
     Temporal(PreparedTemporalArray<'a>),
     Direct,
 }
@@ -136,15 +135,9 @@ impl<'a> Column<'a> {
                     usize::try_from(*width).map_err(|_| invalid("negative fixed array width"))?,
                 )
             }
-            ty if let Some(layout) = ByteLayout::from_data_type(ty) => {
-                let source =
-                    ByteSource::parse(array, layout, None).map_err(KernelFailure::from_domain)?;
-                if layout.is_utf8() {
-                    Reader::Text(bytes::TextReader::new(source)?)
-                } else {
-                    Reader::Bytes(source)
-                }
-            }
+            ty if let Some(layout) = ByteLayout::from_data_type(ty) => Reader::Bytes(
+                BoundByteSource::bind(array, layout).map_err(KernelFailure::from_domain)?,
+            ),
             _ if let Some(temporal) = runtime::temporal_type(binding) => Reader::Temporal(
                 PreparedTemporalArray::bind(
                     temporal,
@@ -162,10 +155,9 @@ impl<'a> Column<'a> {
         })
     }
 
-    pub(super) fn byte_source(&self) -> Result<ByteSource<'a>, KernelFailure> {
+    pub(super) fn byte_source(&self) -> Result<BoundByteSource<'a>, KernelFailure> {
         match &self.reader {
             Reader::Bytes(source) => Ok(*source),
-            Reader::Text(reader) => Ok(reader.source),
             _ => Err(invalid("expected a byte source")),
         }
     }
@@ -627,10 +619,7 @@ impl Element for Text {
     fn read<'row, 'control>(
         value: NestedValue<'row, 'control>,
     ) -> Result<Read<'row, 'control, Self>, KernelFailure> {
-        let Reader::Text(reader) = &value.column.reader else {
-            return Err(invalid("expected a nested text column"));
-        };
-        reader.get(value.position, value.work)
+        bytes::TextValue::get(value.column.byte_source()?, value.position, value.work)
     }
 }
 

@@ -18,7 +18,7 @@
 //! The deployment's own statement that a previous incarnation is isolated.
 //!
 //! A restarted process closes management on every target its deployment owns
-//! but a previous incarnation wrote, because an unanswered dispatch leaves no
+//! but a previous incarnation wrote, because an unanswered send leaves no
 //! trace in the documents. An operator can retire one such barrier per target
 //! with a declaration, which does not scale to a deployment that restarts a
 //! process holding dozens of them.
@@ -105,7 +105,7 @@ pub struct StartupIsolationDeclaration {
     /// is what stops it from being reused by the next one.
     pub for_incarnation: ProcessIncarnation,
     pub nonce: StartupNonce,
-    /// The incarnations whose dispatches can no longer land.
+    /// The incarnations whose sends can no longer land.
     pub isolated_incarnations: BTreeSet<ProcessIncarnation>,
     pub scope: StartupIsolationScope,
     /// The deployment declares every other incarnation's old effects settled.

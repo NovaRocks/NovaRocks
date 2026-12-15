@@ -68,7 +68,7 @@ impl ResetEffects {
                     Some(StatementEffect::CommitUnknown)
                 }
                 Some(Ok(_)) => None,
-                _ if raw.dispatched() => Some(StatementEffect::CommitUnknown),
+                _ if raw.provider_call_started() => Some(StatementEffect::CommitUnknown),
                 _ => None,
             }
         }
@@ -123,7 +123,7 @@ pub(super) async fn reset_storage(
     let lease = planning.derive_mutation_lease().map_err(provider_error)?;
     let receiving = &effects.publication;
     management
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes(operation_id.to_bytes()),
             observed.management_target.clone(),
             entrance.incarnation().clone(),
@@ -134,12 +134,12 @@ pub(super) async fn reset_storage(
     let call = lease
         .execute_operation_async_in(operation_id, operation, context.clone(), receiving)
         .await;
-    let (outcome, dispatched) = {
+    let (outcome, provider_call_started) = {
         let seen = receiving.observation();
         (
             seen.validated_outcome()
                 .map(|result| result.cloned().map_err(Clone::clone)),
-            seen.dispatched(),
+            seen.provider_call_started(),
         )
     };
     let (disposition, result) = match outcome {
@@ -193,7 +193,7 @@ pub(super) async fn reset_storage(
                 ),
             }
         }
-        _ if dispatched => (
+        _ if provider_call_started => (
             EffectDisposition::CommitUnknown,
             Err(MvApplicationError::new(
                 MvApplicationErrorKind::CommitUnknown,

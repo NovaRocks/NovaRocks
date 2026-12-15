@@ -119,4 +119,6 @@ coordinator 的 SQLite 缺省位于 `<数据根>/novarocks/coordinator-state.sql
 
 集群管理 schema 6 删除 `workload.governance.old_attempts`。仓外监控和探针也要同步更新。分布式计算失败后不会自动换轮，详见[单次执行与重提](distributed.md#单次执行与重提)。
 
+catalog 活动响应使用 schema 2。Exchange 发送指标和 DML 发布阶段同步改名，四个 Task 许可配置键保持不变。未结的 Iceberg 数据变更留在原进程核验，V4 证据不跨版本移交。详见[发送与发布观测](metrics-migration.md#发送与发布观测)。
+
 按同一版本整组重启，或采用隔离的蓝绿部署。同步切换可执行文件、配置、管理读取器、监控及配置报告使用方。按资源路径核对 schema，再解析管理数据。配置预览读取器应使用 schema 2。指标按迁移后的家族和标签更新查询，详见 [指标迁移表](metrics-migration.md)。

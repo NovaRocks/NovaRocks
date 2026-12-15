@@ -79,6 +79,15 @@ pub trait Inputs: RowInputs + Sized {
     type Bound<'batch>;
     const COMPARISON: bool = false;
     const JSON: bool = false;
+    const BYTE_INPUT: bool = false;
+    const PATTERN: bool = false;
+    fn width_errors<'batch>(
+        _: &Self::Bound<'batch>,
+        _: crate::Selection<'_>,
+        _: &RowWork<'_>,
+    ) -> Result<Option<usize>, KernelFailure> {
+        Ok(None)
+    }
     const READER: RowInput = RowInput::Variable;
 
     fn validate(
@@ -88,7 +97,7 @@ pub trait Inputs: RowInputs + Sized {
 
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure>;
 
     fn read<'batch, 'row, 'control: 'row>(
@@ -102,7 +111,7 @@ pub trait Inputs: RowInputs + Sized {
 pub trait Output: RowOutput + Sized {
     type Buffer;
     const REQUIRES_HOST: bool = false;
-    const TEXT: bool = false;
+    const BYTE_OUTPUT: bool = false;
 
     fn validate_sources(
         _: &[FunctionArgumentType],
@@ -223,10 +232,19 @@ pub(super) fn validate_layout<F: Body>(
     F::Output::validate(result)?;
     F::Output::validate_sources(inputs, result, work)?;
     if F::PREFLIGHT != TextPreflight::None
-        && (!F::Output::TEXT || !matches!(result.data_type(), DataType::Utf8 | DataType::Utf8View))
+        && (!F::Output::BYTE_OUTPUT
+            || !matches!(
+                result.data_type(),
+                DataType::Utf8
+                    | DataType::Utf8View
+                    | DataType::Binary
+                    | DataType::BinaryView
+                    | DataType::LargeUtf8
+                    | DataType::LargeBinary
+            ))
     {
         return Err(invalid(
-            "row text preflight requires a Utf8 or Utf8View writer",
+            "row byte preflight requires a text or binary writer",
         ));
     }
     Ok(storage)
@@ -314,7 +332,8 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         let errors = self.contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError;
         if F::Inputs::JSON
             || self.input_storage == InputStorage::Scratch
-            || (errors && !F::Inputs::READER.fixed_diagnostics())
+            || F::Inputs::BYTE_INPUT
+            || (errors && !F::Inputs::PATTERN && !F::Inputs::READER.fixed_diagnostics())
         {
             return None;
         }
@@ -327,6 +346,11 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<Instance<F>>()
+            + if F::Inputs::PATTERN {
+                crate::aggregate_host_allocator::HostAggregateAllocator::metadata_allocation_bytes()
+            } else {
+                0
+            }
             + if self.instance_inline_allocation_bytes() != 0 {
                 crate::ComparisonAllocator::retained_bytes()
             } else {
@@ -370,7 +394,15 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
         } else {
             None
         };
+        let pattern = if F::Inputs::PATTERN {
+            host.clone()
+                .map(crate::like::LikePatternStorage::new)
+                .map(RefCell::new)
+        } else {
+            None
+        };
         Ok(Box::new(Instance {
+            pattern,
             fund_output: self.invocation_resource_profile().is_none(),
             comparison_allocator,
             instance: F::Instance::default(),
@@ -382,6 +414,7 @@ impl<F: Body> PreparedScalarKernel for Prepared<F> {
 }
 
 struct Instance<F: Body> {
+    pattern: Option<RefCell<crate::like::LikePatternStorage>>,
     fund_output: bool,
     comparison_allocator: Option<crate::ComparisonAllocator>,
     instance: F::Instance,
@@ -402,11 +435,20 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
             .map_or(control, |observer| observer as &dyn KernelEvaluationControl);
         let host = self.host.as_ref().map(Arc::clone);
         let work = RowWork {
+            pattern: self.pattern.as_ref(),
             host: host.as_ref(),
             checkpoints: RefCell::new(EvaluationCheckpoints::new(control)),
         };
         work.checkpoints.borrow_mut().flush()?;
-        let result = self.evaluate_observed(input, &work);
+        let result = Self::evaluate_observed(
+            &self.body,
+            &self.state,
+            &mut self.instance,
+            self.comparison_allocator.as_ref(),
+            self.fund_output,
+            input,
+            &work,
+        );
         let result = work.checkpoints.into_inner().finish_result(result);
         match observed {
             Some(observer) => observer.finish(result),
@@ -416,6 +458,10 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
 
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            + self
+                .pattern
+                .as_ref()
+                .map_or(0, |pattern| pattern.borrow().retained_bytes())
             + if self.comparison_allocator.is_some() {
                 crate::ComparisonAllocator::retained_bytes()
             } else {
@@ -424,31 +470,98 @@ impl<F: Body> ScalarKernelInstance for Instance<F> {
     }
 }
 
-fn strict_null(
-    input: ScalarCallInput<'_, '_>,
-    ordinal: usize,
-    row: usize,
-    work: &RowWork<'_>,
-) -> Result<bool, KernelFailure> {
-    let null_behavior = &input.contract().effects().null_behavior;
-    if matches!(null_behavior, FunctionNullBehavior::CalledOnNull) {
-        return Ok(false);
-    }
-    for (slot, argument) in input.arguments().iter().enumerate() {
-        work.charge(1)?;
-        if null_behavior.rejects_null_at(slot)
-            && matches!(&input.contract().selected().argument_types[slot], FunctionArgumentType::Value(ty) if ty.nullable())
-            && logical_is_null(
-                argument.array().as_ref(),
-                argument.value_row(ordinal, row),
-                1,
-                &mut work.checkpoints.borrow_mut(),
-            )?
+// A byte or primitive argument has an ordinary validity bitmap. Encoded
+// arguments still use the logical NULL visitor for the selected address.
+#[derive(Clone, Copy)]
+enum StrictInput<'a> {
+    Bitmap(EvaluatedArgument<'a>, &'a arrow_buffer::NullBuffer),
+    Encoded(EvaluatedArgument<'a>),
+}
+
+// Design: ADR-0331 (docs/adr/ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md)
+struct StrictInputs<'a> {
+    // Keep fixed-arity readers inline. Variadic calls spill only nullable
+    // strict positions and have no additional arity limit.
+    inline: [Option<StrictInput<'a>>; 3],
+    more: Vec<StrictInput<'a>>,
+    _charge: Option<crate::selected_copy::ByteViewOutputCharge>,
+}
+
+impl<'a> StrictInputs<'a> {
+    fn bind(input: ScalarCallInput<'_, 'a>, work: &RowWork<'_>) -> Result<Self, KernelFailure> {
+        let mut strict = Self {
+            inline: [None; 3],
+            more: Vec::new(),
+            _charge: None,
+        };
+        let mut count = 0;
+        for (slot, (arg, ty)) in input
+            .arguments()
+            .iter()
+            .zip(input.contract().value_argument_types())
+            .enumerate()
         {
-            return Ok(true);
+            work.charge(1)?;
+            if !ty.nullable()
+                || !input
+                    .contract()
+                    .effects()
+                    .null_behavior
+                    .rejects_null_at(slot)
+            {
+                continue;
+            }
+            let entry = match ty.data_type() {
+                DataType::Null
+                | DataType::Dictionary(..)
+                | DataType::RunEndEncoded(..)
+                | DataType::Union(..) => StrictInput::Encoded(*arg),
+                _ => {
+                    let Some(nulls) = arg.array().nulls().filter(|nulls| nulls.null_count() != 0)
+                    else {
+                        continue;
+                    };
+                    StrictInput::Bitmap(*arg, nulls)
+                }
+            };
+            if let Some(place) = strict.inline.get_mut(count) {
+                *place = Some(entry)
+            } else {
+                if strict.more.is_empty() {
+                    let charge = crate::selected_copy::ByteViewOutputCharge::new(work.host)?;
+                    strict.more =
+                        super::values::scratch(input.arguments().len() - slot, &charge, work)?;
+                    strict._charge = Some(charge);
+                }
+                strict.more.push(entry);
+            }
+            count += 1;
         }
+        Ok(strict)
     }
-    Ok(false)
+    fn is_null(
+        &self,
+        ordinal: usize,
+        row: usize,
+        work: &RowWork<'_>,
+    ) -> Result<bool, KernelFailure> {
+        for input in self.inline.iter().flatten().chain(self.more.iter()) {
+            work.charge(1)?;
+            let is_null = match input {
+                StrictInput::Bitmap(arg, validity) => validity.is_null(arg.value_row(ordinal, row)),
+                StrictInput::Encoded(arg) => logical_is_null(
+                    arg.array().as_ref(),
+                    arg.value_row(ordinal, row),
+                    1,
+                    &mut work.checkpoints.borrow_mut(),
+                )?,
+            };
+            if is_null {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
 }
 
 fn record_error(
@@ -493,7 +606,11 @@ fn record_error(
 
 impl<F: Body> Instance<F> {
     fn evaluate_observed<'a>(
-        &mut self,
+        body: &F,
+        state: &F::State,
+        instance: &mut F::Instance,
+        comparison_allocator: Option<&crate::ComparisonAllocator>,
+        fund_output: bool,
         input: ScalarCallInput<'_, 'a>,
         work: &RowWork<'_>,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
@@ -504,10 +621,10 @@ impl<F: Body> Instance<F> {
             values: input.arguments(),
             types: &contract.selected().argument_types,
             slot: 0,
-            comparison: self.body.comparison(&self.state).map(|prepared| {
+            comparison: body.comparison(state).map(|prepared| {
                 super::comparison::ComparisonBinding {
                     prepared,
-                    allocator: self.comparison_allocator.as_ref(),
+                    allocator: comparison_allocator,
                     control: work.checkpoints.borrow().control(),
                 }
             }),
@@ -523,40 +640,54 @@ impl<F: Body> Instance<F> {
         } else {
             None
         };
+        let strict = StrictInputs::bind(input, work)?;
         let mut errors = Vec::new();
-        let plan =
-            if F::PREFLIGHT == TextPreflight::Batch && result_type.data_type() == &DataType::Utf8 {
-                let mut plan = super::bytes::PayloadPlan::new(selection.len(), work)?;
-                for (ordinal, row) in selection.iter().enumerate() {
-                    work.charge(1)?;
-                    if strict_null(input, ordinal, row, work)? {
-                        plan.push(None)?;
-                        continue;
-                    }
-                    let values = F::Inputs::read(&bound, ordinal, row, work)?;
-                    let (extent, failure) =
-                        fixed_result(self.body.measure(&self.state, values, work), ordinal, work)?;
-                    if let Some(error) = failure {
-                        record_error(
-                            &mut errors,
-                            error,
-                            false,
-                            selection.len(),
-                            &mut journal,
-                            work,
-                        )?;
-                    }
-                    plan.push(extent)?;
+        let plan = if matches!(F::PREFLIGHT, TextPreflight::Batch | TextPreflight::Total)
+            && let Some(layout) =
+                novarocks_value_arrays::ByteLayout::from_data_type(result_type.data_type())
+            && !layout.is_view()
+        {
+            let mut plan =
+                super::bytes::PayloadPlan::new(layout, selection.len(), F::PREFLIGHT, work)?;
+            for (ordinal, row) in selection.iter().enumerate() {
+                work.charge(1)?;
+                if strict.is_null(ordinal, row, work)? {
+                    plan.push(ordinal, None, true)?;
+                    continue;
                 }
-                plan.validate()?;
-                Some(plan)
-            } else {
-                None
-            };
+                let values = F::Inputs::read(&bound, ordinal, row, work)?;
+                let (extent, failure) =
+                    fixed_result(body.measure(state, values, work), ordinal, work)?;
+                if let Some(error) = failure {
+                    record_error(
+                        &mut errors,
+                        error,
+                        false,
+                        selection.len(),
+                        &mut journal,
+                        work,
+                    )?;
+                }
+                plan.push(ordinal, extent, false)?;
+            }
+            plan.validate()?;
+            Some(plan)
+        } else {
+            None
+        };
         let layout = F::Output::profile(result_type);
-        let bounded = layout.is_some() && F::Inputs::READER.fixed_diagnostics();
-        let funding = if self.fund_output {
+        let bounded =
+            layout.is_some() && (F::Inputs::PATTERN || F::Inputs::READER.fixed_diagnostics());
+        let funding = if fund_output {
             super::fixed::Funding::prepare(layout, selection.len(), work)?
+        } else {
+            None
+        };
+        let expected_errors = F::Inputs::width_errors(&bound, selection, work)?;
+        let _error_storage = if let Some(count) = expected_errors.filter(|count| *count != 0) {
+            let charge = crate::selected_copy::ByteViewOutputCharge::new(work.host)?;
+            errors = super::values::scratch(count, &charge, work)?;
+            Some(charge)
         } else {
             None
         };
@@ -566,25 +697,30 @@ impl<F: Body> Instance<F> {
             plan.as_ref().map(|plan| plan.total),
             work,
         )?;
+        let mut skipped = plan
+            .iter()
+            .flat_map(|plan| plan.skipped.iter())
+            .copied()
+            .peekable();
         for (ordinal, row) in selection.iter().enumerate() {
             work.charge(1)?;
-            let measured = if let Some(plan) = &plan {
-                let Some(bytes) = plan.rows[ordinal] else {
+            let measured = if let Some(rows) = plan.as_ref().and_then(|plan| plan.rows.as_ref()) {
+                let Some(bytes) = rows[ordinal] else {
                     F::Output::null(&mut output, work)?;
                     continue;
                 };
                 Some(bytes)
             } else {
-                if strict_null(input, ordinal, row, work)? {
+                if skipped.next_if_eq(&ordinal).is_some() || strict.is_null(ordinal, row, work)? {
                     F::Output::null(&mut output, work)?;
                     continue;
                 }
                 None
             };
             let call = InvokeRow {
-                body: self.body.as_ref(),
-                state: self.state.as_ref(),
-                instance: &mut self.instance,
+                body,
+                state,
+                instance,
                 bound: &bound,
                 measured,
                 ordinal,
@@ -600,6 +736,9 @@ impl<F: Body> Instance<F> {
                     work,
                 )?;
             }
+        }
+        if expected_errors.is_some_and(|count| count != errors.len()) {
+            return Err(invalid("fixed width decoder changed its error count"));
         }
         let mut array = F::Output::finish(output, input, work)?;
         if let Some(funding) = funding {
@@ -654,6 +793,7 @@ impl Inputs for () {
 impl<A: Inputs, B: Inputs> Inputs for (A, B) {
     const JSON: bool = A::JSON || B::JSON;
     const READER: RowInput = RowInput::Pair(&A::READER, &B::READER);
+    const PATTERN: bool = A::PATTERN || B::PATTERN;
     type Bound<'batch> = (A::Bound<'batch>, B::Bound<'batch>);
 
     fn validate(
@@ -710,8 +850,9 @@ impl<T: super::fixed::ScalarPrimitive> Inputs for Primitive<T> {
 
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()
@@ -859,8 +1000,9 @@ impl Inputs for Boolean {
 
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()
@@ -961,8 +1103,9 @@ impl<const LEGACY: bool> Inputs for TemporalEndpoint<LEGACY> {
 
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let (arg, ty) = next_argument(args)?;
         let temporal = endpoint::<LEGACY>(ty)
             .and_then(TemporalCastType::temporal)

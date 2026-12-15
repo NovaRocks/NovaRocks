@@ -51,7 +51,7 @@ pub struct RpcClient {
     worker_process_id: Option<WorkerProcessId>,
 }
 
-/// Classification is made at the local dispatch boundary, never by parsing
+/// Classification is made at the local send boundary, never by parsing
 /// an error string. Receiver-authored refusals travel in the typed response.
 #[derive(Clone, Debug)]
 pub(crate) enum ExchangeRpcFailure {
@@ -124,7 +124,7 @@ impl RpcClient {
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(ExchangeRpcFailure::NotProcessed("exchange stopped before dispatch".into())),
+                _ = stop.cancelled() => return Err(ExchangeRpcFailure::NotProcessed("exchange stopped before send".into())),
                 result = self.make_deadline_async_client("exchange unit", RpcMethod::DeliverExchangeUnit, deadline) => {
                     result.map_err(|error| ExchangeRpcFailure::NotProcessed(error.into_boxed_str()))?
                 }
@@ -132,7 +132,7 @@ impl RpcClient {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 return Err(ExchangeRpcFailure::NotProcessed(
-                    "exchange deadline elapsed before dispatch".into(),
+                    "exchange deadline elapsed before send".into(),
                 ));
             }
             let mut request = Request::new(value);
@@ -141,7 +141,7 @@ impl RpcClient {
             // scope; no detached subrequest outlives the outer activity owner.
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(ExchangeRpcFailure::Unknown("exchange stopped after dispatch".into())),
+                _ = stop.cancelled() => Err(ExchangeRpcFailure::Unknown("exchange stopped during send".into())),
                 result = tokio::time::timeout_at(deadline, client.deliver_exchange_unit(request)) => {
                     result.map_err(|_| ExchangeRpcFailure::Unknown("exchange unit transmission deadline elapsed".into()))?
                         .map(|response| response.into_inner()).map_err(exchange_rpc_status)
@@ -168,7 +168,7 @@ impl RpcClient {
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(ExchangeRpcFailure::NotProcessed("exchange demand stopped before dispatch".into())),
+                _ = stop.cancelled() => return Err(ExchangeRpcFailure::NotProcessed("exchange demand stopped before send".into())),
                 result = self.make_deadline_async_client("exchange demand", RpcMethod::RegisterExchangeDemand, deadline) => {
                     result.map_err(|error| ExchangeRpcFailure::NotProcessed(error.into_boxed_str()))?
                 }
@@ -176,14 +176,14 @@ impl RpcClient {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 return Err(ExchangeRpcFailure::NotProcessed(
-                    "exchange deadline elapsed before dispatch".into(),
+                    "exchange deadline elapsed before send".into(),
                 ));
             }
             let mut request = Request::new(value);
             request.set_timeout(remaining);
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(ExchangeRpcFailure::Unknown("exchange demand stopped after dispatch".into())),
+                _ = stop.cancelled() => Err(ExchangeRpcFailure::Unknown("exchange demand stopped during send".into())),
                 result = tokio::time::timeout_at(deadline, client.register_exchange_demand(request)) => {
                     result.map_err(|_| ExchangeRpcFailure::Unknown("exchange demand transmission deadline elapsed".into()))?
                         .map(|response| response.into_inner()).map_err(exchange_rpc_status)
@@ -210,7 +210,7 @@ impl RpcClient {
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(tonic::Status::cancelled("exchange subscription stopped before dispatch")),
+                _ = stop.cancelled() => return Err(tonic::Status::cancelled("exchange subscription stopped before send")),
                 result = self.make_deadline_async_client("exchange grant subscription", RpcMethod::SubscribeExchangeGrants, deadline) => {
                     result.map_err(tonic::Status::unavailable)?
                 }
@@ -609,7 +609,7 @@ mod exchange_unit_call_tests {
     }
 
     #[tokio::test]
-    async fn connection_refusal_before_dispatch_is_not_processed() {
+    async fn connection_refusal_before_send_is_not_processed() {
         let endpoint = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             novarocks_cluster_types::RpcEndpoint::from_socket_addr(listener.local_addr().unwrap())

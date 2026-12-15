@@ -69,7 +69,7 @@ pub(crate) trait Publisher: Send + Sync {
         None
     }
     /// Encode and bound the complete recovery ledger before publication becomes
-    /// possible. Failure here is definitely undispatched.
+    /// possible. Failure here is definitely unsent.
     fn preflight_recovery(
         &self,
         request: &FrozenRequest,
@@ -94,10 +94,10 @@ pub(crate) trait Publisher: Send + Sync {
         )
     }
     /// Consume one complete request and issue at most one external mutation.
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof>;
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof>;
 }
 
-/// The retained OCC entrance has one direct catalog dispatch per attempt.
+/// The retained OCC entrance has one direct catalog send per attempt.
 /// It shares staging and retry with owner publication without changing topology.
 /// Pure preflight stays inline. Only a real asynchronous scoped phase owns
 /// an independently quoted Box pointee; forwarding creates no hidden heap work.
@@ -164,7 +164,7 @@ async fn bind_preparation_original<R: Clone + Send + Sync + 'static>(
 pub(crate) type RecoveryPreflight =
     std::sync::Arc<dyn Fn(&FrozenRequest, &IcebergCommitOperation) -> Result<()> + Send + Sync>;
 
-/// Dispatch through the same owner while preserving one observed expiry base.
+/// Send through the same owner while preserving one observed expiry base.
 #[cfg(test)]
 pub(crate) struct PinnedExpiryPublisher<'a> {
     pub inner: std::sync::Arc<dyn Publisher + 'a>,
@@ -196,8 +196,8 @@ impl Publisher for PinnedExpiryPublisher<'_> {
     ) -> crate::commit::attempt::RecoveryPreflightFuture<'a> {
         self.inner.preflight_recovery_in(request, operation)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-        self.inner.dispatch_once(request).await
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+        self.inner.send_once(request).await
     }
 }
 
@@ -281,7 +281,7 @@ impl RetryPolicy {
     pub(crate) fn backoff(self, retry: u32) -> Duration {
         let ceiling = self.backoff_ceiling(retry);
         // The property lower/upper bounds remain hard bounds. Jitter does not
-        // grant extra retry time or affect an already-dispatched request.
+        // grant extra retry time or affect an already-sent request.
         let millis = rand::Rng::gen_range(
             &mut rand::thread_rng(),
             self.min_wait.as_millis()..=ceiling.as_millis(),
@@ -297,7 +297,7 @@ impl RetryPolicy {
     }
 }
 
-/// Neither cancellation nor elapsed retry time interrupts an already-issued dispatch.
+/// Neither cancellation nor elapsed retry time interrupts an already-issued send.
 /// Once publication is possible, its typed outcome alone decides cleanup and retry.
 // Design: ADR-0234 (docs/adr/ADR-0234-operation-owned-artifacts-and-bounded-publication-facts.md)
 #[derive(Clone, Copy)]
@@ -324,7 +324,7 @@ pub(crate) async fn run(
     )
     .await
 }
-/// Same algorithm and one dispatch, returning only after the true publication
+/// Same algorithm and one send, returning only after the true publication
 /// frontier. Its checked journal retains the exact published object set; the
 /// caller's same original operation must later drive cleanup to actual exit.
 pub(crate) async fn run_to_committed_frontier(
@@ -358,7 +358,7 @@ async fn run_in_phase(
     if let Err(error) = operation.enter_commit_loop() {
         // Re-entry is an implementation error, not another cleanup opportunity.
         return Report {
-            publication: PublicationOutcome::KnownUncommitted(before_dispatch_failure(&error)),
+            publication: PublicationOutcome::KnownUncommitted(before_send_failure(&error)),
             cleanup: IcebergCleanupReport::NotAttempted,
         };
     }
@@ -380,22 +380,22 @@ async fn run_in_phase(
     let deadline = retry_deadline.unwrap_or(request_deadline);
     let commit_operation = intent.protocol().operation();
     if let Err(error) = operation.bind_preparation_deadline(deadline) {
-        return rejected(operation, before_dispatch_failure(&error)).await;
+        return rejected(operation, before_send_failure(&error)).await;
     }
     let mut attempt_number = 0;
     let mut captured_merge_policy = None;
     loop {
         // This segment covers only preparation. Returning from the helper
-        // releases its observation guard before dispatch or rejected cleanup.
+        // releases its observation guard before send or rejected cleanup.
         let prepared = operation
             .runtime()
             .observe_preparation_async(
                 async {
                     check_window(operation, started, policy)
-                        .map_err(|error| before_dispatch_failure(&error))?;
+                        .map_err(|error| before_send_failure(&error))?;
                     let attempt = operation
                         .begin_attempt()
-                        .map_err(|error| before_dispatch_failure(&error))?;
+                        .map_err(|error| before_send_failure(&error))?;
                     let loaded = if intent.shape() == RequestShape::DocumentExpiry {
                         publisher.pinned_expiry_base().ok_or_else(|| {
                             Error::new(
@@ -418,10 +418,10 @@ async fn run_in_phase(
                                 "Iceberg commit target table does not exist",
                             );
                         }
-                        before_dispatch_failure(&error)
+                        before_send_failure(&error)
                     })?;
                     check_window(operation, started, policy)
-                        .map_err(|error| before_dispatch_failure(&error))?;
+                        .map_err(|error| before_send_failure(&error))?;
                     let (request, retained) = prepare(
                         &attempt,
                         intent,
@@ -432,20 +432,20 @@ async fn run_in_phase(
                     )
                     .await?;
                     check_window(operation, started, policy)
-                        .map_err(|error| before_dispatch_failure(&error))?;
+                        .map_err(|error| before_send_failure(&error))?;
                     let mut original_request = Some(request);
                     publisher
                         .preflight_recovery_in(&mut original_request, operation)
                         .await
-                        .map_err(|error| before_dispatch_failure(&error))?;
+                        .map_err(|error| before_send_failure(&error))?;
                     let request = original_request.ok_or_else(|| {
-                        before_dispatch_failure(&Error::new(
+                        before_send_failure(&Error::new(
                             ErrorKind::DataInvalid,
                             "Preflight did not return its original frozen request",
                         ))
                     })?;
                     check_window(operation, started, policy)
-                        .map_err(|error| before_dispatch_failure(&error))?;
+                        .map_err(|error| before_send_failure(&error))?;
                     Ok::<_, ConnectorMutationFailure>((attempt, request, retained))
                 },
                 |failure| failure.clone(),
@@ -463,7 +463,7 @@ async fn run_in_phase(
                 return rejected(operation, failure).await;
             }
         };
-        match publisher.dispatch_once(request).await {
+        match publisher.send_once(request).await {
             CatalogOutcome::KnownCommitted { receipt, .. } => {
                 return Report {
                     publication: PublicationOutcome::Committed(receipt),
@@ -499,7 +499,7 @@ async fn run_in_phase(
                 if let Err(error) =
                     operation.retire_attempt_bound_artifacts(attempt.attempt_token())
                 {
-                    return rejected(operation, before_dispatch_failure(&error)).await;
+                    return rejected(operation, before_send_failure(&error)).await;
                 }
                 let wait = policy.backoff(attempt_number);
                 let left = policy.total_timeout.saturating_sub(started.elapsed());
@@ -516,12 +516,12 @@ async fn run_in_phase(
                 // Retired objects remain owned until a terminal result. Backoff starts no deletion.
                 if let Err(error) = operation
                     .runtime()
-                    .observe_preparation_async(operation.pause(wait), before_dispatch_failure)
+                    .observe_preparation_async(operation.pause(wait), before_send_failure)
                     .await
                 {
                     let failure = classify_retry_deadline(
                         commit_operation,
-                        before_dispatch_failure(&error),
+                        before_send_failure(&error),
                         retry_deadline,
                         attempt_number + 1,
                     );
@@ -538,7 +538,7 @@ async fn run_in_phase(
                             .dependencies()
                             .contains(&super::model::Dependency::RefUnchanged)) =>
             {
-                // One diagnostic observation cannot authorize another prepare or dispatch.
+                // One diagnostic observation cannot authorize another prepare or send.
                 // Its failure/cancellation never changes the already-known disposition.
                 let failure =
                     diagnose_known_ref_conflict(intent, &attempt, publisher, failure).await;
@@ -718,7 +718,7 @@ async fn prepare(
     if !protocol.requires_target_branch() {
         attempt
             .check_stage_snapshot_ids(metadata)
-            .map_err(|error| before_dispatch_failure(&error))?;
+            .map_err(|error| before_send_failure(&error))?;
     }
     if let StagingBase::Existing { metadata, .. } = &base {
         if intent.target().uuid != Some(metadata.uuid()) {
@@ -738,7 +738,7 @@ async fn prepare(
                 .map_err(|detail| validation_failure(protocol.operation(), detail))?;
             attempt
                 .check_stage_snapshot_ids(metadata)
-                .map_err(|error| before_dispatch_failure(&error))?;
+                .map_err(|error| before_send_failure(&error))?;
         }
         let parent = metadata
             .snapshot_for_ref(intent.target_ref())
@@ -746,7 +746,7 @@ async fn prepare(
         let verdict = if matches!(intent.protocol().window(), WindowValidation::RowDelta(_)) {
             let removed_data = attempt
                 .row_delta_removed_data()
-                .map_err(|error| before_dispatch_failure(&error))?;
+                .map_err(|error| before_send_failure(&error))?;
             dependency::validate_with_removed_data(
                 intent,
                 metadata,
@@ -758,7 +758,7 @@ async fn prepare(
         } else {
             dependency::validate(intent, metadata, parent, attempt).await
         }
-        .map_err(|error| before_dispatch_failure(&error))?;
+        .map_err(|error| before_send_failure(&error))?;
         match verdict {
             Verdict::Holds => {}
             Verdict::ValidationConflict(failure) => return Err(failure),
@@ -783,7 +783,7 @@ async fn prepare(
         requirement
             .check(Some(metadata))
             .map_err(|error| validation_failure(protocol.operation(), error.to_string()))?;
-        // Check and dispatch the same rule. A metadata-only change can occur
+        // Check and send the same rule. A metadata-only change can occur
         // after preparing against B without advancing the target ref.
         prefix.requirements.push(requirement);
     }
@@ -794,19 +794,19 @@ async fn prepare(
         attempt.io_window_width(),
         captured_merge_policy,
     )
-    .map_err(|e| before_dispatch_failure(&e))?;
+    .map_err(|e| before_send_failure(&e))?;
     engine
         .stage_change(prefix)
-        .map_err(|e| before_dispatch_failure(&e))?;
+        .map_err(|e| before_send_failure(&e))?;
     for preparer in preparers {
         engine
             .stage(*preparer)
             .await
-            .map_err(|e| before_dispatch_failure(&e))?;
+            .map_err(|e| before_send_failure(&e))?;
     }
     let request = engine
         .freeze()
-        .map_err(|error| before_dispatch_failure(&error))?;
+        .map_err(|error| before_send_failure(&error))?;
     let retained = request.artifacts().references().clone();
     Ok((request, retained))
 }
@@ -822,8 +822,8 @@ pub(crate) async fn rejected(
 }
 
 /// The error's typed source preserves cancellation/deadline through the format adapter.
-/// Preparation and load failures are proven undispatched regardless of their wording.
-pub(crate) fn before_dispatch_failure(error: &Error) -> ConnectorMutationFailure {
+/// Preparation and load failures are proven unsent regardless of their wording.
+pub(crate) fn before_send_failure(error: &Error) -> ConnectorMutationFailure {
     use std::error::Error as _;
     let mut source = error.source();
     while let Some(cause) = source {

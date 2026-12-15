@@ -36,7 +36,7 @@ async fn already_written_compact_manifests_reuse_physical_paths_after_conflict()
     let publisher = ControlledPublisher::new(
         &fixture,
         base,
-        Dispatch::ConflictThen(Box::new(raced.clone())),
+        SendScenario::ConflictThen(Box::new(raced.clone())),
     );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
@@ -127,7 +127,7 @@ async fn format_upgrade_reauthors_pending_v1_sequence_inheritance() {
     let publisher = ControlledPublisher::new(
         &fixture,
         base,
-        Dispatch::ConflictThen(Box::new(raced.clone())),
+        SendScenario::ConflictThen(Box::new(raced.clone())),
     );
     let report = run(
         &fixture.operation,
@@ -207,7 +207,7 @@ async fn registered_manifests_preserve_source_and_snapshot_on_retry_and_v1_upgra
             .unwrap();
         let trace = Arc::new(Mutex::new(Vec::new()));
         let publisher =
-            ControlledPublisher::new(&fixture, base, Dispatch::ConflictThen(Box::new(latest)));
+            ControlledPublisher::new(&fixture, base, SendScenario::ConflictThen(Box::new(latest)));
         let report = crate::fs_io::TEST_STORAGE_REQUESTS
             .scope(trace.clone(), async {
                 run(

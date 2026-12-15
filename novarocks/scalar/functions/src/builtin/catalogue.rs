@@ -38,7 +38,6 @@ use arrow_schema::DataType;
 use super::intrinsic::{BuiltinDisposition, builtin_disposition};
 #[cfg(test)]
 use super::resolver::ResolveError;
-use super::string_binary::ByteOperation;
 use super::{registry, resolver};
 use crate::binding_control::{self, ScalarCarriers, ScalarTypes};
 use crate::scalar_construction::{borrow_creator, with_binding_creation};
@@ -1146,9 +1145,6 @@ fn scalar_result_nullable_from_types(
             child_nullable
                 || nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
         }
-        super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE => {
-            nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
-        }
         // FIELD returns zero for NULL or absence, and a non-NULL first-match index otherwise.
         // A NULL predicate fails the assertion; successful evaluations are true.
         "assert_true"
@@ -1183,15 +1179,9 @@ fn scalar_result_nullable_from_types(
         // its declared argument types -- passes its arguments' nullability
         // through. Everything else is nullable.
         name if TOTAL_SCALAR_FUNCTIONS.contains(&name)
-            || ByteOperation::from_name(name).is_some()
             || matches!(
                 name,
-                "url_encode"
-                    | "url_decode"
-                    | "regexp_count"
-                    | "regexp_position"
-                    | "regexp_extract_all"
-                    | "regexp_replace"
+                "regexp_count" | "regexp_position" | "regexp_extract_all" | "regexp_replace"
             ) =>
         {
             nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
@@ -1217,7 +1207,8 @@ fn scalar_result_nullable_from_types(
 /// wrong about a name that is *absent* costs only an optimization. The
 /// aggregate side already defaults the same way.
 const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
-    "length", "strpos", "lcase", "lower", "ucase", "upper", "isnull",
+    // A null test is the one thing that is never null.
+    "isnull",
 ];
 
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {
@@ -3156,7 +3147,6 @@ impl FunctionBindingResolver for BuiltinDynamicScalarResolver {
 
 pub(super) fn returns_null_on_unknown(
     name: &str,
-    signature: &str,
     actuals: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
@@ -3166,7 +3156,7 @@ pub(super) fn returns_null_on_unknown(
     ) {
         return Ok(true);
     }
-    let Some(effects) = scalar_overload_effects(name, signature) else {
+    let Some(effects) = scalar_overload_effects(name) else {
         return Ok(false);
     };
     crate::overload_selection::returns_null_on_unknown(
@@ -3179,7 +3169,6 @@ pub(super) fn returns_null_on_unknown(
 
 fn scalar_overload_effects(
     name: &str,
-    signature: &str,
 ) -> Option<novarocks_scalar_types::FunctionEffectDeclaration> {
     match name {
         name if super::window_ranking_owner::operation(name).is_some() => {
@@ -3202,57 +3191,8 @@ fn scalar_overload_effects(
                 super::control_owner::operation(name).expect("matched control operation"),
             ))
         }
-        name if let Some(operation) = ByteOperation::from_name(name) => Some(
-            super::string_binary::byte_operation_effects(operation, signature),
-        ),
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
-        }
-        super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE => {
-            Some(super::like_escape_owner::effects(name, signature))
-        }
-        "chr" | "codepoint" => Some(super::string_measure_owner::codepoint_effects()),
-        name if super::string_measure_owner::operation(name).is_some() => {
-            Some(super::string_measure_owner::effects())
-        }
-        "normalize" => Some(super::string_case_owner::normalize_effects()),
-        name if super::string_case_owner::operation(name).is_some() => {
-            Some(super::string_case_owner::effects())
-        }
-        name @ "concat" => super::string_concat_owner::overload_kind(name, signature)
-            .map(super::string_concat_owner::effects),
-        name if super::string_trim_owner::operation(name).is_some() => {
-            Some(super::string_trim_owner::effects())
-        }
-        name if super::string_translate_owner::operation(name).is_some() => {
-            Some(super::string_translate_owner::effects())
-        }
-        name if super::string_url_encode_owner::operation(name).is_some() => {
-            Some(super::string_url_encode_owner::effects())
-        }
-        name if let Some(operation) = super::string_parse_url_owner::operation(name) => {
-            Some(super::string_parse_url_owner::effects(operation))
-        }
-        name if super::string_substring_owner::operation(name).is_some() => {
-            Some(super::string_substring_owner::effects())
-        }
-        "strpos" => Some(super::string_locate_owner::strpos_effects(
-            if signature.contains(",i64)") { 3 } else { 2 },
-        )),
-        name if super::string_initcap_owner::operation(name).is_some() => {
-            Some(super::string_initcap_owner::effects())
-        }
-        name if super::string_pad_owner::operation(name).is_some() => {
-            Some(super::string_pad_owner::trino_effects())
-        }
-        name if super::string_replace_owner::operation(name).is_some() => {
-            Some(super::string_replace_owner::effects())
-        }
-        name if super::string_split_part_owner::operation(name).is_some() => {
-            Some(super::string_split_part_owner::trino_effects())
-        }
-        name if super::string_concat_ws_owner::operation(name).is_some() => {
-            Some(super::string_concat_ws_owner::trino_effects(signature))
         }
         "slice" => Some(super::array_slice_owner::effects()),
         "repeat" => Some(super::array_generation_owner::effects(name)),
@@ -3314,7 +3254,7 @@ pub(super) fn scalar_definition_parts(
             .into_iter()
             .zip(signatures)
             .map(|(identity, signature)| {
-                let effects = scalar_overload_effects(name, signature);
+                let effects = scalar_overload_effects(name);
                 FunctionOverloadDeclaration {
                     semantics: effects
                         .as_ref()
@@ -3556,6 +3496,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     super::array_structure_owner::register_reverse(builder)?;
+    super::array_concat_owner::register(builder)?;
     builder.register(super::in_list_owner::definition()?)?;
     super::collection_lambda::register(builder, Some(super::collection_lambda::prepare_kernel))?;
     builder.register(super::array_generation_owner::sequence_definition()?)?;
@@ -3668,58 +3609,8 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::control_owner::operation(name).is_some() => {
                 super::control_owner::definition(name, declaration, resolver)?
             }
-            name if let Some(operation) = ByteOperation::from_name(name) => {
-                super::string_binary::byte_operation_definition(
-                    operation,
-                    name,
-                    declaration,
-                    resolver,
-                )?
-            }
             crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
                 super::json_canonical_owner::definition(&name, declaration, resolver)?
-            }
-            name @ (super::like_escape_owner::BOOLEAN_NOT | super::like_escape_owner::LIKE) => {
-                super::like_escape_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_measure_owner::operation(name).is_some() => {
-                super::string_measure_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_case_owner::operation(name).is_some() => {
-                super::string_case_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_concat_owner::operation(name).is_some() => {
-                super::string_concat_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_trim_owner::operation(name).is_some() => {
-                super::string_trim_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_translate_owner::operation(name).is_some() => {
-                super::string_translate_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_url_encode_owner::operation(name).is_some() => {
-                super::string_url_encode_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_substring_owner::operation(name).is_some() => {
-                super::string_substring_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_locate_owner::operation(name).is_some() => {
-                super::string_locate_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_initcap_owner::operation(name).is_some() => {
-                super::string_initcap_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_pad_owner::operation(name).is_some() => {
-                super::string_pad_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_replace_owner::operation(name).is_some() => {
-                super::string_replace_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_split_part_owner::operation(name).is_some() => {
-                super::string_split_part_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_concat_ws_owner::operation(name).is_some() => {
-                super::string_concat_ws_owner::definition(name, declaration, resolver)?
             }
             "slice" => super::array_slice_owner::definition(&name, declaration, resolver)?,
             "repeat" => {
@@ -3749,9 +3640,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             }
             name if super::collection_cardinality_owner::operation(name).is_some() => {
                 super::collection_cardinality_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_parse_url_owner::operation(name).is_some() => {
-                super::string_parse_url_owner::definition(name, declaration, resolver)?
             }
             "sleep" => super::sleep_owner::definition(declaration, resolver)?,
             _ => FunctionDefinition::bound_with_owner(
@@ -4767,11 +4655,6 @@ mod tests {
         use novarocks_scalar_types::FunctionIntrinsicRowError as Own;
         let catalog = build_builtin_engine_function_catalog().unwrap();
         for (name, arguments, expected) in [
-            (
-                "lower",
-                vec![value_argument(DataType::Utf8, true, None)],
-                Own::NoRowError,
-            ),
             (
                 "assert_true",
                 vec![value_argument(DataType::Boolean, true, None)],

@@ -229,7 +229,7 @@ impl ManagementObservationState {
             if effect.responsibility().target() != &target {
                 return Err(ManagementObservationError::EffectTargetMismatch);
             }
-            if effect.responsibility().dispatching_incarnation() != previous_incarnation {
+            if effect.responsibility().originating_incarnation() != previous_incarnation {
                 return Err(ManagementObservationError::InvalidRecoveryBarrier);
             }
             if !identities.insert(effect.responsibility().identity()) {

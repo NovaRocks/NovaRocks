@@ -300,7 +300,7 @@ async fn catalog_activity_snapshot(
                 })
                 .collect();
             Json(CatalogActivityManagementSnapshot {
-                schema_version: 1,
+                schema_version: 2,
                 catalogs,
                 phases,
                 unsupported_catalogs,
@@ -993,21 +993,39 @@ mod tests {
                 ConnectorInstanceId::parse(name).unwrap(),
                 uuid::Uuid::now_v7(),
             );
+            let phases = [
+                P::Bridge,
+                P::PublicationPreparation,
+                P::PublicationExecution,
+            ]
+            .map(|phase| CatalogPhaseActivity {
+                phase,
+                inflight,
+                started: inflight,
+                exited: 0,
+                elapsed_count: 0,
+                elapsed_sum_ns: 0,
+                elapsed_max_ns: 0,
+            })
+            .to_vec();
+            let events = CatalogActivityEvents {
+                publication_preparation_cancelled: 1,
+                publication_preparation_timed_out: 2,
+                ..Default::default()
+            };
             let snapshot = CatalogActivitySnapshot {
                 provider_id: "iceberg".into(),
                 catalog: name.into(),
                 source_entry_id: identity.source_entry_id(),
-                phases: vec![CatalogPhaseActivity {
-                    phase: P::Bridge,
-                    inflight,
-                    started: inflight,
-                    exited: 0,
-                    elapsed_count: 0,
-                    elapsed_sum_ns: 0,
-                    elapsed_max_ns: 0,
-                }],
-                events: CatalogActivityEvents::default(),
-                generations: Vec::new(),
+                generations: vec![
+                    novarocks_connector_api::connector::CatalogGenerationActivity {
+                        generation: None,
+                        phases: phases.clone(),
+                        events: events.clone(),
+                    },
+                ],
+                phases,
+                events,
             };
             sources.push(CatalogActivitySource {
                 identity,
@@ -1059,6 +1077,23 @@ mod tests {
         let document: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(document["catalogs"].as_array().unwrap().len(), 3);
         assert_eq!(document["unsupported_catalogs"], 1);
+        assert_eq!(document["schema_version"], 2);
+        let scope = &document["catalogs"][0]["observation"];
+        for sample in [&document, scope, &scope["generations"][0]] {
+            for name in ["publication_preparation", "publication_execution"] {
+                let phase = sample["phases"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|p| p["phase"] == name)
+                    .unwrap();
+                assert_eq!(phase["inflight"], 2);
+            }
+        }
+        for sample in [scope, &scope["generations"][0]] {
+            assert_eq!(sample["events"]["publication_preparation_cancelled"], 1);
+            assert_eq!(sample["events"]["publication_preparation_timed_out"], 2);
+        }
         assert_eq!(document["phases"][P::Bridge as usize]["inflight"], 2);
         assert_eq!(document["catalogs"][0]["current"], false);
         assert_eq!(

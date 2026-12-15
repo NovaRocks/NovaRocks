@@ -41,7 +41,7 @@ use crate::rest_protocol::attempt::{AttemptFailure, SessionGate, ensure_session}
 use crate::rest_protocol::auth::RestAuthOwner;
 use crate::rest_protocol::binding::SessionBinding;
 use crate::rest_protocol::deferred::{FrozenLoadTable, RestDelegation};
-use crate::rest_protocol::evidence::DispatchStage;
+use crate::rest_protocol::evidence::RestSendStage;
 use crate::rest_protocol::http::{RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ViewSink};
 use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink};
@@ -639,7 +639,7 @@ impl RestEndpoints {
             )
             .await?;
         match (stage, body) {
-            (DispatchStage::Status { code: 200, .. }, Some(body)) => {
+            (RestSendStage::Status { code: 200, .. }, Some(body)) => {
                 let etag = body.header(reqwest::header::ETAG).cloned();
                 let response: LoadTableResult = decode_document(OPERATION, body, true).await?;
                 let (table, delegation) =
@@ -650,18 +650,18 @@ impl RestEndpoints {
                     etag,
                 })
             }
-            (DispatchStage::Status { code: 304, .. }, _) if etag.is_some() => {
+            (RestSendStage::Status { code: 304, .. }, _) if etag.is_some() => {
                 Ok(ConditionalTableLoad::NotModified)
             }
-            (DispatchStage::Status { code: 304, .. }, _) => Err(unavailable(
+            (RestSendStage::Status { code: 304, .. }, _) => Err(unavailable(
                 "Iceberg REST load table returned 304 without a conditional request".into(),
             )),
-            (DispatchStage::Status { code: 403, .. }, _) => Err(ConnectorError::new(
+            (RestSendStage::Status { code: 403, .. }, _) => Err(ConnectorError::new(
                 ConnectorErrorKind::PermissionDenied,
                 "Iceberg REST load table was denied with HTTP 403",
             )),
-            (DispatchStage::Status { code: 404, .. }, _) => Err(not_found(OPERATION)),
-            (DispatchStage::Status { code, .. }, _) => Err(status_error(OPERATION, code)),
+            (RestSendStage::Status { code: 404, .. }, _) => Err(not_found(OPERATION)),
+            (RestSendStage::Status { code, .. }, _) => Err(status_error(OPERATION, code)),
             _ => Err(unavailable(
                 "Iceberg REST load table failed without a complete response".into(),
             )),
@@ -1157,12 +1157,12 @@ impl RestEndpoints {
             .send_once(Ok(RestRequest::new(method, url, headers)), success, context)
             .await?;
         match (stage, body) {
-            (DispatchStage::Status { code, .. }, Some(body)) => Ok(Answer::Success { code, body }),
-            (DispatchStage::Status { code, .. }, None) => Ok(Answer::Status(code)),
-            (DispatchStage::NotWritten(cause), _) => Err(unavailable(format!(
+            (RestSendStage::Status { code, .. }, Some(body)) => Ok(Answer::Success { code, body }),
+            (RestSendStage::Status { code, .. }, None) => Ok(Answer::Status(code)),
+            (RestSendStage::NotWritten(cause), _) => Err(unavailable(format!(
                 "Iceberg REST {operation} failed before the request was written ({cause:?})"
             ))),
-            (DispatchStage::WrittenNoStatus(cause), _) => Err(unavailable(format!(
+            (RestSendStage::WrittenNoStatus(cause), _) => Err(unavailable(format!(
                 "Iceberg REST {operation} failed without a response ({cause:?})"
             ))),
         }
@@ -1274,8 +1274,8 @@ pub(crate) async fn acquire_routed_with_access(
         )
         .await?;
     let body = match (stage, body) {
-        (DispatchStage::Status { .. }, Some(body)) => body,
-        (DispatchStage::Status { code, .. }, None) => {
+        (RestSendStage::Status { .. }, Some(body)) => body,
+        (RestSendStage::Status { code, .. }, None) => {
             if deployment.is_some() && matches!(code, 401 | 403 | 419) {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::PermissionDenied,
@@ -1284,12 +1284,12 @@ pub(crate) async fn acquire_routed_with_access(
             }
             return Err(retryable(status_error(OPERATION, code)));
         }
-        (DispatchStage::NotWritten(cause), _) => {
+        (RestSendStage::NotWritten(cause), _) => {
             return Err(retryable(unavailable(format!(
                 "Iceberg REST {OPERATION} failed before the request was written ({cause:?})"
             ))));
         }
-        (DispatchStage::WrittenNoStatus(cause), _) => {
+        (RestSendStage::WrittenNoStatus(cause), _) => {
             return Err(retryable(unavailable(format!(
                 "Iceberg REST {OPERATION} failed without a response ({cause:?})"
             ))));

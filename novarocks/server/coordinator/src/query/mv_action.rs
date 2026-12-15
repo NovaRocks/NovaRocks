@@ -499,7 +499,7 @@ impl MvCommandOriginal {
     }
     fn observed_effect(&self) -> Option<StatementExternalEffectDisposition> {
         // Each retained original owns its current publication knowledge. A
-        // dispatched operation may still prove KnownUncommitted or NoOp; its
+        // possibly sent operation may still prove KnownUncommitted or NoOp; its
         // provisional Unknown must not become a second, permanent fact here.
         // Retired originals remain retained, including after physical close,
         // so prior steps still contribute their own actual effects.

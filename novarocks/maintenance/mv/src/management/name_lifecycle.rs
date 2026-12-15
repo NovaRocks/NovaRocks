@@ -232,7 +232,7 @@ impl NameLifecycle {
             return;
         };
         if disposition == EffectDisposition::CommitUnknown && self.keep_startup_name_barrier {
-            // The original holder can still dispatch later stages until it reports
+            // The original holder can still send later stages until it reports
             // the terminal outcome or drops. Measure from that boundary.
             effect.unknown = true;
             effect.until = self

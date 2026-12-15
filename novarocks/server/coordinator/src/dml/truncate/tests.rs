@@ -240,18 +240,18 @@ fn direct_truncate_uses_data_mutation_marker_family() {
 }
 
 #[test]
-fn planned_truncate_does_not_dispatch_until_the_second_edge() {
+fn planned_truncate_does_not_send_until_the_second_edge() {
     let engine = FakeTruncateEngine::new(Mode::Committed, Mode::Committed);
     let prepared = DmlService::new()
         .prepare_truncate(&engine, command(), &context(), None)
-        .expect("plan truncate without dispatch");
+        .expect("plan truncate without send");
 
     assert_eq!(engine.plan_calls.load(Ordering::SeqCst), 1);
     assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 0);
 
     DmlService::new()
         .execute_prepared_truncate(&engine, prepared)
-        .expect("explicit dispatch succeeds");
+        .expect("explicit send succeeds");
     assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
 }
 
@@ -357,7 +357,7 @@ fn authored_unknown() -> novarocks_failure_types::SharedFailureCause {
 }
 
 #[test]
-fn truncate_adjudication_keeps_the_original_typed_unknown_and_does_not_redispatch() {
+fn truncate_adjudication_keeps_the_original_typed_unknown_and_does_not_resend() {
     let engine = FakeTruncateEngine::new(Mode::AuthoredUnknown, Mode::KnownUncommitted);
     let error = execute_test_truncate(&engine).unwrap_err();
     let original = error.application_error().unwrap().failure_cause().unwrap();

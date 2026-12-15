@@ -37,7 +37,7 @@ use std::time::Duration;
 #[cfg(test)]
 use once_cell::sync::Lazy;
 #[cfg(test)]
-use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, IntGaugeVec, Opts};
+use prometheus::{HistogramOpts, HistogramVec, IntCounterVec, Opts};
 #[cfg(test)]
 use prometheus::{IntCounter, Registry};
 

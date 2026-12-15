@@ -552,7 +552,7 @@ async fn cancellation_during_repository_commit_leaves_cache_but_never_ready() {
     let service =
         MvKeyedReadinessService::new(repository.clone(), Arc::new(ProcessRuntime::default()));
     let gate = FaultGate::new();
-    fault.pause_next_post_dispatch(gate.clone());
+    fault.pause_next_in_flight_commit(gate.clone());
     let cancellation = Arc::new(Cancellation::default());
     let req = request(1, cancellation.clone());
     let installer = service.clone();

@@ -80,8 +80,9 @@ impl Inputs for ComparisonPair {
 
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &super::RowWork<'_>,
+        work: &super::RowWork<'_>,
     ) -> Result<BoundPair<'batch>, KernelFailure> {
+        work.charge(1)?;
         let binding = args
             .comparison
             .ok_or_else(|| invalid("comparison pair lacks a prepared operation"))?;

@@ -376,15 +376,15 @@ fn grouped(
     UnknownCommitEvidence {
         asserted_parent: Some(10),
         preselected_snapshot: 20,
-        identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(KeyedSnapshotDispatch {
+        identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
             target: target.clone(),
             operation_id: ConnectorMutationOperationId::from_bytes([8; 16]),
-            records: vec![KeyedDispatchRecord {
+            records: vec![KeyedSendRecord {
                 owner: publication.owner.clone(),
                 name: publication.name.clone(),
                 envelope: Bytes::from(encode_record(publication).unwrap()),
             }],
-            delete_stage: delete.map(|snapshot| KeyedDispatchDeleteStage {
+            delete_stage: delete.map(|snapshot| KeyedSendDeleteStage {
                 snapshot,
                 witness: "exact original stage".into(),
             }),
@@ -493,7 +493,7 @@ fn grouped_negative_proof_excludes_both_stages_and_requires_complete_ancestry() 
 }
 
 #[test]
-fn aggregate_state_dispatch_concludes_only_from_its_exact_snapshot_or_complete_negative_chain() {
+fn aggregate_state_send_concludes_only_from_its_exact_snapshot_or_complete_negative_chain() {
     let original = ConnectorSnapshotRecord {
         owner: AGGREGATE_STATE_DOCUMENT_OWNER.into(),
         name: AGGREGATE_STATE_RECORD_NAME.into(),

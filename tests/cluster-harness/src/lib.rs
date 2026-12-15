@@ -105,6 +105,7 @@ pub fn statement_lifecycle_observation_environment() -> Result<CrossProcessChild
 
 #[derive(serde::Deserialize)]
 struct StatementLifecycleObservationWire {
+    finish_invocations: Option<usize>,
     schema_version: u8,
     run_token: String,
     work_id: Option<String>,
@@ -253,7 +254,8 @@ fn statement_binding_is_owned(
                 && wire.query_local_sequence.is_none()
                 && wire.attempt_id.is_none()
                 && wire.snapshot.is_none()
-                && wire.root_status.is_none(),
+                && wire.root_status.is_none()
+                && wire.finish_invocations.is_none(),
             "unbound statement observation carried execution attribution"
         );
         return Ok(false);
@@ -3205,6 +3207,14 @@ pub trait TestClusterOwner: Send {
     ) -> Result<(u64, u64)> {
         bail!("exact statement token observation is unsupported by this server mode")
     }
+    /// Read only a settled write session on the original statement, before its drain.
+    fn statement_finish_invocations(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _deadline: Instant,
+    ) -> Result<usize> {
+        bail!("statement finish observation is unsupported by this server mode")
+    }
     /// Wait for FE ownership of this exact statement, leaving the observation
     /// in place for the actor's later completion and explicit drain.
     fn await_query_lifecycle_statement_owned(
@@ -4794,13 +4804,8 @@ impl CrossProcessCluster {
 
     /// Read one coordinator DML publication terminal counter.
     ///
-    /// This is the coordinator's published record of how a statement's external
-    /// publication ended. `phase` is the part a write scenario cannot infer any
-    /// other way: `pre_dispatch` means the terminal was assigned before the
-    /// statement could possibly have asked a provider to commit, so a
-    /// `pre_dispatch` / `known_uncommitted` terminal is the process-boundary
-    /// form of "the connector's commit was invoked zero times".
-    ///
+    /// The phase is FE state at settlement. Only the bound write session
+    /// can supply a count of calls to finish.
     /// The coordinator pre-creates every label combination on each scrape, so a
     /// combination that has never happened reads as zero rather than being
     /// absent; a missing sample therefore means the coordinator changed its
@@ -5681,6 +5686,24 @@ impl TestClusterOwner for CrossProcessCluster {
             .context("statement token peek returned no document")?;
         let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
         validate_statement_observation_binding(&observation.token, &observation.target, &wire)
+    }
+
+    fn statement_finish_invocations(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        deadline: Instant,
+    ) -> Result<usize> {
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement token peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        wire.finish_invocations
+            .context("statement has no settled write session count")
     }
 
     fn await_query_lifecycle_statement_owned(
@@ -9075,10 +9098,10 @@ mod tests {
         // exactly one label each: a matcher that checked fewer labels, or that
         // matched substrings loosely, would pick up a neighbour.
         let metrics = concat!(
-            "novarocks_dml_publication_terminal_total{family=\"write\",phase=\"pre_dispatch\",disposition=\"known_uncommitted\",finalization=\"not_applicable\"} 4\n",
-            "novarocks_dml_publication_terminal_total{family=\"write\",phase=\"dispatch_possible\",disposition=\"known_uncommitted\",finalization=\"not_applicable\"} 5\n",
-            "novarocks_dml_publication_terminal_total{family=\"data_mutation\",phase=\"pre_dispatch\",disposition=\"known_uncommitted\",finalization=\"not_applicable\"} 6\n",
-            "novarocks_dml_publication_terminal_total{family=\"write\",phase=\"pre_dispatch\",disposition=\"commit_unknown\",finalization=\"not_applicable\"} 7\n",
+            "novarocks_dml_publication_terminal_total{family=\"write\",phase=\"initial\",disposition=\"known_uncommitted\",finalization=\"not_applicable\"} 4\n",
+            "novarocks_dml_publication_terminal_total{family=\"write\",phase=\"publication_possible\",disposition=\"known_uncommitted\",finalization=\"not_applicable\"} 5\n",
+            "novarocks_dml_publication_terminal_total{family=\"data_mutation\",phase=\"initial\",disposition=\"known_uncommitted\",finalization=\"not_applicable\"} 6\n",
+            "novarocks_dml_publication_terminal_total{family=\"write\",phase=\"initial\",disposition=\"commit_unknown\",finalization=\"not_applicable\"} 7\n",
         );
         assert_eq!(
             prometheus_labeled_sample(
@@ -9086,7 +9109,7 @@ mod tests {
                 DML_PUBLICATION_TERMINAL_METRIC,
                 &[
                     ("family", "write"),
-                    ("phase", "pre_dispatch"),
+                    ("phase", "initial"),
                     ("disposition", "known_uncommitted"),
                     ("finalization", "not_applicable"),
                 ],
@@ -9103,7 +9126,7 @@ mod tests {
                 DML_PUBLICATION_TERMINAL_METRIC,
                 &[
                     ("family", "write"),
-                    ("phase", "dispatch_possible"),
+                    ("phase", "publication_possible"),
                     ("disposition", "known_committed"),
                     ("finalization", "succeeded"),
                 ],
@@ -9116,7 +9139,7 @@ mod tests {
             prometheus_labeled_sample(
                 metrics,
                 DML_PUBLICATION_TERMINAL_METRIC,
-                &[("family", "write"), ("phase", "pre_dispatch")],
+                &[("family", "write"), ("phase", "initial")],
             )
             .is_err()
         );

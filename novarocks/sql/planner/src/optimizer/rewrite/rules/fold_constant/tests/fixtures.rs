@@ -105,7 +105,10 @@ impl Fixture {
         data_type: DataType,
         nullable: bool,
     ) -> ScalarId {
-        let binding = if matches!(name, "abs" | "sec_to_time" | "time_to_sec") {
+        let binding = if matches!(
+            name,
+            "abs" | "sec_to_time" | "time_to_sec" | "from_utf8" | "hmac_sha256"
+        ) {
             let arguments = args
                 .iter()
                 .map(|id| novarocks_functions::FunctionArgument::Value {

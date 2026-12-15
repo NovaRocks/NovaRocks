@@ -27,7 +27,7 @@ provenance:
 code-anchors:
   - "novarocks/connector/iceberg/src/commit/model/protocol.rs (CommitProtocol)"
   - "novarocks/connector/iceberg/src/commit/retirement.rs (retirement snapshot author)"
-  - "novarocks/connector/iceberg/src/commit/mv_dispatch.rs (snapshot dispatch evidence)"
+  - "novarocks/connector/iceberg/src/commit/mv_send.rs (KeyedSnapshotSelection)"
   - "novarocks/frontend-application/src/query/mv_action/step/source.rs (original publication and projection)"
   - "novarocks/mv-application/src/persistence/keyed_documents.rs (pending_release_for_publication)"
 ---

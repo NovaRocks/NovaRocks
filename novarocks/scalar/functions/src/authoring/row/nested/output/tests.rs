@@ -17,7 +17,7 @@
 
 //! Exercise actual format limits without materializing gigabyte columns.
 
-use super::super::super::bytes::check_append;
+use super::super::super::bytes::check_child_append;
 use super::{ByteLayout, DataType, KernelFailure, check_span};
 use arrow_schema::Field;
 use novarocks_failure_types::{
@@ -62,15 +62,15 @@ fn list_and_map_keep_the_original_append_units() {
 fn byte_fragments_accumulate_in_one_uncommitted_value() {
     let limit = i32::MAX as usize;
     for (layout, code) in [(ByteLayout::Utf8, 60), (ByteLayout::Binary, 61)] {
-        let committed = check_append(layout, 0, limit, 0).unwrap();
-        assert_eq!(committed, i32::MAX as u64);
+        let committed = check_child_append(layout, 0, limit).unwrap();
+        assert_eq!(committed, limit);
         assert_limit(
-            check_append(layout, 0, limit + 1, 0).unwrap_err(),
+            check_child_append(layout, 0, limit + 1).unwrap_err(),
             code,
             MinimumUnit,
         );
         assert_limit(
-            check_append(layout, committed, 1, 1).unwrap_err(),
+            check_child_append(layout, committed, 1).unwrap_err(),
             code,
             SingleOutput,
         );
@@ -80,8 +80,8 @@ fn byte_fragments_accumulate_in_one_uncommitted_value() {
 #[test]
 fn view_extent_propagates_the_value_array_representation() {
     for layout in [ByteLayout::Utf8View, ByteLayout::BinaryView] {
-        check_append(layout, 0, i32::MAX as usize, 1).unwrap();
-        let failure = check_append(layout, 0, i32::MAX as usize + 1, 1).unwrap_err();
+        check_child_append(layout, 0, i32::MAX as usize).unwrap();
+        let failure = check_child_append(layout, 0, i32::MAX as usize + 1).unwrap_err();
         let fact = failure.failure_fact();
         assert_eq!(fact.class(), FailureClass::Representation);
         let detail = fact.representation().unwrap();

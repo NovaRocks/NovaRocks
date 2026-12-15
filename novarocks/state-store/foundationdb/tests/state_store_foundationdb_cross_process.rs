@@ -432,7 +432,7 @@ fn foundationdb_cross_process_suite() {
         "hold_pre": true,
     }));
     assert_eq!(held.event, "CommitHeld");
-    // Held means dispatched-but-undecided. The honest answer is that nothing is
+    // A held write is possible but undecided. Nothing is
     // known yet, and losing the caller would not change that.
     assert_eq!(
         resolve(&mut left, pending).resolution.as_deref(),

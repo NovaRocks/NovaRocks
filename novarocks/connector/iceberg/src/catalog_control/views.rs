@@ -183,7 +183,7 @@ pub(crate) fn create_view(
                 ConnectorErrorKind::NotFound => format!("unknown view: {ident}"),
                 _ => format!("load Iceberg view {ident}: {error}"),
             })?;
-        // Semantic validation precedes dispatch: a refusal here is certain,
+        // Semantic validation precedes send: a refusal here is certain,
         // while the same refusal from the server would be an unknown outcome.
         let replace = match ValidatedViewReplace::validate(
             ident,
@@ -215,7 +215,7 @@ pub(crate) fn create_view(
     )
 }
 
-/// A view mutation refused before dispatch is known not to have committed.
+/// A view mutation refused before send is known not to have committed.
 #[cfg(test)]
 fn locally_refused(message: String) -> CatalogOutcome<crate::catalog::transaction::CommitProof> {
     CatalogOutcome::uncommitted(
@@ -1955,7 +1955,7 @@ mod tests {
         }
 
         #[test]
-        fn dropping_a_dialect_is_refused_before_dispatch() {
+        fn dropping_a_dialect_is_refused_before_send() {
             let server = TestServer::start(
                 Script::new()
                     .on("GET", "/v1/config", Reply::config(&[], &[], None))
@@ -1982,12 +1982,12 @@ mod tests {
             assert_eq!(
                 server.count("POST", "/v1/namespaces/db/views/v"),
                 0,
-                "no commit request is dispatched"
+                "no commit request is sent"
             );
         }
 
         #[test]
-        fn an_invalid_history_property_is_refused_before_dispatch() {
+        fn an_invalid_history_property_is_refused_before_send() {
             let server = TestServer::start(
                 Script::new()
                     .on("GET", "/v1/config", Reply::config(&[], &[], None))

@@ -144,7 +144,7 @@ impl MvActivityGate {
 }
 
 /// A queued request. Dropping an unclaimed ticket removes it from the FIFO
-/// queue, preventing cancelled pre-dispatch work from stranding later work.
+/// queue, preventing cancelled pre-send work from stranding later work.
 pub struct MvActivityTicket {
     inner: Weak<GateInner>,
     target: CanonicalMvTarget,

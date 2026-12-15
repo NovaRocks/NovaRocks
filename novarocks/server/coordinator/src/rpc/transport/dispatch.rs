@@ -29,10 +29,10 @@ use tokio::time::{Instant, timeout_at};
 use tonic::body::BoxBody;
 use tonic::codegen::{Service, StdError, http};
 
-type AuthenticatedCall<F> = InterceptedService<DispatchCall<F>, RpcClientAuthInterceptor>;
+type AuthenticatedCall<F> = InterceptedService<RpcSubmission<F>, RpcClientAuthInterceptor>;
 type ObservationClient = NovaRocksGrpcClient<AuthenticatedCall<fn()>>;
 
-pub(crate) struct DispatchCall<F> {
+pub(crate) struct RpcSubmission<F> {
     call: ReservedRpcCall,
     acquired: CachedRpcChannel,
     method: RpcMethod,
@@ -40,7 +40,7 @@ pub(crate) struct DispatchCall<F> {
     submitted: Option<F>,
 }
 
-impl<F: FnOnce()> Service<http::Request<BoxBody>> for DispatchCall<F> {
+impl<F: FnOnce()> Service<http::Request<BoxBody>> for RpcSubmission<F> {
     type Response = http::Response<BoxBody>;
     type Error = StdError;
     type Future = <ReservedRpcCall as Service<http::Request<BoxBody>>>::Future;
@@ -155,7 +155,7 @@ impl Client {
         Ok((call, acquired))
     }
 
-    pub(crate) fn grpc_for_dispatch<F: FnOnce() + Send>(
+    pub(crate) fn grpc_for_submission<F: FnOnce() + Send>(
         &self,
         call: ReservedRpcCall,
         acquired: &CachedRpcChannel,
@@ -163,7 +163,7 @@ impl Client {
         deadline: Instant,
         on_submit: F,
     ) -> tonic::client::Grpc<AuthenticatedCall<F>> {
-        let dispatch = DispatchCall {
+        let submission = RpcSubmission {
             call,
             acquired: acquired.clone(),
             method,
@@ -171,7 +171,7 @@ impl Client {
             submitted: Some(on_submit),
         };
         tonic::client::Grpc::new(InterceptedService::new(
-            dispatch,
+            submission,
             RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
         ))
         .max_encoding_message_size(self.method_message_limits(method).0)
@@ -185,7 +185,7 @@ impl Client {
         method: RpcMethod,
         deadline: Option<Instant>,
     ) -> ObservationClient {
-        let dispatch = DispatchCall {
+        let submission = RpcSubmission {
             call,
             acquired,
             method,
@@ -193,7 +193,7 @@ impl Client {
             submitted: Some((|| {}) as fn()),
         };
         NovaRocksGrpcClient::with_interceptor(
-            dispatch,
+            submission,
             RpcClientAuthInterceptor::new(self.data_runtime.native_trust().as_ref().clone()),
         )
         .max_encoding_message_size(self.method_message_limits(method).0)

@@ -490,8 +490,7 @@ mod tests {
                     ));
                 }
                 Current::Replaced | Current::BaselineExpired => {
-                    let failure =
-                        crate::commit::attempt::before_dispatch_failure(&result.unwrap_err());
+                    let failure = crate::commit::attempt::before_send_failure(&result.unwrap_err());
                     assert_eq!(
                         failure.failure_fact().reason(),
                         ICEBERG_COMMIT_VALIDATION_CONFLICT

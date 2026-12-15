@@ -197,7 +197,7 @@ async fn each_endpoint_keeps_typed_rejection_and_unknown_evidence() {
     }
 }
 #[tokio::test]
-async fn a_404_remains_unknown_after_the_real_prepared_dispatch() {
+async fn a_404_remains_unknown_after_the_real_prepared_send() {
     let server = scripted("POST", "/v1/namespaces/db/tables/t", Reply::status(404));
     let fixture = Fixture::new(&server).await;
     assert!(matches!(

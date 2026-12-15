@@ -445,15 +445,21 @@ fn output_layout_arithmetic_refuses_before_growth_and_preserves_allocator_error(
         Ok::<_, Infallible>(())
     };
     assert!(matches!(
-        reserve(&mut values, usize::MAX, 1, &mut growth),
+        reserve(&mut values, usize::MAX, 1, false, &mut growth),
         Err(WriteFailure::Full)
     ));
     assert!(matches!(
-        reserve(&mut values, usize::MAX, 0, &mut growth),
+        reserve(&mut values, usize::MAX, 0, false, &mut growth),
         Err(WriteFailure::Failure(ValueFailure::Value(
             ValueError::Representation(_)
         )))
     ));
+    let Err(WriteFailure::Failure(ValueFailure::Value(ValueError::Representation(shape)))) =
+        reserve(&mut values, usize::MAX, 1, true, &mut growth)
+    else {
+        panic!("a single output cannot flush its prefix")
+    };
+    assert_eq!(shape.boundary, RepresentationBoundary::SingleOutput);
     assert!(!called);
     assert!(values.is_empty());
 }
@@ -1930,4 +1936,159 @@ fn view_addresses_rebase_before_adoption_and_report_the_actual_output_limit() {
         arrow_raw::external_view(ByteLayout::Utf8View, b"short", last + 1, last + 1).unwrap(),
         arrow_raw::inline_view(b"short").unwrap()
     );
+}
+
+#[test]
+fn single_output_checks_pending_fragments_and_successful_offsets_separately() {
+    use crate::control::{global_growth, uncontrolled};
+    for layout in LAYOUTS {
+        let limit = layout.extent_limit();
+        let mut builder = ValueBuilder::new(layout).single_output();
+        let mut row = builder.begin_row();
+        write(
+            &mut row,
+            layout,
+            b"1234",
+            &mut global_growth,
+            &mut uncontrolled,
+        )
+        .unwrap();
+        row.check_fragment(u128::from(limit - 4)).unwrap();
+        let error = row.check_fragment(u128::from(limit - 3)).unwrap_err();
+        let facts = error.representation().unwrap();
+        assert_eq!(facts.boundary, RepresentationBoundary::MinimumUnit);
+        assert_eq!(facts.required, Some(limit + 1));
+        assert_eq!(facts.extent_limit, Some(limit));
+        assert_eq!(facts.layout.code.get(), layout as u16);
+        row.abort();
+        append(&mut builder, b"prefix");
+        let mut row = builder.begin_row();
+        write(
+            &mut row,
+            layout,
+            b"1234",
+            &mut global_growth,
+            &mut uncontrolled,
+        )
+        .unwrap();
+        let result = row.check_fragment(u128::from(limit - 9));
+        if layout.is_view() {
+            result.unwrap();
+        } else {
+            let error = result.unwrap_err();
+            let facts = error.representation().unwrap();
+            assert_eq!(facts.boundary, RepresentationBoundary::SingleOutput);
+            assert_eq!(facts.required, Some(limit + 1));
+            assert_eq!(facts.extent_limit, Some(limit));
+            assert_eq!(facts.layout.code.get(), layout as u16);
+            assert_eq!(facts.representable_prefix, None);
+        }
+    }
+}
+
+#[test]
+fn aborted_payload_is_reused_before_growth_and_unmounted_if_idle() {
+    use crate::control::{global_growth, uncontrolled};
+    let long = vec![b'a'; BLOCK_TARGET + 10];
+    for layout in LAYOUTS {
+        for retry in [false, true] {
+            let mut builder = ValueBuilder::new(layout).single_output();
+            if retry {
+                append(&mut builder, &long);
+            }
+            let mut row = builder.begin_row();
+            write(
+                &mut row,
+                layout,
+                &long,
+                &mut global_growth,
+                &mut uncontrolled,
+            )
+            .unwrap();
+            row.abort();
+            builder
+                .append_null(&mut global_growth, &mut uncontrolled)
+                .unwrap();
+            if retry {
+                complete_row(
+                    &mut builder,
+                    &[&long],
+                    &mut |layout| {
+                        if layout.size() >= long.len() {
+                            Err(1)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                    &mut |_| Ok(()),
+                )
+                .unwrap();
+                let built = builder.finish().unwrap();
+                assert_eq!(built.facts.copied_bytes, 2 * long.len() as u128);
+                assert_eq!(
+                    bytes(built.array.as_ref()),
+                    [Some(long.clone()), None, Some(long.clone())]
+                );
+            } else {
+                let tail = if layout.is_view() {
+                    b"inline".as_slice()
+                } else {
+                    &[]
+                };
+                append(&mut builder, tail);
+                let built = builder.finish().unwrap();
+                assert_eq!(built.facts.declared_payload_capacity, 0);
+                assert_eq!(bytes(built.array.as_ref()), [None, Some(tail.to_vec())]);
+            }
+        }
+    }
+}
+
+#[test]
+fn sole_borrow_drops_on_abort_or_refused_promotion_before_the_next_row() {
+    use crate::control::{global_growth, uncontrolled};
+    for layout in [ByteLayout::Utf8View, ByteLayout::BinaryView] {
+        for reject in [false, true] {
+            let mut builder = ValueBuilder::new(layout).single_output();
+            let mut row = builder.begin_row();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let source = tracked_buffer(b"borrowed pending fragment", drops.clone());
+            if layout.is_utf8() {
+                row.write_string_region(
+                    &source,
+                    0..source.len(),
+                    std::str::from_utf8(source.as_slice()).unwrap(),
+                    &mut global_growth,
+                    &mut uncontrolled,
+                )
+                .unwrap();
+            } else {
+                row.write_binary_region(
+                    &source,
+                    0..source.len(),
+                    &mut global_growth,
+                    &mut uncontrolled,
+                )
+                .unwrap();
+            }
+            drop(source);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            if reject {
+                let failure = write(&mut row, layout, b"tail", &mut |_| Err(37), &mut |_| Ok(()));
+                assert!(matches!(
+                    failure,
+                    Err(WriteFailure::Failure(ValueFailure::Caller(37)))
+                ));
+                assert_eq!(drops.load(Ordering::SeqCst), 1);
+                drop(row);
+            } else {
+                row.abort();
+            }
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            append(&mut builder, b"after");
+            let built = builder.finish().unwrap();
+            assert_eq!(built.facts.adopted_regions, 0);
+            assert_eq!(bytes(built.array.as_ref()), [Some(b"after".to_vec())]);
+        }
+    }
 }

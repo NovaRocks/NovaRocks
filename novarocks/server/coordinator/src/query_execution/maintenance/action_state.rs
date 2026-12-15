@@ -204,7 +204,7 @@ impl MaintenanceActionState {
         std::future::poll_fn(|cx| {
             let mut loan = match self.loan() {
                 Ok(loan) => loan,
-                Err(error) => return Poll::Ready(Err(TerminalError::pre_dispatch_failed(error))),
+                Err(error) => return Poll::Ready(Err(TerminalError::pre_effect_failed(error))),
             };
             let body = loan.body.as_mut().unwrap();
             let engine = body

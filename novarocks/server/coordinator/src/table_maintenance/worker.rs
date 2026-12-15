@@ -87,9 +87,7 @@ impl TableMaintenanceEffectPort for LegacyMaintenanceEffects<'_> {
     > {
         Box::pin(async move {
             let state = self.state.ok_or_else(|| {
-                OptimizeTerminalError::pre_dispatch_failed(
-                    "rewrite effect cannot dispatch metadata",
-                )
+                OptimizeTerminalError::pre_effect_failed("rewrite effect cannot dispatch metadata")
             })?;
             self.engine.execute_action(state, request).await
         })
@@ -105,9 +103,7 @@ impl TableMaintenanceEffectPort for LegacyMaintenanceEffects<'_> {
     > {
         Box::pin(async move {
             let state = self.state.ok_or_else(|| {
-                OptimizeTerminalError::pre_dispatch_failed(
-                    "rewrite effect cannot dispatch metadata",
-                )
+                OptimizeTerminalError::pre_effect_failed("rewrite effect cannot dispatch metadata")
             })?;
             self.engine
                 .execute_automatic_metadata_action(state, request, effect_id)
@@ -151,13 +147,13 @@ pub(crate) fn rewrite_compile_terminal(
         }
         novarocks_sql::compiler::SqlCompileError::Analyze(error) => match error.control_error() {
             Some(error) => OptimizeTerminalError::from_compile_control(error),
-            None => OptimizeTerminalError::pre_dispatch_failed(error.to_string()),
+            None => OptimizeTerminalError::pre_effect_failed(error.to_string()),
         },
         novarocks_sql::compiler::SqlCompileError::CompilationSource(source) => {
             OptimizeTerminalError::from_compile_control(
                 novarocks_scalar_types::CompileControlError::Source(source),
             )
         }
-        error => OptimizeTerminalError::pre_dispatch_failed(error.to_string()),
+        error => OptimizeTerminalError::pre_effect_failed(error.to_string()),
     }
 }

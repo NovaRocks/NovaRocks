@@ -17,7 +17,7 @@
 
 //! Statement-local `TRUNCATE TABLE` publication flow.
 //!
-//! Planning is read-only. Once this module marks dispatch possible, no error
+//! Planning is read-only. Once this module marks send possible, no error
 //! or negative observation can authorize a follow-up mutation: the only
 //! allowed follow-up is one read-only adjudication on the retained session.
 
@@ -34,16 +34,16 @@ use crate::dml::attempt::{
 use crate::dml::error::DmlError;
 use crate::dml::service::DmlService;
 use crate::query_execution::dml::truncate::{
-    PlanTruncateRequest, PreparedTruncate, TruncateCommand, TruncateDispatchState, TruncateEngine,
-    TruncateFailure, TruncateFinalization, TruncateOutcome, TruncatePlanError, TruncatePlanFacts,
+    PlanTruncateRequest, PreparedTruncate, TruncateCommand, TruncateEngine, TruncateFailure,
+    TruncateFinalization, TruncateOutcome, TruncatePlanError, TruncatePlanFacts, TruncateSendState,
     TruncateTarget,
 };
 use novarocks_query::admitted_query_context::RequestContext;
 
-/// A planned TRUNCATE whose provider dispatch has not begun.
+/// A planned TRUNCATE whose provider call has not begun.
 ///
 /// The preparation retains the exact provider session and its immutable
-/// publication identity. It may be dropped before dispatch without claiming
+/// publication identity. It may be dropped before send without claiming
 /// an external effect; only [`DmlService::execute_prepared_truncate`] crosses
 /// the effect boundary.
 pub(crate) struct PreparedTruncateAttempt {
@@ -53,7 +53,7 @@ pub(crate) struct PreparedTruncateAttempt {
 }
 
 impl DmlService {
-    /// Plans an admitted TRUNCATE without beginning provider dispatch.
+    /// Plans an admitted TRUNCATE without beginning provider call.
     pub(crate) fn prepare_truncate(
         &self,
         engine: &dyn TruncateEngine,
@@ -84,7 +84,7 @@ impl DmlService {
         })
     }
 
-    /// Crosses the one-shot provider dispatch boundary for a planned TRUNCATE.
+    /// Crosses the one-shot provider call boundary for a planned TRUNCATE.
     pub(crate) fn execute_prepared_truncate(
         &self,
         engine: &dyn TruncateEngine,
@@ -96,7 +96,7 @@ impl DmlService {
             main_truncate,
         } = prepared;
         attempt
-            .mark_dispatch_possible()
+            .mark_publication_possible()
             .map_err(DmlError::executor)?;
         finish(engine, prepared, main_truncate, &mut attempt)
     }
@@ -144,7 +144,7 @@ fn finish(
                 | TruncateOutcome::KnownUncommitted { failure }
                 | TruncateOutcome::ContractFailure { failure, .. } => {
                     // The read-only observation may confirm an effect. Until then the original
-                    // authored failure still owns the dispatched attempt's public diagnostic.
+                    // authored failure still owns the sent attempt's public diagnostic.
                     let failure = if main_truncate && original.authored_commit_cause().is_some() {
                         original
                     } else {
@@ -157,7 +157,7 @@ fn finish(
         TruncateOutcome::KnownUncommitted { failure }
         | TruncateOutcome::ContractFailure {
             failure,
-            dispatch: TruncateDispatchState::ConfirmedNotDispatched,
+            send_state: TruncateSendState::ConfirmedNotSent,
         } if main_truncate => {
             let terminal = attempt
                 .terminal_known_uncommitted()

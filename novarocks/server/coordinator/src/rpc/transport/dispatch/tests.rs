@@ -233,7 +233,7 @@ async fn queue_expiry_cancellation_and_stale_ready_never_submit() {
             assert!(runtime.invalidate_channel_if_current(&acquired));
         }
         let submitted = std::cell::Cell::new(false);
-        let mut service = DispatchCall {
+        let mut service = RpcSubmission {
             call,
             acquired,
             method: SHORT,
@@ -408,7 +408,7 @@ async fn opening_deadline_is_rechecked_after_ready_without_submitting() {
         .await
         .unwrap();
     let submitted = std::cell::Cell::new(false);
-    let mut service = DispatchCall {
+    let mut service = RpcSubmission {
         call,
         acquired: lane,
         method: LONG,

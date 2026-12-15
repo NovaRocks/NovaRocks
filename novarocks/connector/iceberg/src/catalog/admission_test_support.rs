@@ -34,8 +34,8 @@ type FrozenRecorder =
     Arc<dyn Fn(&[crate::iceberg::TableRequirement], &[crate::iceberg::TableUpdate]) + Send + Sync>;
 type CompletionTransformer = Arc<
     dyn Fn(
-            super::publication_dispatch::DispatchCompletion,
-        ) -> super::publication_dispatch::DispatchCompletion
+            super::publication_send::CatalogSendCompletion,
+        ) -> super::publication_send::CatalogSendCompletion
         + Send
         + Sync,
 >;
@@ -44,7 +44,7 @@ struct AdmittedCatalog {
     recorder: Option<FrozenRecorder>,
     completion_transformer: Option<CompletionTransformer>,
     snapshot_trace: Option<Arc<Mutex<Vec<super::SnapshotLoading>>>>,
-    dispatch_fault: Option<Arc<Mutex<Option<crate::iceberg::ErrorKind>>>>,
+    send_fault: Option<Arc<Mutex<Option<crate::iceberg::ErrorKind>>>>,
 }
 
 pub(crate) fn all_admitted(inner: Arc<dyn NovaRocksCatalog>) -> Arc<dyn NovaRocksCatalog> {
@@ -53,7 +53,7 @@ pub(crate) fn all_admitted(inner: Arc<dyn NovaRocksCatalog>) -> Arc<dyn NovaRock
         recorder: None,
         completion_transformer: None,
         snapshot_trace: None,
-        dispatch_fault: None,
+        send_fault: None,
     })
 }
 
@@ -66,10 +66,10 @@ pub(crate) fn all_admitted_recording(
         recorder: Some(recorder),
         completion_transformer: None,
         snapshot_trace: None,
-        dispatch_fault: None,
+        send_fault: None,
     })
 }
-/// Lose the first actually-Applied reply after the real dispatch exits.
+/// Lose the first actually-Applied reply after the real send exits.
 /// This test owner never publishes a substitute mutation or fabricates proof.
 pub(crate) fn all_admitted_recording_with_lost_reply(
     inner: Arc<dyn NovaRocksCatalog>,
@@ -77,16 +77,16 @@ pub(crate) fn all_admitted_recording_with_lost_reply(
 ) -> Arc<dyn NovaRocksCatalog> {
     let lost = std::sync::atomic::AtomicBool::new(false);
     let transformer = Arc::new(
-        move |completion: super::publication_dispatch::DispatchCompletion| {
+        move |completion: super::publication_send::CatalogSendCompletion| {
             if matches!(
                 &completion.evidence,
-                crate::commit::attempt::observation::DispatchEvidence::Applied { .. }
+                crate::commit::attempt::observation::CatalogSendEvidence::Applied { .. }
             ) && !lost.swap(true, std::sync::atomic::Ordering::SeqCst)
             {
                 // Dropping the completion also drops its unrun optional finalizer.
                 // The retained Unknown cannot claim that work completed.
-                super::publication_dispatch::DispatchCompletion::evidence(
-                    crate::commit::attempt::observation::DispatchEvidence::Unknown {
+                super::publication_send::CatalogSendCompletion::evidence(
+                    crate::commit::attempt::observation::CatalogSendEvidence::Unknown {
                         failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
                             novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
                             "Injected reply loss after the real catalog applied; owner finalization was not observed",
@@ -108,7 +108,7 @@ pub(crate) fn all_admitted_recording_with_lost_reply(
         recorder: Some(recorder),
         completion_transformer: Some(transformer),
         snapshot_trace: None,
-        dispatch_fault: None,
+        send_fault: None,
     })
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn all_admitted_with_snapshot_trace(
         snapshot_trace: Some(trace),
         recorder: None,
         completion_transformer: None,
-        dispatch_fault: None,
+        send_fault: None,
     })
 }
 
@@ -136,18 +136,18 @@ impl AdmittedCatalog {
     }
 }
 
-pub(crate) fn all_admitted_recording_with_snapshot_trace_and_dispatch_fault(
+pub(crate) fn all_admitted_recording_with_snapshot_trace_and_send_fault(
     inner: Arc<dyn NovaRocksCatalog>,
     recorder: FrozenRecorder,
     snapshot_trace: Arc<Mutex<Vec<super::SnapshotLoading>>>,
-    dispatch_fault: Arc<Mutex<Option<crate::iceberg::ErrorKind>>>,
+    send_fault: Arc<Mutex<Option<crate::iceberg::ErrorKind>>>,
 ) -> Arc<dyn NovaRocksCatalog> {
     Arc::new(AdmittedCatalog {
         inner,
         recorder: Some(recorder),
         completion_transformer: None,
         snapshot_trace: Some(snapshot_trace),
-        dispatch_fault: Some(dispatch_fault),
+        send_fault: Some(send_fault),
     })
 }
 
@@ -159,27 +159,27 @@ impl std::fmt::Debug for AdmittedCatalog {
             .finish()
     }
 }
-struct RecordedDispatch {
-    inner: Box<dyn super::publication_dispatch::PreparedCatalogDispatch>,
+struct RecordedSend {
+    inner: Box<dyn super::publication_send::PreparedCatalogSend>,
     recorder: FrozenRecorder,
     completion_transformer: Option<CompletionTransformer>,
-    dispatch_fault: Option<Arc<Mutex<Option<crate::iceberg::ErrorKind>>>>,
+    send_fault: Option<Arc<Mutex<Option<crate::iceberg::ErrorKind>>>>,
     requirements: Vec<crate::iceberg::TableRequirement>,
     updates: Vec<crate::iceberg::TableUpdate>,
 }
 #[async_trait]
-impl super::publication_dispatch::PreparedCatalogDispatch for RecordedDispatch {
-    async fn dispatch_once(
+impl super::publication_send::PreparedCatalogSend for RecordedSend {
+    async fn send_once(
         self: Box<Self>,
         context: super::publication::EvidenceContext,
-    ) -> super::publication_dispatch::DispatchCompletion {
+    ) -> super::publication_send::CatalogSendCompletion {
         (self.recorder)(&self.requirements, &self.updates);
         let fault = self
-            .dispatch_fault
+            .send_fault
             .as_ref()
-            .and_then(|fault| fault.lock().expect("dispatch fault lock poisoned").take());
+            .and_then(|fault| fault.lock().expect("send fault lock poisoned").take());
         if let Some(kind) = fault {
-            use crate::commit::attempt::observation::{DispatchEvidence, ProtocolObservation};
+            use crate::commit::attempt::observation::{CatalogSendEvidence, ProtocolObservation};
             use novarocks_connector_api::connector::{
                 ConnectorMutationFailure, ConnectorMutationFailureKind,
             };
@@ -194,26 +194,26 @@ impl super::publication_dispatch::PreparedCatalogDispatch for RecordedDispatch {
                 } else {
                     ConnectorMutationFailureKind::Unavailable
                 },
-                format!("Injected prepared catalog dispatch fault: {kind:?}"),
+                format!("Injected prepared catalog send fault: {kind:?}"),
             );
             let observation = ProtocolObservation {
-                adapter: "test-prepared-dispatch",
+                adapter: "test-prepared-send",
                 stage: "before-delegate",
                 ..Default::default()
             };
-            return super::publication_dispatch::DispatchCompletion::evidence(if rejected {
-                DispatchEvidence::Rejected {
+            return super::publication_send::CatalogSendCompletion::evidence(if rejected {
+                CatalogSendEvidence::Rejected {
                     failure,
                     observation,
                 }
             } else {
-                DispatchEvidence::Unknown {
+                CatalogSendEvidence::Unknown {
                     failure,
                     observation,
                 }
             });
         }
-        let completion = self.inner.dispatch_once(context).await;
+        let completion = self.inner.send_once(context).await;
         match &self.completion_transformer {
             Some(transformer) => transformer(completion),
             None => completion,
@@ -241,7 +241,7 @@ impl NovaRocksCatalog for AdmittedCatalog {
     fn freeze_create_publication(
         &self,
         request: crate::catalog::catalog_request::CatalogCreatePublicationRequest,
-    ) -> crate::catalog::publication_dispatch::PreparationResult<
+    ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::catalog_request::FrozenCatalogPublication,
     > {
         self.inner.freeze_create_publication(request)
@@ -254,8 +254,8 @@ impl NovaRocksCatalog for AdmittedCatalog {
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: crate::catalog::catalog_request::CatalogResponseDocument,
         read_binding: crate::access_binding::IcebergReadBinding,
-    ) -> crate::catalog::publication_dispatch::PreparationResult<
-        crate::catalog::publication_dispatch::PreparedPublication,
+    ) -> crate::catalog::publication_send::PreparationResult<
+        crate::catalog::publication_send::PreparedPublication,
     > {
         self.inner
             .prepare_catalog_publication(
@@ -285,8 +285,8 @@ impl NovaRocksCatalog for AdmittedCatalog {
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> crate::catalog::publication_dispatch::PreparationResult<
-        crate::catalog::publication_dispatch::PreparedPublication,
+    ) -> crate::catalog::publication_send::PreparationResult<
+        crate::catalog::publication_send::PreparedPublication,
     > {
         let requirements = request.requirements().to_vec();
         let updates = request.updates().to_vec();
@@ -303,15 +303,15 @@ impl NovaRocksCatalog for AdmittedCatalog {
             .await?;
         Ok(match (prepared, &self.recorder) {
             (
-                super::publication_dispatch::PreparedPublication::Mutation { binding, dispatch },
+                super::publication_send::PreparedPublication::Mutation { binding, send },
                 Some(recorder),
-            ) => super::publication_dispatch::PreparedPublication::Mutation {
+            ) => super::publication_send::PreparedPublication::Mutation {
                 binding,
-                dispatch: Box::new(RecordedDispatch {
-                    inner: dispatch,
+                send: Box::new(RecordedSend {
+                    inner: send,
                     recorder: recorder.clone(),
                     completion_transformer: self.completion_transformer.clone(),
-                    dispatch_fault: self.dispatch_fault.clone(),
+                    send_fault: self.send_fault.clone(),
                     requirements,
                     updates,
                 }),
@@ -563,7 +563,7 @@ pub(crate) async fn publish_ref_change(
 }
 
 /// Publish a fully frozen fixture through the real owner. Tests supply the
-/// original provider identity; the journal owns the only dispatch verdict.
+/// original provider identity; the journal owns the only send verdict.
 pub(crate) async fn publish_frozen(
     owner: Arc<dyn NovaRocksCatalog>,
     descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,

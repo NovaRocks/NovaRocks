@@ -74,9 +74,9 @@ enum CommitScript {
     Conflict,
     /// The store proves this write can never land.
     DefiniteFailure,
-    /// The commit was dispatched and the response was lost, and the store can
+    /// A write was possible and the response was lost, and the store can
     /// prove nothing afterwards. This is the genuinely ambiguous case: the
-    /// attempt is left dispatched-but-unsettled with no evidence, so
+    /// attempt is left in WritePossible with no evidence, so
     /// adjudication answers `Unresolved`.
     UnknownAndUnresolvable,
     /// The commit response was lost, but the attempt provably never reached
@@ -128,7 +128,7 @@ impl ScriptedStateStore {
     }
 
     /// Makes `begin_write` hang, so the operation budget expires before
-    /// anything is dispatched.
+    /// a write is possible.
     fn stall_begin_write(&self, stall: Duration) {
         *self
             .state
@@ -246,7 +246,7 @@ impl ReadTransaction for ScriptedWriteTransaction {
         match (*self).body {
             Body::Forwarded(inner) => inner.abort().await,
             Body::Detached { attempt, reads } => {
-                attempt.cancel_before_dispatch()?;
+                attempt.cancel_before_write()?;
                 reads.abort().await
             }
         }
@@ -298,17 +298,17 @@ impl WriteTransaction for ScriptedWriteTransaction {
         match this.body {
             Body::Detached { attempt, reads } => {
                 drop(reads);
-                // A provider marks an attempt dispatched before anything could
+                // A provider marks a write possible before anything could
                 // leave a trace a later reader might see. Then the response is
-                // lost: the attempt stays dispatched and unsettled, so the
+                // lost: the attempt stays in WritePossible, so the
                 // supervisor has to adjudicate, and the store holds no
                 // evidence to adjudicate from.
-                if let Err(error) = attempt.mark_dispatched() {
+                if let Err(error) = attempt.mark_write_possible() {
                     return CommitOutcome::DefiniteFailure(error);
                 }
                 CommitOutcome::CommitUnknown(StateStoreError::new(
                     StateStoreErrorKind::Internal,
-                    "scripted state store lost the commit response after dispatch",
+                    "scripted state store lost the commit response after a possible write",
                 ))
             }
             Body::Forwarded(inner) => match script {
@@ -677,7 +677,7 @@ async fn mv_accelerator_never_retries_a_commit_the_store_proved_dead() {
 // ---------------------------------------------------------------------------
 
 /// Two ways to run out: every permitted attempt spent on conflicts, and the
-/// wall-clock budget expiring before anything is dispatched. Both must end in
+/// wall-clock budget expiring before a write is possible. Both must end in
 /// the consumer's own vocabulary, and neither may leave a record behind -- a
 /// half-applied attachment is a catalog that exists for the reconciler but not
 /// for the caller who was told the operation failed.
@@ -723,7 +723,7 @@ async fn catalog_attachment_reports_a_spent_budget_without_writing_twice() {
     assert_eq!(
         (stalled.begin_write_calls(), stalled.commit_calls()),
         (1, 0),
-        "the budget expired before anything was dispatched"
+        "the budget expired before a write was possible"
     );
     assert_eq!(coordinator_record_count(stalled_handle.as_ref()).await, 0);
 }
@@ -761,7 +761,7 @@ async fn mv_accelerator_reports_a_spent_budget_without_writing_twice() {
         .install_keyed_projection(Uuid::now_v7(), projection_facts(), None)
         .await
         .expect_err("an expired budget is not a success");
-    // Nothing was dispatched, so this is provably clean and must not be
+    // No write was possible, so this is provably clean and must not be
     // reported as unknown: unknown is the one answer that forbids the caller
     // from simply trying again, and it sends an operator looking for an
     // in-doubt write that cannot exist.

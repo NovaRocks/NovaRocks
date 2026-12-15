@@ -115,7 +115,7 @@ pub struct CompletedDataMutation {
 
 /// A known-uncommitted result can originate either from read-only planning or
 /// from an explicit provider outcome. Keeping those sources distinct avoids
-/// pretending that a planning `ConnectorError` crossed the dispatch boundary.
+/// pretending that a planning `ConnectorError` crossed the send boundary.
 #[derive(Clone, Debug)]
 pub enum KnownUncommittedDataMutation {
     Planning(ConnectorError),
@@ -132,9 +132,9 @@ impl fmt::Display for KnownUncommittedDataMutation {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DataMutationDispatchState {
-    ConfirmedNotDispatched,
-    PossiblyDispatched,
+pub enum DataMutationSendState {
+    ConfirmedNotSent,
+    PossiblySent,
 }
 
 /// Application view after one execute or one explicit reconciliation.
@@ -153,7 +153,7 @@ pub enum ResolvedDataMutation {
     ContractFailure {
         error: ConnectorError,
         #[allow(dead_code)]
-        dispatch: DataMutationDispatchState,
+        send_state: DataMutationSendState,
     },
 }
 
@@ -161,7 +161,7 @@ pub enum ResolvedDataMutation {
 ///
 /// The operation ID is supplied by the caller. Planning is read-only and any
 /// planning error is therefore known uncommitted. Once execute is called, an
-/// outer SPI error is conservatively possibly dispatched. A provider unknown
+/// outer SPI error is conservatively possibly sent. A provider unknown
 /// is reconciled once through the retained lease and is never re-executed.
 #[cfg(test)]
 pub fn resolve_data_mutation(
@@ -224,14 +224,12 @@ impl DataMutationSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector data mutation table does not belong to the requested instance",
                 ),
-                DataMutationDispatchState::ConfirmedNotDispatched,
+                DataMutationSendState::ConfirmedNotSent,
             ));
         }
         let session = resolver
             .acquire_current_data_mutation(instance_id)
-            .map_err(|error| {
-                contract_failure(error, DataMutationDispatchState::ConfirmedNotDispatched)
-            })?;
+            .map_err(|error| contract_failure(error, DataMutationSendState::ConfirmedNotSent))?;
         Self::plan_on_session(session, operation_id, table, intent, context)
     }
 
@@ -249,7 +247,7 @@ impl DataMutationSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector data mutation table does not belong to retained instance",
                 ),
-                DataMutationDispatchState::ConfirmedNotDispatched,
+                DataMutationSendState::ConfirmedNotSent,
             ));
         }
         let (target, process_local) = match &intent {
@@ -276,7 +274,7 @@ impl DataMutationSession {
                             ConnectorErrorKind::InvalidRequest,
                             "connector metadata returned a different data mutation table identity",
                         ),
-                        DataMutationDispatchState::ConfirmedNotDispatched,
+                        DataMutationSendState::ConfirmedNotSent,
                     ));
                 }
                 (metadata.table, None)
@@ -288,7 +286,7 @@ impl DataMutationSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector metadata returned a table handle for a different exact owner",
                 ),
-                DataMutationDispatchState::ConfirmedNotDispatched,
+                DataMutationSendState::ConfirmedNotSent,
             ));
         }
         let main_truncate = matches!(&intent, DataMutationIntent::TruncateMain);
@@ -327,7 +325,7 @@ impl DataMutationSession {
         self.session.descriptor()
     }
 
-    /// Dispatch the retained plan exactly once.
+    /// Invoke the provider once with the retained plan.
     ///
     /// A commit-unknown outcome is deliberately returned without adjudication.
     /// The caller may make one same-statement, read-only adjudication with the
@@ -354,7 +352,7 @@ impl DataMutationSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector data mutation session execute was already attempted",
                 ),
-                DataMutationDispatchState::ConfirmedNotDispatched,
+                DataMutationSendState::ConfirmedNotSent,
             );
         }
         let request =
@@ -377,14 +375,14 @@ impl DataMutationSession {
             Ok(request) => request,
             Err(error) => {
                 self.phase = DataMutationSessionPhase::Terminal;
-                return contract_failure(error, DataMutationDispatchState::ConfirmedNotDispatched);
+                return contract_failure(error, DataMutationSendState::ConfirmedNotSent);
             }
         };
         let outcome = match self.session.execute(request) {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.phase = DataMutationSessionPhase::Terminal;
-                return contract_failure(error, DataMutationDispatchState::PossiblyDispatched);
+                return contract_failure(error, DataMutationSendState::PossiblySent);
             }
         };
         self.phase = match &outcome {
@@ -413,7 +411,7 @@ impl DataMutationSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector data mutation session is not awaiting adjudication",
                 ),
-                DataMutationDispatchState::ConfirmedNotDispatched,
+                DataMutationSendState::ConfirmedNotSent,
             );
         };
         if expected.as_ref() != &evidence {
@@ -422,7 +420,7 @@ impl DataMutationSession {
                     ConnectorErrorKind::InvalidRequest,
                     "connector data mutation evidence does not match the execute outcome",
                 ),
-                DataMutationDispatchState::ConfirmedNotDispatched,
+                DataMutationSendState::ConfirmedNotSent,
             );
         }
         // Wire carriers validate identity, while the same-statement session
@@ -504,9 +502,9 @@ fn resolve_terminal_outcome(
 
 fn contract_failure(
     error: ConnectorError,
-    dispatch: DataMutationDispatchState,
+    send_state: DataMutationSendState,
 ) -> ResolvedDataMutation {
-    ResolvedDataMutation::ContractFailure { error, dispatch }
+    ResolvedDataMutation::ContractFailure { error, send_state }
 }
 
 #[cfg(test)]
@@ -977,7 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_registration_author_refuses_before_dispatch() {
+    fn missing_registration_author_refuses_before_send() {
         let provider = FakeProvider::new(Mode::Committed);
 
         let resolver = Resolver::new(provider.clone());
@@ -997,7 +995,7 @@ mod tests {
         assert!(matches!(
             session.execute_once(),
             ResolvedDataMutation::ContractFailure {
-                dispatch: DataMutationDispatchState::ConfirmedNotDispatched,
+                send_state: DataMutationSendState::ConfirmedNotSent,
                 ..
             }
         ));
@@ -1079,7 +1077,7 @@ mod tests {
         assert!(matches!(
             session.execute_once(),
             ResolvedDataMutation::ContractFailure {
-                dispatch: DataMutationDispatchState::ConfirmedNotDispatched,
+                send_state: DataMutationSendState::ConfirmedNotSent,
                 ..
             }
         ));
@@ -1110,7 +1108,7 @@ mod tests {
             .unwrap();
             let ResolvedDataMutation::CommitUnknown { evidence, .. } = session.execute_once()
             else {
-                panic!("expected one unknown dispatch");
+                panic!("expected one unknown send");
             };
             assert!(matches!(
                 session.adjudicate_once(evidence),
@@ -1163,7 +1161,7 @@ mod tests {
     }
 
     #[test]
-    fn mismatched_evidence_fails_before_reconcile_dispatch() {
+    fn mismatched_evidence_fails_before_reconcile_call() {
         let provider = FakeProvider::new(Mode::UnknownThenCommitted);
 
         let mut session = DataMutationSession::plan(
@@ -1191,7 +1189,7 @@ mod tests {
         assert!(matches!(
             session.adjudicate_once(mismatched),
             ResolvedDataMutation::ContractFailure {
-                dispatch: DataMutationDispatchState::ConfirmedNotDispatched,
+                send_state: DataMutationSendState::ConfirmedNotSent,
                 ..
             }
         ));
@@ -1277,7 +1275,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_lease_is_contract_failure_before_dispatch() {
+    fn missing_lease_is_contract_failure_before_send() {
         let instance_id = ConnectorInstanceId::parse("catalog.analytics").expect("instance");
 
         assert!(matches!(
@@ -1290,20 +1288,20 @@ mod tests {
                 context(),
             ),
             ResolvedDataMutation::ContractFailure {
-                dispatch: DataMutationDispatchState::ConfirmedNotDispatched,
+                send_state: DataMutationSendState::ConfirmedNotSent,
                 ..
             }
         ));
     }
 
     #[test]
-    fn outer_execute_error_is_conservatively_possibly_dispatched() {
+    fn outer_execute_error_is_conservatively_possibly_sent() {
         let provider = FakeProvider::new(Mode::ExecuteContractFailure);
 
         assert!(matches!(
             resolve(&provider),
             ResolvedDataMutation::ContractFailure {
-                dispatch: DataMutationDispatchState::PossiblyDispatched,
+                send_state: DataMutationSendState::PossiblySent,
                 ..
             }
         ));

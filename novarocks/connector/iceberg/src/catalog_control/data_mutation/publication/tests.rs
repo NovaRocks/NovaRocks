@@ -68,7 +68,7 @@ impl Publisher for ControlledPublisher {
         let facts = FrozenPublicationFacts::from_request(request, operation)?;
         let evidence = self
             .template
-            .evidence(RecoveryPublication::Dispatched {
+            .evidence(RecoveryPublication::WithPublicationFacts {
                 facts: Box::new(facts),
             })
             .map_err(format_error)?;
@@ -79,7 +79,7 @@ impl Publisher for ControlledPublisher {
         *self.checked.lock().unwrap() = Some(evidence.clone());
         self.journal.record(evidence, receipt, request)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.behavior {
             Behavior::Commit | Behavior::Capacity(_) => CatalogOutcome::committed(
@@ -224,11 +224,11 @@ fn exercise_truncate(behavior: Behavior) {
             let ExternalMutationOutcome::CommitUnknown { evidence, .. } = outcome else {
                 panic!("issued mutation lost its unknown verdict")
             };
-            let payload: IcebergDataMutationEvidenceV3 =
+            let payload: IcebergDataMutationEvidenceV4 =
                 decode_canonical_json(evidence.provider_payload(), "actual recovery").unwrap();
             assert!(matches!(
                 &payload.publication,
-                RecoveryPublication::Dispatched { .. }
+                RecoveryPublication::WithPublicationFacts { .. }
             ));
             validate_recovery_facts(&payload, plan.operation_id()).unwrap();
             let records = operation.artifacts().unwrap();

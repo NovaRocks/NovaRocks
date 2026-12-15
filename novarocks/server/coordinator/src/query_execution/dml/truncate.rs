@@ -37,7 +37,7 @@ use novarocks_failure_types::{
 };
 
 use crate::connector::data_mutation::{
-    CompletedDataMutation, DataMutationDispatchState, DataMutationIntent, DataMutationSession,
+    CompletedDataMutation, DataMutationIntent, DataMutationSendState, DataMutationSession,
     KnownUncommittedDataMutation, ResolvedDataMutation,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
@@ -118,9 +118,9 @@ impl TruncateFailure {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TruncateDispatchState {
-    ConfirmedNotDispatched,
-    PossiblyDispatched,
+pub enum TruncateSendState {
+    ConfirmedNotSent,
+    PossiblySent,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -128,7 +128,7 @@ pub enum TruncatePlanError {
     KnownUncommitted(TruncateFailure),
     ContractFailure {
         failure: TruncateFailure,
-        dispatch: TruncateDispatchState,
+        send_state: TruncateSendState,
     },
 }
 
@@ -221,7 +221,7 @@ pub enum TruncateOutcome {
     },
     ContractFailure {
         failure: TruncateFailure,
-        dispatch: TruncateDispatchState,
+        send_state: TruncateSendState,
     },
 }
 
@@ -377,7 +377,7 @@ impl TruncateEngine for DmlExecutionKernel {
                 return contract_outcome(
                     TruncateFailureKind::CorruptData,
                     "TRUNCATE evidence digest or schema version does not match its wire bytes",
-                    TruncateDispatchState::ConfirmedNotDispatched,
+                    TruncateSendState::ConfirmedNotSent,
                 );
             }
             Err(error) => return project_contract_error(error, false),
@@ -404,7 +404,7 @@ fn downcast_prepared(
             contract_outcome(
                 TruncateFailureKind::InvalidRequest,
                 "foreign TRUNCATE prepared handle",
-                TruncateDispatchState::ConfirmedNotDispatched,
+                TruncateSendState::ConfirmedNotSent,
             )
         })
 }
@@ -413,7 +413,7 @@ fn poisoned_session() -> TruncateOutcome {
     contract_outcome(
         TruncateFailureKind::Internal,
         "TRUNCATE prepared session lock is poisoned",
-        TruncateDispatchState::ConfirmedNotDispatched,
+        TruncateSendState::ConfirmedNotSent,
     )
 }
 
@@ -433,19 +433,19 @@ fn project_plan_error(outcome: ResolvedDataMutation) -> TruncatePlanError {
         ResolvedDataMutation::KnownUncommitted { failure, cleanup } => {
             TruncatePlanError::KnownUncommitted(project_uncommitted(failure, cleanup))
         }
-        ResolvedDataMutation::ContractFailure { error, dispatch } => {
+        ResolvedDataMutation::ContractFailure { error, send_state } => {
             TruncatePlanError::ContractFailure {
                 failure: project_connector_error(error),
-                dispatch: project_dispatch(dispatch),
+                send_state: project_send_state(send_state),
             }
         }
         ResolvedDataMutation::KnownCommitted(_) | ResolvedDataMutation::CommitUnknown { .. } => {
             TruncatePlanError::ContractFailure {
                 failure: TruncateFailure {
                     kind: TruncateFailureKind::Internal,
-                    message: "TRUNCATE planning returned a post-dispatch outcome".to_string(),
+                    message: "TRUNCATE planning returned a post-send outcome".to_string(),
                 },
-                dispatch: TruncateDispatchState::ConfirmedNotDispatched,
+                send_state: TruncateSendState::ConfirmedNotSent,
             }
         }
     }
@@ -472,10 +472,10 @@ fn project_outcome(outcome: ResolvedDataMutation) -> TruncateOutcome {
                 Err(error) => project_contract_error(error, true),
             }
         }
-        ResolvedDataMutation::ContractFailure { error, dispatch } => {
+        ResolvedDataMutation::ContractFailure { error, send_state } => {
             TruncateOutcome::ContractFailure {
                 failure: project_connector_error(error),
-                dispatch: project_dispatch(dispatch),
+                send_state: project_send_state(send_state),
             }
         }
     }
@@ -608,22 +608,20 @@ fn project_mutation_failure(failure: ConnectorMutationFailure) -> TruncateFailur
     }
 }
 
-fn project_dispatch(dispatch: DataMutationDispatchState) -> TruncateDispatchState {
-    match dispatch {
-        DataMutationDispatchState::ConfirmedNotDispatched => {
-            TruncateDispatchState::ConfirmedNotDispatched
-        }
-        DataMutationDispatchState::PossiblyDispatched => TruncateDispatchState::PossiblyDispatched,
+fn project_send_state(send_state: DataMutationSendState) -> TruncateSendState {
+    match send_state {
+        DataMutationSendState::ConfirmedNotSent => TruncateSendState::ConfirmedNotSent,
+        DataMutationSendState::PossiblySent => TruncateSendState::PossiblySent,
     }
 }
 
-fn project_contract_error(error: ConnectorError, possibly_dispatched: bool) -> TruncateOutcome {
+fn project_contract_error(error: ConnectorError, possibly_sent: bool) -> TruncateOutcome {
     TruncateOutcome::ContractFailure {
         failure: project_connector_error(error),
-        dispatch: if possibly_dispatched {
-            TruncateDispatchState::PossiblyDispatched
+        send_state: if possibly_sent {
+            TruncateSendState::PossiblySent
         } else {
-            TruncateDispatchState::ConfirmedNotDispatched
+            TruncateSendState::ConfirmedNotSent
         },
     }
 }
@@ -631,14 +629,14 @@ fn project_contract_error(error: ConnectorError, possibly_dispatched: bool) -> T
 fn contract_outcome(
     kind: TruncateFailureKind,
     message: impl Into<String>,
-    dispatch: TruncateDispatchState,
+    send_state: TruncateSendState,
 ) -> TruncateOutcome {
     TruncateOutcome::ContractFailure {
         failure: TruncateFailure {
             kind,
             message: message.into(),
         },
-        dispatch,
+        send_state,
     }
 }
 

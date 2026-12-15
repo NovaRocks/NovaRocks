@@ -17,7 +17,7 @@
 
 //! Budgeted selection of the next exact original Backend batch.
 
-use super::{LANES, OperationDispatcher, batch_allowance, lane_index};
+use super::{LANES, OperationSendQueue, batch_allowance, lane_index};
 use crate::capacity::{QueueStage, StepContext};
 use crate::config::DispatchLane;
 use crate::effect::{AttemptEffect, AttemptEffectId, EffectBody, EffectClass, OperationIntent};
@@ -70,7 +70,7 @@ impl BatchDispatchPass {
 
     pub(crate) fn advance(
         &mut self,
-        dispatcher: &mut OperationDispatcher,
+        dispatcher: &mut OperationSendQueue,
         effect: AttemptEffectId,
         context: &mut dyn StepContext,
         mut validate_send: impl FnMut(&OperationIntent) -> Result<(), TaskExecutionError>,
@@ -128,7 +128,7 @@ impl BatchDispatchPass {
                 } else if queues.is_empty() {
                     None
                 } else {
-                    OperationDispatcher::pick_lane(queues, dispatcher.budget)
+                    OperationSendQueue::pick_lane(queues, dispatcher.budget)
                 };
                 let Some(lane) = lane else {
                     self.offset += 1;

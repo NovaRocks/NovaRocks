@@ -585,7 +585,7 @@ mod scoped_refusal_tests {
                     "internal CPU action Begin refused: original bounded detail".into()
                 });
             let error = PuffinWriteFailure::Scoped(original.clone()).into_preparation_error();
-            let failure = crate::commit::attempt::before_dispatch_failure(&error);
+            let failure = crate::commit::attempt::before_send_failure(&error);
             assert_eq!(failure.kind(), expected);
             assert_eq!(failure.failure_fact(), original.failure_fact());
             assert_eq!(failure.connector_source(), Some(&original));
@@ -597,7 +597,7 @@ mod scoped_refusal_tests {
     fn legacy_puffin_io_failure_keeps_original_unavailable_projection() {
         let error = PuffinWriteFailure::Legacy("original Puffin storage error".into())
             .into_preparation_error();
-        let failure = crate::commit::attempt::before_dispatch_failure(&error);
+        let failure = crate::commit::attempt::before_send_failure(&error);
         assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unavailable);
         assert_eq!(
             failure.connector_source().unwrap().message(),

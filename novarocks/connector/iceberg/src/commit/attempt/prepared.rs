@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Publication preparation has no dispatch state. The journal consumes the
+//! Publication preparation has no send state. The journal consumes the
 //! resulting mechanism and is the sole production owner of its verdict.
 
 use super::*;
 use crate::catalog::publication::CatalogEvidencePolicy;
-use crate::catalog::publication_dispatch::{
+use crate::catalog::publication_send::{
     PreparationFailure, PreparationResult, PreparedPublication,
 };
 use crate::commit::publication_descriptor::PublicationDescriptor;
@@ -71,7 +71,7 @@ pub(crate) trait PublicationPreparer: Send + Sync + 'static {
         )
     }
     fn evidence_policy(&self) -> CatalogEvidencePolicy;
-    async fn prepare_dispatch(
+    async fn prepare_send(
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
@@ -168,7 +168,7 @@ impl PublicationPreparer for CatalogPublisher {
     fn evidence_policy(&self) -> CatalogEvidencePolicy {
         self.catalog.evidence_policy()
     }
-    async fn prepare_dispatch(
+    async fn prepare_send(
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
@@ -203,7 +203,7 @@ impl PublicationPreparer for CatalogPublisher {
 }
 
 /// Expiry freezes the full observation used to select snapshots and documents.
-/// Its dispatch still belongs to the ordinary prepared publication and journal.
+/// Its send still belongs to the ordinary prepared publication and journal.
 pub(crate) struct PinnedExpiryPreparer {
     pub inner: Arc<dyn PublicationPreparer>,
     pub base: StagingBase,
@@ -237,7 +237,7 @@ impl PublicationPreparer for PinnedExpiryPreparer {
     fn evidence_policy(&self) -> CatalogEvidencePolicy {
         self.inner.evidence_policy()
     }
-    async fn prepare_dispatch(
+    async fn prepare_send(
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
@@ -245,7 +245,7 @@ impl PublicationPreparer for PinnedExpiryPreparer {
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         Arc::clone(&self.inner)
-            .prepare_dispatch(request, descriptor, generation, preparation)
+            .prepare_send(request, descriptor, generation, preparation)
             .await
     }
 }

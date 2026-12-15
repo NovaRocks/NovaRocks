@@ -65,7 +65,7 @@ pub(crate) fn decode_record(
     Ok(record)
 }
 
-/// Exact summary strings shared by the write recipe and original dispatch proof.
+/// Exact summary strings shared by the write recipe and original send proof.
 pub(crate) fn publication_summary(
     intent: &novarocks_connector_api::connector::KeyedPublicationIntent,
 ) -> Result<std::collections::BTreeMap<String, String>, novarocks_connector_types::ConnectorError> {

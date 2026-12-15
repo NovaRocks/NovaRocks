@@ -87,10 +87,9 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
     fn freeze_create_publication(
         &self,
         _request: super::catalog_request::CatalogCreatePublicationRequest,
-    ) -> super::publication_dispatch::PreparationResult<
-        super::catalog_request::FrozenCatalogPublication,
-    > {
-        Err(super::publication_dispatch::PreparationFailure(
+    ) -> super::publication_send::PreparationResult<super::catalog_request::FrozenCatalogPublication>
+    {
+        Err(super::publication_send::PreparationFailure(
             novarocks_connector_api::connector::ConnectorMutationFailure::new(
                 novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Hive Iceberg catalog is a read-only compatibility entry",
@@ -113,10 +112,9 @@ impl NovaRocksCatalog for NovaRocksHiveCatalog {
         _descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         _generation: novarocks_connector_types::ProviderBindingEpoch,
         _preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> super::publication_dispatch::PreparationResult<
-        super::publication_dispatch::PreparedPublication,
-    > {
-        Err(super::publication_dispatch::PreparationFailure(
+    ) -> super::publication_send::PreparationResult<super::publication_send::PreparedPublication>
+    {
+        Err(super::publication_send::PreparationFailure(
             novarocks_connector_api::connector::ConnectorMutationFailure::new(
                 novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                 "Hive Metastore catalog is a read-only compatibility entry",

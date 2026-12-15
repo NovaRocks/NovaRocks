@@ -29,7 +29,7 @@
 //!   wrong.
 //! * [`run_fault_suite`] -- what happens when a commit is cancelled, its
 //!   answer is lost, or its result is ambiguous. It needs a provider-supplied
-//!   [`PostDispatchController`] that can genuinely hold a commit mid-flight, so
+//!   [`InFlightCommitController`] that can genuinely hold a commit mid-flight, so
 //!   only providers that can offer one run it.
 //!
 //! A provider with no fault controller implements [`StateStoreFactory`] alone
@@ -65,14 +65,17 @@ pub type FaultStateStoreFactory = Rc<dyn Fn() -> FaultStoreFuture>;
 
 pub struct StateStoreFaultFixture {
     pub store: Arc<dyn StateStore>,
-    pub post_dispatch: Arc<dyn PostDispatchController>,
+    pub in_flight_commit: Arc<dyn InFlightCommitController>,
 }
 
 impl StateStoreFaultFixture {
-    pub fn new(store: Arc<dyn StateStore>, post_dispatch: Arc<dyn PostDispatchController>) -> Self {
+    pub fn new(
+        store: Arc<dyn StateStore>,
+        in_flight_commit: Arc<dyn InFlightCommitController>,
+    ) -> Self {
         Self {
             store,
-            post_dispatch,
+            in_flight_commit,
         }
     }
 }
@@ -96,22 +99,22 @@ pub async fn run_basic_suite(factory: &StateStoreFactory) {
 pub async fn run_attempt_suite(factory: &StateStoreFactory) {
     attempt_scope_is_instance_local(factory).await;
     a_terminal_outcome_never_flips(factory).await;
-    an_attempt_without_a_dispatch_is_not_committed(factory).await;
+    an_attempt_cancelled_before_write_is_not_committed(factory).await;
     a_published_terminal_outlives_its_evidence(factory).await;
     an_unresolved_answer_is_not_a_denial(factory).await;
     admission_saturates_without_stalling_observation(factory).await;
 }
 
-/// Cancellation after dispatch, response loss, and commit ambiguity. Only for
-/// providers that can supply a real [`PostDispatchController`].
+/// Cancellation during commit, response loss, and commit ambiguity. Only for
+/// providers that can supply a real [`InFlightCommitController`].
 pub async fn run_fault_suite(factory: &FaultStateStoreFactory) {
-    post_dispatch_cancel_reconciles(factory).await;
-    post_dispatch_response_loss_reconciles(factory).await;
+    in_flight_commit_cancel_reconciles(factory).await;
+    in_flight_commit_response_loss_reconciles(factory).await;
     commit_ambiguity_is_resolved_by_the_attempt(factory).await;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PostDispatchScenario {
+pub enum InFlightCommitScenario {
     CancelWaiterBeforeApply,
     LoseCommittedResponse,
 }
@@ -123,7 +126,7 @@ pub enum ExpectedTerminal {
     Either,
 }
 
-impl PostDispatchScenario {
+impl InFlightCommitScenario {
     pub const fn expected_terminal(self) -> ExpectedTerminal {
         match self {
             // A provider may or may not have applied before the waiter went
@@ -137,13 +140,13 @@ impl PostDispatchScenario {
 
 /// Arms one mid-commit fault on the next commit of the fixture's store.
 #[async_trait]
-pub trait PostDispatchController: Send + Sync {
-    async fn arm(&self, scenario: PostDispatchScenario) -> Box<dyn PostDispatchControl>;
+pub trait InFlightCommitController: Send + Sync {
+    async fn arm(&self, scenario: InFlightCommitScenario) -> Box<dyn InFlightCommitControl>;
 }
 
 #[async_trait]
-pub trait PostDispatchControl: Send + Sync {
-    async fn wait_dispatched(&self);
+pub trait InFlightCommitControl: Send + Sync {
+    async fn wait_reached(&self);
     async fn wait_waiter_cancelled(&self);
     async fn allow_provider_progress(&self);
     async fn release_response(&self);
@@ -852,7 +855,7 @@ pub async fn attempt_scope_is_instance_local(factory: &StateStoreFactory) {
         .expect("a capability from another instance must be refused, not answered");
     assert_eq!(rejected.kind(), StateStoreErrorKind::InvalidRequest);
 
-    // Refusal happens before anything is dispatched, so the attempt is proven
+    // Refusal happens before a write is possible, so the attempt is proven
     // effect-free rather than left in doubt.
     assert_eq!(
         observation.outcome().await.expect("verdict"),
@@ -917,7 +920,7 @@ pub async fn a_terminal_outcome_never_flips(factory: &StateStoreFactory) {
     );
 }
 
-pub async fn an_attempt_without_a_dispatch_is_not_committed(factory: &StateStoreFactory) {
+pub async fn an_attempt_cancelled_before_write_is_not_committed(factory: &StateStoreFactory) {
     let store = open(factory).await;
 
     // Reserved and never handed to the store: there is nothing to be unsure of.
@@ -978,11 +981,11 @@ pub async fn an_unresolved_answer_is_not_a_denial(factory: &StateStoreFactory) {
     let store = open(factory).await;
     let item = key(b"a05/abandoned-dispatch".to_vec());
     let payload = value(b"in-doubt".to_vec());
-    let (mut transaction, observation) = begin_attempt(&store, "abandoned dispatch").await;
+    let (mut transaction, observation) = begin_attempt(&store, "abandoned commit").await;
     transaction
         .put(item.clone(), payload.clone(), Precondition::Any)
         .await
-        .expect("stage abandoned dispatch");
+        .expect("stage abandoned commit");
 
     // Poll the commit exactly once and then drop it. Whatever the provider put
     // in flight on that first poll now has nobody waiting for it. This needs no
@@ -1094,39 +1097,42 @@ pub async fn admission_saturates_without_stalling_observation(factory: &StateSto
 // Fault group
 // ---------------------------------------------------------------------------
 
-pub async fn post_dispatch_cancel_reconciles(factory: &FaultStateStoreFactory) {
-    run_post_dispatch_scenario(factory, PostDispatchScenario::CancelWaiterBeforeApply).await;
+pub async fn in_flight_commit_cancel_reconciles(factory: &FaultStateStoreFactory) {
+    run_in_flight_commit_scenario(factory, InFlightCommitScenario::CancelWaiterBeforeApply).await;
 }
 
-pub async fn post_dispatch_response_loss_reconciles(factory: &FaultStateStoreFactory) {
-    run_post_dispatch_scenario(factory, PostDispatchScenario::LoseCommittedResponse).await;
+pub async fn in_flight_commit_response_loss_reconciles(factory: &FaultStateStoreFactory) {
+    run_in_flight_commit_scenario(factory, InFlightCommitScenario::LoseCommittedResponse).await;
 }
 
-async fn run_post_dispatch_scenario(
+async fn run_in_flight_commit_scenario(
     factory: &FaultStateStoreFactory,
-    scenario: PostDispatchScenario,
+    scenario: InFlightCommitScenario,
 ) {
     let fixture = open_fault(factory).await;
     let store = fixture.store;
-    let control = fixture.post_dispatch.arm(scenario).await;
+    let control = fixture.in_flight_commit.arm(scenario).await;
     let item = key(match scenario {
-        PostDispatchScenario::CancelWaiterBeforeApply => b"f01/post-dispatch-cancel".to_vec(),
-        PostDispatchScenario::LoseCommittedResponse => b"f02/post-dispatch-response-loss".to_vec(),
+        InFlightCommitScenario::CancelWaiterBeforeApply => b"f01/post-dispatch-cancel".to_vec(),
+        InFlightCommitScenario::LoseCommittedResponse => {
+            b"f02/post-dispatch-response-loss".to_vec()
+        }
     });
     let expected_value = value(b"authoritative".to_vec());
-    let (mut transaction, observation) = begin_attempt(&store, "post-dispatch conformance").await;
+    let (mut transaction, observation) =
+        begin_attempt(&store, "in-flight commit conformance").await;
     transaction
         .put(item.clone(), expected_value.clone(), Precondition::Any)
         .await
-        .expect("stage post-dispatch row");
+        .expect("stage in-flight commit row");
     let waiter = tokio::spawn(async move { transaction.commit().await });
-    control.wait_dispatched().await;
+    control.wait_reached().await;
 
     match scenario {
-        PostDispatchScenario::CancelWaiterBeforeApply => {
+        InFlightCommitScenario::CancelWaiterBeforeApply => {
             assert_repeated_unresolved(&observation, "before waiter cancellation").await;
         }
-        PostDispatchScenario::LoseCommittedResponse => {
+        InFlightCommitScenario::LoseCommittedResponse => {
             let held = observation.outcome().await.expect("held verdict");
             assert!(
                 matches!(
@@ -1139,12 +1145,12 @@ async fn run_post_dispatch_scenario(
     }
 
     let terminal = match scenario {
-        PostDispatchScenario::CancelWaiterBeforeApply => {
+        InFlightCommitScenario::CancelWaiterBeforeApply => {
             waiter.abort();
             assert!(
                 waiter
                     .await
-                    .expect_err("cancel post-dispatch waiter")
+                    .expect_err("cancel in-flight commit waiter")
                     .is_cancelled()
             );
             control.wait_waiter_cancelled().await;
@@ -1155,7 +1161,7 @@ async fn run_post_dispatch_scenario(
             control.allow_provider_progress().await;
             await_expected_terminal(&observation, scenario.expected_terminal()).await
         }
-        PostDispatchScenario::LoseCommittedResponse => {
+        InFlightCommitScenario::LoseCommittedResponse => {
             control.allow_provider_progress().await;
             let terminal =
                 await_expected_terminal(&observation, scenario.expected_terminal()).await;
@@ -1176,8 +1182,8 @@ pub async fn commit_ambiguity_is_resolved_by_the_attempt(factory: &FaultStateSto
     let fixture = open_fault(factory).await;
     let store = fixture.store;
     let control = fixture
-        .post_dispatch
-        .arm(PostDispatchScenario::LoseCommittedResponse)
+        .in_flight_commit
+        .arm(InFlightCommitScenario::LoseCommittedResponse)
         .await;
     let item = key(b"f03/ambiguous-commit".to_vec());
     let payload = value(b"durable-despite-the-unknown".to_vec());
@@ -1187,7 +1193,7 @@ pub async fn commit_ambiguity_is_resolved_by_the_attempt(factory: &FaultStateSto
         .await
         .expect("stage ambiguous row");
     let waiter = tokio::spawn(async move { transaction.commit().await });
-    control.wait_dispatched().await;
+    control.wait_reached().await;
     control.allow_provider_progress().await;
     control.release_response().await;
 
@@ -1242,13 +1248,13 @@ async fn await_expected_terminal(
                 | (ExpectedTerminal::Either, AttemptOutcome::NotCommitted) => return verdict,
                 (_, AttemptOutcome::Unresolved) => tokio::task::yield_now().await,
                 _ => panic!(
-                    "a post-dispatch attempt reached the wrong terminal: expected={expected:?}, actual={verdict:?}"
+                    "an in-flight commit attempt reached the wrong terminal: expected={expected:?}, actual={verdict:?}"
                 ),
             }
         }
     })
     .await
-    .expect("a post-dispatch attempt must reach a terminal state")
+    .expect("an in-flight commit attempt must reach a terminal state")
 }
 
 async fn assert_terminal_matches_storage(
@@ -1272,13 +1278,13 @@ async fn assert_terminal_matches_storage(
         AttemptOutcome::NotCommitted => {
             assert_eq!(record, None, "a denied attempt must leave nothing behind")
         }
-        AttemptOutcome::Unresolved => panic!("a post-dispatch attempt stayed unresolved"),
+        AttemptOutcome::Unresolved => panic!("an in-flight commit attempt stayed unresolved"),
     }
     for round in 1..=3 {
         assert_eq!(
             &observation.outcome().await.expect("repeat terminal"),
             terminal,
-            "a post-dispatch terminal must not regress, round={round}"
+            "an in-flight commit terminal must not regress, round={round}"
         );
     }
 }
@@ -1390,10 +1396,10 @@ struct FaultScript {
     begin: Option<StateStoreError>,
     operation: Option<StateStoreError>,
     pre_commit: Option<ScriptedCommitResult>,
-    post_dispatch: Option<PostDispatchFault>,
+    in_flight_commit: Option<InFlightCommitFault>,
 }
 
-struct PostDispatchFault {
+struct InFlightCommitFault {
     gate: FaultGate,
     lose_response: bool,
 }
@@ -1426,15 +1432,15 @@ impl FaultInjectingStateStore {
         self.script.lock().expect("fault script").pre_commit = Some(result);
     }
 
-    pub fn pause_next_post_dispatch(&self, gate: FaultGate) {
-        self.script.lock().expect("fault script").post_dispatch = Some(PostDispatchFault {
+    pub fn pause_next_in_flight_commit(&self, gate: FaultGate) {
+        self.script.lock().expect("fault script").in_flight_commit = Some(InFlightCommitFault {
             gate,
             lose_response: false,
         });
     }
 
-    pub fn lose_next_post_dispatch_response(&self, gate: FaultGate) {
-        self.script.lock().expect("fault script").post_dispatch = Some(PostDispatchFault {
+    pub fn lose_next_in_flight_commit_response(&self, gate: FaultGate) {
+        self.script.lock().expect("fault script").in_flight_commit = Some(InFlightCommitFault {
             gate,
             lose_response: true,
         });
@@ -1573,9 +1579,9 @@ impl WriteTransaction for FaultWriteTransaction {
     }
 
     async fn commit(self: Box<Self>) -> CommitOutcome {
-        let (pre_commit, post_dispatch) = {
+        let (pre_commit, in_flight_commit) = {
             let mut script = self.script.lock().expect("fault script");
-            (script.pre_commit.take(), script.post_dispatch.take())
+            (script.pre_commit.take(), script.in_flight_commit.take())
         };
         if let Some(result) = pre_commit {
             if matches!(result, ScriptedCommitResult::Committed) {
@@ -1586,11 +1592,11 @@ impl WriteTransaction for FaultWriteTransaction {
                 Err(error) => CommitOutcome::DefiniteFailure(error),
             };
         }
-        let Some(post_dispatch) = post_dispatch else {
+        let Some(in_flight_commit) = in_flight_commit else {
             return self.inner.commit().await;
         };
-        let gate = post_dispatch.gate;
-        let lose_response = post_dispatch.lose_response;
+        let gate = in_flight_commit.gate;
+        let lose_response = in_flight_commit.lose_response;
         let (outcome_tx, outcome_rx) = oneshot::channel();
         let supervisor_gate = gate.clone();
         tokio::spawn(async move {
@@ -1618,7 +1624,7 @@ impl WriteTransaction for FaultWriteTransaction {
             let delivered = if lose_response {
                 CommitOutcome::CommitUnknown(StateStoreError::new(
                     StateStoreErrorKind::Internal,
-                    "state store commit response was lost after dispatch",
+                    "state store commit response was lost after the provider was called",
                 ))
             } else {
                 outcome
@@ -1660,7 +1666,7 @@ impl StateStore for FaultInjectingStateStore {
         purpose: &str,
     ) -> Result<Box<dyn WriteTransaction>, StateStoreError> {
         if let Some(error) = self.take_begin_error() {
-            // The attempt is dropped without ever being dispatched, so its slot
+            // The attempt is dropped before a write is possible, so its slot
             // is released and no write effect can be attributed to it.
             return Err(error);
         }

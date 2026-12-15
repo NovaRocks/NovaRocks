@@ -36,8 +36,8 @@ use crate::dml::attempt::{
 use crate::dml::error::DmlError;
 use crate::dml::service::DmlService;
 use crate::query_execution::dml::add_files::{
-    AddFilesCommand, AddFilesDispatchState, AddFilesEngine, AddFilesFailure, AddFilesFinalization,
-    AddFilesOutcome, AddFilesPlanError, AddFilesPlanFacts, PlanAddFilesRequest, PreparedAddFiles,
+    AddFilesCommand, AddFilesEngine, AddFilesFailure, AddFilesFinalization, AddFilesOutcome,
+    AddFilesPlanError, AddFilesPlanFacts, AddFilesSendState, PlanAddFilesRequest, PreparedAddFiles,
     ResolvedAddFiles,
 };
 use novarocks_query::admitted_query_context::RequestContext;
@@ -84,11 +84,11 @@ fn registration_work_error(error: WorkError) -> ConnectorError {
     ConnectorError::from_domain(kind, error)
 }
 
-/// A planned ADD FILES operation whose provider dispatch has not begun.
+/// A planned ADD FILES operation whose provider call has not begun.
 ///
 /// It retains the exact provider plan and publication identity, so a caller
-/// may cancel before dispatch without turning a non-effect into a retryable
-/// post-dispatch operation.
+/// may cancel before send without turning a non-effect into a retryable
+/// post-send operation.
 pub(crate) struct PreparedAddFilesAttempt {
     prepared: PreparedAddFiles,
     attempt: DmlPublicationAttempt,
@@ -158,7 +158,7 @@ impl DmlService {
         Ok(PreparedAddFilesAttempt { prepared, attempt })
     }
 
-    /// Crosses the one-shot provider dispatch boundary for planned ADD FILES.
+    /// Crosses the one-shot provider call boundary for planned ADD FILES.
     pub(crate) fn execute_prepared_add_files(
         &self,
         engine: &dyn AddFilesEngine,
@@ -170,7 +170,7 @@ impl DmlService {
             mut attempt,
         } = prepared;
         attempt
-            .mark_dispatch_possible()
+            .mark_publication_possible()
             .map_err(DmlError::executor)?;
         finish(engine, prepared, &mut attempt, byte_author)
     }
@@ -235,11 +235,11 @@ fn finish(
         AddFilesOutcome::KnownUncommitted { failure }
         | AddFilesOutcome::ContractFailure {
             failure,
-            dispatch: AddFilesDispatchState::ConfirmedNotDispatched,
+            send_state: AddFilesSendState::ConfirmedNotSent,
         } => failed(attempt.terminal_known_uncommitted(), failure),
         AddFilesOutcome::ContractFailure {
             failure,
-            dispatch: AddFilesDispatchState::PossiblyDispatched,
+            send_state: AddFilesSendState::PossiblySent,
         } => failed(attempt.terminal_commit_unknown(), failure),
     }
 }

@@ -229,7 +229,7 @@ pub(super) fn overload_identity(
     name: &str,
     canonical: &str,
 ) -> Result<FunctionOverloadId, FunctionCatalogError> {
-    FunctionOverloadId::try_new(format!("builtin.scalar/{name}/{canonical}"))
+    super::scalar_overload_id(name, canonical)
         .map_err(|error| catalogue_error("authored scalar overload", error))
 }
 
@@ -566,6 +566,7 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         })
     }
 
+    // Design: ADR-0331 (docs/adr/ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md)
     fn admit_selected_profile_observed(
         &self,
         selected: &FunctionBindingSelection,

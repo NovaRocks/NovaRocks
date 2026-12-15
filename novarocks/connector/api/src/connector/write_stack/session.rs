@@ -252,7 +252,7 @@ impl ConnectorWriteNeededReadyReceiving {
         Ok(())
     }
     /// Read-only observation is valid even after a poll/Drop failure. It does
-    /// not authorize cleanup, another dispatch, or source retirement.
+    /// not authorize cleanup, another publication request, or source retirement.
     pub fn observed(&self) -> Option<Arc<ConnectorWriteNeededReady>> {
         self.state
             .lock()

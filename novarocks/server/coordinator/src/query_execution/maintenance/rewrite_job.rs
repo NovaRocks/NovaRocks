@@ -181,7 +181,7 @@ fn select_product_terminal(
             Err(product)
         } else {
             // Preserve the existing Source restoration/first-selected policy
-            // for ordinary pre-dispatch or computation failures.
+            // for ordinary pre-effect or computation failures.
             if let Some(effect) = effect {
                 cause = cause.with_effect(effect);
             }
@@ -230,7 +230,7 @@ fn from_connector_cause(error: novarocks_connector_types::ConnectorError) -> Ter
     };
     let message = detail.as_str().to_owned();
     let cause = novarocks_failure_types::SharedFailureCause::from_bounded_detail(error, detail);
-    TerminalError::pre_dispatch_failed(message).with_failure_cause(Some(cause))
+    TerminalError::pre_effect_failed(message).with_failure_cause(Some(cause))
 }
 fn health(
     detail: &'static str,
@@ -240,7 +240,7 @@ fn health(
 }
 pub(crate) fn guard_terminal_error(error: QueryServiceError) -> TerminalError {
     let mut terminal = computation_error(error);
-    terminal.state = novarocks_table_maintenance::runtime::MaintenanceJobState::PreDispatchFailed;
+    terminal.state = novarocks_table_maintenance::runtime::MaintenanceJobState::PreEffectFailed;
     terminal.effect = Some(novarocks_coordination_types::ExecutionEffect::None);
     terminal
 }
@@ -269,7 +269,7 @@ impl RewriteDomain {
         };
         if self.stopping && call.phase != CohortPhase::Complete {
             call.result = Some(Err(self.stop_reason.clone().unwrap_or_else(|| {
-                TerminalError::cancelled_before_dispatch("Rewrite original Source is closing")
+                TerminalError::locally_cancelled("Rewrite original Source is closing")
             })));
             call.phase = CohortPhase::Refused;
         }
@@ -536,7 +536,7 @@ impl RewriteActionState {
                 && call.phase != CohortPhase::Complete
             {
                 if call.result.is_none() {
-                    call.result = Some(Err(TerminalError::cancelled_before_dispatch(
+                    call.result = Some(Err(TerminalError::locally_cancelled(
                         "Rewrite original Source is closing",
                     )));
                 }
@@ -663,7 +663,7 @@ fn form_original_domain(
         TerminalError::from_original_cause(error)
     })?;
     if !capacity.window_alias().is_for_scope(&root) {
-        return Err(TerminalError::pre_dispatch_failed(
+        return Err(TerminalError::pre_effect_failed(
             "Rewrite MIO belongs to another original Root",
         ));
     }
@@ -777,7 +777,7 @@ pub(crate) mod direct;
 
 fn upgrade_original(view: &RewriteDomainView) -> Result<RewriteDomainAlias, TerminalError> {
     view.upgrade()
-        .ok_or_else(|| TerminalError::pre_dispatch_failed("Rewrite original Source has retired"))
+        .ok_or_else(|| TerminalError::pre_effect_failed("Rewrite original Source has retired"))
 }
 
 pub(crate) struct GovernedRewriteEffectPort {
@@ -804,12 +804,12 @@ async fn begin_original(
     let source = upgrade_original(view)?;
     let mut original = source.lock().await;
     if original.stopping || original.plan_source.is_some() || original.session.is_some() {
-        return Err(TerminalError::pre_dispatch_failed(
+        return Err(TerminalError::pre_effect_failed(
             "Rewrite Source already owns its original invocation",
         ));
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(target)
-        .map_err(TerminalError::pre_dispatch_failed)?;
+        .map_err(TerminalError::pre_effect_failed)?;
     let selection = match intent {
         novarocks_table_maintenance::product::RewriteIntent::Optimize {
             file_size_threshold_bytes,
@@ -866,7 +866,7 @@ async fn begin_original(
         if let Some(observation) = original.maintenance_observation.as_mut() {
             observation
                 .record_dispatch()
-                .map_err(TerminalError::pre_dispatch_failed)?;
+                .map_err(TerminalError::pre_effect_failed)?;
         }
         let prepared = original.prepared.as_ref().unwrap();
         let request_source =
@@ -961,7 +961,7 @@ async fn execute_original_cohort(
         let mut original = source.lock().await;
         if original.stopping || original.cohort.is_some() || ordinal >= original.tails.len() {
             return Err(original.stop_reason.clone().unwrap_or_else(|| {
-                TerminalError::pre_dispatch_failed("Rewrite cohort Source is unavailable")
+                TerminalError::pre_effect_failed("Rewrite cohort Source is unavailable")
             }));
         }
         original.cohort = Some(CohortCall {
@@ -994,7 +994,7 @@ async fn execute_original_cohort(
         if admitted {
             Ok(())
         } else {
-            Err(TerminalError::cancelled_before_dispatch(
+            Err(TerminalError::locally_cancelled(
                 "Rewrite cohort was stopped before preparation",
             ))
         }
@@ -1042,7 +1042,7 @@ async fn execute_original_cohort(
         match result {
             Err(error) => {
                 original.cohort.as_mut().unwrap().result =
-                    Some(Err(TerminalError::pre_dispatch_failed(error)));
+                    Some(Err(TerminalError::pre_effect_failed(error)));
                 original.cohort.as_mut().unwrap().phase = CohortPhase::Refused;
             }
             Ok(()) => {
@@ -1050,13 +1050,13 @@ async fn execute_original_cohort(
                 original
                     .preparation
                     .take_prepared_in(&mut receiving)
-                    .map_err(TerminalError::pre_dispatch_failed)?;
+                    .map_err(TerminalError::pre_effect_failed)?;
                 match receiving.unwrap() {
                     Ok(prepared) => {
                         original
                             .preparation
                             .retire_transferred()
-                            .map_err(TerminalError::pre_dispatch_failed)?;
+                            .map_err(TerminalError::pre_effect_failed)?;
                         // The same Provider close completed before transfer.
                         // Its binding/CPU aliases cannot retain the old P into
                         // the successor's admission.
@@ -1144,7 +1144,7 @@ fn project_rewrite_publication(
             },
         });
     }
-    // Read the actual Provider outcome, not only a pre-dispatch refusal.
+    // Read the actual Provider outcome, not only a pre-effect refusal.
     let failure = match (&publication.outcome, &publication.abort_outcome) {
         (
             Some(Ok(
@@ -1386,7 +1386,7 @@ async fn product_port_reject_user_action_on_mv<'a>(
     _this: &'a GovernedRewriteEffectPort,
     _target: &'a MaintenanceTarget,
 ) -> Result<(), TerminalError> {
-    Err(TerminalError::pre_dispatch_failed(
+    Err(TerminalError::pre_effect_failed(
         "statement Rewrite uses its already admitted maintenance activity",
     ))
 }
@@ -1394,7 +1394,7 @@ async fn product_port_execute_metadata(
     _this: &GovernedRewriteEffectPort,
     _request: MaintenanceActionRequest,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
-    Err(TerminalError::pre_dispatch_failed(
+    Err(TerminalError::pre_effect_failed(
         "Rewrite Source does not dispatch metadata maintenance",
     ))
 }

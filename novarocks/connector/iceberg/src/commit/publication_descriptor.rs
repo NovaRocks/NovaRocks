@@ -26,7 +26,7 @@ use uuid::Uuid;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum AttributionPlan {
     ObserveOnly,
-    KeyedSnapshot(super::mv_dispatch::KeyedSnapshotSelection),
+    KeyedSnapshot(super::mv_send::KeyedSnapshotSelection),
     FencedKeyedMarkers {
         table_uuid: Uuid,
         properties: std::collections::BTreeMap<String, String>,
@@ -66,7 +66,7 @@ pub(crate) enum AttributionPlan {
 pub(crate) enum PositiveAttributionObservation {
     KeyedSnapshot {
         table_uuid: Uuid,
-        observed: super::mv_dispatch::KeyedSnapshotObservation,
+        observed: super::mv_send::KeyedSnapshotObservation,
     },
     KeyedSlotWriter(KeyedSlotWriterObservation),
     KeyedMarkers {
@@ -346,7 +346,7 @@ pub(crate) struct PublicationDescriptor {
     pub fingerprint: [u8; 32],
     pub attribution: AttributionPlan,
     pub binding: Option<RecoveryBinding>,
-    pub first_dispatch_ms: Option<i64>,
+    pub first_send_started_ms: Option<i64>,
     // Recovery cannot infer monotonic guard consumption from the wire alone.
     pub base_format_version: Option<u8>,
     pub base_last_sequence_number: Option<i64>,
@@ -361,7 +361,7 @@ impl std::fmt::Debug for PublicationDescriptor {
             .field("request_bytes", &self.request.len())
             .field("fingerprint", &self.fingerprint)
             .field("bound", &self.binding.is_some())
-            .field("first_dispatch_ms", &self.first_dispatch_ms)
+            .field("first_send_started_ms", &self.first_send_started_ms)
             .finish_non_exhaustive()
     }
 }
@@ -398,7 +398,7 @@ impl PublicationDescriptor {
             fingerprint,
             attribution,
             binding: None,
-            first_dispatch_ms: None,
+            first_send_started_ms: None,
             base_format_version: None,
             base_last_sequence_number: None,
             base_next_row_id: None,
@@ -550,7 +550,7 @@ impl PublicationDescriptor {
             request.artifacts().attempt().operation().to_bytes(),
             vec![format!("{}", request.identifier())],
             bytes,
-            super::mv_dispatch::KeyedSnapshotSelection::frozen(request)?
+            super::mv_send::KeyedSnapshotSelection::frozen(request)?
                 .map(AttributionPlan::KeyedSnapshot)
                 .or(managed)
                 .unwrap_or(attribution),
@@ -677,13 +677,18 @@ mod tests {
     use super::*;
     #[test]
     fn exact_request_round_trip_has_unique_v7_key_and_checked_fingerprint() {
-        let original = PublicationDescriptor::catalog(
+        let mut original = PublicationDescriptor::catalog(
             [1; 16],
             vec!["namespace:db".into()],
             br#"{"namespace":["db"]}"#.to_vec(),
             AttributionPlan::ObserveOnly,
         )
         .unwrap();
+        original.first_send_started_ms = Some(1234);
+        assert_eq!(
+            serde_json::to_value(&original).unwrap()["first_send_started_ms"],
+            1234
+        );
         let restored: PublicationDescriptor =
             serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
         restored.validate().unwrap();

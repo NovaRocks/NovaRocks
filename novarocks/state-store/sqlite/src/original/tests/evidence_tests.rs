@@ -225,7 +225,7 @@ async fn ordinary_evidence_release_failure_waits_for_close_without_health() {
     let rig = Rig::new(StateStoreBlockingOrigin::Instance(store.attempts.scope()));
     let execution = rig.context(request().deadline);
     let (attempt, observation) = store.attempts.reserve().unwrap();
-    attempt.cancel_before_dispatch().unwrap();
+    attempt.cancel_before_write().unwrap();
     assert_eq!(
         observation.outcome().await.unwrap(),
         AttemptOutcome::NotCommitted

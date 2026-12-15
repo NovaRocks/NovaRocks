@@ -167,7 +167,7 @@ impl StatementPublication {
             };
             if let Some(evidence) = evidence {
                 self.verdict = Some(LakePublicationDisposition::CommitUnknown);
-                if let Err(error) = self.attempt.mark_dispatch_possible() {
+                if let Err(error) = self.attempt.mark_publication_possible() {
                     self.poison(error);
                     return Poll::Pending;
                 }
@@ -396,10 +396,10 @@ impl StatementPublication {
         };
         let Some(verdict) = verdict else {
             // A refusal before any provider publication call has an exact
-            // pre-dispatch verdict, even after local preparation was observed.
+            // initial verdict, even after local preparation was observed.
             if self.call.is_none() && self.finished {
                 self.attempt
-                    .terminal_pre_dispatch_uncommitted()
+                    .terminal_initial_uncommitted()
                     .map_err(|e| internal_error(e.to_string()))?;
                 self.verdict = Some(LakePublicationDisposition::KnownUncommitted);
             }
@@ -461,7 +461,7 @@ impl StatementPublication {
                 }
                 LakePublicationDisposition::KnownCommitted => {
                     self.attempt
-                        .mark_dispatch_possible()
+                        .mark_publication_possible()
                         .map_err(|e| internal_error(e.to_string()))?;
                     self.attempt
                         .terminal_known_committed(finalized)
@@ -469,7 +469,7 @@ impl StatementPublication {
                 }
                 LakePublicationDisposition::CommitUnknown => {
                     self.attempt
-                        .mark_dispatch_possible()
+                        .mark_publication_possible()
                         .map_err(|e| internal_error(e.to_string()))?;
                     self.attempt
                         .terminal_commit_unknown()
@@ -671,7 +671,7 @@ mod tests {
         );
     }
     #[test]
-    fn original_pre_dispatch_refusal_aborts_same_session_once() {
+    fn original_initial_refusal_aborts_same_session_once() {
         let fixture = fixture_with_outcome(1, 16, known_committed());
         let mut publication = StatementPublication::new(original_attempt());
         let mut cx = Context::from_waker(std::task::Waker::noop());
@@ -680,7 +680,10 @@ mod tests {
                 .poll_settle(Some(&fixture.session), &request_context(), true, &mut cx)
                 .is_ready()
         );
+        let mut samples = crate::metrics::dml_publication::TerminalSamples::new("data_mutation");
         publication.freeze_terminal().unwrap();
+        samples.assert_one("initial", "known_uncommitted");
+        assert_eq!(fixture.session.finish_invocations(), 0);
         assert_eq!(fixture.recorded.lock().unwrap().finish, 0);
         assert_eq!(fixture.recorded.lock().unwrap().abort, 1);
         assert_eq!(
@@ -922,6 +925,12 @@ mod selection_migration_tests {
                 .is_ready()
         );
         assert_eq!(publication.disposition(), Some(expected));
+        if expected == LakePublicationDisposition::KnownUncommitted {
+            let mut samples =
+                crate::metrics::dml_publication::TerminalSamples::new("data_mutation");
+            publication.freeze_terminal().unwrap();
+            samples.assert_one("initial", "known_uncommitted");
+        }
         let completion = super::super::write_action::selected_command_completion(
             publication.select(cancellation),
             Some(rows),

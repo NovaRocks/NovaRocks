@@ -100,8 +100,8 @@ pub use credential_lease::{
     MAX_CREDENTIAL_ROUTING_HEADER_BYTES, MAX_CREDENTIAL_ROUTING_HEADERS,
     MAX_CREDENTIALS_ENDPOINT_BYTES, VendedS3CredentialLeaseContribution,
     VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
-    VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
-    VendedS3CredentialRefreshDispatchGuard, VendedS3InProcessAcquisition,
+    VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshSend,
+    VendedS3CredentialRefreshSendGuard, VendedS3InProcessAcquisition,
     VendedS3InProcessAcquisitionIdentity,
 };
 pub use data_mutation::{

@@ -133,8 +133,11 @@ async fn same_source_retries_reuse_written_copy_as_the_successful_pointer() {
     let advanced = append_state(&competitor, base.clone(), 4).await;
     let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
     receive_append_data(&fixture, &intent);
-    let publisher =
-        ControlledPublisher::new(&fixture, base, Dispatch::ConflictThen(Box::new(advanced)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        base,
+        SendScenario::ConflictThen(Box::new(advanced)),
+    );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), run_with_copy(&fixture, &intent, &publisher))
@@ -145,7 +148,7 @@ async fn same_source_retries_reuse_written_copy_as_the_successful_pointer() {
     );
     let requests = publisher.requests.lock().unwrap();
     let [first, second] = requests.as_slice() else {
-        panic!("expected two dispatched rounds")
+        panic!("expected two sent rounds")
     };
     let output = requested_copy(first);
     assert_eq!(requested_copy(second), output);
@@ -202,8 +205,11 @@ async fn changed_source_retains_the_second_request_copy_and_removes_the_loser() 
         .metadata;
     let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
     receive_append_data(&fixture, &intent);
-    let publisher =
-        ControlledPublisher::new(&fixture, base, Dispatch::ConflictThen(Box::new(advanced)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        base,
+        SendScenario::ConflictThen(Box::new(advanced)),
+    );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), run_with_copy(&fixture, &intent, &publisher))
@@ -214,7 +220,7 @@ async fn changed_source_retains_the_second_request_copy_and_removes_the_loser() 
     );
     let requests = publisher.requests.lock().unwrap();
     let [first, second] = requests.as_slice() else {
-        panic!("expected two dispatched rounds")
+        panic!("expected two sent rounds")
     };
     let first = requested_copy(first);
     let second = requested_copy(second);
@@ -242,15 +248,15 @@ async fn changed_source_retains_the_second_request_copy_and_removes_the_loser() 
         IcebergCleanupReport::Complete { deleted: 2 }
     );
     let trace = trace.lock().unwrap();
-    let second_dispatch = trace
+    let second_send = trace
         .iter()
-        .rposition(|event| event.operation == "dispatch")
+        .rposition(|event| event.operation == "send")
         .unwrap();
     let deletion = trace
         .iter()
         .position(|event| event.operation == "delete" && event.path == loser.path())
         .unwrap();
-    assert!(deletion > second_dispatch);
+    assert!(deletion > second_send);
     assert!(
         !trace
             .iter()
@@ -259,22 +265,22 @@ async fn changed_source_retains_the_second_request_copy_and_removes_the_loser() 
 }
 
 #[tokio::test]
-async fn known_uncommitted_drops_the_copy_but_unknown_dispatch_keeps_it() {
+async fn known_uncommitted_drops_the_copy_but_unknown_send_keeps_it() {
     for unknown in [false, true] {
         let fixture = Fixture::new();
         let base = fixture.metadata(FormatVersion::V2);
         let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
         receive_append_data(&fixture, &intent);
         let disposition = if unknown {
-            Dispatch::Unknown
+            SendScenario::Unknown
         } else {
-            Dispatch::AlwaysConflict
+            SendScenario::AlwaysConflict
         };
         let publisher = ControlledPublisher::new(&fixture, base, disposition);
         let report = run_with_copy(&fixture, &intent, &publisher).await;
         let requests = publisher.requests.lock().unwrap();
         let [request] = requests.as_slice() else {
-            panic!("terminal disposition has one dispatch")
+            panic!("terminal disposition has one send")
         };
         let output = requested_copy(request);
         let object = ObjectIdentity::new(output.statistics_path).unwrap();

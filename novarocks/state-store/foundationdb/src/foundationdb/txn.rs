@@ -81,7 +81,7 @@ pub(super) struct FoundationDbWriteTransaction {
     /// The one write this transaction is authorised to make.
     ///
     /// It is consumed by [`PreparedCommit`], which is why a prepared commit is
-    /// the only thing that may dispatch it. A transaction dropped or aborted
+    /// the only thing that may start it. A transaction dropped or aborted
     /// before that point drops the attempt while it is still merely reserved,
     /// and a reserved attempt is provably free of write effect.
     attempt: WriteAttempt,
@@ -93,9 +93,9 @@ pub(super) struct FoundationDbWriteTransaction {
 
 enum CommitPreparation {
     Ready(PreparedCommit),
-    /// Nothing was dispatched, so the attempt is closed as effect-free before
+    /// No write was possible, so the attempt is closed as effect-free before
     /// the caller is answered.
-    UndispatchedFailure(WriteAttempt, CommitOutcome),
+    BeforeWriteFailure(WriteAttempt, CommitOutcome),
 }
 
 impl FoundationDbStateStore {
@@ -307,13 +307,13 @@ impl FoundationDbWriteTransaction {
     ///
     /// Everything here is client-side buffering and snapshot reads: nothing
     /// leaves a trace a later reader could see, which is why the attempt is
-    /// still merely reserved when this returns and why dispatch is recorded by
-    /// the commit supervisor rather than here.
+    /// still merely reserved when this returns and why the commit supervisor
+    /// marks a write possible later.
     async fn prepare_commit(mut self) -> CommitPreparation {
         let transaction = match self.transaction.take() {
             Some(transaction) => transaction,
             None => {
-                return CommitPreparation::UndispatchedFailure(
+                return CommitPreparation::BeforeWriteFailure(
                     self.attempt,
                     CommitOutcome::DefiniteFailure(transaction_finished()),
                 );
@@ -322,7 +322,7 @@ impl FoundationDbWriteTransaction {
         if Instant::now() >= self.deadline {
             let error = deadline_error();
             record_provider_error_metric(self.metrics.as_ref(), &error);
-            return CommitPreparation::UndispatchedFailure(
+            return CommitPreparation::BeforeWriteFailure(
                 self.attempt,
                 CommitOutcome::DefiniteFailure(error),
             );
@@ -338,7 +338,7 @@ impl FoundationDbWriteTransaction {
                     record_provider_error_metric(self.metrics.as_ref(), &error);
                     let outcome = classify_precommit_error(error);
                     drop(transaction);
-                    return CommitPreparation::UndispatchedFailure(self.attempt, outcome);
+                    return CommitPreparation::BeforeWriteFailure(self.attempt, outcome);
                 }
             };
             base.insert(key.clone(), record);
@@ -346,7 +346,7 @@ impl FoundationDbWriteTransaction {
 
         if let Err(error) = replay_for_commit(&self.mutations, &base) {
             drop(transaction);
-            return CommitPreparation::UndispatchedFailure(
+            return CommitPreparation::BeforeWriteFailure(
                 self.attempt,
                 CommitOutcome::Conflict(error),
             );
@@ -652,11 +652,11 @@ impl ReadTransaction for FoundationDbWriteTransaction {
 
     async fn abort(mut self: Box<Self>) -> Result<(), StateStoreError> {
         let finished = self.transaction.take().ok_or_else(transaction_finished);
-        // An abort stages nothing and dispatches nothing, so the attempt is
+        // An abort leaves no durable write, so the attempt is
         // closed as provably effect-free rather than left to be decided from
         // evidence there is none of. Simply dropping it would say the same
         // thing, but saying it here is what makes the intent checkable.
-        close_undispatched(&self.attempt);
+        close_before_write(&self.attempt);
         finished?;
         Ok(())
     }
@@ -708,8 +708,8 @@ impl WriteTransaction for FoundationDbWriteTransaction {
         let started = StdInstant::now();
         match (*self).prepare_commit().await {
             CommitPreparation::Ready(prepared) => supervise_commit(prepared, started).await,
-            CommitPreparation::UndispatchedFailure(attempt, outcome) => {
-                close_undispatched(&attempt);
+            CommitPreparation::BeforeWriteFailure(attempt, outcome) => {
+                close_before_write(&attempt);
                 record_commit(&metrics, started, &outcome);
                 outcome
             }
@@ -723,13 +723,13 @@ impl WriteTransaction for FoundationDbWriteTransaction {
 /// failure here is a diagnostic rather than a correctness problem -- but it does
 /// mean the provider's own state machine disagrees with the supervisor's, which
 /// is worth a log line.
-fn close_undispatched(attempt: &WriteAttempt) {
-    if let Err(error) = attempt.cancel_before_dispatch() {
+fn close_before_write(attempt: &WriteAttempt) {
+    if let Err(error) = attempt.cancel_before_write() {
         tracing::warn!(
             provider = "foundationdb",
             attempt = %attempt.id(),
             error_kind = ?error.kind(),
-            "FoundationDB could not close an undispatched write attempt"
+            "FoundationDB could not close a reserved write attempt"
         );
     }
 }
@@ -871,7 +871,7 @@ mod tests {
             let outcome = classify_precommit_error(StateStoreError::new(kind, "prepare error"));
             assert!(
                 !matches!(outcome, CommitOutcome::CommitUnknown(_)),
-                "an undispatched failure is never ambiguous, but {kind:?} was"
+                "a failure before a possible write is never ambiguous, but {kind:?} was"
             );
         }
     }

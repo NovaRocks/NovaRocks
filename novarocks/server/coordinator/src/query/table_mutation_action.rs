@@ -24,7 +24,7 @@ use super::{
 };
 use crate::catalog_application::resolver::TargetBackend;
 use crate::connector::mutation::{
-    CompletedCatalogMutation, MutationDispatchState, ResolvedCatalogMutation,
+    CompletedCatalogMutation, MutationSendState, ResolvedCatalogMutation,
     command_error_from_connector, present_catalog_mutation_command_result,
 };
 use crate::mv::domain::{
@@ -282,7 +282,7 @@ impl Call {
             }
         }));
     }
-    fn possible_dispatch(&self) -> bool {
+    fn possible_send(&self) -> bool {
         self.started && (!self.guarded || self.receiving.observation().operation_id().is_some())
     }
     fn guard_refusal(&self) -> Option<&QueryServiceError> {
@@ -348,7 +348,7 @@ impl Call {
         // publication happened. It is never an external-effect proof.
         self.exited
             && self.health().is_none()
-            && (!observed.dispatched() || observed.provider_exited())
+            && (!observed.provider_call_started() || observed.provider_exited())
     }
     fn outcome(&self) -> Result<Outcome, ConnectorError> {
         assert!(
@@ -431,7 +431,7 @@ impl Source {
                 | ResolvedCatalogMutation::ContractFailure { .. },
             ) => Some(Effect::CommitUnknown),
             // None means no supplied fact; it is never proof of non-commit.
-            None if self.execute.possible_dispatch() => Some(Effect::CommitUnknown),
+            None if self.execute.possible_send() => Some(Effect::CommitUnknown),
             None => None,
         }
     }
@@ -561,7 +561,7 @@ impl Source {
         }
         if let Some(error) = self.execute.guard_refusal() {
             assert!(
-                !self.execute.possible_dispatch(),
+                !self.execute.possible_send(),
                 "guard refusal precedes Provider mutation"
             );
             self.before_call_failure
@@ -580,7 +580,7 @@ impl Source {
                     // evidence. Do not infer it from factory entry or text.
                     self.resolved = Some(ResolvedCatalogMutation::ContractFailure {
                         error,
-                        dispatch: MutationDispatchState::PossiblyDispatched,
+                        send_state: MutationSendState::PossiblySent,
                     });
                     return;
                 }
@@ -1157,7 +1157,7 @@ mod recovery_tests {
         assert_eq!(provider.drops.load(Ordering::SeqCst), 1);
     }
     #[test]
-    fn alter_guard_refusal_has_no_provider_dispatch_and_requires_actual_exit() {
+    fn alter_guard_refusal_has_no_provider_call_and_requires_actual_exit() {
         let provider = Provider::new(false, false);
         let guard_ready = Arc::new(AtomicBool::new(false));
         let guard_view = guard_ready.clone();
@@ -1177,13 +1177,13 @@ mod recovery_tests {
             }));
             assert!(borrowed.as_mut().poll(&mut cx).is_pending());
         }
-        assert!(!call.possible_dispatch());
+        assert!(!call.possible_send());
         assert!(!call.closed());
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
         guard_ready.store(true, Ordering::Release);
         call.poll(&mut cx);
         assert!(call.closed());
-        assert!(!call.possible_dispatch());
+        assert!(!call.possible_send());
         assert_eq!(
             call.guard_refusal().unwrap().message(),
             "original MV guard refused"
@@ -1205,11 +1205,11 @@ mod recovery_tests {
         })));
         let mut cx = Context::from_waker(Waker::noop());
         call.poll(&mut cx);
-        assert!(!call.possible_dispatch());
+        assert!(!call.possible_send());
         assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
         guard_ready.store(true, Ordering::Release);
         call.poll(&mut cx);
-        assert!(call.possible_dispatch());
+        assert!(call.possible_send());
         assert!(!call.closed());
         assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
         provider.released.store(true, Ordering::Release);
@@ -1257,7 +1257,7 @@ mod recovery_tests {
         let projected =
             present_catalog_mutation_command_result(ResolvedCatalogMutation::ContractFailure {
                 error: raw,
-                dispatch: MutationDispatchState::PossiblyDispatched,
+                send_state: MutationSendState::PossiblySent,
             })
             .unwrap_err();
         let custody = std::error::Error::source(projected.failure_cause().unwrap()).unwrap();

@@ -44,8 +44,8 @@ use novarocks_state_store::{
     Key, Precondition, StateStore, StateStoreLimits, StateStoreOpenRequest, Value,
 };
 use novarocks_state_store_testkit::conformance::{
-    FaultGate, FaultInjectingStateStore, FaultStateStoreFactory, PostDispatchControl,
-    PostDispatchController, PostDispatchScenario, StateStoreFactory, StateStoreFaultFixture,
+    FaultGate, FaultInjectingStateStore, FaultStateStoreFactory, InFlightCommitControl,
+    InFlightCommitController, InFlightCommitScenario, StateStoreFactory, StateStoreFaultFixture,
     run_attempt_suite, run_basic_suite, run_fault_suite,
 };
 use tempfile::TempDir;
@@ -178,39 +178,39 @@ fn factory() -> StateStoreFactory {
     })
 }
 
-/// Holds a commit worker at the point where it is dispatched but has not
+/// Holds a commit worker at the point where a write is possible but it has not
 /// applied, so the fault group's scenarios are staged against the real worker
 /// rather than a simulation of one.
-struct SqlitePostDispatchController {
+struct SqliteInFlightCommitController {
     fault: Arc<FaultInjectingStateStore>,
     store: Arc<SqliteStateStore>,
 }
 
 #[async_trait]
-impl PostDispatchController for SqlitePostDispatchController {
-    async fn arm(&self, scenario: PostDispatchScenario) -> Box<dyn PostDispatchControl> {
+impl InFlightCommitController for SqliteInFlightCommitController {
+    async fn arm(&self, scenario: InFlightCommitScenario) -> Box<dyn InFlightCommitControl> {
         let gate = FaultGate::new();
         let hold = self.store.arm_commit_hold();
         match scenario {
-            PostDispatchScenario::CancelWaiterBeforeApply => {
-                self.fault.pause_next_post_dispatch(gate.clone())
+            InFlightCommitScenario::CancelWaiterBeforeApply => {
+                self.fault.pause_next_in_flight_commit(gate.clone())
             }
-            PostDispatchScenario::LoseCommittedResponse => {
-                self.fault.lose_next_post_dispatch_response(gate.clone())
+            InFlightCommitScenario::LoseCommittedResponse => {
+                self.fault.lose_next_in_flight_commit_response(gate.clone())
             }
         }
-        Box::new(SqlitePostDispatchControl { gate, hold })
+        Box::new(SqliteInFlightCommitControl { gate, hold })
     }
 }
 
-struct SqlitePostDispatchControl {
+struct SqliteInFlightCommitControl {
     gate: FaultGate,
     hold: TestGate,
 }
 
 #[async_trait]
-impl PostDispatchControl for SqlitePostDispatchControl {
-    async fn wait_dispatched(&self) {
+impl InFlightCommitControl for SqliteInFlightCommitControl {
+    async fn wait_reached(&self) {
         self.gate.wait_reached().await;
         self.gate.wait_armed().await;
     }
@@ -243,8 +243,8 @@ fn fault_factory() -> FaultStateStoreFactory {
             let sqlite = open_instance(&directory).await;
             let store: Arc<dyn StateStore> = Arc::clone(&sqlite) as Arc<dyn StateStore>;
             let fault = FaultInjectingStateStore::new(store);
-            let controller: Arc<dyn PostDispatchController> =
-                Arc::new(SqlitePostDispatchController {
+            let controller: Arc<dyn InFlightCommitController> =
+                Arc::new(SqliteInFlightCommitController {
                     fault: Arc::clone(&fault),
                     store: sqlite,
                 });

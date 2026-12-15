@@ -189,7 +189,7 @@ impl ValueBuilder<Global> {
                 Layout::array::<i64>(self.offsets64.capacity().max(1))
             }
             .map_err(|_| ValueError::Layout(LayoutResourceError::Arithmetic))?;
-            let payload = if self.rows == 0 {
+            let payload = if self.payload.is_empty() {
                 0
             } else {
                 self.payload.capacity()
@@ -478,6 +478,10 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         if let Some(tail) = mark.validity_tail {
             *self.validity.last_mut().expect("saved validity byte") = tail;
         }
+        self.restore_regions(mark, work)
+    }
+
+    fn restore_regions<E>(&mut self, mark: &RowMark, work: &mut Work<'_, E>) -> Result<(), E> {
         self.current = mark.current;
         if let (Some(index), Some(len)) = (mark.current, mark.current_len) {
             let Region::Owned(bytes) = &mut self.regions[index] else {
@@ -511,7 +515,7 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         let index = self.active;
         check_new_region(index, self.single_output)?;
         if index == self.regions.len() {
-            reserve(&mut self.regions, 1, self.rows, growth)?;
+            reserve(&mut self.regions, 1, self.rows, self.single_output, growth)?;
             self.regions
                 .push(Region::Owned(AllocVec::new_in(self.allocator.clone())));
         } else {
@@ -542,9 +546,9 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
         }
         let index = self.active;
         check_new_region(index, self.single_output)?;
-        reserve(&mut self.regions, 1, self.rows, growth)?;
+        reserve(&mut self.regions, 1, self.rows, self.single_output, growth)?;
         self.adopted
-            .reserve_one(&self.regions, self.rows, growth, work)?;
+            .reserve_one(&self.regions, self.rows, self.single_output, growth, work)?;
         self.adopted.insert(index, buffer);
         let tail = self.regions.len();
         self.regions.push(Region::Shared(buffer.clone()));
@@ -806,12 +810,16 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
             arrow_raw::make_offsets(
                 self.layout,
                 offsets,
-                publish_buffer(
-                    self.payload,
-                    &mut facts.publication_copied_bytes,
-                    growth,
-                    work,
-                )?,
+                if self.payload.is_empty() {
+                    Buffer::from_vec(Vec::<u8>::new())
+                } else {
+                    publish_buffer(
+                        self.payload,
+                        &mut facts.publication_copied_bytes,
+                        growth,
+                        work,
+                    )?
+                },
                 nulls,
             )?
         };
@@ -828,7 +836,11 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
             copied_bytes: self.copied_bytes,
             publication_copied_bytes: 0,
             adopted_regions: 0,
-            declared_payload_capacity: self.payload.capacity() as u128,
+            declared_payload_capacity: if self.payload.is_empty() {
+                0
+            } else {
+                self.payload.capacity() as u128
+            },
         };
         for region in &self.regions[..self.active] {
             let capacity = match region {
@@ -1091,6 +1103,12 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         }
     }
 
+    fn check_fragment(&self, additional: u128) -> Result<u128, ValueError> {
+        let total = self.data.len() as u128 + additional;
+        check_single_output_extent(self.builder.layout, self.mark.payload as u128, total)?;
+        Ok(total)
+    }
+
     fn write_admitted<E>(
         &mut self,
         value: &[u8],
@@ -1100,16 +1118,11 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         if matches!(self.data, Pending::Null) {
             return Err(ValueError::Invariant(ValueViolation::RowTransaction).into());
         }
-        let old_len = self.data.len();
-        let total = old_len
-            .checked_add(value.len())
-            .ok_or_else(|| allocation_extent(self.builder.rows, None))?;
-        check_value_extent(
-            self.builder.layout,
-            self.mark.payload as u64,
-            total as u64,
-            self.builder.rows,
-        )?;
+        let total = self
+            .check_fragment(value.len() as u128)
+            .map_err(|error| extent_failure(error, self.builder.single_output))?;
+        let total =
+            usize::try_from(total).map_err(|_| allocation_extent(self.builder.rows, None))?;
         if let Pending::Inline { bytes, len } = &mut self.data {
             if total > 12 {
                 check_new_region(self.builder.active, self.builder.single_output)?;
@@ -1210,7 +1223,13 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
             },
             None => &mut self.builder.payload,
         };
-        reserve(bytes, value.len(), self.builder.rows, growth)?;
+        reserve(
+            bytes,
+            value.len(),
+            self.builder.rows,
+            self.builder.single_output,
+            growth,
+        )?;
         for part in value.chunks(COPY_CHECKPOINT) {
             work(part.len()).map_err(ValueFailure::Caller)?;
             bytes.extend_from_slice(part);
@@ -1256,15 +1275,28 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         let next_logical = add_byte_volume(self.builder.logical_bytes, len);
         work(1).map_err(ValueFailure::Caller)?;
         if rows.is_multiple_of(8) {
-            reserve(&mut self.builder.validity, 1, rows, growth)?;
+            reserve(
+                &mut self.builder.validity,
+                1,
+                rows,
+                self.builder.single_output,
+                growth,
+            )?;
         }
         if self.builder.layout.is_view() {
-            reserve(&mut self.builder.views, 1, rows, growth)?;
+            reserve(
+                &mut self.builder.views,
+                1,
+                rows,
+                self.builder.single_output,
+                growth,
+            )?;
         } else if matches!(self.builder.layout, ByteLayout::Utf8 | ByteLayout::Binary) {
             reserve(
                 &mut self.builder.offsets32,
                 if rows == 0 { 2 } else { 1 },
                 rows,
+                self.builder.single_output,
                 growth,
             )?;
         } else {
@@ -1272,6 +1304,7 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
                 &mut self.builder.offsets64,
                 if rows == 0 { 2 } else { 1 },
                 rows,
+                self.builder.single_output,
                 growth,
             )?;
         }
@@ -1320,6 +1353,13 @@ impl<A: Allocator + Clone + 'static> RowWriter<'_, A> {
         } else {
             0
         };
+        // Inline descriptors already contain the bytes. A block borrowed
+        // from the rollback pool must stay available for the next long row.
+        if self.builder.single_output && self.builder.layout.is_view() && len <= 12 {
+            let Ok(()) = self
+                .builder
+                .restore_regions(&self.mark, &mut crate::control::uncontrolled);
+        }
         // All fallible work is complete. Publish the row and bitmap together.
         if rows.is_multiple_of(8) {
             self.builder.validity.push(0);
@@ -1463,27 +1503,51 @@ pub fn check_value_extent<E>(
     layout: ByteLayout,
     used_payload: u64,
     value_bytes: u64,
-    committed_rows: usize,
+    _committed_rows: usize,
 ) -> Result<(), WriteFailure<E>> {
-    let limit = layout.extent_limit();
-    if value_bytes > limit {
-        return Err(ValueError::Representation(layout.representation(
-            RepresentationBoundary::MinimumUnit,
-            Some(value_bytes),
-            Some(limit),
-            None,
-        ))
-        .into());
+    check_single_output_extent(layout, used_payload.into(), value_bytes.into())
+        .map_err(|error| extent_failure(error, false))
+}
+
+fn extent_failure<E>(error: ValueError, single_output: bool) -> WriteFailure<E> {
+    match error {
+        ValueError::Representation(facts)
+            if !single_output && facts.boundary == RepresentationBoundary::SingleOutput =>
+        {
+            WriteFailure::Full
+        }
+        error => error.into(),
     }
-    if !layout.is_view()
+}
+
+/// Check a complete value (including its pending fragments) against one
+/// destination. A view has a per-value size field and no cumulative offset.
+pub fn check_single_output_extent(
+    layout: ByteLayout,
+    used_payload: u128,
+    value_bytes: u128,
+) -> Result<(), ValueError> {
+    let limit = layout.extent_limit();
+    let (boundary, required) = if value_bytes > u128::from(limit) {
+        (RepresentationBoundary::MinimumUnit, Some(value_bytes))
+    } else if !layout.is_view()
         && used_payload
             .checked_add(value_bytes)
-            .is_none_or(|total| total > limit)
+            .is_none_or(|total| total > u128::from(limit))
     {
-        return Err(WriteFailure::Full);
-    }
-    let _ = committed_rows;
-    Ok(())
+        (
+            RepresentationBoundary::SingleOutput,
+            used_payload.checked_add(value_bytes),
+        )
+    } else {
+        return Ok(());
+    };
+    Err(ValueError::Representation(layout.representation(
+        boundary,
+        required.and_then(|value| u64::try_from(value).ok()),
+        Some(limit),
+        None,
+    )))
 }
 
 fn allocation_extent(rows: usize, required: Option<u64>) -> ValueError {
@@ -1500,15 +1564,20 @@ fn reserve<T, A: Allocator, E>(
     values: &mut AllocVec<T, A>,
     additional: usize,
     rows: usize,
+    single_output: bool,
     growth: &mut Growth<'_, E>,
 ) -> Result<(), WriteFailure<E>> {
     let overflow = |required| {
-        if rows > 0 {
+        if rows > 0 && !single_output {
             WriteFailure::Full
         } else {
             ValueError::Representation(field_representation(
                 11,
-                RepresentationBoundary::MinimumUnit,
+                if rows > 0 {
+                    RepresentationBoundary::SingleOutput
+                } else {
+                    RepresentationBoundary::MinimumUnit
+                },
                 required,
                 Some(isize::MAX as u64),
                 None,

@@ -114,7 +114,12 @@ fn assert_phase(root: &CatalogActivity, phase: P, inflight: u64, started: u64, e
     );
     assert_eq!(row.elapsed_count, exited);
     // These are initializer-only calls, never publication work.
-    for phase in [P::PreDispatch, P::Dispatch, P::Evidence, P::Finalization] {
+    for phase in [
+        P::PublicationPreparation,
+        P::PublicationExecution,
+        P::Evidence,
+        P::Finalization,
+    ] {
         let row = snapshot
             .phases
             .iter()

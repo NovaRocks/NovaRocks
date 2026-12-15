@@ -517,3 +517,86 @@ fn array_concat_materializes_only_the_conversions_selected_by_the_call() {
         StringViewArray::from(vec!["new", "", "end"]).to_data()
     );
 }
+
+#[test]
+fn strict_concat_masks_a_long_prefix_only_for_a_null_tail() {
+    use super::expression_text::{batch, column, compile, context, evaluate};
+    use arrow::array::BinaryViewArray;
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let context = context(&functions, &parameters);
+    let large = "x".repeat(1_048_577);
+    let inputs: [(ArrayRef, ArrayRef); 2] = [
+        (
+            Arc::new(StringViewArray::from(vec![large.as_str(); 2])),
+            Arc::new(StringViewArray::from(vec![None, Some("")])),
+        ),
+        (
+            Arc::new(BinaryViewArray::from(vec![large.as_bytes(); 2])),
+            Arc::new(BinaryViewArray::from(vec![None, Some(&b""[..])])),
+        ),
+    ];
+    for (left, right) in inputs {
+        let columns = [
+            column("a", 1, left.data_type().clone(), true),
+            column("b", 2, right.data_type().clone(), true),
+        ];
+        let data = batch(&columns, vec![left, right]);
+        let rows = evaluate(&compile("concat(a,b)", &columns, &context), &data).batch;
+        assert_eq!(rows.values.null_count(), 2);
+        assert_eq!(rows.errors.len(), 1);
+        assert_eq!(rows.errors[0].selected_ordinal(), 1);
+        assert_eq!(
+            rows.errors[0].reason(),
+            novarocks_functions::DataFailureReason::Domain(
+                novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
+            )
+        );
+    }
+}
+
+#[test]
+fn separator_overloads_keep_unknown_and_typed_null_distinct() {
+    use super::expression_text::{batch, column, compile, context, evaluate};
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let context = context(&functions, &parameters);
+    let items = arrow::array::ListArray::new(
+        Arc::new(arrow::datatypes::Field::new_list_field(
+            DataType::Utf8View,
+            true,
+        )),
+        arrow::buffer::OffsetBuffer::new(vec![0, 4].into()),
+        Arc::new(StringViewArray::from(vec![
+            Some("a"),
+            None,
+            Some(""),
+            Some("b"),
+        ])),
+        None,
+    );
+    let columns = [
+        column("s", 1, DataType::Utf8View, false),
+        column("items", 2, items.data_type().clone(), false),
+    ];
+    let data = batch(
+        &columns,
+        vec![Arc::new(StringViewArray::from(vec!["/"])), Arc::new(items)],
+    );
+    for (sql, expected) in [
+        ("concat_ws(s, CAST(NULL AS VARCHAR))", Some("")),
+        ("concat_ws(s, CAST(NULL AS ARRAY(VARCHAR)))", None),
+        ("concat_ws(s,'a',NULL,'','b')", Some("a//b")),
+        ("concat_ws(s,items)", Some("a//b")),
+    ] {
+        let rows = evaluate(&compile(sql, &columns, &context), &data).batch;
+        assert!(rows.errors.is_empty());
+        assert_eq!(
+            rows.values.to_data(),
+            StringViewArray::from(vec![expected]).to_data(),
+            "{sql}"
+        );
+    }
+}

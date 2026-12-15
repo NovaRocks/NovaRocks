@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0331
+  - id: ADR-0332
     scope: "DATE result overflow is a numeric row error"
-    link: "ADR-0331-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md"
+    link: "ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md"
 date: 2026-11-23
 provenance:
   - "discussion: 2026-11-23, exact Trino temporal scalar contracts and persisted-definition cutover"

@@ -144,8 +144,9 @@ impl<T: FixedValue> Inputs for T {
 
     fn bind<'batch>(
         args: &mut Arguments<'batch>,
-        _: &RowWork<'_>,
+        work: &super::RowWork<'_>,
     ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        work.charge(1)?;
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()

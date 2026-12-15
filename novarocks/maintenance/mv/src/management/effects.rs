@@ -85,25 +85,25 @@ pub enum EffectDisposition {
 pub struct EffectResponsibility {
     identity: EffectIdentity,
     target: ManagedMvTarget,
-    dispatching_incarnation: ProcessIncarnation,
+    originating_incarnation: ProcessIncarnation,
     scope: EffectScope,
-    last_possible_dispatch_at: ManagementTimestamp,
+    last_possible_send_at: ManagementTimestamp,
 }
 
 impl EffectResponsibility {
     pub const fn new(
         identity: EffectIdentity,
         target: ManagedMvTarget,
-        dispatching_incarnation: ProcessIncarnation,
+        originating_incarnation: ProcessIncarnation,
         scope: EffectScope,
-        last_possible_dispatch_at: ManagementTimestamp,
+        last_possible_send_at: ManagementTimestamp,
     ) -> Self {
         Self {
             identity,
             target,
-            dispatching_incarnation,
+            originating_incarnation,
             scope,
-            last_possible_dispatch_at,
+            last_possible_send_at,
         }
     }
 
@@ -115,16 +115,16 @@ impl EffectResponsibility {
         &self.target
     }
 
-    pub const fn dispatching_incarnation(&self) -> &ProcessIncarnation {
-        &self.dispatching_incarnation
+    pub const fn originating_incarnation(&self) -> &ProcessIncarnation {
+        &self.originating_incarnation
     }
 
     pub const fn scope(&self) -> EffectScope {
         self.scope
     }
 
-    pub const fn last_possible_dispatch_at(&self) -> ManagementTimestamp {
-        self.last_possible_dispatch_at
+    pub const fn last_possible_send_at(&self) -> ManagementTimestamp {
+        self.last_possible_send_at
     }
 
     pub fn record_terminal(self, disposition: EffectDisposition) -> EffectTerminalFact {
@@ -141,30 +141,30 @@ impl EffectResponsibility {
     }
 }
 
-/// A dispatched staged CREATE before the provider has returned its real
+/// A potentially sent staged CREATE before the provider has returned its real
 /// object identity. It is deliberately not an `EffectResponsibility`: the
 /// latter requires an exact physical target and callers must not fabricate one
 /// merely to satisfy management bookkeeping.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CreateIntentResponsibility {
     intent: CreateIntent,
-    dispatching_incarnation: ProcessIncarnation,
+    originating_incarnation: ProcessIncarnation,
     scope: EffectScope,
-    last_possible_dispatch_at: ManagementTimestamp,
+    last_possible_send_at: ManagementTimestamp,
 }
 
 impl CreateIntentResponsibility {
     pub const fn new(
         intent: CreateIntent,
-        dispatching_incarnation: ProcessIncarnation,
+        originating_incarnation: ProcessIncarnation,
         scope: EffectScope,
-        last_possible_dispatch_at: ManagementTimestamp,
+        last_possible_send_at: ManagementTimestamp,
     ) -> Self {
         Self {
             intent,
-            dispatching_incarnation,
+            originating_incarnation,
             scope,
-            last_possible_dispatch_at,
+            last_possible_send_at,
         }
     }
 
@@ -176,20 +176,20 @@ impl CreateIntentResponsibility {
         self.intent.operation_id()
     }
 
-    pub const fn dispatching_incarnation(&self) -> &ProcessIncarnation {
-        &self.dispatching_incarnation
+    pub const fn originating_incarnation(&self) -> &ProcessIncarnation {
+        &self.originating_incarnation
     }
 
     pub const fn scope(&self) -> EffectScope {
         self.scope
     }
 
-    pub const fn last_possible_dispatch_at(&self) -> ManagementTimestamp {
-        self.last_possible_dispatch_at
+    pub const fn last_possible_send_at(&self) -> ManagementTimestamp {
+        self.last_possible_send_at
     }
 
     /// Narrow the pre-object responsibility only after the provider has
-    /// returned its exact target. The operation identity, scope and dispatch
+    /// returned its exact target. The operation identity, scope and send
     /// timestamp remain unchanged.
     pub fn late_bind(
         self,
@@ -199,9 +199,9 @@ impl CreateIntentResponsibility {
         Ok(EffectResponsibility::new(
             self.identity(),
             target,
-            self.dispatching_incarnation,
+            self.originating_incarnation,
             self.scope,
-            self.last_possible_dispatch_at,
+            self.last_possible_send_at,
         ))
     }
 }

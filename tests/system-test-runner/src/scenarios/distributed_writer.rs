@@ -38,13 +38,8 @@
 //! the peak first and then asserts an exact expected value, never "it grew".
 //!
 //! The coordinator's `novarocks_dml_publication_terminal_total` family says how
-//! the statement's external publication ended. Its `phase` label is the one
-//! fact a write scenario cannot obtain any other way: `pre_dispatch` means the
-//! terminal was assigned before the statement could possibly have asked a
-//! provider to commit. Every terminal reachable *after* a commit call carries
-//! `dispatch_possible`, so "all four `dispatch_possible` counters are
-//! unchanged" is the process-boundary form of "the provider's commit was
-//! invoked exactly zero times".
+//! the FE settled a publication. Only the original statement observation
+//! supplies the corresponding session's count of calls to finish.
 
 use super::declarations::DOCKER_ENVIRONMENT;
 use crate::actors::sql::{
@@ -408,26 +403,23 @@ fn peak_ceiling(before: &[WriteCounters]) -> f64 {
 /// reported rather than silently treated as zero.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct PublicationTerminals {
-    pre_dispatch_uncommitted: f64,
-    pre_dispatch_unknown: f64,
-    pre_dispatch_committed_succeeded: f64,
-    pre_dispatch_committed_failed: f64,
-    dispatch_uncommitted: f64,
-    dispatch_unknown: f64,
-    dispatch_committed_succeeded: f64,
-    dispatch_committed_failed: f64,
+    initial_uncommitted: f64,
+    initial_unknown: f64,
+    initial_committed_succeeded: f64,
+    initial_committed_failed: f64,
+    possible_uncommitted: f64,
+    possible_unknown: f64,
+    possible_committed_succeeded: f64,
+    possible_committed_failed: f64,
 }
 
 impl PublicationTerminals {
-    /// Terminals only reachable once the statement has actually called the
-    /// provider's commit. `NoOp` also passes through `dispatch_possible`, so
-    /// this is an over-approximation in the safe direction: if every one of
-    /// these is unchanged, no commit call happened.
-    const fn post_commit_total(self) -> f64 {
-        self.dispatch_uncommitted
-            + self.dispatch_unknown
-            + self.dispatch_committed_succeeded
-            + self.dispatch_committed_failed
+    /// Terminals reached after FE registered a possible publication.
+    const fn publication_possible_total(self) -> f64 {
+        self.possible_uncommitted
+            + self.possible_unknown
+            + self.possible_committed_succeeded
+            + self.possible_committed_failed
     }
 }
 
@@ -440,14 +432,18 @@ pub(super) fn publication_terminals(
         handle.coordinator_dml_publication_terminal(family, phase, disposition, finalization)
     };
     Ok(PublicationTerminals {
-        pre_dispatch_uncommitted: read("pre_dispatch", "known_uncommitted", "not_applicable")?,
-        pre_dispatch_unknown: read("pre_dispatch", "commit_unknown", "not_applicable")?,
-        pre_dispatch_committed_succeeded: read("pre_dispatch", "known_committed", "succeeded")?,
-        pre_dispatch_committed_failed: read("pre_dispatch", "known_committed", "failed")?,
-        dispatch_uncommitted: read("dispatch_possible", "known_uncommitted", "not_applicable")?,
-        dispatch_unknown: read("dispatch_possible", "commit_unknown", "not_applicable")?,
-        dispatch_committed_succeeded: read("dispatch_possible", "known_committed", "succeeded")?,
-        dispatch_committed_failed: read("dispatch_possible", "known_committed", "failed")?,
+        initial_uncommitted: read("initial", "known_uncommitted", "not_applicable")?,
+        initial_unknown: read("initial", "commit_unknown", "not_applicable")?,
+        initial_committed_succeeded: read("initial", "known_committed", "succeeded")?,
+        initial_committed_failed: read("initial", "known_committed", "failed")?,
+        possible_uncommitted: read(
+            "publication_possible",
+            "known_uncommitted",
+            "not_applicable",
+        )?,
+        possible_unknown: read("publication_possible", "commit_unknown", "not_applicable")?,
+        possible_committed_succeeded: read("publication_possible", "known_committed", "succeeded")?,
+        possible_committed_failed: read("publication_possible", "known_committed", "failed")?,
     })
 }
 
@@ -457,88 +453,81 @@ fn assert_committed_once(
     after: PublicationTerminals,
     label: &str,
 ) -> Result<()> {
-    let committed = after.dispatch_committed_succeeded - before.dispatch_committed_succeeded;
+    let committed = after.possible_committed_succeeded - before.possible_committed_succeeded;
     if (committed - 1.0).abs() > f64::EPSILON {
         bail!(
             "{label} recorded {committed} committed publication terminals; expected exactly one. \
              before={before:?} after={after:?}"
         );
     }
-    let other = after.post_commit_total() - before.post_commit_total() - committed;
+    let other =
+        after.publication_possible_total() - before.publication_possible_total() - committed;
     if other.abs() > f64::EPSILON {
         bail!(
-            "{label} also recorded {other} non-committed post-dispatch publication terminals; a \
+            "{label} also recorded {other} non-committed publication_possible publication terminals; a \
              successful write must reach exactly one terminal. before={before:?} after={after:?}"
         );
     }
     Ok(())
 }
 
-/// Assert the connector's commit was never invoked for this statement.
-///
-/// The coordinator can only call `finish_write` after it has marked dispatch
-/// possible, and every terminal it can assign from that point carries
-/// `phase="dispatch_possible"`. So all four post-dispatch counters staying put
-/// *is* an observed commit-invocation count of zero — and it is an exact
-/// expected value rather than a comparison that quietly stops discriminating.
-/// The statement must additionally have settled as known-uncommitted before
-/// dispatch, which is the disposition that tells a client the retry is safe.
-pub(super) fn assert_commit_never_invoked(
+pub(super) fn assert_no_finish(calls: usize, case: &str) -> Result<()> {
+    anyhow::ensure!(
+        calls == 0,
+        "{case}: expected no finish call, observed {calls}"
+    );
+    println!("{case}: observed connector finish invocations = {calls}");
+    Ok(())
+}
+
+pub(super) fn assert_initial_uncommitted(
     before: PublicationTerminals,
     after: PublicationTerminals,
     case: &str,
-) -> Result<f64> {
-    let post_commit = after.post_commit_total() - before.post_commit_total();
-    if post_commit.abs() > f64::EPSILON {
-        bail!(
-            "{case}: the coordinator recorded {post_commit} post-dispatch publication terminal(s), so \
-             the connector's commit was invoked. before={before:?} after={after:?}"
-        );
-    }
+) -> Result<()> {
     for (name, delta) in [
         (
-            "pre_dispatch commit_unknown",
-            after.pre_dispatch_unknown - before.pre_dispatch_unknown,
+            "initial commit_unknown",
+            after.initial_unknown - before.initial_unknown,
         ),
         (
-            "pre_dispatch known_committed/succeeded",
-            after.pre_dispatch_committed_succeeded - before.pre_dispatch_committed_succeeded,
+            "initial known_committed/succeeded",
+            after.initial_committed_succeeded - before.initial_committed_succeeded,
         ),
         (
-            "pre_dispatch known_committed/failed",
-            after.pre_dispatch_committed_failed - before.pre_dispatch_committed_failed,
+            "initial known_committed/failed",
+            after.initial_committed_failed - before.initial_committed_failed,
         ),
         (
-            "dispatch_possible known_uncommitted",
-            after.dispatch_uncommitted - before.dispatch_uncommitted,
+            "publication_possible known_uncommitted",
+            after.possible_uncommitted - before.possible_uncommitted,
         ),
         (
-            "dispatch_possible commit_unknown",
-            after.dispatch_unknown - before.dispatch_unknown,
+            "publication_possible commit_unknown",
+            after.possible_unknown - before.possible_unknown,
         ),
         (
-            "dispatch_possible known_committed/succeeded",
-            after.dispatch_committed_succeeded - before.dispatch_committed_succeeded,
+            "publication_possible known_committed/succeeded",
+            after.possible_committed_succeeded - before.possible_committed_succeeded,
         ),
         (
-            "dispatch_possible known_committed/failed",
-            after.dispatch_committed_failed - before.dispatch_committed_failed,
+            "publication_possible known_committed/failed",
+            after.possible_committed_failed - before.possible_committed_failed,
         ),
     ] {
         if delta.abs() > f64::EPSILON {
             bail!("{case}: unexpected {name} publication terminal delta {delta}");
         }
     }
-    let uncommitted = after.pre_dispatch_uncommitted - before.pre_dispatch_uncommitted;
+    let uncommitted = after.initial_uncommitted - before.initial_uncommitted;
     if (uncommitted - 1.0).abs() > f64::EPSILON {
         bail!(
-            "{case}: the coordinator recorded {uncommitted} pre-dispatch known-uncommitted \
+            "{case}: the coordinator recorded {uncommitted} initial known-uncommitted \
              publication terminals; a failed write must settle as exactly one. before={before:?} \
              after={after:?}"
         );
     }
-    println!("{case}: observed connector commit invocations = 0 (post-dispatch terminals delta=0)");
-    Ok(post_commit)
+    Ok(())
 }
 
 /// The degree of parallelism a write fragment runs at on this host.
@@ -1605,6 +1594,24 @@ impl Scenario for DistributedWriterWideFragment {
         let pending = sql.submit(WIDE_WRITE)?;
         let client_query = pending.query_id.to_string();
         let (pending, binding) = selected.arm_pending(context, pending, WIDE_WRITE)?;
+        let settle_observation = |context: &mut ScenarioContext, expected: usize| {
+            let calls = context
+                .handle()
+                .statement_finish_invocations(&binding, selected.deadline);
+            let drain = context
+                .handle()
+                .drain_query_lifecycle_statement_binding(&binding, selected.deadline);
+            writer_statement_actor::combine(
+                calls.and_then(|actual| {
+                    anyhow::ensure!(
+                        actual == expected,
+                        "wide fragment called finish {actual} times, expected {expected}"
+                    );
+                    Ok(())
+                }),
+                drain,
+            )
+        };
         let append = sql.run_pending(pending);
         let observed = WideRecords::read(context, &client_query)?;
         if let Some(sender) = self.clamped_sender {
@@ -1677,7 +1684,7 @@ impl Scenario for DistributedWriterWideFragment {
                     && snapshot.failure_fact == Some(unit_too_large.failure_fact()),
                 "original Task did not return the WriterResults unit limit failure: {snapshot:?}"
             );
-            assert_commit_never_invoked(
+            assert_initial_uncommitted(
                 previous_terminals,
                 publication_terminals(context, WRITE_FAMILY)?,
                 "refused wide fragment",
@@ -1713,10 +1720,7 @@ impl Scenario for DistributedWriterWideFragment {
                 );
                 record_wide_object_state(context, &remaining, "accepted-prefix", path)?;
             }
-            context
-                .handle()
-                .drain_query_lifecycle_statement_binding(&binding, deadline)?;
-            return Ok(());
+            return settle_observation(context, 0);
         }
         append.context("write one legal wide file statistic over WriterResults")?;
         let remote_path = observed.require_remote_arrival(context)?;
@@ -1821,11 +1825,7 @@ impl Scenario for DistributedWriterWideFragment {
             "wide files contained {rows} vs {SEED_FILES} rows"
         );
         await_resource_convergence(context, &baseline, "wide distributed writer")?;
-        let deadline = context.deadline();
-        context
-            .handle()
-            .drain_query_lifecycle_statement_binding(&binding, deadline)?;
-        Ok(())
+        settle_observation(context, 1)
     }
 }
 
@@ -3538,7 +3538,7 @@ struct WriteStatements<'a> {
 /// stop arriving at all; the coordinator can be aborted before it fetches the
 /// root's result; and -- the case that separates the two halves of the barrier
 /// -- the data plane can close completely while the lifecycle still fails.
-/// Every case ends with the same published fact: zero commit invocations.
+/// Each case checks the original write session for zero finish calls.
 #[derive(Default)]
 struct DistributedWriterFaults {
     intent: SqlIntentOwner,
@@ -3810,9 +3810,11 @@ impl Scenario for DistributedWriterFaults {
             // Root is outside this captured original-writer observation.
             let after_terminals = original_window.publication;
             let delta = write_delta(&before, &original_window.counters);
-            let commits = assert_commit_never_invoked(before_terminals, after_terminals, case)?;
+            assert_initial_uncommitted(before_terminals, after_terminals, case)?;
+            let commits = original_window.finish_invocations;
+            assert_no_finish(commits, case)?;
             println!(
-                "distributed-writer-faults case={case:?} commit_invocations={commits} \
+                "distributed-writer-faults case={case:?} finish_invocations={commits} \
                  writer_opens_delta={:?} commit_fragments_delta={} append_holds_delta={:?} \
                  provider_abort_succeeded_delta={} provider_abort_failed_delta={} \
                  root_result_finished_delta={} root_result_aborted_delta={}",
@@ -4115,7 +4117,13 @@ fn verify_grant_only_writer_stop(
                 .is_some_and(|exit| abort_pos < exit),
             "the original FE Abort and actual retained sender termination must both occur: {terminal}"
         );
-        assert_commit_never_invoked(
+        assert_no_finish(
+            context
+                .handle()
+                .statement_finish_invocations(actor.observation(), deadline)?,
+            "Grant-only writer stop",
+        )?;
+        assert_initial_uncommitted(
             publication,
             publication_terminals(context, WRITE_FAMILY)?,
             "Grant-only writer stop",
@@ -4175,7 +4183,14 @@ fn verify_materialization_fault(
                     .recv_timeout(remaining)
                     .context("v3 materialization fault has no SQL terminal")
             });
-        let failure = actor.settle(context, terminal)?;
+        let observed = if terminal.is_ok() {
+            actor
+                .finish_invocations(context)
+                .and_then(|calls| assert_no_finish(calls, "v3 sealed materialization fault"))
+        } else {
+            Ok(())
+        };
+        let failure = actor.settle(context, retain_write_result(terminal, observed))?;
         anyhow::ensure!(
             matches!(failure, Err(StatementFailure::Trino(_))),
             "v3 materialization fault did not reach its public SQL terminal"
@@ -4199,7 +4214,7 @@ fn verify_materialization_fault(
     writer_statement_actor::combine(fault, retirement)?;
 
     let after = publication_terminals(context, MUTATION_FAMILY)?;
-    assert_commit_never_invoked(terminals, after, "v3 sealed materialization fault")?;
+    assert_initial_uncommitted(terminals, after, "v3 sealed materialization fault")?;
     let rows = |control: &mut SqlSession| -> Result<Vec<i64>> {
         sql::integer_column(&control.execute(format!("SELECT v FROM {V3_FAULT_TABLE} ORDER BY v"))?)
     };
@@ -4298,11 +4313,16 @@ impl Drop for SeveredWriterRendezvous<'_> {
 
 /// A closed observation interval for one writer, before any reentry SQL.
 struct OriginalWriteWindow {
+    finish_invocations: usize,
     publication: PublicationTerminals,
     counters: Vec<WriteCounters>,
 }
-fn capture_original_write_window(context: &mut ScenarioContext) -> Result<OriginalWriteWindow> {
+fn capture_original_write_window(
+    context: &mut ScenarioContext,
+    finish_invocations: usize,
+) -> Result<OriginalWriteWindow> {
     Ok(OriginalWriteWindow {
+        finish_invocations,
         publication: publication_terminals(context, WRITE_FAMILY)?,
         counters: all_write_counters(context)?,
     })
@@ -4314,14 +4334,17 @@ fn settle_observed_writer(
     write: WriterActor,
     context: &mut ScenarioContext,
     primary: Result<std::result::Result<StatementResult, StatementFailure>>,
-    before_reentry: impl FnOnce(&mut ScenarioContext) -> Result<OriginalWriteWindow>,
+    before_reentry: impl FnOnce(&mut ScenarioContext, usize) -> Result<OriginalWriteWindow>,
 ) -> Result<(
     std::result::Result<StatementResult, StatementFailure>,
     Option<QueryLifecycleStructuredSnapshot>,
     OriginalWriteWindow,
 )> {
     let (window, observed) = if primary.is_ok() {
-        match before_reentry(context) {
+        match write
+            .finish_invocations(context)
+            .and_then(|calls| before_reentry(context, calls))
+        {
             Ok(window) => (Some(window), Ok(())),
             Err(error) => (None, Err(error)),
         }
@@ -4346,7 +4369,7 @@ fn run_faulted_write(
     port: u16,
     statements: &WriteStatements<'_>,
     selected: SelectedStatement,
-    before_reentry: impl FnOnce(&mut ScenarioContext) -> Result<OriginalWriteWindow>,
+    before_reentry: impl FnOnce(&mut ScenarioContext, usize) -> Result<OriginalWriteWindow>,
 ) -> Result<(
     std::result::Result<StatementResult, StatementFailure>,
     Option<QueryLifecycleStructuredSnapshot>,
@@ -4556,7 +4579,12 @@ fn run_faulted_write(
             };
             // Keep the original connection idle until its writer-only facts
             // are frozen. Do not subtract an assumed Root for later SELECT 1.
-            let original_window = terminal.and_then(|_| before_reentry(context));
+            let original_window = terminal.and_then(|_| {
+                let calls = context
+                    .handle()
+                    .statement_finish_invocations(&observation, deadline)?;
+                before_reentry(context, calls)
+            });
             let reentry = if matches!(&outcome, Err(StatementFailure::Trino(_))) {
                 writer_statement_actor::require_public_error_reentry(&mut connection)
             } else {
@@ -5221,44 +5249,46 @@ mod controlled_writer_tests {
     }
 
     #[test]
-    fn pre_dispatch_uncommitted_requires_one_terminal_and_all_other_labels_unchanged() {
+    fn initial_uncommitted_requires_one_terminal_and_all_other_labels_unchanged() {
         let before = PublicationTerminals {
-            pre_dispatch_uncommitted: 10.0,
-            pre_dispatch_unknown: 10.0,
-            pre_dispatch_committed_succeeded: 10.0,
-            pre_dispatch_committed_failed: 10.0,
-            dispatch_uncommitted: 10.0,
-            dispatch_unknown: 10.0,
-            dispatch_committed_succeeded: 10.0,
-            dispatch_committed_failed: 10.0,
+            initial_uncommitted: 10.0,
+            initial_unknown: 10.0,
+            initial_committed_succeeded: 10.0,
+            initial_committed_failed: 10.0,
+            possible_uncommitted: 10.0,
+            possible_unknown: 10.0,
+            possible_committed_succeeded: 10.0,
+            possible_committed_failed: 10.0,
         };
         let mut after = before;
-        after.pre_dispatch_uncommitted += 1.0;
-        assert!(assert_commit_never_invoked(before, after, "one original attempt").is_ok());
-        assert!(assert_commit_never_invoked(before, before, "missing terminal").is_err());
+        after.initial_uncommitted += 1.0;
+        assert!(assert_initial_uncommitted(before, after, "one original attempt").is_ok());
+        assert!(assert_no_finish(0, "aborted").is_ok());
+        assert!(assert_no_finish(1, "explicitly refused").is_err());
+        assert!(assert_initial_uncommitted(before, before, "missing terminal").is_err());
         let mut duplicate = after;
-        duplicate.pre_dispatch_uncommitted += 1.0;
-        assert!(assert_commit_never_invoked(before, duplicate, "duplicate terminal").is_err());
+        duplicate.initial_uncommitted += 1.0;
+        assert!(assert_initial_uncommitted(before, duplicate, "duplicate terminal").is_err());
 
         let changes: [fn(&mut PublicationTerminals); 7] = [
-            |value| value.pre_dispatch_unknown += 1.0,
-            |value| value.pre_dispatch_committed_succeeded += 1.0,
-            |value| value.pre_dispatch_committed_failed += 1.0,
-            |value| value.dispatch_uncommitted += 1.0,
-            |value| value.dispatch_unknown += 1.0,
-            |value| value.dispatch_committed_succeeded += 1.0,
-            |value| value.dispatch_committed_failed += 1.0,
+            |value| value.initial_unknown += 1.0,
+            |value| value.initial_committed_succeeded += 1.0,
+            |value| value.initial_committed_failed += 1.0,
+            |value| value.possible_uncommitted += 1.0,
+            |value| value.possible_unknown += 1.0,
+            |value| value.possible_committed_succeeded += 1.0,
+            |value| value.possible_committed_failed += 1.0,
         ];
         for change in changes {
             let mut wrong = after;
             change(&mut wrong);
-            assert!(assert_commit_never_invoked(before, wrong, "another terminal").is_err());
+            assert!(assert_initial_uncommitted(before, wrong, "another terminal").is_err());
         }
         // An unchanged sum must not hide individual label changes.
         let mut balanced = after;
-        balanced.dispatch_uncommitted += 1.0;
-        balanced.dispatch_unknown -= 1.0;
-        assert!(assert_commit_never_invoked(before, balanced, "balanced labels").is_err());
+        balanced.possible_uncommitted += 1.0;
+        balanced.possible_unknown -= 1.0;
+        assert!(assert_initial_uncommitted(before, balanced, "balanced labels").is_err());
     }
 
     #[test]

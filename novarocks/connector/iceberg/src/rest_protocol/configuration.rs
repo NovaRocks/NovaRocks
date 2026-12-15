@@ -29,7 +29,7 @@ use serde::Deserialize;
 use super::attempt::BindingStepError;
 use super::auth::RestAuthOwner;
 use super::binding::{SessionBinding, protocol_headers};
-use super::evidence::{BindingFailure, DispatchStage};
+use super::evidence::{BindingFailure, RestSendStage};
 use super::http::{RequestContext, RestRequest};
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -179,7 +179,7 @@ pub(crate) async fn establish_in(
             BindingStepError::from_original(BindingFailure::ConfigFetch, original)
         })?;
     let body = match (stage, body) {
-        (DispatchStage::Status { code: 200, .. }, Some(body)) => body,
+        (RestSendStage::Status { code: 200, .. }, Some(body)) => body,
         _ => return Err(BindingFailure::ConfigFetch.into()),
     };
     let bytes = body

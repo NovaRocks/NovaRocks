@@ -110,7 +110,7 @@ impl BackendMaterializedDelivery {
 /// Participant-private physical fanout. It deliberately receives only an
 /// encoded artifact frame and cannot observe reducer or evaluator state.
 pub trait BackendMaterializedDeliverySink: Send + Sync {
-    fn dispatch(
+    fn send(
         &self,
         delivery: BackendMaterializedDelivery,
     ) -> Result<(), RuntimeFilterContractViolation>;
@@ -785,7 +785,7 @@ impl WorkerRuntimeFilterSession {
                 }
             }
         }
-        self.dispatch_outbound_terminal(LiveTerminal::Unavailable(reason))?;
+        self.send_outbound_terminal(LiveTerminal::Unavailable(reason))?;
         Ok(RuntimeFilterSubmitOutcome::CompletedWithoutArtifact)
     }
 
@@ -1016,7 +1016,7 @@ impl WorkerRuntimeFilterSession {
                 version: logical_version,
             });
         }
-        self.dispatch_outbound_snapshot(snapshot, terminal)?;
+        self.send_outbound_snapshot(snapshot, terminal)?;
         Ok(())
     }
 
@@ -1056,7 +1056,7 @@ impl WorkerRuntimeFilterSession {
                     .map_err(subscription_violation)?;
             }
         }
-        self.dispatch_outbound_terminal(terminal)?;
+        self.send_outbound_terminal(terminal)?;
         Ok(())
     }
 
@@ -1164,7 +1164,7 @@ impl WorkerRuntimeFilterSession {
         Ok(())
     }
 
-    fn dispatch_outbound_snapshot(
+    fn send_outbound_snapshot(
         &self,
         snapshot: &BackendReducedLogicalSnapshot,
         terminal: Option<LiveTerminal>,
@@ -1297,12 +1297,12 @@ impl WorkerRuntimeFilterSession {
                 Arc::<[u8]>::from(frame.payload()),
             ))
             })?;
-            sink.dispatch(delivery)?;
+            sink.send(delivery)?;
         }
         Ok(())
     }
 
-    fn dispatch_outbound_terminal(
+    fn send_outbound_terminal(
         &self,
         terminal: LiveTerminal,
     ) -> Result<(), RuntimeFilterContractViolation> {
@@ -1358,7 +1358,7 @@ impl WorkerRuntimeFilterSession {
                     payload,
                 ))
             })?;
-            sink.dispatch(delivery)?;
+            sink.send(delivery)?;
         }
         Ok(())
     }
@@ -2481,7 +2481,7 @@ mod tests {
     struct CollectingMaterializedDeliveries(Mutex<Vec<BackendMaterializedDelivery>>);
 
     impl BackendMaterializedDeliverySink for CollectingMaterializedDeliveries {
-        fn dispatch(
+        fn send(
             &self,
             delivery: BackendMaterializedDelivery,
         ) -> Result<(), RuntimeFilterContractViolation> {
