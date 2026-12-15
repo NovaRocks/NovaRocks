@@ -770,7 +770,7 @@ impl<'a> TextTyping<'a> {
         self.type_call(NodeShape::RowField, vec![base, index], span, work)
     }
 
-    fn type_call(
+    pub(super) fn type_call(
         &self,
         shape: NodeShape<'_>,
         mut children: Vec<TextNode>,

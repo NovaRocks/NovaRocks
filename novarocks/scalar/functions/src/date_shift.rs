@@ -19,8 +19,7 @@ use std::fmt;
 
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, FailureReason};
 use novarocks_function_types::kernel_failure::{
-    DATE_RESULT_OUT_OF_RANGE, INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT,
-    NUMERIC_OUT_OF_RANGE,
+    INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE,
 };
 use novarocks_scalar_types::{
     PICOS_PER_DAY, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
@@ -122,8 +121,7 @@ impl FailureProjection for ShiftError {
             Self::InvalidUnit | Self::InvalidPattern | Self::Arithmetic => {
                 INVALID_FUNCTION_ARGUMENT
             }
-            Self::TimestampRange => NUMERIC_OUT_OF_RANGE,
-            Self::DateRange(_) => DATE_RESULT_OUT_OF_RANGE,
+            Self::TimestampRange | Self::DateRange(_) => NUMERIC_OUT_OF_RANGE,
             Self::Cast => INVALID_CAST_ARGUMENT,
             Self::ForeignValue => {
                 return crate::kernel_control::invalid("Calendar call received a foreign value")

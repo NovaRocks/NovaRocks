@@ -75,7 +75,7 @@ pub fn select_temporal_cast(
     )?))
 }
 
-pub use novarocks_functions::builtin::temporal_context::TemporalSyntax;
+pub use novarocks_functions::authoring::TemporalSyntax;
 
 pub fn clock_syntax(
     expression: &ast::Expr,
@@ -172,12 +172,9 @@ pub fn bind_temporal_syntax(
     target: &FunctionValueType,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<novarocks_functions::ResolvedFunctionBinding, TypingError> {
-    let function = novarocks_scalar_types::FunctionId::try_new(
-        novarocks_functions::builtin::temporal_context::FUNCTION_ID,
-    )
-    .map_err(|_| TypingError::InvalidShape("invalid temporal syntax identity"))?;
-    let overload = novarocks_scalar_types::FunctionOverloadId::try_new(syntax.identity())
-        .map_err(|_| TypingError::InvalidShape("invalid temporal syntax overload"))?;
+    let pattern = novarocks_functions::authoring::ExactPattern::Syntax(syntax);
+    let function = pattern.function_id()?;
+    let overload = pattern.identity()?;
     Ok(catalog.select_exact_scalar(
         &function,
         &overload,
@@ -200,7 +197,7 @@ pub fn bind_extract(
     use TemporalType as T;
     use ast::ExtractField as F;
     use novarocks_functions::FunctionArgument;
-    use novarocks_scalar_types::{FunctionId, FunctionOverloadId};
+    use novarocks_scalar_types::FunctionId;
 
     let FunctionArgument::Value { value_type, .. } = argument else {
         return Err(TypingError::InvalidShape("EXTRACT requires a value"));
@@ -214,12 +211,12 @@ pub fn bind_extract(
     };
     let clock = matches!(field, F::Hour | F::Minute | F::Second);
     let offset = matches!(field, F::TimezoneHour | F::TimezoneMinute);
-    let family = match value_type.value_type().kind() {
-        ValueKind::Scalar(arrow::datatypes::DataType::Date32) if !clock && !offset => "date",
-        ValueKind::Temporal(T::Time(_)) if clock => "time",
-        ValueKind::Temporal(T::TimeWithTimeZone(_)) if clock || offset => "time_with_time_zone",
-        ValueKind::Temporal(T::Timestamp(_)) if !offset => "timestamp",
-        ValueKind::Temporal(T::TimestampWithTimeZone(_)) => "timestamp_with_time_zone",
+    match value_type.value_type().kind() {
+        ValueKind::Scalar(arrow::datatypes::DataType::Date32) if !clock && !offset => {}
+        ValueKind::Temporal(T::Time(_)) if clock => {}
+        ValueKind::Temporal(T::TimeWithTimeZone(_)) if clock || offset => {}
+        ValueKind::Temporal(T::Timestamp(_)) if !offset => {}
+        ValueKind::Temporal(T::TimestampWithTimeZone(_)) => {}
         ValueKind::Temporal(T::Interval(qualifier)) => {
             let requested = match field {
                 F::Year => IntervalField::Year,
@@ -233,22 +230,14 @@ pub fn bind_extract(
             if !(qualifier.start()..=qualifier.end()).contains(&requested) {
                 return Err(invalid());
             }
-            if qualifier.is_year_month() {
-                "interval_year_month"
-            } else {
-                "interval_day_time"
-            }
         }
         _ => return Err(invalid()),
     };
     let name = novarocks_sql_parser::extract_call_name(field);
     let function = FunctionId::try_new(format!("builtin.scalar/{name}/v1"))
         .map_err(|_| TypingError::InvalidShape("invalid EXTRACT function identity"))?;
-    let overload = FunctionOverloadId::try_new(format!("builtin.scalar/{name}/{family}/v1"))
-        .map_err(|_| TypingError::InvalidShape("invalid EXTRACT overload identity"))?;
-    Ok(catalog.select_exact_scalar(
+    Ok(catalog.select_trusted_scalar(
         &function,
-        &overload,
         novarocks_functions::FunctionBindingRequest {
             arguments: std::slice::from_ref(argument),
             logical_argument_count: 1,

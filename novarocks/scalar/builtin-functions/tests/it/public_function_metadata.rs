@@ -195,11 +195,25 @@ fn interval_fields_publish_their_sql_signatures_from_installed_overloads() {
         ),
     ] {
         for name in names {
-            let identity = format!("builtin.scalar/{name}/{family}/v1");
-            let row = public
+            let definition = catalog
+                .metadata()
+                .definition(name, FunctionKind::Scalar)
+                .unwrap();
+            let declaration = definition.binding_declaration().unwrap();
+            let mut candidates = public
                 .iter()
-                .find(|row| row.overload_id.as_str() == identity)
-                .expect("installed interval field must be public");
+                .filter(|row| row.name == *name && row.argument_types == arguments);
+            let row = candidates
+                .next()
+                .unwrap_or_else(|| panic!("missing {name} for {family}"));
+            assert!(candidates.next().is_none());
+            assert_eq!(row.function_id, declaration.function_id());
+            assert!(
+                declaration
+                    .overloads()
+                    .iter()
+                    .any(|overload| &overload.identity == row.overload_id)
+            );
             assert_eq!(row.name, *name);
             assert_eq!((row.return_type, row.argument_types), ("bigint", arguments));
             assert!(row.deterministic);

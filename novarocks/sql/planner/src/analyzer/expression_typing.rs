@@ -547,7 +547,7 @@ fn bind_temporal_syntax(
     let volatility = selected.semantics.volatility;
     let binding = analyzer.binding_finalizer().finish_with(
         selected,
-        novarocks_functions::builtin::temporal_context::FUNCTION_NAME,
+        novarocks_functions::authoring::TEMPORAL_SYNTAX_NAME,
         span,
         Origin::TemporalSelected {
             own_nullable: false,
@@ -557,7 +557,7 @@ fn bind_temporal_syntax(
     Ok(TypedExpr {
         value_type: target,
         kind: ExprKind::FunctionCall {
-            name: novarocks_functions::builtin::temporal_context::FUNCTION_NAME.into(),
+            name: novarocks_functions::authoring::TEMPORAL_SYNTAX_NAME.into(),
             volatility,
             binding,
             args: arguments.into(),

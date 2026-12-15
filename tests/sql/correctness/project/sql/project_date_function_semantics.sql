@@ -51,7 +51,7 @@ ORDER BY id;
 SELECT last_day_of_month(NULL) AS bare_null_month_end;
 
 -- query 6
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT last_day_of_month(date_value)
 FROM ${case_db}.month_end_inputs
 WHERE id = 4;

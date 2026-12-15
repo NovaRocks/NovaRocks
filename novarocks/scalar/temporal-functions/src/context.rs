@@ -44,7 +44,8 @@ pub(super) fn contribute(
 ) -> Result<(), FunctionCatalogError> {
     use TemporalSyntax as S;
     use TypeSpec::{Float64, Int64, Timestamp, TimestampWithTimeZone};
-    let id = PureImplementationId::try_new("builtin.scalar/temporal_statement_syntax/context-v1")?;
+    let id =
+        PureImplementationId::try_new("builtin.scalar/__temporal_statement_syntax/context-v1")?;
     let syntax = [
         (S::CurrentDate, RowKernelFactory::new(StatementDate)),
         (S::CurrentTime, RowKernelFactory::new(Clock(S::CurrentTime))),

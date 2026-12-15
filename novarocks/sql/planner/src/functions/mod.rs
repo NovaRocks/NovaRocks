@@ -1231,7 +1231,9 @@ mod tests {
 
     #[test]
     fn builtin_snapshot_distinguishes_volatile_calls_and_frozen_statement_clocks() {
-        use novarocks_functions::builtin::temporal_context::{FUNCTION_NAME, TemporalSyntax};
+        use novarocks_functions::authoring::{
+            ExactPattern, TEMPORAL_SYNTAX_NAME as FUNCTION_NAME, TemporalSyntax,
+        };
         use novarocks_scalar_types::SemanticParameterKey as Key;
 
         let catalog = builtin_sql_function_catalog();
@@ -1246,20 +1248,25 @@ mod tests {
 
         let engine = builtin_engine_function_catalog();
         for (name, clock) in [
-            ("now", TemporalSyntax::Now),
-            ("current_date", TemporalSyntax::QuotedCurrentDate),
-            (FUNCTION_NAME, TemporalSyntax::CurrentDate),
-            (FUNCTION_NAME, TemporalSyntax::CurrentTime),
-            (FUNCTION_NAME, TemporalSyntax::CurrentTimestamp),
-            (FUNCTION_NAME, TemporalSyntax::LocalTime),
-            (FUNCTION_NAME, TemporalSyntax::LocalTimestamp),
+            ("now", None),
+            ("current_date", None),
+            (FUNCTION_NAME, Some(TemporalSyntax::CurrentDate)),
+            (FUNCTION_NAME, Some(TemporalSyntax::CurrentTime)),
+            (FUNCTION_NAME, Some(TemporalSyntax::CurrentTimestamp)),
+            (FUNCTION_NAME, Some(TemporalSyntax::LocalTime)),
+            (FUNCTION_NAME, Some(TemporalSyntax::LocalTimestamp)),
         ] {
             let declaration = engine
                 .definition(name, FunctionKind::Scalar)
                 .unwrap()
                 .binding_declaration()
                 .unwrap();
-            let overload = FunctionOverloadId::try_new(clock.identity()).unwrap();
+            let overload = if let Some(syntax) = clock {
+                ExactPattern::Syntax(syntax).identity().unwrap()
+            } else {
+                assert_eq!(declaration.overloads().len(), 1);
+                declaration.overloads()[0].identity.clone()
+            };
             let effects = declaration.effect_declaration(&overload).unwrap();
             assert_eq!(
                 effects.value_stability,

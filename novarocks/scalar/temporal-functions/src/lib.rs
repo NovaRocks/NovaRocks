@@ -32,27 +32,15 @@ impl FunctionBundleContributor for TemporalFunctions {
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
         last_day_of_month::contribute(builder)?;
-        arithmetic::contribute(builder)
-    }
-}
-
-#[cfg(novarocks_dev_controls)]
-mod calendar;
-#[cfg(novarocks_dev_controls)]
-mod context;
-
-#[cfg(novarocks_dev_controls)]
-impl TemporalFunctions {
-    pub fn contribute_calendar_and_context(
-        &self,
-        builder: &mut EngineFunctionCatalogBuilder,
-    ) -> Result<(), FunctionCatalogError> {
+        arithmetic::contribute(builder)?;
         calendar::contribute(builder)?;
         context::contribute(builder)
     }
 }
 
-#[cfg(novarocks_dev_controls)]
+mod calendar;
+mod context;
+
 fn overload<S>(
     signature: S,
     implementation_id: &novarocks_functions::PureImplementationId,
@@ -88,7 +76,6 @@ fn overload<S>(
     }
 }
 
-#[cfg(novarocks_dev_controls)]
 fn strict_result(
     args: &[novarocks_functions::FunctionValueType],
     _: &novarocks_functions::FunctionValueType,
@@ -105,7 +92,6 @@ fn strict_result(
     })
 }
 
-#[cfg(novarocks_dev_controls)]
 fn varchar(name: &'static str) -> novarocks_functions::authoring::TypeSpec {
     use novarocks_functions::authoring::{CharacterKind, CharacterWidth, TypeSpec};
     TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument(name))

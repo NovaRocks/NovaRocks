@@ -34,11 +34,7 @@ use novarocks_scalar_types::{
 };
 
 pub(super) fn installed() -> PureEngineFunctionCatalog {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    TemporalFunctions
-        .contribute_calendar_and_context(&mut builder)
-        .unwrap();
-    install(builder)
+    catalogue()
 }
 
 pub(super) fn args(types: &[FunctionValueType]) -> Vec<FunctionArgument> {

@@ -708,9 +708,7 @@ enum BindingResolverOwnerKind {
     BorrowedMvSignedExtremum(Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>),
     BorrowedMvSketch(Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>),
     BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
-    BorrowedDateShift(Arc<crate::builtin::date_shift_owner::DateShiftResolver>),
     BorrowedArraySequence(Arc<crate::builtin::array_generation_owner::SequenceResolver>),
-    BorrowedTemporalContext(Arc<crate::builtin::temporal_context::TemporalContextResolver>),
     BorrowedMembership(Arc<crate::builtin::in_list_owner::InListOwner>),
     CollectionLambda(Arc<crate::builtin::collection_lambda::CollectionLambdaOwner>),
     ArrayOrder(Arc<crate::builtin::array_order_owner::ArrayOrderOwner>),
@@ -774,20 +772,10 @@ impl FunctionBindingResolverOwner {
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedApproximate(owner))
     }
-    pub(crate) fn borrowed_date_shift(
-        owner: Arc<crate::builtin::date_shift_owner::DateShiftResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedDateShift(owner))
-    }
     pub(crate) fn borrowed_array_sequence(
         owner: Arc<crate::builtin::array_generation_owner::SequenceResolver>,
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedArraySequence(owner))
-    }
-    pub(crate) fn borrowed_temporal_context(
-        owner: Arc<crate::builtin::temporal_context::TemporalContextResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedTemporalContext(owner))
     }
     pub(crate) fn borrowed_membership(
         owner: Arc<crate::builtin::in_list_owner::InListOwner>,
@@ -868,13 +856,7 @@ impl FunctionBindingResolverOwner {
                     BindingResolverOwnerKind::BorrowedApproximate(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedDateShift(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedArraySequence(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedTemporalContext(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedMembership(owner) => owner
@@ -906,9 +888,7 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedDateShift(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedArraySequence(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedTemporalContext(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMembership(owner) => owner.as_ref(),
             BindingResolverOwnerKind::CollectionLambda(owner) => owner.as_ref(),
             BindingResolverOwnerKind::ArrayOrder(owner) => owner.as_ref(),

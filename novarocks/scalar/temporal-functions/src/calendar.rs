@@ -17,15 +17,14 @@
 
 use super::{overload, strict_result, varchar};
 use novarocks_functions::{
-    DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError,
-    FunctionVisibility, KernelDiagnostic, KernelFailure, PureImplementationId, ScalarCallContract,
+    EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError, FunctionVisibility,
+    KernelDiagnostic, KernelFailure, PureImplementationId, ScalarCallContract,
     authoring::{
         IntervalPattern, PureCompileControl, ScalarFunctionFacts, ScalarPartialDefinition,
         Signature, TemporalPrecision, TemporalType, TypeSpec,
         row::{
             BigInt as Bigint, BorrowedText, Date, RowFailure, RowFunction, RowInputs,
             RowKernelFactory, RowOutput, RowResult, RowWork, Temporal, Text, TextPreflight,
-            kernel_reason::NUMERIC_OUT_OF_RANGE,
         },
     },
     date_shift::{self, ShiftError, Unit},
@@ -194,16 +193,6 @@ fn invalid(message: &'static str) -> KernelFailure {
     KernelFailure::InvalidProgram(KernelDiagnostic::new(message))
 }
 
-fn failure(work: &RowWork<'_>, cause: ShiftError) -> RowFailure {
-    match cause {
-        ShiftError::DateRange(_) => work.diagnostic(
-            DataFailureReason::Domain(NUMERIC_OUT_OF_RANGE),
-            format_args!("{cause}"),
-        ),
-        other => RowFailure::data(other),
-    }
-}
-
 fn unit(text: &str) -> Result<Unit, ShiftError> {
     Unit::parse(text).ok_or(ShiftError::InvalidUnit)
 }
@@ -219,7 +208,7 @@ fn calendar_value<T>(
     } else {
         calculate()
     };
-    result.map_err(|cause| failure(work, cause))
+    result.map_err(RowFailure::data)
 }
 
 macro_rules! shift {

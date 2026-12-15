@@ -26,12 +26,7 @@ pub mod resolver;
 mod array_invocation_diagnostic_probe_owner;
 pub mod catalogue;
 
-mod date_field;
-mod date_pattern;
 use crate::date_shift;
-pub(crate) mod date_shift_owner;
-#[doc(hidden)]
-pub mod temporal_context;
 use crate::temporal_output;
 use crate::value_conversion;
 use crate::value_conversion_temporal;

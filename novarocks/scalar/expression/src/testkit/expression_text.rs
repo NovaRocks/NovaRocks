@@ -220,6 +220,38 @@ fn type_parsed<'a>(
     emit_text(root, input.used_ordinals(), columns, context, work)
 }
 
+// Supply an explicit result carrier through the ordinary typed call request.
+#[cfg(test)]
+pub(crate) fn type_binary_call_with_result<'a>(
+    name: &str,
+    args: [&str; 2],
+    result: &FunctionValueType,
+    columns: &[TextColumn],
+    context: &TextContext<'a>,
+    control: &dyn PureCompileControl,
+) -> Result<TypedText<'a>, TextError> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)?;
+    let mut input = typing::TextTyping::new(columns, context, &mut work)?;
+    let [left, right] = args.map(parse_expression);
+    let left = left.map_err(TextError::Parse)?;
+    let right = right.map_err(TextError::Parse)?;
+    let children = vec![
+        input.lower(&left, &mut work, 2)?,
+        input.lower(&right, &mut work, 2)?,
+    ];
+    let root = input.type_call(
+        crate::typing::NodeShape::CatalogCall {
+            name,
+            expected_result: Some(result),
+        },
+        children,
+        left.span(),
+        &mut work,
+    )?;
+    let result = emit_text(root, input.used_ordinals(), columns, context, &mut work);
+    work.finish_result(result, TextError::Control)
+}
+
 // Supply the post-folding BIGINT directly. Text typing alone leaves a cast
 // for both small integer literals and typed strings.
 #[cfg(test)]

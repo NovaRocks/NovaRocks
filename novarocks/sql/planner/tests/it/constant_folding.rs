@@ -491,7 +491,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     let receipts = probe.receipts.lock().unwrap();
     let receipt = receipts.iter().find(|receipt| {
         matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/temporal_statement_syntax/current_timestamp/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Syntax(novarocks_functions::authoring::TemporalSyntax::CurrentTimestamp).identity().unwrap())
     }).expect("the original SQL fold observes the selected clock overload");
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
@@ -514,7 +514,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     );
     assert!(!expression_sources(&physical).any(|(_, _, node)| {
         matches!(&node.kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/temporal_statement_syntax/current_timestamp/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Syntax(novarocks_functions::authoring::TemporalSyntax::CurrentTimestamp).identity().unwrap())
     }));
 }
 

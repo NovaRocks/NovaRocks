@@ -998,3 +998,86 @@ fn hidden_conversions_install_each_exact_purpose_once() {
         );
     }
 }
+
+#[test]
+fn timezone_offsets_select_and_replay_distinct_public_and_syntax_formals() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionResultType,
+        authoring::{ExactPattern, TemporalSyntax},
+        testkit::PreparedCallPair,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Hour, Second},
+        IntervalQualifier, TemporalPrecision as P, TemporalType as T,
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let zoned = temporal_type(T::TimestampWithTimeZone(P::DEFAULT));
+    let hour = temporal_type(T::Interval(
+        IntervalQualifier::new(Hour, Hour, 1, P::WHOLE_SECONDS).unwrap(),
+    ));
+    let range = temporal_type(T::Interval(
+        IntervalQualifier::new(Day, Second, 1, P::WHOLE_SECONDS).unwrap(),
+    ));
+    let arg = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let actual = [arg(zoned.clone()), arg(hour.clone())];
+    let syntax = ExactPattern::Syntax(TemporalSyntax::AtTimestampInterval);
+    let id = syntax.function_id().unwrap();
+    let overload = syntax.identity().unwrap();
+    let explicit = CallBinding::Exact {
+        function: &id,
+        overload: &overload,
+    };
+    let mut syntax_call = CallCase::scalar("AT TIME ZONE", &catalogue, explicit, &actual);
+    syntax_call.request.expected_result_type = Some(&zoned);
+    let public = CallCase::scalar(
+        "at_timezone",
+        &catalogue,
+        CallBinding::User("at_timezone"),
+        &actual,
+    );
+    for (call, formal) in [(public, range), (syntax_call, hour)] {
+        let bound = call.bind(&control).unwrap();
+        if bound.function_id == id {
+            assert_eq!(bound.selected.overload, overload);
+        } else {
+            assert_eq!(bound.function_id.as_str(), "builtin.scalar/at_timezone/v1");
+            assert!(
+                bound
+                    .selected
+                    .overload
+                    .as_str()
+                    .contains("interval-day-second<q>")
+            );
+        }
+        assert_eq!(
+            *bound.selected.argument_types,
+            [zoned.clone(), formal.clone()].map(FunctionArgumentType::Value)
+        );
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(zoned.clone())
+        );
+        let args = [arg(zoned.clone()), arg(formal)];
+        let mut exact = CallCase::scalar(
+            "converted offset",
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &args,
+        );
+        exact.request.expected_result_type = Some(&zoned);
+        let replay = exact.bind(&control).unwrap();
+        assert_eq!(replay.selected, bound.selected);
+        let fresh = exact.prepare_fresh(&replay, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&replay, fresh.call_contract().effects(), &control)
+            .unwrap();
+        PreparedCallPair::try_new(replay, fresh, frozen).unwrap();
+    }
+}
