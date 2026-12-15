@@ -557,3 +557,37 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
         })
     );
 }
+
+#[test]
+fn nested_scalar_folds_preserve_the_original_error_scope() {
+    for (sql, name) in [
+        (
+            "SELECT euclidean_distance(ARRAY[3,4],ARRAY[6,8])",
+            "euclidean_distance",
+        ),
+        (
+            "SELECT cosine_similarity(ARRAY[3,4],ARRAY[6,8])",
+            "cosine_similarity",
+        ),
+        ("SELECT split('a,b,', ',')", "split"),
+        ("SELECT split('a,b,', '')", "split"),
+    ] {
+        let probe = Arc::new(FoldProbe::default());
+        let owner = compile(sql, &probe);
+        let id = format!("builtin.scalar/{name}/v1");
+        let receipts = probe.receipts.lock().unwrap();
+        let attempts = receipts
+            .iter()
+            .filter(|r| r.is_call(&id))
+            .map(|r| r.result.is_some())
+            .collect::<Vec<_>>();
+        let retained=expression_sources(&owner).any(|(_,_,expression)| matches!(&expression.kind,ExprKind::FunctionCall{function,..} if function.function_id.as_str()==id));
+        eprintln!(
+            "{sql} fold={attempts:?} retained={retained} type={:?}",
+            owner.plan().result_port().unwrap().fields[0].ty
+        );
+        let expected = sql != "SELECT split('a,b,', '')";
+        assert_eq!(attempts, [expected]);
+        assert_eq!(retained, !expected);
+    }
+}

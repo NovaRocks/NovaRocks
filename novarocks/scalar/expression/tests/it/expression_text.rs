@@ -1964,3 +1964,36 @@ fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_c
         assert_eq!(reserved, refunded);
     }
 }
+
+mod split_lambda;
+
+#[test]
+fn array_concat_mixed_character_layouts() {
+    use arrow::array::{ListBuilder, StringBuilder, StringViewBuilder};
+    let mut l = ListBuilder::new(StringBuilder::new());
+    l.values().append_value("long first element");
+    l.append(true);
+    let mut r = ListBuilder::new(StringViewBuilder::new());
+    r.values().append_value("long second element");
+    r.append(true);
+    let (l, r) = (l.finish(), r.finish());
+    let columns = [
+        column("a", 1, l.data_type().clone(), false),
+        column("b", 2, r.data_type().clone(), false),
+    ];
+    let data = batch(&columns, vec![Arc::new(l), Arc::new(r)]);
+    let functions = fixture();
+    let parameters = parameters();
+    let ctx = context(&functions, &parameters);
+    for sql in ["concat(a,b)", "concat(b,a)", "concat(a,a)"] {
+        match type_expression_text(sql, &columns, &ctx, &HarnessControl) {
+            Ok(typed) => eprintln!(
+                "{sql} {:?}",
+                typed
+                    .check_rows(&data, &HarnessControl, &HarnessControl)
+                    .map(|c| c.batch.values)
+            ),
+            Err(error) => eprintln!("{sql} {error:?}"),
+        }
+    }
+}

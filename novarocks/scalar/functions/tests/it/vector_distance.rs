@@ -180,3 +180,5 @@ fn vector_reads_only_selected_reachable_elements() {
         DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
     );
 }
+
+mod contract;
