@@ -1318,6 +1318,32 @@ mod tests {
 
     #[test]
     fn actual_nested_projection_skips_inner_calls_after_full_hit() {
+        check_cached_projection("reverse(upper(city))", ["OLSO", "SIRAP", "EMOR"], 2, 1);
+    }
+
+    #[test]
+    fn projections_reuse_repeated_arguments_and_publish_the_same_dictionary() {
+        check_cached_projection(
+            "concat(city,city)",
+            ["oslooslo", "parisparis", "romerome"],
+            1,
+            2,
+        );
+        check_cached_projection(
+            "concat_ws(city,city,city)",
+            ["oslooslooslo", "parisparisparis", "romeromerome"],
+            1,
+            3,
+        );
+        check_cached_projection("url_encode(city)", ["oslo", "paris", "rome"], 1, 1);
+    }
+
+    fn check_cached_projection(
+        sql: &str,
+        expected_bottom: [&str; 3],
+        miss_calls: usize,
+        slot_uses: usize,
+    ) {
         use crate::testkit::{
             constant_policy,
             expression_text::{TextColumn, TextContext, type_expression_text},
@@ -1343,7 +1369,7 @@ mod tests {
             parameters: &parameters,
         };
         let text = type_expression_text(
-            "reverse(upper(city))",
+            sql,
             &[TextColumn {
                 name: "city".to_owned(),
                 value: ValueId::new(1),
@@ -1384,7 +1410,6 @@ mod tests {
             calls: 0,
         };
         let mut frozen = None;
-        let expected_bottom = ["OLSO", "SIRAP", "EMOR"];
         for (round, keys) in [[2, 0, 2], [0, 1, 1], [2, 0, 2], [1, 2, 1]]
             .into_iter()
             .enumerate()
@@ -1415,10 +1440,11 @@ mod tests {
                     &mut host,
                 )
                 .unwrap();
-            assert_eq!(host.calls - calls, if round == 3 { 0 } else { 2 });
+            assert_eq!(host.calls - calls, if round == 3 { 0 } else { miss_calls });
             assert_eq!(
                 reads.load(Ordering::Relaxed) - previous_reads,
-                usize::from(round < 3)
+                if round < 3 { slot_uses } else { 0 },
+                "{sql} round {round}"
             );
             let expected = keys.map(|key| Some(expected_bottom[key as usize]));
             match result {

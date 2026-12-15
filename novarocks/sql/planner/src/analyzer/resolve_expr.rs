@@ -5344,6 +5344,20 @@ mod tests {
     }
 
     #[test]
+    fn concat_argument_limit_applies_to_sql_calls() {
+        let query = |n| format!("SELECT concat({})", vec!["'x'"; n].join(","));
+        analyze_projection_expr(&query(127)).unwrap();
+        let query = novarocks_sql_parser::parser::parse_query(&query(128)).unwrap();
+        let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Too many arguments for function call concat()"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn derived_char_concat_width_preserves_type_resolution_failure() {
         use crate::analyze_error::AnalyzeErrorKind;
         use novarocks_scalar_types::{CharacterKind, ValueTypeError};

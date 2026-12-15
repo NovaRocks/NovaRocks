@@ -3166,7 +3166,6 @@ impl FunctionBindingResolver for BuiltinDynamicScalarResolver {
 
 pub(super) fn returns_null_on_unknown(
     name: &str,
-    signature: &str,
     actuals: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<bool, novarocks_scalar_types::CompileControlError> {
@@ -3176,7 +3175,7 @@ pub(super) fn returns_null_on_unknown(
     ) {
         return Ok(true);
     }
-    let Some(effects) = scalar_overload_effects(name, signature) else {
+    let Some(effects) = scalar_overload_effects(name) else {
         return Ok(false);
     };
     crate::overload_selection::returns_null_on_unknown(
@@ -3189,7 +3188,6 @@ pub(super) fn returns_null_on_unknown(
 
 fn scalar_overload_effects(
     name: &str,
-    signature: &str,
 ) -> Option<novarocks_scalar_types::FunctionEffectDeclaration> {
     match name {
         name if super::window_ranking_owner::operation(name).is_some() => {
@@ -3217,11 +3215,6 @@ fn scalar_overload_effects(
         }
         crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
             Some(super::json_canonical_owner::effects())
-        }
-        name @ "concat" => super::string_concat_owner::overload_kind(name, signature)
-            .map(super::string_concat_owner::effects),
-        name if super::string_concat_ws_owner::operation(name).is_some() => {
-            Some(super::string_concat_ws_owner::trino_effects(signature))
         }
         "split" => Some(super::string_split_owner::trino_effects()),
         "slice" => Some(super::array_slice_owner::effects()),
@@ -3284,7 +3277,7 @@ pub(super) fn scalar_definition_parts(
             .into_iter()
             .zip(signatures)
             .map(|(identity, signature)| {
-                let effects = scalar_overload_effects(name, signature);
+                let effects = scalar_overload_effects(name);
                 FunctionOverloadDeclaration {
                     semantics: effects
                         .as_ref()
@@ -3526,6 +3519,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     super::array_structure_owner::register_reverse(builder)?;
+    super::array_concat_owner::register(builder)?;
     builder.register(super::value_conversion::value_conversion_definition()?)?;
     super::temporal_context::register(builder)?;
     for &operation in super::date_shift_owner::FUNCTIONS {
@@ -3671,12 +3665,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             }
             crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
                 super::json_canonical_owner::definition(&name, declaration, resolver)?
-            }
-            name if super::string_concat_owner::operation(name).is_some() => {
-                super::string_concat_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_concat_ws_owner::operation(name).is_some() => {
-                super::string_concat_ws_owner::definition(name, declaration, resolver)?
             }
             "split" => super::string_split_owner::definition(&name, declaration, resolver)?,
             "slice" => super::array_slice_owner::definition(&name, declaration, resolver)?,

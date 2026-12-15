@@ -46,10 +46,7 @@ pub(super) fn resolve_scalar_value_signature_view_with_overload(
                     signature: &entry.signature,
                     canonical: entry.canonical(),
                     returns_null_on_unknown: catalogue::returns_null_on_unknown(
-                        name,
-                        entry.canonical(),
-                        arguments,
-                        work,
+                        name, arguments, work,
                     )?,
                     result_type: None,
                 })
@@ -376,27 +373,6 @@ mod tests {
     fn resolve_unknown_function_returns_unknown_function_error() {
         let r = resolve_scalar_function("definitely_not_a_real_function", &[DataType::Int64]);
         assert_eq!(r, Err(ResolveError::UnknownFunction));
-    }
-
-    #[test]
-    fn resolve_concat_is_variadic() {
-        assert!(resolve_scalar_function("concat", &[]).is_err());
-        assert!(resolve_scalar_function("concat", &[DataType::Utf8]).is_err());
-        for n in 2..5 {
-            let args = vec![DataType::Utf8; n];
-            assert_eq!(
-                resolve_scalar_function("concat", &args),
-                Ok(DataType::Utf8View),
-                "concat with {n} args"
-            );
-        }
-    }
-
-    #[test]
-    fn resolve_array_concat_propagates_element_type() {
-        // `array_append(List<T>, T) -> List<T>` — polymorphic.
-        let r = resolve_scalar_function("concat", &[list_of(DataType::Int64), DataType::Int64]);
-        assert_eq!(r, Ok(list_of(DataType::Int64)));
     }
 
     #[test]

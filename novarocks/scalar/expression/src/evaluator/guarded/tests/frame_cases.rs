@@ -73,6 +73,9 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
     for (sql, root_has_proof, eligible_calls) in [
         ("reverse(upper(city))", true, 2),
         ("concat(city, label)", false, 0),
+        ("concat_ws(city,city,city)", true, 1),
+        ("concat(city,city)", true, 1),
+        ("url_encode(city)", true, 1),
         (
             "CASE WHEN flag THEN upper(city) ELSE reverse(city) END",
             false,

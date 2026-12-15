@@ -31,7 +31,6 @@ use arrow_schema::DataType;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, EvaluatedArgument, FunctionArgument, FunctionBundleContributor,
     FunctionValueType, PureEngineFunctionCatalog,
-    builtin::catalogue::LegacyBuiltinFunctions,
     testkit::{
         CallBinding, CallCase,
         scalar::{ExpectedRow, ScalarCase, check_scalar},
@@ -48,7 +47,6 @@ fn catalogue() -> &'static PureEngineFunctionCatalog {
     static CATALOG: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
         let mut builder = EngineFunctionCatalogBuilder::new();
         StringFunctions.contribute(&mut builder).unwrap();
-        LegacyBuiltinFunctions.contribute(&mut builder).unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         for definition in metadata

@@ -257,9 +257,7 @@ fn evaluate_fold(
         &mut FoldCallHost { control },
     ) {
         Ok(values) => values,
-        Err(ExprEvaluationFailure::Kernel(error))
-            if error.is_local_output_allocation_failure() || is_fold_output_extent(&error) =>
-        {
+        Err(ExprEvaluationFailure::Kernel(error)) if is_fold_output_extent(&error) => {
             drop(instance);
             drop(error);
             control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;

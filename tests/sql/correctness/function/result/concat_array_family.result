@@ -42,3 +42,8 @@ exact_integer
 -- types	array(bigint)	array(bigint)	array(bigint)
 combined	prepended	appended
 [1,2147483648]	[1,2147483648]	[1,2147483648]
+
+-- query 14
+-- types	bigint	bigint
+rows_seen	matching
+1	1

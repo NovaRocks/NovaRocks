@@ -33,6 +33,7 @@ use novarocks_functions::{
 };
 
 mod binary;
+mod concat;
 mod predicate;
 mod reverse;
 mod slices;
@@ -53,6 +54,7 @@ impl FunctionBundleContributor for StringFunctions {
         slices::register(builder)?;
         predicate::register(builder)?;
         binary::register(builder)?;
+        concat::register(builder)?;
         url::register(builder)
     }
 }

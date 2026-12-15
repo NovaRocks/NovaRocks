@@ -167,7 +167,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
     let varchar_width = |width| TypeSpec::Character(CharacterKind::Varchar, width);
     let varchar = varchar_width(CharacterWidth::Argument("x"));
     let varchar_y = varchar_width(CharacterWidth::Argument("y"));
-    let fixed_char = TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument("x"));
     for (name, arguments, result) in [
         (
             "split",
@@ -187,39 +186,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         );
     }
 
-    // Two fixed parameters establish the minimum arity; the last spec repeats.
-    for (name, ty) in [
-        ("concat", TypeSpec::Utf8),
-        ("concat", TypeSpec::Binary),
-        ("concat_ws", TypeSpec::Utf8),
-    ] {
-        add(
-            m,
-            name,
-            LegacySignature::variadic(vec![ty.clone(); 3], ty).with_argument_coercion(),
-        );
-    }
-    add(
-        m,
-        "concat",
-        LegacySignature::new(
-            vec![
-                fixed_char,
-                TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument("y")),
-            ],
-            TypeSpec::Character(CharacterKind::Char, CharacterWidth::Sum("x", "y")),
-        )
-        .with_argument_coercion(),
-    );
-    add(
-        m,
-        "concat_ws",
-        LegacySignature::new(
-            vec![TypeSpec::Utf8, TypeSpec::List(Box::new(TypeSpec::Utf8))],
-            TypeSpec::Utf8,
-        )
-        .with_argument_coercion(),
-    );
     add(
         m,
         "format",
@@ -432,25 +398,6 @@ fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Int64,
         )
         .with_widening(),
-    );
-
-    let item = TypeSpec::Any("T");
-    let array = TypeSpec::List(Box::new(item.clone()));
-    add(
-        m,
-        "concat",
-        LegacySignature::variadic(vec![array.clone(), array.clone()], array.clone())
-            .with_widening(),
-    );
-    add(
-        m,
-        "concat",
-        LegacySignature::new(vec![array.clone(), item.clone()], array.clone()).with_widening(),
-    );
-    add(
-        m,
-        "concat",
-        LegacySignature::new(vec![item, array.clone()], array).with_widening(),
     );
 
     // array_contains(List<T>, T) -> bool. Widening for the same reason as

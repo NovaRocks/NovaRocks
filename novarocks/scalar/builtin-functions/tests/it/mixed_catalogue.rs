@@ -719,6 +719,13 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         ),
         (
             "concat",
+            vec![array.clone()],
+            array.clone(),
+            "array-selected-v1",
+            true,
+        ),
+        (
+            "concat",
             vec![array.clone(); 2],
             array.clone(),
             "array-selected-v1",
@@ -800,7 +807,21 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         assert_eq!(exact.bind(&control).unwrap().selected, *selected);
         let fresh = call.prepare_fresh(&bound, &control).unwrap();
         let effects = fresh.call_contract().effects();
-        exact.prepare_frozen(&bound, effects, &control).unwrap();
+        let frozen = exact.prepare_frozen(&bound, effects, &control).unwrap();
+        let novarocks_functions::PreparedPureKernel::Scalar(kernel) = frozen.into_prepared() else {
+            panic!("scalar")
+        };
+        assert!(kernel.permits_selected_row_reuse());
+        for position in 0..types.len() {
+            let broadcast = implementation == "array-selected-v1"
+                || (implementation == "selected-v1"
+                    && !types.iter().any(|ty| matches!(ty, DataType::List(_))));
+            assert_eq!(
+                kernel.supports_scalar_broadcast(position),
+                broadcast,
+                "{name} {types:?}"
+            );
+        }
         let static_effects = installed
             .static_scalar_effects_observed(&bound.function_id, selected, &control)
             .unwrap();
@@ -811,7 +832,7 @@ fn concatenation_selects_the_original_scalar_and_array_implementations() {
         assert_eq!(static_effects.own_effects.may_raise_row_error, may_raise);
         assert_eq!(
             effects.own_row_error == MayRaise,
-            implementation == "selected-v1"
+            implementation == "selected-v1" || types.len() == 1
         );
     }
 }
@@ -842,6 +863,33 @@ fn string_signatures_reject_wrong_domains_and_preserve_selected_assignments() {
             &control,
         )
     };
+    for n in 0..=4 {
+        let args = (0..n).map(|_| text()).collect::<Vec<_>>();
+        let result = bind("concat", &args);
+        if n < 2 {
+            assert!(result.is_err());
+        } else {
+            assert!(
+                matches!(result.unwrap().selected.result_type,FunctionResultType::Scalar(ref ty) if ty.data_type()==&DataType::Utf8View)
+            );
+        }
+    }
+    let unknown = || value(FunctionValueType::new(DataType::Null, true));
+    let separator = bind("concat_ws", &[unknown(), unknown()]).unwrap();
+    assert_eq!(
+        separator.selected.result_type,
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
+    );
+    let installed_catalogue = shared_installed_builtin_owner_catalogue();
+    let installed = installed_catalogue
+        .installed_overload_observed(
+            &separator.function_id,
+            separator.kind,
+            &separator.selected.overload,
+            &control,
+        )
+        .unwrap();
+    assert!(installed.effects().null_behavior.rejects_null_at(0));
     let upper = bind("upper", &[text()]).unwrap();
     assert_eq!(
         upper.selected.result_type,
@@ -949,5 +997,143 @@ fn hidden_predicates_bind_only_by_operator_identity() {
                 .public_function_overloads()
                 .any(|row| row.function_id == &bound.function_id)
         );
+    }
+}
+
+#[test]
+fn array_calls_prepare_the_original_overload_after_exact_layout_conversions() {
+    use novarocks_functions::{FunctionArgumentType, FunctionResultType, PreparedPureKernel};
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let list = |child: DataType, nullable, large| {
+        let field = Arc::new(Field::new_list_field(child, nullable));
+        if large {
+            DataType::LargeList(field)
+        } else {
+            DataType::List(field)
+        }
+    };
+    let check = |name: &str, actual: &[DataType], target: &[DataType], expected: DataType| {
+        let arguments = |types: &[DataType]| {
+            types
+                .iter()
+                .map(|ty| FunctionArgument::Value {
+                    value_type: FunctionValueType::from_legacy_declared_projection(
+                        ty.clone(),
+                        true,
+                    ),
+                    constant: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let raw = arguments(actual);
+        let original = CallCase::scalar(name, &catalogue, CallBinding::User(name), &raw);
+        let bound = original.bind(&control).unwrap();
+        assert_eq!(bound.selected.argument_types.len(), target.len());
+        for (formal, expected) in bound.selected.argument_types.iter().zip(target) {
+            let FunctionArgumentType::Value(ty) = formal else {
+                panic!("expected value")
+            };
+            assert_eq!(ty.data_type(), expected, "{name} {actual:?}");
+        }
+        let FunctionResultType::Scalar(result) = &bound.selected.result_type else {
+            panic!("expected scalar")
+        };
+        assert_eq!(result.data_type(), &expected, "{name} {actual:?}");
+        let args = arguments(target);
+        let exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &args,
+        );
+        let converted = exact.bind(&control).unwrap();
+        assert_eq!(converted.selected, bound.selected);
+        let fresh = exact.prepare_fresh(&converted, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&converted, fresh.call_contract().effects(), &control)
+            .unwrap();
+        for prepared in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(kernel) = prepared.into_prepared() else {
+                panic!("expected scalar")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+        }
+    };
+    let text = list(DataType::Utf8View, true, false);
+    for sep in [DataType::Utf8, DataType::Utf8View] {
+        for item in [DataType::Utf8, DataType::Utf8View] {
+            check(
+                "concat_ws",
+                &[sep.clone(), list(item, false, false)],
+                &[sep.clone(), text.clone()],
+                DataType::Utf8View,
+            );
+        }
+    }
+    let required = list(DataType::Int32, false, false);
+    let nullable = list(DataType::Int32, true, false);
+    for types in [
+        vec![required.clone()],
+        vec![required.clone(); 2],
+        vec![required.clone(), DataType::Int32],
+        vec![DataType::Int32, required.clone()],
+    ] {
+        check("concat", &types, &types, nullable.clone());
+    }
+    let outer = list(nullable.clone(), true, false);
+    for raw in [
+        vec![list(required.clone(), true, false), outer.clone()],
+        vec![outer.clone(), list(required.clone(), true, false)],
+    ] {
+        check(
+            "concat",
+            &raw,
+            &[outer.clone(), outer.clone()],
+            outer.clone(),
+        );
+    }
+    check(
+        "concat",
+        &[outer.clone(), required.clone()],
+        &[outer.clone(), nullable.clone()],
+        outer.clone(),
+    );
+    check(
+        "concat",
+        &[required.clone(), outer.clone()],
+        &[nullable.clone(), outer.clone()],
+        outer.clone(),
+    );
+    for (layouts, view) in [
+        (
+            [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View],
+            DataType::Utf8View,
+        ),
+        (
+            [
+                DataType::Binary,
+                DataType::LargeBinary,
+                DataType::BinaryView,
+            ],
+            DataType::BinaryView,
+        ),
+    ] {
+        for left in &layouts {
+            for right in &layouts {
+                for (la, lb) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let result = list(view.clone(), true, la || lb);
+                    check(
+                        "concat",
+                        &[list(left.clone(), true, la), list(right.clone(), true, lb)],
+                        &[result.clone(), result.clone()],
+                        result,
+                    );
+                }
+            }
+        }
     }
 }

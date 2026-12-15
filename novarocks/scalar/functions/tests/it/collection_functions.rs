@@ -663,7 +663,7 @@ fn scalar_broadcast_differential_for_contains_and_array_position() {
 }
 
 #[test]
-fn concat_binds_list_prepend_append_and_varchar_by_their_selected_arguments() {
+fn concat_binds_list_prepend_and_append_by_their_selected_arguments() {
     let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int32Type, _, _>([
         Some(vec![Some(1)]),
         Some(vec![None]),
@@ -699,15 +699,6 @@ fn concat_binds_list_prepend_append_and_varchar_by_their_selected_arguments() {
     assert_eq!(result.value_length(0), 2);
     assert!(result.is_valid(1));
     assert!(result.is_null(2));
-
-    let strings: ArrayRef = Arc::new(StringArray::from(vec![Some("a"), None]));
-    let result = evaluate("concat", &[strings.clone(), strings], 2);
-    let result = result
-        .values()
-        .as_any()
-        .downcast_ref::<StringViewArray>()
-        .unwrap();
-    assert_eq!(result.iter().collect::<Vec<_>>(), [Some("aa"), None]);
 }
 
 #[test]

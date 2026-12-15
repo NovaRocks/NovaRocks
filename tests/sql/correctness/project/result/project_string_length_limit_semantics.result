@@ -2,3 +2,13 @@
 -- types	bigint	bigint	bigint	bigint	bigint	bigint
 lpad_boundary	lpad_past_boundary	rpad_boundary	rpad_past_boundary	concat_boundary	concat_ws_boundary
 1048576	1048577	1048576	1048577	1048576	1048576
+
+-- query 4
+-- types	boolean	boolean
+txt	bin
+true	true
+
+-- query 7
+-- types	boolean	boolean
+txt	bin
+true	true
