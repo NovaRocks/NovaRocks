@@ -146,6 +146,7 @@ marker_registry! {
     EXCHANGE_GRANT_ONLY_PROBE => ("NOVAROCKS_EXCHANGE_GRANT_ONLY_PROBE", Exchange, Observation(ExchangeSnapshot), ["destination", "destination_stage", "destination_task", "event", "execution_id", "node_id", "retained_units", "retained_wire_bytes", "sender_ordinal", "source", "source_stage", "source_task"]),
     COORDINATOR_ROOT_FIRST_READ => ("NOVAROCKS_COORDINATOR_ROOT_FIRST_READ", Coordinator, Unconditional, ["backend", "consumed", "execution_id", "installed_status_version", "stage", "task", "wanted"]),
     GRPC_FETCH_TYPED => ("NOVAROCKS_GRPC_FETCH_TYPED", Task, Observation(TaskProtocol), ["attempt", "backend", "eos", "packet_seq", "payload_bytes", "protocol", "query_hi", "query_lo", "stage", "status", "task"]),
+    ICEBERG_OPERATION_IDENTITY => ("NOVAROCKS_ICEBERG_OPERATION_IDENTITY", Catalog, FaultInjection, ["phase", "digest"]),
     ICEBERG_WRITE_PHASE => ("NOVAROCKS_ICEBERG_WRITE_PHASE", Writer, Observation(WriterMarker), ["attempt", "elapsed_ms", "phase", "session_id"]),
     LOOPBACK_S3_REJECTED_REQUEST => ("NOVAROCKS_LOOPBACK_S3_REJECTED_REQUEST", Fixture, Unconditional, ["reason"]),
     MEM_1_M07_BUILD => ("NOVAROCKS_MEM_1_M07_BUILD", Fixture, Unconditional, ["build_identity", "commit", "exact_mysql_write"]),

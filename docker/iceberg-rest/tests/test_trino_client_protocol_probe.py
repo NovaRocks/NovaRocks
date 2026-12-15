@@ -335,7 +335,7 @@ class ReferenceInputTests(unittest.TestCase):
         value.command.assert_not_called()
 
     def test_jdbc_requires_version_results_prepared_modes_and_timeout_effects(self):
-        validated = b"JDBC_PROBE_OK validated=true server_version=server-build\n"
+        validated = b"JDBC_PROBE_OK sql=true validation=skipped server_version=server-build\n"
         json_values = b"JDBC_JSON_OK direct=true nested=true sql_null=true json_null=true\n"
         variant = b"JDBC_VARIANT_OK object=true embedded_null=true sql_null=true result_closed=true\n"
         show = b"JDBC_SHOW_OK catalogs=true filtered=true tables=true functions=true\n"
@@ -360,9 +360,9 @@ class ReferenceInputTests(unittest.TestCase):
             (validated + json_values + show + named + immediate, "Variant object"),
             (validated + variant + show + named + immediate, "direct and nested JSON"),
             (validated + json_values + variant + named + immediate, "SHOW metadata and rows"),
-            (b"JDBC_PROBE_OK version=server-build\n", "validated HEAD"),
-            (b"JDBC_PROBE_OK validated=false server_version=server-build\n", "validated HEAD"),
-            (b"JDBC_PROBE_OK validated=true server_version=\n", "validated HEAD"),
+            (b"JDBC_PROBE_OK version=server-build\n", "SQL completion"),
+            (b"JDBC_PROBE_OK validated=false server_version=server-build\n", "SQL completion"),
+            (b"JDBC_PROBE_OK sql=true validation=skipped server_version=\n", "SQL completion"),
         ]:
             value = self.probe()
             value.namespace = "probe_scope"
@@ -396,6 +396,11 @@ class ReferenceInputTests(unittest.TestCase):
             self.assertEqual(command[command.index("--image") + 1], "exact-entry-image")
             self.assertEqual(command[command.index("--jdbc-jar") + 1], "/declared/driver.jar")
             self.assertEqual(command[-3:], ["preset.probe_scope.jdbc_prepared", "preset", "probe_scope"])
+
+    def test_recorded_pages_keep_wire_numbers_without_continuation_capabilities(self):
+        raw = b'{"nextUri":"http://example/private","data":[[1.00010]],"partialCancelUri": "http://example/private"}'
+        stored = probe.page_evidence(raw)
+        self.assertEqual(stored, raw.replace(b"http://example/private", b"[redacted]"))
 
     def test_jdbc_queue_requires_live_admission_and_original_terminal_for_both_modes(self):
         holder_id, named_id, immediate_id = ("h" * 27, "n" * 27, "i" * 27)

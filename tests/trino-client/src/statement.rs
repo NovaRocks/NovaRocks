@@ -157,7 +157,7 @@ impl TrinoClient {
         });
         *progress = TraceProgress {
             query_id: Some(page.id.clone()),
-            initial_next_uri: page.next_uri.clone(),
+            initial_continuation: page.next_uri.is_some(),
             pages: 1,
             update_type: page.update_type.clone(),
             update_count: page.update_count,
@@ -206,9 +206,9 @@ impl TrinoClient {
             || target.password().is_some()
             || target.fragment().is_some()
         {
-            return Err(StatementFailure::protocol(format!(
-                "refused foreign continuation URI: {uri}"
-            )));
+            return Err(StatementFailure::protocol(
+                "refused foreign continuation URI",
+            ));
         }
         Ok(target)
     }
@@ -252,7 +252,7 @@ fn request_error(error: reqwest::Error, deadline: Instant) -> StatementFailure {
     if error.is_timeout() || Instant::now() >= deadline {
         StatementFailure::Deadline
     } else {
-        transport(error)
+        transport(error.without_url())
     }
 }
 struct Response {

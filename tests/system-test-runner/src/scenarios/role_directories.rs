@@ -131,7 +131,6 @@ impl Scenario for RoleDirectories {
             backends: roles.backends,
             runtime: roles.runtime,
             environment: roles.environment,
-            local_sql_user: roles.local_sql_user,
             working_directory: working_directory.canonicalize()?,
             advertise_host: host.to_string(),
         };
@@ -597,7 +596,6 @@ struct PublishedRoles {
     backends: Vec<PathBuf>,
     runtime: CrossProcessRuntime,
     environment: String,
-    local_sql_user: String,
 }
 
 struct RolePublication {
@@ -649,11 +647,7 @@ fn read_role_publication() -> Result<RolePublication> {
         );
         let http = exact_property(&config, "http-server.http.port")?.parse()?;
         if front {
-            coordinator_ports = Some((
-                http,
-                exact_property(&sidecar, "novarocks.local-client.port")?.parse()?,
-                exact_property(&sidecar, "novarocks.local-client.user")?.to_owned(),
-            ));
+            coordinator_ports = Some(http);
         } else {
             backend_ports.push(BePorts {
                 http,
@@ -667,18 +661,16 @@ fn read_role_publication() -> Result<RolePublication> {
         }
         role_directories.push(nova_role_mount.join(relative));
     }
-    let (fe_http_port, fe_trino_port, local_sql_user) =
-        coordinator_ports.context("missing coordinator fixture ports")?;
+    let fe_http_port = coordinator_ports.context("missing coordinator fixture ports")?;
     let roles = PublishedRoles {
         coordinator: role_directories.remove(0),
         backends: role_directories,
         runtime: CrossProcessRuntime {
             fe_http_port,
-            fe_trino_port,
+            fe_trino_port: fe_http_port,
             be: backend_ports,
         },
         environment: environment.context("missing role fixture environment")?,
-        local_sql_user,
     };
     let role_files = read_role_files(publication)?;
     ensure!(
@@ -765,13 +757,9 @@ fn verify_instances(
                 "stock_read_only": mounted["etc_read_only"],
             }),
         );
+        ensure!(live.https_port.is_none() && live.http_port.is_some());
         if instance == "coordinator" {
-            ensure!(live.local_sql_port == Some(prepared.deployment.runtime.fe_trino_port));
-        } else {
-            ensure!(
-                live.local_sql_port.is_none(),
-                "stock worker counterpart published a NovaRocks SQL listener"
-            );
+            ensure!(live.http_port == Some(prepared.deployment.runtime.fe_trino_port));
         }
     }
     save(&prepared.root, "nova-mounts.json", &read_only)?;
@@ -909,7 +897,7 @@ fn verify_primary_from_container(
                 "HEAD",
                 "/v1/statement",
                 false,
-                if instance == "coordinator" { 403 } else { 404 },
+                if instance == "coordinator" { 401 } else { 404 },
             ),
         ] {
             let url = format!("{base}{path}");

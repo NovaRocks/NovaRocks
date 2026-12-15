@@ -809,6 +809,7 @@ Iceberg REST catalog integration and request behavior
 
 **System primary**
 
+- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/role-local-rest-identity` · [definition](../system-test-runner/src/scenarios/role_local_rest_identity.rs)
 - `system-scenario:connector/vended-credential-late-close` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-read-write` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -1271,6 +1272,7 @@ Role-local transport authentication and authorization
 
 **System primary**
 
+- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:rpc-trust/automatic-dns` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/automatic-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
@@ -1488,6 +1490,7 @@ Query concurrency, capacity, and Work admission
 
 **System primary**
 
+- `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:query-concurrency/16-64-256-governance` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/warehouse-admission` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
@@ -1610,6 +1613,11 @@ Native role settings, directories, and startup readiness
 
 **System secondary**
 
+- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 
@@ -1886,6 +1894,11 @@ SQL session configuration and property semantics
 
 **System secondary**
 
+- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
@@ -2060,6 +2073,7 @@ SQL client session, statement completion, and query control
 
 **System primary**
 
+- `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:tools/trino-query` · [definition](../system-test-runner/src/scenarios/query_tool.rs)
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
@@ -2083,6 +2097,7 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System primary**
 
+- `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2176,6 +2191,14 @@ Backend registration, placement eligibility, and process replacement
 - `system-scenario:membership/live-worker-partition` · [definition](../system-test-runner/src/scenarios/query_lifecycle/worker_partition.rs)
 - `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 
 ### `workload-query`
 

@@ -1444,16 +1444,7 @@ impl WorkerApplicationHost {
                 Arc::clone(&control_endpoint),
                 native_trust,
                 #[cfg(novarocks_dev_controls)]
-                test_session.as_ref().is_some_and(|session| {
-                    session
-                        .scope()
-                        .grants_for(crate::role_test_control::DOMAIN)
-                        .iter()
-                        .any(|grant| {
-                            grant.parameters()["point"].as_str()
-                                == Some(crate::role_test_control::BEFORE_READY)
-                        })
-                }),
+                test_session.as_ref().map(|session| session.scope().clone()),
             )
             .map_err(|error| {
                 WorkerApplicationError::new(

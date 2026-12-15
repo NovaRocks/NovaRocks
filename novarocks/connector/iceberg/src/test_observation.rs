@@ -79,6 +79,8 @@ impl std::fmt::Debug for IcebergObservationSlot {
 #[derive(Deserialize)]
 #[serde(tag = "action", deny_unknown_fields)]
 enum Parameters {
+    #[serde(rename = "operation-identity")]
+    OperationIdentity { max_markers: usize },
     #[serde(rename = "reader-marker")]
     ReaderRange {
         range_scope: (i64, i64, u64, i64, i64, i32),
@@ -107,7 +109,8 @@ enum Parameters {
 impl Parameters {
     fn marker_bound(&self) -> usize {
         match self {
-            Self::ReaderRange { max_markers, .. }
+            Self::OperationIdentity { max_markers }
+            | Self::ReaderRange { max_markers, .. }
             | Self::ReaderStatement { max_markers, .. }
             | Self::WriterSession { max_markers, .. }
             | Self::WriterStatement { max_markers, .. } => *max_markers,
@@ -186,12 +189,14 @@ impl IcebergObservationSlot {
             if !(1..=4096).contains(&remaining) {
                 return Err("Iceberg observation marker bound is invalid");
             }
-            if parameters.reader()
-                != matches!(grant.cancellation().process(), ProcessBinding::Worker(_))
+            if !matches!(parameters, Parameters::OperationIdentity { .. })
+                && parameters.reader()
+                    != matches!(grant.cancellation().process(), ProcessBinding::Worker(_))
             {
                 return Err("Iceberg observation action belongs to another role");
             }
             match &parameters {
+                Parameters::OperationIdentity { .. } => {}
                 Parameters::ReaderRange {
                     range_scope: (qh, ql, attempt, fh, fl, node),
                     ..
@@ -237,6 +242,12 @@ impl IcebergObservationSlot {
             if observations
                 .iter()
                 .any(|old: &Observation| match (&old.parameters, &parameters) {
+                    (
+                        Parameters::OperationIdentity { .. },
+                        Parameters::OperationIdentity { .. },
+                    ) => true,
+                    (Parameters::OperationIdentity { .. }, _)
+                    | (_, Parameters::OperationIdentity { .. }) => false,
                     (
                         Parameters::ReaderRange { range_scope: a, .. },
                         Parameters::ReaderRange { range_scope: b, .. },
@@ -454,6 +465,38 @@ impl IcebergObservationSlot {
         }
         observation.remaining -= 1;
     }
+    /// A finite grant observes only a fingerprint of the SPI input. Neither
+    /// identity strings nor deployment credentials are printed.
+    pub(crate) fn operation_identity(
+        &self,
+        phase: &str,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) {
+        use sha2::{Digest, Sha256};
+        let novarocks_connector_types::OperationIdentity::Statement(identity) = context.identity()
+        else {
+            return;
+        };
+        self.record(
+            |o| matches!(o.parameters, Parameters::OperationIdentity { .. }),
+            None,
+            || {
+                let mut digest = Sha256::new();
+                for item in std::iter::once(identity.user().as_ref())
+                    .chain(identity.groups().iter().map(String::as_str))
+                {
+                    digest.update((item.len() as u64).to_be_bytes());
+                    digest.update(item.as_bytes());
+                }
+                println!(
+                    "{} phase={phase} digest={:x}",
+                    novarocks_observation_markers::ICEBERG_OPERATION_IDENTITY,
+                    digest.finalize()
+                );
+            },
+        );
+    }
+
     pub(crate) fn reader(
         &self,
         scope: novarocks_connector_types::ConnectorRangeScope,

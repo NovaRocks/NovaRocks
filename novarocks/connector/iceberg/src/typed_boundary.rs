@@ -2942,6 +2942,16 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
         if original_owner.is_some() {
             return Err(invalid("split opening owner is occupied"));
         }
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(slot), Some(context)) = (
+            self.runtime
+                .resources()
+                .planning_binding()
+                .test_observation(),
+            self.request_context.as_ref(),
+        ) {
+            slot.operation_identity("planning", context);
+        }
         if let crate::typed_read::IcebergRuntimeRelation::TableFunction(handle) =
             request.table.as_ref()
         {

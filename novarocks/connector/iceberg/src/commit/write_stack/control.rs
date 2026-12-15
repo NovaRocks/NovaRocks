@@ -123,6 +123,7 @@ fn emit_iceberg_write_phase_marker(
     let Some(slot) = slot else {
         return;
     };
+    slot.operation_identity(phase, context);
     slot.writer(session_id.to_bytes(), Some(context), || {
         println!(
             "{}",

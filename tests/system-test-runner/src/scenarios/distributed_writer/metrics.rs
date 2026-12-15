@@ -109,7 +109,7 @@ pub(super) fn capture(
         let launch = &launches[index + 1];
         let ready = launch.ready.as_ref().context("BE has no ready identity")?;
         ensure!(
-            ready.http_port == ports[index].http,
+            ready.http_port == Some(ports[index].http),
             "BE[{index}] scrape port does not match its original launch"
         );
         let identity = BackendIdentity {
@@ -130,7 +130,7 @@ pub(super) fn capture(
 
         let actor = |artifact: &str| -> Result<TrinoClient> {
             TrinoClient::new(
-                ready.http_port,
+                ready.http_port.context("worker HTTP is not enabled")?,
                 context.sql_user(),
                 context.deadline(),
                 &directory.join(artifact),

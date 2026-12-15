@@ -22,13 +22,18 @@ source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
 test_root="$(mktemp -d)"
 trap 'rm -rf "$test_root"' EXIT
 # Verify field names, exact child identity and the advertised Control endpoint.
-coordinator_ready='NOVAROCKS_READY process_id=019b0000-0000-7000-8000-000000000001 environment=fixture role=coordinator pid=421 node_id=coordinator-main http_port=8300 trino_port=8600'
+coordinator_ready='NOVAROCKS_READY process_id=019b0000-0000-7000-8000-000000000001 environment=fixture role=coordinator pid=421 node_id=coordinator-main http_port=8300'
 worker_ready='NOVAROCKS_READY role=worker node_id=worker-1 http_port=8400 control_endpoint=[2001:db8::1]:19081 environment=fixture grpc_port=9080 pid=421 control_grpc_port=9081 advertise_host=2001:db8::1 process_id=019b0000-0000-7000-8000-000000000002'
 ready_log="$test_root/launcher-ready.log"
 printf '%s\n' "$coordinator_ready" "$worker_ready" > "$ready_log"
-[[ "$(ci_read_all_in_one_ready "$ready_log" 421)" == '8600 8300 coordinator-main 019b0000-0000-7000-8000-000000000001' ]]
+[[ "$(ci_read_all_in_one_ready "$ready_log" 421)" == '8300 8300 coordinator-main 019b0000-0000-7000-8000-000000000001' ]]
 if ci_read_all_in_one_ready "$ready_log" 422; then
   echo "Accepted READY from another process" >&2
+  exit 1
+fi
+printf '%s\n' "$coordinator_ready trino_port=8600" "$worker_ready" > "$ready_log"
+if ci_read_all_in_one_ready "$ready_log" 421; then
+  echo "Accepted a retired SQL listener in READY" >&2
   exit 1
 fi
 for malformed in \
@@ -380,6 +385,7 @@ NOVAROCKS_COORDINATOR_ETC_DIR=fe
 NOVAROCKS_WORKER_ETC_DIR=be
 NOVAROCKS_SQL_TEST_CONFIG=sql
 NOVA_ENV_TRINO_PORT=8080
+NOVA_ENV_FE_HTTP_PORT=8080
 NOVAROCKS_ICEBERG_REST_URI=rest
 NOVAROCKS_ICEBERG_REST_MV_URI=mv
 NOVA_ENV_REST_ENV_FILE=env

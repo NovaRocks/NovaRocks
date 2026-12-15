@@ -16,7 +16,9 @@
 // under the License.
 
 mod announcement_proxy;
+mod primary;
 pub use announcement_proxy::AnnouncementObservation;
+pub use primary::PrimaryFixture;
 mod effective_launch_config;
 pub mod test_sessions;
 use test_sessions::{ClusterTestSessionPlan, RoleSlot};
@@ -73,7 +75,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -639,6 +640,7 @@ pub struct RpcTrustFixture {
     mode: RpcTrustFixtureMode,
     advertise_host: String,
     announcement_proxy: bool,
+    primary: PrimaryFixture,
 }
 
 impl Default for RpcTrustFixture {
@@ -662,6 +664,7 @@ impl RpcTrustFixture {
         Self {
             deployment_id: fixture_environment(),
             announcement_proxy: false,
+            primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Plaintext,
             advertise_host: "127.0.0.1".to_string(),
         }
@@ -671,6 +674,7 @@ impl RpcTrustFixture {
         Self {
             deployment_id: fixture_environment(),
             announcement_proxy: false,
+            primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Automatic,
             advertise_host: "localhost".to_string(),
         }
@@ -687,6 +691,7 @@ impl RpcTrustFixture {
         Self {
             deployment_id: fixture_environment(),
             announcement_proxy: false,
+            primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Pem,
             advertise_host: "127.0.0.1".to_string(),
         }
@@ -953,6 +958,8 @@ pub enum RoleFile {
     Log,
     Sidecar,
     Catalog(String),
+    PasswordAuthenticator,
+    GroupProvider,
     Secrets,
 }
 
@@ -1018,7 +1025,6 @@ pub struct PublishedRoleDirectories {
     pub working_directory: PathBuf,
     pub environment: String,
     pub advertise_host: String,
-    pub local_sql_user: String,
 }
 
 /// Typed inputs for one ephemeral 1FE+NBE cross-process cluster.
@@ -2144,20 +2150,15 @@ fn decode_coordinator_worker_topology(
 }
 
 fn query_coordinator_worker_topology(
+    trust: Option<&PreparedRpcTrustFixture>,
     host: &str,
     http_port: u16,
     io_timeout: Duration,
 ) -> Result<Vec<WorkerTopologyRow>> {
-    let response = reqwest::blocking::Client::builder()
-        .timeout(io_timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .build()
-        .context("build coordinator backend topology client")?
-        .get(format!("http://{host}:{http_port}/novarocks/v1/workers"))
-        .header("X-Trino-User", "novarocks-test")
-        .send()
-        .context("read coordinator backend topology projection")?;
+    let response =
+        primary::management_request(trust, host, http_port, "/novarocks/v1/workers", io_timeout)?
+            .send()
+            .context("read coordinator backend topology projection")?;
     ensure!(
         response.status().is_success(),
         "coordinator backend topology returned HTTP {}",
@@ -2353,6 +2354,7 @@ where
 }
 
 struct LiveWorkerTopologyWait<'a> {
+    trust: &'a PreparedRpcTrustFixture,
     runtime: &'a CrossProcessRuntime,
     expected_ports: &'a [u16],
     launches: &'a [process_resources::ProcessLaunchIdentity],
@@ -2369,7 +2371,7 @@ fn wait_for_live_worker_topology(
 ) -> Result<()> {
     let expected = wait.expected_ports.len();
     let host = "127.0.0.1";
-    let port = wait.runtime.fe_http_port;
+    let port = wait.runtime.fe_trino_port;
     let rows = wait_for_live_worker_topology_with(
         wait.expected_ports,
         wait.timeout,
@@ -2384,7 +2386,7 @@ fn wait_for_live_worker_topology(
             )
         },
         |io_timeout| {
-            let rows = query_coordinator_worker_topology(host, port, io_timeout)?;
+            let rows = query_coordinator_worker_topology(Some(wait.trust), host, port, io_timeout)?;
             for (index, launch) in wait.launches.iter().enumerate() {
                 if wait.drained_backends.contains(&index) {
                     continue;
@@ -2438,83 +2440,21 @@ fn wait_for_live_worker_topology(
     Ok(())
 }
 
-fn scrape_prometheus_metrics(port: u16) -> Result<String> {
-    let address = format!("127.0.0.1:{port}");
-    let mut stream = TcpStream::connect_timeout(
-        &address
-            .parse()
-            .with_context(|| format!("parse metrics address {address}"))?,
-        TOPOLOGY_IO_TIMEOUT_CAP,
-    )
-    .with_context(|| format!("connect metrics endpoint {address}"))?;
-    stream
-        .set_read_timeout(Some(TOPOLOGY_IO_TIMEOUT_CAP))
-        .context("set metrics read timeout")?;
-    stream
-        .set_write_timeout(Some(TOPOLOGY_IO_TIMEOUT_CAP))
-        .context("set metrics write timeout")?;
-    stream
-        .write_all(b"GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/plain; version=0.0.4\r\nX-Trino-User: novarocks-test\r\nConnection: close\r\n\r\n")
-        .context("request /metrics")?;
-    let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .context("read /metrics response")?;
-    let (headers, body) = response
-        .split_once("\r\n\r\n")
-        .context("malformed /metrics HTTP response")?;
-    if !headers.starts_with("HTTP/1.1 200") && !headers.starts_with("HTTP/1.0 200") {
-        bail!(
-            "/metrics returned non-success status: {}",
-            headers.lines().next().unwrap_or("<missing status>")
-        );
-    }
-    Ok(body.to_string())
-}
-
-fn get_coordinator_management(
+fn scrape_prometheus_metrics(
+    trust: &PreparedRpcTrustFixture,
     port: u16,
-    path: &str,
     timeout: Duration,
-) -> Result<CoordinatorManagementResponse> {
-    if !path.starts_with('/') || path.contains('\r') || path.contains('\n') {
-        bail!("invalid coordinator management path {path:?}");
-    }
-    let address = format!("127.0.0.1:{port}");
-    let socket = address
-        .parse()
-        .with_context(|| format!("parse coordinator management address {address}"))?;
-    let mut stream = TcpStream::connect_timeout(&socket, timeout)
-        .with_context(|| format!("connect FE management endpoint {address}{path}"))?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .context("set FE management read timeout")?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .context("set FE management write timeout")?;
-    stream
-        .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Trino-User: novarocks-test\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        )
-        .with_context(|| format!("request FE management endpoint {path}"))?;
-    let mut response = String::new();
-    stream
-        .read_to_string(&mut response)
-        .with_context(|| format!("read FE management endpoint {path}"))?;
-    let (headers, body) = response
-        .split_once("\r\n\r\n")
-        .context("malformed FE management HTTP response")?;
-    let status = headers
-        .split_whitespace()
-        .nth(1)
-        .context("missing FE management HTTP status")?
-        .parse::<u16>()
-        .context("parse FE management HTTP status")?;
-    Ok(CoordinatorManagementResponse {
-        status,
-        body: body.to_string(),
-    })
+) -> Result<String> {
+    let response =
+        primary::management_request(Some(trust), "127.0.0.1", port, "/metrics", timeout)?
+            .header("Accept", "text/plain; version=0.0.4")
+            .send()?;
+    ensure!(
+        response.status() == 200,
+        "/metrics returned {}",
+        response.status()
+    );
+    Ok(response.text()?)
 }
 
 const COORDINATOR_METRIC_FAMILIES: [&str; 8] = [
@@ -2555,27 +2495,19 @@ fn assert_excludes_metric_families(body: &str, families: &[&str], endpoint: &str
 /// must prove the process metrics listener did not leak the other role's
 /// registered metric families before a query is admitted.
 fn assert_role_scoped_metrics(
+    trust: &PreparedRpcTrustFixture,
     runtime: &CrossProcessRuntime,
     deadline: Option<Instant>,
 ) -> Result<()> {
     let scrape = |port| -> Result<String> {
-        match deadline {
-            None => scrape_prometheus_metrics(port),
-            Some(deadline) => {
-                let timeout = remaining_until(deadline, "original role metrics deadline")?
-                    .min(TOPOLOGY_IO_TIMEOUT_CAP);
-                Ok(reqwest::blocking::Client::new()
-                    .get(format!("http://127.0.0.1:{port}/metrics"))
-                    .header("Accept", "text/plain; version=0.0.4")
-                    .header("X-Trino-User", "novarocks-test")
-                    .timeout(timeout)
-                    .send()?
-                    .error_for_status()?
-                    .text()?)
-            }
-        }
+        let timeout = deadline
+            .map(|d| remaining_until(d, "original role metrics deadline"))
+            .transpose()?
+            .unwrap_or(TOPOLOGY_IO_TIMEOUT_CAP)
+            .min(TOPOLOGY_IO_TIMEOUT_CAP);
+        scrape_prometheus_metrics(trust, port, timeout)
     };
-    let coordinator = scrape(runtime.fe_http_port).context("scrape cross-process FE /metrics")?;
+    let coordinator = scrape(runtime.fe_trino_port).context("scrape cross-process FE /metrics")?;
     assert_contains_metric_families(
         &coordinator,
         &COORDINATOR_METRIC_FAMILIES,
@@ -2596,7 +2528,7 @@ fn assert_role_scoped_metrics(
     }
     println!(
         "cross-process role-scoped metrics barrier PASS: FE={} BE={}",
-        runtime.fe_http_port,
+        runtime.fe_trino_port,
         runtime.be.len()
     );
     Ok(())
@@ -4046,20 +3978,25 @@ impl CrossProcessCluster {
             .transpose()?;
 
         // Build runtime port record from reserved ports (before releasing any).
-        let runtime = match (&reserved, published) {
+        let mut runtime = match (&reserved, published) {
             (Some(reserved), None) => reserved.runtime(),
             (None, Some(roles)) => roles.runtime.clone(),
             _ => unreachable!("one role directory input is selected"),
         };
+        if rpc_trust_fixture.fixture.primary.https_only() {
+            ensure!(published.is_none() && !rpc_trust_fixture.fixture.announcement_proxy);
+            runtime.fe_http_port = 0;
+        }
         let announcement_proxy = (rpc_trust_fixture.fixture.announcement_proxy
-            || rpc_trust_fixture.fixture.mode() != RpcTrustFixtureMode::Plaintext)
-            .then(|| {
-                announcement_proxy::AnnouncementProxy::start(
-                    runtime.fe_http_port,
-                    &rpc_trust_fixture.pem_paths,
-                )
-            })
-            .transpose()?;
+            || (rpc_trust_fixture.fixture.mode() != RpcTrustFixtureMode::Plaintext
+                && !rpc_trust_fixture.fixture.primary.https_only()))
+        .then(|| {
+            announcement_proxy::AnnouncementProxy::start(
+                runtime.fe_http_port,
+                &rpc_trust_fixture.pem_paths,
+            )
+        })
+        .transpose()?;
         if announcement_proxy.is_some() {
             for environment in &mut be_environments {
                 if !environment.contains_key("SSL_CERT_DIR") {
@@ -4109,7 +4046,7 @@ impl CrossProcessCluster {
             (
                 roles.coordinator.clone(),
                 roles.backends.clone(),
-                roles.local_sql_user.clone(),
+                "root".to_owned(),
                 None,
             )
         } else {
@@ -4133,13 +4070,7 @@ impl CrossProcessCluster {
                         .map(|(path, _)| path)
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let user = role_directory::read_setting(
-                &coordinator,
-                &RoleFile::Sidecar,
-                "novarocks.local-client.user",
-            )?
-            .unwrap_or_else(|| "root".to_owned());
-            (coordinator, backends, user, info_log)
+            (coordinator, backends, "root".to_owned(), info_log)
         };
 
         let effective_launch_config_evidence =
@@ -4202,7 +4133,6 @@ impl CrossProcessCluster {
             // self-registration ingress from its first announce attempt.
             let be_reservations: Vec<_> = if let Some(reserved) = reserved {
                 let _ = reserved.fe_http_port.release();
-                let _ = reserved.fe_trino_port.release();
                 reserved.be_ports.into_iter().map(Some).collect()
             } else {
                 (0..cluster_size).map(|_| None).collect()
@@ -4214,7 +4144,7 @@ impl CrossProcessCluster {
                 config_path: &fe_config_path,
                 working_directory: role_working_directory.as_deref(),
                 marker: &format!(
-                    "{} role=coordinator trino_port=",
+                    "{} role=coordinator pid=",
                     novarocks_observation_markers::READY
                 ),
                 startup_timeout: capped_role_startup_timeout(
@@ -4229,9 +4159,9 @@ impl CrossProcessCluster {
             })?;
             initial_fe = Some(fe_process);
             verify_launched_role_ports(
+                &rpc_trust_fixture.fixture.primary,
                 &fe_launch_identity,
-                runtime.fe_http_port,
-                Some(runtime.fe_trino_port),
+                runtime.fe_trino_port,
                 None,
             )?;
             let fe_process = initial_fe
@@ -4241,7 +4171,7 @@ impl CrossProcessCluster {
                 check("fe", &fe_process.log_source())?;
             }
             println!(
-                "started cross-process FE pid={} trino_port={} config={}",
+                "started cross-process FE pid={} primary_port={} config={}",
                 fe_process.pid(),
                 runtime.fe_trino_port,
                 fe_config_path.display()
@@ -4285,9 +4215,9 @@ impl CrossProcessCluster {
                 })?;
                 be_processes.push(be_process);
                 verify_launched_role_ports(
+                    &rpc_trust_fixture.fixture.primary,
                     &be_launch_identity,
                     runtime.be[i].http,
-                    None,
                     Some((grpc_port, control_grpc_port)),
                 )?;
                 let be_process = be_processes
@@ -4308,6 +4238,7 @@ impl CrossProcessCluster {
 
             wait_for_live_worker_topology(
                 LiveWorkerTopologyWait {
+                    trust: &rpc_trust_fixture,
                     runtime: &runtime,
                     expected_ports: &be_grpc_ports,
                     launches: &be_launch_identities,
@@ -4323,7 +4254,7 @@ impl CrossProcessCluster {
                 be_processes,
             )
             .context("cross-process backend topology barrier")?;
-            assert_role_scoped_metrics(&runtime, scenario_deadline)
+            assert_role_scoped_metrics(&rpc_trust_fixture, &runtime, scenario_deadline)
                 .context("cross-process role-scoped metrics barrier")?;
 
             Ok((fe_launch_identity, be_launch_identities))
@@ -4583,8 +4514,9 @@ impl CrossProcessCluster {
     /// Read the coordinator's current backend topology projection and diagnostics.
     pub fn coordinator_worker_topology(&self) -> Result<Vec<WorkerTopologyRow>> {
         query_coordinator_worker_topology(
+            Some(&self.rpc_trust_fixture),
             &self.target_host,
-            self.runtime.fe_http_port,
+            self.runtime.fe_trino_port,
             TOPOLOGY_IO_TIMEOUT_CAP,
         )
     }
@@ -4691,7 +4623,7 @@ impl CrossProcessCluster {
     /// Read the original backend registry without synthesizing missing samples.
     pub fn worker_metrics_text(&self, index: usize) -> Result<String> {
         self.ensure_be_index(index)?;
-        scrape_prometheus_metrics(self.runtime.be[index].http)
+        self.backend_prometheus_text(index)
     }
 
     /// Control only the actual Data proxy for domain-isolation scenarios.
@@ -4744,8 +4676,7 @@ impl CrossProcessCluster {
     /// counter, a statement-level delta proves new work was admitted here.
     pub fn worker_task_execution_tasks_created(&self, index: usize) -> Result<f64> {
         self.ensure_be_index(index)?;
-        let metrics = scrape_prometheus_metrics(self.runtime.be[index].http)
-            .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
+        let metrics = self.backend_prometheus_text(index)?;
         prometheus_labeled_sample(&metrics, TASK_EXECUTION_TASKS_CREATED_METRIC, &[])
             .with_context(|| format!("read BE[{index}] EES tasks-created count"))
     }
@@ -4753,8 +4684,12 @@ impl CrossProcessCluster {
     /// The Prometheus text BE[`index`] serves on its management `/metrics`.
     pub fn backend_prometheus_text(&self, index: usize) -> Result<String> {
         self.ensure_be_index(index)?;
-        scrape_prometheus_metrics(self.runtime.be[index].http)
-            .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))
+        scrape_prometheus_metrics(
+            &self.rpc_trust_fixture,
+            self.runtime.be[index].http,
+            TOPOLOGY_IO_TIMEOUT_CAP,
+        )
+        .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))
     }
 
     /// Stopped funding records whose original storage has not been reclaimed.
@@ -4773,7 +4708,8 @@ impl CrossProcessCluster {
     /// which is a count of zero rather than a missing metric.
     pub fn backend_scan_stream_pending(&self, index: usize, reason: &str) -> Result<f64> {
         self.ensure_be_index(index)?;
-        let metrics = scrape_prometheus_metrics(self.runtime.be[index].http)
+        let metrics = self
+            .backend_prometheus_text(index)
             .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
         let label = format!("reason=\"{reason}\"");
         let present = metrics
@@ -4802,7 +4738,8 @@ impl CrossProcessCluster {
         label_value: &str,
     ) -> Result<f64> {
         self.ensure_be_index(index)?;
-        let metrics = scrape_prometheus_metrics(self.runtime.be[index].http)
+        let metrics = self
+            .backend_prometheus_text(index)
             .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
         match prometheus_labeled_gauge(&metrics, metric, label_name, label_value) {
             Ok(value) => Ok(value),
@@ -4828,8 +4765,12 @@ impl CrossProcessCluster {
         disposition: &str,
         finalization: &str,
     ) -> Result<f64> {
-        let metrics = scrape_prometheus_metrics(self.runtime.fe_http_port)
-            .context("scrape cross-process FE /metrics")?;
+        let metrics = scrape_prometheus_metrics(
+            &self.rpc_trust_fixture,
+            self.runtime.fe_trino_port,
+            TOPOLOGY_IO_TIMEOUT_CAP,
+        )
+        .context("scrape cross-process FE /metrics")?;
         prometheus_labeled_sample(
             &metrics,
             DML_PUBLICATION_TERMINAL_METRIC,
@@ -4981,7 +4922,22 @@ impl CrossProcessCluster {
         path: &str,
         timeout: Duration,
     ) -> Result<CoordinatorManagementResponse> {
-        get_coordinator_management(self.runtime.fe_http_port, path, timeout)
+        ensure!(
+            path.starts_with('/') && !path.contains(['\r', '\n']),
+            "invalid management path"
+        );
+        let response = primary::management_request(
+            Some(&self.rpc_trust_fixture),
+            "127.0.0.1",
+            self.runtime.fe_trino_port,
+            path,
+            timeout,
+        )?
+        .send()?;
+        Ok(CoordinatorManagementResponse {
+            status: response.status().as_u16(),
+            body: response.text()?,
+        })
     }
 
     pub fn coordinator_identity(
@@ -5015,7 +4971,7 @@ impl CrossProcessCluster {
         path: &str,
         timeout: Duration,
     ) -> Result<CoordinatorManagementResponse> {
-        get_coordinator_management(self.runtime.fe_trino_port, path, timeout)
+        self.coordinator_management_get(path, timeout)
     }
 
     /// Change the installation name of a stopped worker in a generated role directory.
@@ -5186,8 +5142,12 @@ impl CrossProcessCluster {
                 continue;
             }
 
-            let metrics = scrape_prometheus_metrics(ports.http)
-                .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
+            let metrics = scrape_prometheus_metrics(
+                &self.rpc_trust_fixture,
+                ports.http,
+                TOPOLOGY_IO_TIMEOUT_CAP,
+            )
+            .with_context(|| format!("scrape cross-process BE[{index}] /metrics"))?;
             let mut resources = BTreeMap::new();
             for resource in HEAVY_QUERY_EXECUTION_RESOURCES
                 .into_iter()
@@ -5307,7 +5267,7 @@ impl CrossProcessCluster {
                 .context("after the original coordinator exit, before its successor launch")?;
         }
         let marker = &format!(
-            "{} role=coordinator trino_port=",
+            "{} role=coordinator pid=",
             novarocks_observation_markers::READY
         );
         let mut command = build_novarocks_command_with_profile(
@@ -5350,9 +5310,9 @@ impl CrossProcessCluster {
             observe_role_launch(&self.fe_process, "fe", "coordinator", &self.fe_config_path)
                 .context("capture FE process identity after restart")?;
         verify_launched_role_ports(
+            &self.rpc_trust_fixture.fixture.primary,
             &self.fe_launch_identity,
-            self.runtime.fe_http_port,
-            Some(self.runtime.fe_trino_port),
+            self.runtime.fe_trino_port,
             None,
         )?;
         println!(
@@ -5363,6 +5323,7 @@ impl CrossProcessCluster {
         self.fault_proxies.disconnect_all();
         wait_for_live_worker_topology(
             LiveWorkerTopologyWait {
+                trust: &self.rpc_trust_fixture,
                 runtime: &self.runtime,
                 expected_ports: &self.expected_eligible_backend_ports(),
                 launches: &self.be_launch_identities,
@@ -5941,8 +5902,9 @@ impl TestClusterOwner for CrossProcessCluster {
         self.ensure_be_index(index)?;
         let grpc_port = self.be_grpc_ports[index];
         let rows = query_coordinator_worker_topology(
+            Some(&self.rpc_trust_fixture),
             &self.target_host,
-            self.runtime.fe_http_port,
+            self.runtime.fe_trino_port,
             TOPOLOGY_IO_TIMEOUT_CAP,
         )?;
         rows.iter()
@@ -6285,9 +6247,9 @@ impl TestClusterOwner for CrossProcessCluster {
                 .with_context(|| format!("capture BE[{index}] process identity after restart"))?;
         let ports = self.runtime.be[index];
         verify_launched_role_ports(
+            &self.rpc_trust_fixture.fixture.primary,
             &launch_identity,
             ports.http,
-            None,
             Some((ports.grpc, ports.control_grpc)),
         )?;
         println!(
@@ -6299,6 +6261,7 @@ impl TestClusterOwner for CrossProcessCluster {
         self.drained_backends.remove(&index);
         wait_for_live_worker_topology(
             LiveWorkerTopologyWait {
+                trust: &self.rpc_trust_fixture,
                 runtime: &self.runtime,
                 expected_ports: &self.expected_eligible_backend_ports(),
                 launches: &self.be_launch_identities,
@@ -6314,8 +6277,9 @@ impl TestClusterOwner for CrossProcessCluster {
         loop {
             let remaining = remaining_until(deadline, "BE process-identity barrier")?;
             let observed = query_coordinator_worker_topology(
+                Some(&self.rpc_trust_fixture),
                 &self.target_host,
-                self.runtime.fe_http_port,
+                self.runtime.fe_trino_port,
                 topology_io_timeout(remaining),
             )
             .ok()
@@ -6375,8 +6339,9 @@ impl TestClusterOwner for CrossProcessCluster {
         let expected_eligible = expected_ports.len();
         loop {
             let rows = query_coordinator_worker_topology(
+                Some(&self.rpc_trust_fixture),
                 &self.target_host,
-                self.runtime.fe_http_port,
+                self.runtime.fe_trino_port,
                 topology_io_timeout(remaining_until(deadline, "drain topology query")?),
             )?;
             if validate_live_worker_topology(&expected_ports, &rows).is_ok() {
@@ -6481,7 +6446,15 @@ fn process_runtime_diagnostics_with_drained_backends(
     let mut exited = false;
     match fe_process.runtime_diagnostic(
         "FE",
-        &format!("http://127.0.0.1:{}/v1/statement", runtime.fe_trino_port),
+        &format!(
+            "{}://127.0.0.1:{}/v1/statement",
+            if runtime.fe_http_port == 0 {
+                "https"
+            } else {
+                "http"
+            },
+            runtime.fe_trino_port
+        ),
         fe_config_path,
     ) {
         Ok(diagnostic) => diagnostics.push(diagnostic),
@@ -6654,9 +6627,9 @@ fn observe_role_launch(
 }
 
 fn verify_launched_role_ports(
+    profile: &PrimaryFixture,
     identity: &process_resources::ProcessLaunchIdentity,
     http: u16,
-    sql: Option<u16>,
     rpc_ports: Option<(u16, u16)>,
 ) -> Result<()> {
     let ready = identity
@@ -6664,8 +6637,7 @@ fn verify_launched_role_ports(
         .as_ref()
         .context("role launch omitted READY")?;
     ensure!(
-        ready.http_port == http
-            && ready.local_sql_port == sql
+        profile.matches(ready, http)
             && ready.native_data_port.zip(ready.native_control_port) == rpc_ports,
         "role {} reported different listener ports than its launch input",
         identity.role,
@@ -6733,47 +6705,58 @@ fn parse_ready_fields(
         "READY identifies a different role or PID"
     );
     let process_id = required("process_id")?;
-    let (local_sql_port, native_data_port, native_control_port, control_endpoint) =
-        if public_role == "coordinator" {
-            let identity: novarocks_cluster_types::CoordinatorProcessId = process_id.parse()?;
-            ensure!(
-                identity.to_string() == process_id,
-                "READY process_id is not canonical"
-            );
-            (Some(port("trino_port")?), None, None, None)
-        } else {
-            let identity: novarocks_cluster_types::WorkerProcessId = process_id.parse()?;
-            ensure!(
-                identity.to_string() == process_id,
-                "READY process_id is not canonical"
-            );
-            let authority = required("control_endpoint")?;
-            let endpoint = authority
-                .parse::<RpcEndpoint>()
-                .map_err(anyhow::Error::msg)?;
-            let host = required("advertise_host")?;
-            ensure!(
-                endpoint.to_string() == authority
-                    && endpoint
-                        == RpcEndpoint::from_host_port(host, endpoint.port())
-                            .map_err(anyhow::Error::msg)?,
-                "Worker READY Control authority disagrees with its advertised host"
-            );
-            (
-                None,
-                Some(port("grpc_port")?),
-                Some(port("control_grpc_port")?),
-                Some(endpoint),
-            )
-        };
+    let http_port = values
+        .contains_key("http_port")
+        .then(|| port("http_port"))
+        .transpose()?;
+    let https_port = values
+        .contains_key("https_port")
+        .then(|| port("https_port"))
+        .transpose()?;
+    ensure!(
+        !values.contains_key("trino_port") && http_port != https_port,
+        "READY must describe distinct enabled primary listeners"
+    );
+    let (native_data_port, native_control_port, control_endpoint) = if public_role == "coordinator"
+    {
+        let identity: novarocks_cluster_types::CoordinatorProcessId = process_id.parse()?;
+        ensure!(
+            identity.to_string() == process_id,
+            "READY process_id is not canonical"
+        );
+        (None, None, None)
+    } else {
+        let identity: novarocks_cluster_types::WorkerProcessId = process_id.parse()?;
+        ensure!(
+            identity.to_string() == process_id,
+            "READY process_id is not canonical"
+        );
+        let authority = required("control_endpoint")?;
+        let endpoint = authority
+            .parse::<RpcEndpoint>()
+            .map_err(anyhow::Error::msg)?;
+        let host = required("advertise_host")?;
+        ensure!(
+            endpoint.to_string() == authority
+                && endpoint
+                    == RpcEndpoint::from_host_port(host, endpoint.port())
+                        .map_err(anyhow::Error::msg)?,
+            "Worker READY Control authority disagrees with its advertised host"
+        );
+        (
+            Some(port("grpc_port")?),
+            Some(port("control_grpc_port")?),
+            Some(endpoint),
+        )
+    };
     Ok(process_resources::RoleDirectoryLaunch {
         etc_dir: etc_dir.to_owned(),
         configuration_sha256: preconfigured_catalog::role_directory_digest(etc_dir)?,
         environment: required("environment")?.to_owned(),
         installation_node_id: required("node_id")?.to_owned(),
         process_id: process_id.to_owned(),
-        http_port: port("http_port")?,
-        local_sql_port,
+        http_port,
+        https_port,
         native_data_port,
         native_control_port,
         control_endpoint,
@@ -6864,6 +6847,7 @@ fn combine_role_cleanup(product: Result<()>, controller: Result<()>) -> Result<(
 }
 
 fn apply_child_environment(command: &mut ManagedCommand, environment: &BTreeMap<String, String>) {
+    command.env("TZ", "UTC");
     command.envs(environment);
 }
 
@@ -7094,7 +7078,6 @@ struct ReservedBePorts {
 struct ReservedRuntimePorts {
     be_ports: Vec<ReservedBePorts>,
     fe_http_port: ReservedTcpPort,
-    fe_trino_port: ReservedTcpPort,
 }
 
 impl ReservedRuntimePorts {
@@ -7110,7 +7093,7 @@ impl ReservedRuntimePorts {
                 })
                 .collect(),
             fe_http_port: self.fe_http_port.port(),
-            fe_trino_port: self.fe_trino_port.port(),
+            fe_trino_port: self.fe_http_port.port(),
         }
     }
 
@@ -7127,7 +7110,6 @@ impl ReservedRuntimePorts {
         Ok(Self {
             be_ports,
             fe_http_port: ReservedTcpPort::new()?,
-            fe_trino_port: ReservedTcpPort::new()?,
         })
     }
 }
@@ -8349,6 +8331,40 @@ mod tests {
     }
 
     #[test]
+    fn coordinator_ready_requires_distinct_enabled_primary_ports_only() {
+        let etc = tempfile::tempdir().unwrap();
+        fs::write(etc.path().join("config.properties"), "coordinator=true").unwrap();
+        let parse = |ports: &str| {
+            parse_ready_fields(
+                &format!(
+                    "pid=42 role=coordinator process_id=01900000-0000-7000-8000-000000000001 node_id=fe environment=rust {ports}"
+                ),
+                "fe",
+                42,
+                etc.path(),
+            )
+        };
+        for (input, http, https) in [
+            ("http_port=8080", Some(8080), None),
+            ("https_port=8443", None, Some(8443)),
+            ("https_port=8443 http_port=8080", Some(8080), Some(8443)),
+        ] {
+            let ready = parse(input).unwrap();
+            assert_eq!((ready.http_port, ready.https_port), (http, https));
+        }
+        for invalid in [
+            "",
+            "http_port=0",
+            "https_port=0",
+            "http_port=8080 https_port=8080",
+            "trino_port=8090 http_port=8080",
+            "http_port=8080 http_port=8081",
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
     fn worker_ready_retains_published_authority_and_requires_the_same_verified_generation() {
         let etc = tempfile::tempdir().unwrap();
         std::fs::write(etc.path().join("config.properties"), "coordinator=false").unwrap();
@@ -8494,7 +8510,8 @@ mod tests {
             let body = r#"{"schema_version":4,"workers":[],"conflicts":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
-        let rows = query_coordinator_worker_topology("127.0.0.1", port, Duration::from_secs(3));
+        let rows =
+            query_coordinator_worker_topology(None, "127.0.0.1", port, Duration::from_secs(3));
         server.join().unwrap();
         assert!(rows.unwrap().is_empty());
     }
@@ -8857,7 +8874,7 @@ mod tests {
                 control_grpc: 19170,
             }],
             fe_http_port: 28080,
-            fe_trino_port: 28081,
+            fe_trino_port: 28080,
         }
     }
 

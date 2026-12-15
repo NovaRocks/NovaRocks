@@ -150,6 +150,10 @@ impl IcebergTypedProviderFactory {
                 Split = IcebergReadSplit,
             >,
     {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = self.binding.test_observation() {
+            slot.operation_identity("scan", request);
+        }
         let binding = self.binding_for_request(request);
         let context = binding.file_read_context(
             novarocks_fs::FileCancellation::from_connector_request(request),

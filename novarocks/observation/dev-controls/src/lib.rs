@@ -435,6 +435,8 @@ pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<Pat
 }
 
 pub const ROLE_LIFECYCLE_DOMAIN: &str = "role-management-lifecycle";
+/// Suspend renewal after the first accepted announcement on a single-destination worker.
+pub const ROLE_AFTER_ANNOUNCEMENT: &str = "after-announcement";
 pub const ROLE_BEFORE_READY: &str = "before-ready";
 pub const ROLE_AFTER_WORKER_DRAIN: &str = "after-worker-drain";
 pub const ROLE_METRICS_GATHER: &str = "metrics-gather";
