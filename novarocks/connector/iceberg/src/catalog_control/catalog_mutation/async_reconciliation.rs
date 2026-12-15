@@ -79,14 +79,13 @@ pub(super) fn reconcile_async<'a>(
                 }
             };
         }
-        if evidence.operation_kind() == "keyed-documents" {
-            match &target {
-                IcebergMutationEvidenceTarget::KeyedSlotChange { .. } => {
-                    return reconcile_keyed_slot(provider, evidence, &request.context, receiving)
-                        .await;
-                }
-                _ => {}
-            }
+        if evidence.operation_kind() == "keyed-documents"
+            && matches!(
+                &target,
+                IcebergMutationEvidenceTarget::KeyedSlotChange { .. }
+            )
+        {
+            return reconcile_keyed_slot(provider, evidence, &request.context, receiving).await;
         }
         let namespace = evidence.operation_kind() == "create-namespace"
             && matches!(

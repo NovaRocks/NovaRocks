@@ -173,12 +173,11 @@ impl MvControlStepOriginal {
         &mut self,
         mut result: Result<(), MvPhaseFailure>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
-        if let Some(source) = &self.source {
-            if result.is_ok()
-                && let Some(error) = source.finalization_failure()
-            {
-                result = Err(super::step::product_failure(error.into_product_error()));
-            }
+        if result.is_ok()
+            && let Some(source) = &self.source
+            && let Some(error) = source.finalization_failure()
+        {
+            result = Err(super::step::product_failure(error.into_product_error()));
         }
         self.selected = Some(result.clone());
         Poll::Ready(result)

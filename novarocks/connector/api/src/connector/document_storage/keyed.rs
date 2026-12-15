@@ -519,7 +519,7 @@ pub enum KeyedMutation {
         change: KeyedSlotChange,
         properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     },
-    Expiry(KeyedExpiry),
+    Expiry(Box<KeyedExpiry>),
     StorageReset(Box<super::KeyedMvStorageReset>),
     CarryMvViewVersion(Box<ConnectorMvVersionCarry>),
 }

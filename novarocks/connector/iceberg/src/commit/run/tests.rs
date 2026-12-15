@@ -1043,10 +1043,10 @@ async fn verify_compacted_layout_retention(
                     admission,
                     expected_metadata: expired.current.metadata_version,
                     expected_snapshot: expired.current.current_snapshot,
-                    mutation: KeyedMutation::Expiry(KeyedExpiry {
+                    mutation: KeyedMutation::Expiry(Box::new(KeyedExpiry {
                         observation: expired.token,
                         remove_snapshots: BTreeSet::new(),
-                    }),
+                    })),
                 },
             },
             context,

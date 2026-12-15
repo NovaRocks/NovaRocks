@@ -10024,10 +10024,10 @@ mod tests {
         let request = keyed_channel_request(
             &provider,
             &table,
-            KeyedMutation::Expiry(KeyedExpiry {
+            KeyedMutation::Expiry(Box::new(KeyedExpiry {
                 observation: full.token,
                 remove_snapshots: Default::default(),
-            }),
+            })),
         );
         assert!(matches!(
             provider.execute(request).unwrap(),

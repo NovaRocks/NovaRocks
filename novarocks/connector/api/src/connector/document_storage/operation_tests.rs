@@ -237,10 +237,10 @@ fn full_token_becomes_expiry_authority_only_after_the_exact_lease_validates_it()
         admission: admitted.clone(),
         expected_metadata: metadata(),
         expected_snapshot: Some(7),
-        mutation: KeyedMutation::Expiry(KeyedExpiry {
+        mutation: KeyedMutation::Expiry(Box::new(KeyedExpiry {
             observation: token,
             remove_snapshots: Default::default(),
-        }),
+        })),
     };
     assert!(
         make(raw.token)

@@ -182,10 +182,10 @@ impl ControlSource {
             admission,
             expected_metadata: full.current.metadata_version.clone(),
             expected_snapshot: full.current.current_snapshot,
-            mutation: KeyedMutation::Expiry(KeyedExpiry {
+            mutation: KeyedMutation::Expiry(Box::new(KeyedExpiry {
                 observation: full.token,
                 remove_snapshots,
-            }),
+            })),
         };
         intent
             .validate_for(documents.owner(), operation_id)

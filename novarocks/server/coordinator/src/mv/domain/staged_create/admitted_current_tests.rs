@@ -785,7 +785,6 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
     assert!(refused.to_string().contains("already claimed"));
     assert_eq!(fixture.caps.events.lock().unwrap().len(), 4);
     drop(original);
-    drop(source);
     drop(registration);
     cpu.close().await;
 }
@@ -827,7 +826,6 @@ async fn original_current_source_keeps_the_actual_keyed_provider_cause() {
     assert_eq!(error.original_failure().unwrap().failure_fact(), fact);
     assert!(registration.local_health_failure().is_none());
 
-    drop(source);
     drop(registration);
     cpu.close().await;
 }

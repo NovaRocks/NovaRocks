@@ -345,7 +345,6 @@ pub fn keyed_publication_document_set(
         records: vec![record],
         versions: versions.versions(),
         roots: BTreeMap::from([(MV_DOCUMENT_OWNER.into(), versions.binding.identity())]),
-        ..Default::default()
     })
 }
 
@@ -371,7 +370,6 @@ pub fn keyed_configuration_slot_change(
             configuration_slot_name()?,
             configuration_slot(configuration)?,
         )]),
-        ..Default::default()
     })
 }
 /// Same-value handovers remain real commits; only the provider fills writer.

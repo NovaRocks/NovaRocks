@@ -291,7 +291,6 @@ pub fn build_aggregate_state_publication(
         }],
         versions: vec![layout.clone()],
         roots: BTreeMap::from([(AGGREGATE_STATE_LAYOUT_ROOT.into(), record.layout.revision)]),
-        ..Default::default()
     })
 }
 

@@ -656,7 +656,6 @@ fn publish_state(
                 records: vec![record.clone()],
                 versions: vec![layout.clone()],
                 roots: BTreeMap::from([(STATE_OWNER.into(), layout.identity())]),
-                ..Default::default()
             },
         )
         .unwrap()
@@ -792,10 +791,10 @@ fn expire<const N: usize>(
     let request = keyed_channel_request(
         provider,
         &target.target,
-        KeyedMutation::Expiry(KeyedExpiry {
+        KeyedMutation::Expiry(Box::new(KeyedExpiry {
             observation: full.token.clone(),
             remove_snapshots: BTreeSet::from(snapshots),
-        }),
+        })),
     );
     let result = provider.execute(request);
     (full, result)
