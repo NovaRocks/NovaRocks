@@ -30,6 +30,7 @@ use novarocks_functions::{
 mod access;
 mod concat;
 mod generation;
+mod join;
 mod map;
 mod map_projection;
 mod order;
@@ -51,6 +52,7 @@ impl FunctionBundleContributor for CollectionFunctions {
         relation::register(builder)?;
         order::register(builder)?;
         concat::register(builder)?;
+        join::register(builder)?;
         Ok(())
     }
 }

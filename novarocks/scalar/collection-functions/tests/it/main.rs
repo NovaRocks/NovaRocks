@@ -18,6 +18,7 @@
 mod access;
 mod concat;
 mod generation;
+mod join;
 mod map;
 mod map_projection;
 mod order;
