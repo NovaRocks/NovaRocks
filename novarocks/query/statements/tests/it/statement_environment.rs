@@ -90,3 +90,27 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
         );
     }
 }
+
+#[test]
+fn operation_identity_keeps_only_effective_user_and_canonical_groups() {
+    use novarocks_connector_types::{ConnectorIdentity, OperationIdentity};
+    use novarocks_query::identity::{AuthenticationMethod, StatementIdentity};
+    let statement = StatementIdentity {
+        principal: "alice@example.org".into(),
+        mapped_user: "alice".into(),
+        original_user: "alice".into(),
+        method: AuthenticationMethod::Password,
+        secure: true,
+        effective: ConnectorIdentity::new("alice", vec!["b".into(), "a".into(), "b".into()])
+            .unwrap(),
+    };
+    assert!(statement.credentials_verified());
+    assert_eq!(statement.user().as_ref(), "alice");
+    assert_eq!(statement.groups(), ["a", "b"]);
+    let empty = ConnectorIdentity::new("alice", vec![]).unwrap();
+    assert_ne!(
+        OperationIdentity::Statement(empty),
+        OperationIdentity::Background
+    );
+    assert!(ConnectorIdentity::new("", vec![]).is_err());
+}

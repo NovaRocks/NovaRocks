@@ -105,3 +105,42 @@ impl ConnectorCleanupOperationId {
         *self.0.as_bytes()
     }
 }
+
+use std::sync::Arc;
+
+/// Effective identity of one runtime operation. Never part of a static recipe.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ConnectorIdentity {
+    user: Arc<str>,
+    groups: Arc<[String]>,
+}
+
+impl ConnectorIdentity {
+    pub fn new(user: impl Into<Arc<str>>, mut groups: Vec<String>) -> Result<Self, &'static str> {
+        let user = user.into();
+        if user.trim().is_empty() || groups.iter().any(|group| group.trim().is_empty()) {
+            return Err("operation user and group names must be nonempty");
+        }
+        groups.sort_unstable();
+        groups.dedup();
+        Ok(Self {
+            user,
+            groups: groups.into(),
+        })
+    }
+
+    pub fn user(&self) -> &Arc<str> {
+        &self.user
+    }
+
+    pub fn groups(&self) -> &[String] {
+        &self.groups
+    }
+}
+
+/// Background work has no statement subject.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OperationIdentity {
+    Statement(ConnectorIdentity),
+    Background,
+}

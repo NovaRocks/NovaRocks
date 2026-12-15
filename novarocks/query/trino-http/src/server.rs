@@ -44,6 +44,7 @@ impl TrinoListener {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, settings.port)).await?;
         let bound = listener.local_addr()?;
         let registry = crate::registry::TrinoQueryRegistry::new(
+            tokio::runtime::Handle::current(),
             sessions,
             control,
             settings.user.clone(),

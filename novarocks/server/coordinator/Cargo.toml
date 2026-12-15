@@ -16,6 +16,7 @@ doctest = false
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
+novarocks-http-security.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-logical-execution.workspace = true

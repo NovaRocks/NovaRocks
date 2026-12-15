@@ -157,7 +157,13 @@ fn prepared_registry(
             novarocks_cluster_types::testkit::coordinator_process_id(),
         ),
     ));
-    TrinoQueryRegistry::new(factory, control, "root".into(), timeout)
+    TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        factory,
+        control,
+        "root".into(),
+        timeout,
+    )
 }
 async fn json(response: Response) -> serde_json::Value {
     assert_eq!(response.status(), StatusCode::OK);
@@ -470,6 +476,7 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
     ));
     let opened = Arc::new(AtomicUsize::new(0));
     let registry = TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
         Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
         control.clone(),
         "root".into(),

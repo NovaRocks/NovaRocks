@@ -266,7 +266,13 @@ impl Fixture {
             deadline_ms,
         });
         let sessions: Arc<dyn QuerySessionFactory> = Arc::new(Factory(Arc::clone(&state)));
-        let registry = TrinoQueryRegistry::new(sessions, control, "root".into(), timeout);
+        let registry = TrinoQueryRegistry::new(
+            tokio::runtime::Handle::current(),
+            sessions,
+            control,
+            "root".into(),
+            timeout,
+        );
         Self {
             state,
             registry,
