@@ -337,6 +337,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut baseline =
         AggregateRefreshBaseline::observe(target, &observation).map_err(document_error)?;
     let exact_state = {
+        io.protect(&observation.current.table, &observation.current.object_id);
         let observed = &observation;
         let planning = input.target_binding.planning_pin();
         // The original T binding also supplies reads of the held From→To

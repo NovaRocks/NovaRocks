@@ -35,7 +35,7 @@ use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
 /// The development wipe uses its own synchronous adapter.
 pub struct MvReadinessPort {
     service: MvKeyedReadinessService,
-    management: std::sync::Arc<novarocks_mv::management::ManagementEntrance>,
+    activity: novarocks_mv::activity::MvActivityGate,
     #[cfg(any(test, novarocks_dev_controls))]
     handle: tokio::runtime::Handle,
     #[cfg(novarocks_dev_controls)]
@@ -53,7 +53,6 @@ pub struct MvReadinessPort {
 pub(crate) struct MvCandidateReader {
     reader: ProductCandidateReader,
     service: MvKeyedReadinessService,
-    management: std::sync::Arc<novarocks_mv::management::ManagementEntrance>,
     #[cfg(test)]
     handle: tokio::runtime::Handle,
     #[cfg(test)]
@@ -74,10 +73,8 @@ pub(crate) struct MvReadinessExecution {
 }
 
 impl MvReadinessPort {
-    pub(crate) fn management(
-        &self,
-    ) -> &std::sync::Arc<novarocks_mv::management::ManagementEntrance> {
-        &self.management
+    pub(crate) fn activity(&self) -> &novarocks_mv::activity::MvActivityGate {
+        &self.activity
     }
 
     /// Construct the role-local adapter from the already-owned
@@ -86,11 +83,11 @@ impl MvReadinessPort {
     pub(crate) fn from_product(
         service: MvKeyedReadinessService,
         #[cfg(any(test, novarocks_dev_controls))] handle: tokio::runtime::Handle,
-        management: std::sync::Arc<novarocks_mv::management::ManagementEntrance>,
+        activity: novarocks_mv::activity::MvActivityGate,
     ) -> Self {
         Self {
             service,
-            management,
+            activity,
             #[cfg(any(test, novarocks_dev_controls))]
             handle,
             #[cfg(novarocks_dev_controls)]
@@ -146,7 +143,6 @@ impl MvReadinessPort {
         MvCandidateReader {
             reader: self.service.candidate_reader(),
             service: self.service.clone(),
-            management: self.management.clone(),
             #[cfg(test)]
             handle: self.handle.clone(),
             #[cfg(test)]
@@ -172,14 +168,6 @@ impl MvReadinessPort {
         self.block_on(future)
     }
 
-    /// Reject the test/harness-only whole-family Accelerator wipe while this
-    /// FE owns any publication. A wipe has no distributed coordination role;
-    /// the runner immediately restarts this FE after the wipe succeeds.
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn ensure_no_active_publications(&self) -> Result<(), MvRepositoryError> {
-        self.service.ensure_no_active_publications()
-    }
-
     // Design: ADR-0174 (docs/adr/ADR-0174-test-capabilities-and-finite-role-authorization.md)
     /// Stop foreground admission and require its original leases to be idle
     /// before the authorized whole-family wipe. The caller must stop/reap this
@@ -198,8 +186,6 @@ impl MvReadinessPort {
         if product.has_active_activity() {
             return Err("MV foreground activity remains active before wipe".into());
         }
-        self.ensure_no_active_publications()
-            .map_err(|error| error.to_string())?;
         if !claim.cancellation().is_active() {
             return Err("MV wipe authorization expired before destructive action".into());
         }
@@ -210,37 +196,22 @@ impl MvReadinessPort {
 }
 
 impl MvReadinessExecution {
-    pub(crate) async fn observe_named_current_and_install(
+    pub(crate) async fn resolve_id(
         &self,
-        observed: super::lake_rebuild::NamedCurrent,
+        source: &super::lake_rebuild::IdentityObservation,
         context: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<
-        novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
-        MvProjectionError,
-    > {
-        let table = &observed.0.view.table;
+    ) -> Result<i64, MvProjectionError> {
+        let table = source.target.table();
         let target = CanonicalMvTarget::from_parts(
             Some(table.instance_id.as_str()),
             &table.namespace,
             &table.table,
         );
-        let request = MvCurrentProjectionRequest::try_new(
-            observed.0.management_target.catalog().clone(),
-            target,
-            context,
-        )?;
-        match self
-            .service
-            .observe_named_current_and_install(Uuid::now_v7(), request, &observed)
-            .await?
-        {
-            MvKeyedProjectionInstallOutcome::Installed(loaded)
-            | MvKeyedProjectionInstallOutcome::Unchanged(loaded) => Ok(loaded.projection),
-            _ => Err(MvProjectionError::new(
-                novarocks_mv::readiness::MvProjectionErrorKind::SourceConflict,
-                "named MV Current projection changed during installation",
-            )),
-        }
+        let request =
+            MvCurrentProjectionRequest::try_new(source.target.catalog().clone(), target, context)?;
+        self.service
+            .resolve_current_id(request, source.target.object_id(), source)
+            .await
     }
 
     #[cfg(test)]
@@ -315,7 +286,6 @@ impl MvCandidateReader {
                 .in_requests(std::sync::Arc::clone(&execution))
                 .candidate_reader(),
             service: self.service.clone(),
-            management: self.management.clone(),
             #[cfg(test)]
             handle: self.handle.clone(),
             #[cfg(test)]
@@ -446,7 +416,7 @@ mod controlled_wipe_tests {
         let port = MvReadinessPort::from_product(
             service,
             tokio::runtime::Handle::current(),
-            product.management_entrance().unwrap(),
+            product.activity_gate(),
         );
         (product, port, repository)
     }
@@ -459,11 +429,7 @@ mod controlled_wipe_tests {
             .claim_call("ice", "sales", "orders", "wipe")
             .unwrap();
         let (product, port, repository) = product_and_port().await;
-        let target = novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "orders");
-        let activity = product
-            .acquire_foreground_async(target.clone(), std::future::pending())
-            .await
-            .unwrap();
+        let activity = product.begin_activity().unwrap();
         let before = repository.list_keyed_projections().await.unwrap();
         let error = port
             .wipe_accelerator_for_test(&product, Uuid::now_v7(), &mut claim)
@@ -481,9 +447,7 @@ mod controlled_wipe_tests {
                 .is_empty()
         );
         assert!(matches!(
-            product
-                .acquire_foreground_async(target, std::future::pending())
-                .await,
+            product.begin_activity(),
             Err(MvActivityAdmissionError::Stopping)
         ));
     }
@@ -622,7 +586,7 @@ mod original_request_tests {
         MvReadinessPort::from_product(
             MvKeyedReadinessService::new(repository, Arc::default()),
             tokio::runtime::Handle::current(),
-            crate::mv::domain::test_admission::management_entrance(),
+            novarocks_mv::activity::MvActivityGate::default(),
         )
     }
     #[tokio::test(flavor = "current_thread")]

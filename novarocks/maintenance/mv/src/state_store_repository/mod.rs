@@ -1119,6 +1119,39 @@ trait WriteCommand: Clone + Send + Sync + 'static {
         transaction: &mut T,
     ) -> Result<Self::Output, T::Error>;
 }
+async fn allocate_projection_id<T: WriteAccess + ?Sized>(
+    transaction: &mut T,
+    operation_id: Uuid,
+    index: Key,
+    index_condition: Precondition,
+) -> Result<i64, T::Error> {
+    let sequence = sequence_key().map_err(|error| T::from_store(invalid_state_store(error)))?;
+    let (id, condition) = match transaction.read_get(&sequence).await? {
+        Some(row) => {
+            let old: DecodedMvRecord<MvSequence> = decode_record(&sequence, &row.value)
+                .map_err(|error| T::from_store(invalid_state_store(error)))?;
+            (
+                old.value.last_allocated_id.checked_add(1).ok_or_else(|| {
+                    T::from_store(invalid_state_store("MV ID sequence exhausted"))
+                })?,
+                Precondition::Version(row.version),
+            )
+        }
+        None => (1, Precondition::Absent),
+    };
+    put_sequence(
+        transaction,
+        operation_id,
+        MvSequence {
+            last_allocated_id: id,
+        },
+        condition,
+    )
+    .await?;
+    put_target_lookup(transaction, operation_id, index, id, index_condition).await?;
+    Ok(id)
+}
+
 #[derive(Clone)]
 struct InstallProjection {
     operation_id: Uuid,
@@ -1170,11 +1203,36 @@ impl WriteCommand for InstallProjection {
                         "keyed target index changed",
                     )));
                 }
-                (
-                    expected.projection.mv_id,
-                    Precondition::Version(record.version),
-                    previous,
-                )
+                if stored.facts.source_revision().target_object_id
+                    == facts.source_revision().target_object_id
+                {
+                    (
+                        stored.mv_id,
+                        Precondition::Version(record.version),
+                        previous,
+                    )
+                } else {
+                    // Reusing a storage name does not transfer the old object's identity.
+                    replace_dependency_indexes(
+                        transaction,
+                        operation_id,
+                        stored.mv_id,
+                        &previous,
+                        &[],
+                    )
+                    .await?;
+                    transaction
+                        .write_delete(root, Precondition::Version(record.version))
+                        .await?;
+                    let id = allocate_projection_id(
+                        transaction,
+                        operation_id,
+                        index,
+                        Precondition::Version(current.version),
+                    )
+                    .await?;
+                    (id, Precondition::Absent, Vec::new())
+                }
             }
             None => {
                 if transaction.read_get(&index).await?.is_some() {
@@ -1182,32 +1240,9 @@ impl WriteCommand for InstallProjection {
                         "MV target exists before keyed create",
                     )));
                 }
-                let sequence =
-                    sequence_key().map_err(|error| T::from_store(invalid_state_store(error)))?;
-                let (id, condition) = match transaction.read_get(&sequence).await? {
-                    Some(row) => {
-                        let old: DecodedMvRecord<MvSequence> = decode_record(&sequence, &row.value)
-                            .map_err(|error| T::from_store(invalid_state_store(error)))?;
-                        (
-                            old.value.last_allocated_id.checked_add(1).ok_or_else(|| {
-                                T::from_store(invalid_state_store("MV ID sequence exhausted"))
-                            })?,
-                            Precondition::Version(row.version),
-                        )
-                    }
-                    None => (1, Precondition::Absent),
-                };
-                put_sequence(
-                    transaction,
-                    operation_id,
-                    MvSequence {
-                        last_allocated_id: id,
-                    },
-                    condition,
-                )
-                .await?;
-                put_target_lookup(transaction, operation_id, index, id, Precondition::Absent)
-                    .await?;
+                let id =
+                    allocate_projection_id(transaction, operation_id, index, Precondition::Absent)
+                        .await?;
                 (id, Precondition::Absent, Vec::new())
             }
         };

@@ -167,24 +167,15 @@ pub(crate) async fn keyed_repository()
     .await
     .expect("test keyed repository")
 }
-pub(crate) fn management_entrance() -> Arc<novarocks_mv::management::ManagementEntrance> {
-    Arc::new(novarocks_mv::management::ManagementEntrance::new(
-        novarocks_mv::management::DeploymentOwner::parse("test-deployment").unwrap(),
-        novarocks_mv::management::ProcessIncarnation::parse("test-process").unwrap(),
-    ))
-}
 pub(crate) async fn keyed_product() -> (
     novarocks_mv::service::MvKeyedProductService,
     Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>,
 ) {
     let repository = keyed_repository().await;
-    let product =
-        novarocks_mv::service::MvKeyedProductService::new_with_keyed_management_continuation(
-            repository.clone(),
-            Default::default(),
-            management_entrance(),
-            Default::default(),
-        );
+    let product = novarocks_mv::service::MvKeyedProductService::with_readiness(
+        repository.clone(),
+        Default::default(),
+    );
     (product, repository)
 }
 
@@ -207,6 +198,6 @@ pub(crate) fn test_readiness() -> Arc<crate::mv::domain::readiness::MvReadinessP
     Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
         product.keyed_readiness_service().unwrap(),
         runtime.handle().clone(),
-        product.management_entrance().unwrap(),
+        product.activity_gate(),
     ))
 }

@@ -175,7 +175,6 @@ impl MvRefreshPreparationIo {
         };
         use novarocks_connector_api::connector::ConnectorViewRequest;
         use novarocks_connector_types::ConnectorViewIdentity;
-        use novarocks_mv::management::PublicMvMutationKey;
         use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
         let planning =
             crate::connector::metadata_binding_typed(source.connector_control(), &target.catalog)?;
@@ -193,8 +192,6 @@ impl MvRefreshPreparationIo {
                 ),
             )
         };
-        self.acquire_public_mv_mutation(source, PublicMvMutationKey::Name(identity.clone()))
-            .await?;
         let public = self
             .current_view(
                 &planning,
@@ -206,14 +203,6 @@ impl MvRefreshPreparationIo {
             .await?
             .ok_or_else(missing)?;
         let catalog = planning.binding().catalog_handle()?.clone();
-        self.acquire_public_mv_mutation(
-            source,
-            PublicMvMutationKey::View {
-                catalog: catalog.clone(),
-                uuid: public.version.uuid,
-            },
-        )
-        .await?;
         let observation =
             observe_public_view_storage(&planning, &public, context.clone(), Some(self))
                 .await
@@ -251,6 +240,7 @@ impl MvRefreshPreparationIo {
         );
         let current = strict
             .map_err(|error| super::io_gate::document_error(error.with_publication_diagnostic()))?;
+        self.protect(&current.view.table, &current.view.object_id);
         let binding = crate::mv::domain::refresh::target_binding::complete_target_binding(
             source.storage_observation(),
             planning,

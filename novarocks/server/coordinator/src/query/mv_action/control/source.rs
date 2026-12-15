@@ -43,11 +43,6 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{ConnectorError, ConnectorMutationOperationId};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_mv::{
-    activity::{MvActivityAdmissionError, MvActivityPermit},
-    management::{
-        EffectDisposition, ManagementEntrance, ManagementEntranceObligation,
-        PublicMvMutationObligation,
-    },
     ports::{MvProviderFailure, MvProviderFailureKind},
     product::MvTarget,
 };
@@ -107,17 +102,13 @@ struct Body {
     input: Arc<CommandInput>,
     context: ConnectorRequestContext,
     cancel: QueryCancellationView,
-    activity: Option<Result<MvActivityPermit, MvActivityAdmissionError>>,
+
     planning: Option<ConnectorControlPlanningPin>,
-    management: Option<ManagementEntranceObligation>,
-    public_mutation: Vec<PublicMvMutationObligation>,
     public_noop: bool,
     public_drop: Option<public_drop::PublicDrop>,
     comment_storage: Option<public_ddl::CommentStorageObservation>,
     public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     exact_management_target: Option<novarocks_mv::management::ManagedMvTarget>,
-    management_marked: bool,
-    management_terminal: Option<Result<(), MvProviderFailure>>,
     operation: Option<ConnectorCatalogMutationOperation>,
     finalization_failure: Option<MvProviderFailure>,
     #[cfg(novarocks_dev_controls)]
@@ -233,17 +224,13 @@ impl ControlSource {
                 input,
                 context,
                 cancel,
-                activity: None,
+
                 planning: None,
-                management: None,
-                public_mutation: Vec::new(),
                 public_noop: false,
                 public_drop: None,
                 comment_storage: None,
                 public_view: None,
                 exact_management_target: None,
-                management_marked: false,
-                management_terminal: None,
                 operation: None,
                 finalization_failure: None,
                 #[cfg(novarocks_dev_controls)]
@@ -300,18 +287,6 @@ impl ControlSource {
                 .map_err(|error| shared(SharedFailureCause::new(error))),
         }
     }
-    async fn cancelled_or_refused(&self, cancellation: QueryCancellationView) {
-        let cancelled = cancellation.cancelled();
-        tokio::pin!(cancelled);
-        std::future::poll_fn(|cx| {
-            if self.business_refusal.get().is_some() {
-                Poll::Ready(())
-            } else {
-                cancelled.as_mut().poll(cx).map(|_| ())
-            }
-        })
-        .await
-    }
     pub(super) fn phase(self: &Arc<Self>, phase: Phase) -> PhaseObligation {
         assert!(
             !self.active.swap(true, Ordering::AcqRel),
@@ -354,6 +329,17 @@ impl ControlSource {
             }
             Phase::CarryCommentPublication => self.carry_comment_publication(&mut body).await,
             Phase::Project => {
+                // A foreign view has no local storage projection to rename.
+                if matches!(
+                    self.request,
+                    MvControlRequest::PublicView {
+                        action: PublicMvDdl::Rename { .. },
+                        ..
+                    }
+                ) && body.exact_management_target.is_none()
+                {
+                    return Ok(());
+                }
                 let context = self
                     .finite
                     .get()
@@ -370,12 +356,6 @@ impl ControlSource {
                 );
                 let input = body.input.clone();
                 let view = input.ports.readiness().in_requests(self.requests.clone());
-                let entrance = body
-                    .input
-                    .ports
-                    .management_entrance()
-                    .map_err(invalid)?
-                    .clone();
                 let catalog = body
                     .planning
                     .as_ref()
@@ -384,55 +364,31 @@ impl ControlSource {
                     .catalog_handle()
                     .map_err(connector)?
                     .clone();
-                let target = body.exact_management_target.as_ref().map_or_else(
-                    || self.target.clone(),
-                    |target| {
-                        let table = target.table();
-                        MvTarget::from_parts(
-                            Some(table.instance_id.as_str()),
-                            &table.namespace,
-                            &table.table,
-                        )
-                    },
+                let original = body.exact_management_target.as_ref().ok_or_else(|| {
+                    necessary(invalid("MV projection lost the original storage identity"))
+                })?;
+                let table = original.table();
+                let target = MvTarget::from_parts(
+                    Some(table.instance_id.as_str()),
+                    &table.namespace,
+                    &table.table,
                 );
-                #[cfg(novarocks_dev_controls)]
-                if matches!(self.request, MvControlRequest::DocumentExpiry { .. }) {
-                    let public = body.public_view.as_ref().ok_or_else(|| {
-                        necessary(invalid("MV document expiry lost its original public view"))
-                    })?;
-                    return crate::mv::domain::staged_create::install_published_current_projection_async_in(
-                        crate::mv::domain::staged_create::CurrentProjectionServices {
-                            entrance: &entrance,
-                            readiness: &view,
-                            connector_control: body.input.ports.connector_control(),
-                            metadata_cpu: &factory,
-                            registration: &self.current,
-                        },
-                        catalog,
-                        target,
-                        self.operation,
-                        context,
-                        public,
-                    )
-                    .await
-                    .map_err(|error| necessary(projection_failure(error)));
-                }
-                let result =
-                    crate::mv::domain::staged_create::install_admitted_current_projection_async_in(
-                        &entrance,
-                        &view,
-                        body.input.ports.connector_control(),
-                        catalog,
-                        target,
-                        self.operation,
-                        context,
-                        &factory,
-                        &self.current,
-                        body.public_view.as_ref(),
-                    )
-                    .await
-                    .map_err(projection_failure);
-                result.map_err(necessary)
+                crate::mv::domain::staged_create::install_current_projection_async_in(
+                    crate::mv::domain::staged_create::CurrentProjectionServices {
+                        readiness: &view,
+                        connector_control: body.input.ports.connector_control(),
+                        metadata_cpu: &factory,
+                        registration: &self.current,
+                    },
+                    catalog,
+                    target,
+                    self.operation,
+                    context,
+                    body.public_view.as_ref(),
+                    original.object_id(),
+                )
+                .await
+                .map_err(|e| necessary(projection_failure(e)))
             }
         }
     }
@@ -467,7 +423,6 @@ impl ControlSource {
                 .operation
                 .take()
                 .ok_or_else(|| invalid("MV control mutation was not prepared"))?;
-            self.mark_dispatched(&mut body)?;
             self.call.start(
                 lease,
                 ConnectorMutationOperationId::from_bytes(*self.operation.as_bytes()),
@@ -611,29 +566,10 @@ impl ControlSource {
             self.finite.set(context).is_ok(),
             "one original finite Context"
         );
-        // Current requires management's committed frontier before observation.
-        let enters_current = match self.request {
-            MvControlRequest::Alter { .. } => true,
-            #[cfg(novarocks_dev_controls)]
-            MvControlRequest::DocumentExpiry { .. } => true,
-            _ => false,
-        };
-        if enters_current {
-            self.finish_management()?;
-        }
         Ok(())
     }
     pub(super) fn finalization_failure(&self) -> Option<MvProviderFailure> {
         self.loan().finalization_failure.clone()
-    }
-    pub(super) fn release_activity(&self) {
-        let mut foreign = Foreign {
-            source: self,
-            normal: false,
-        };
-        let activity = self.loan().activity.take();
-        drop(activity);
-        foreign.normal = true;
     }
     pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         if self.poisoned.load(Ordering::Acquire)
@@ -687,7 +623,6 @@ impl ControlSource {
         // All physical children have exited. Logical inventory still needs
         // this Source/lease and is observed separately below.
         self.physical_closed.store(true, Ordering::Release);
-        self.loan().public_mutation.clear();
         for call in calls.into_iter().filter(|call| call.started()) {
             let o = call.receiving.observation();
             if o.dispatched()
@@ -705,6 +640,7 @@ impl ControlSource {
                 return Poll::Pending;
             }
         }
+
         Poll::Ready(Ok(()))
     }
 }

@@ -126,10 +126,8 @@ async fn explain_original_inner(
         input.statement.is_full(),
     )?;
     let full = force_source || unattributed_full || version_changed;
-    // The local index may be empty or stale after a restart. Rebuild the
-    // Accelerator from the exact Current without opening a mutation.
     let projection = io
-        .install_named_current(ports, current.clone(), None, context.clone())
+        .statement_projection(ports, &current, &binding, context.clone())
         .await?;
     if let Some(state) = current
         .root_aggregate_state_binding()

@@ -983,7 +983,7 @@ impl CoordinatorSystemTableFacts {
         states: bool,
     ) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
         use novarocks_mv::{
-            management::MvManagementPhase, persistence::keyed_documents::MvKeyedDocumentProjection,
+            persistence::keyed_documents::MvKeyedDocumentProjection,
             readiness::MvListedManageability,
         };
         let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
@@ -1120,15 +1120,6 @@ impl CoordinatorSystemTableFacts {
                     Err(error) => Some(MvListedManageability::Unavailable(error.to_string())),
                 };
             }
-            let unsettled_effects = self
-                .owners
-                .materialized_view_management()
-                .observed_unsettled_effect_count(&current.management_target)
-                .map(i64::try_from)
-                .transpose()
-                .map_err(|_| {
-                    SystemTableError::Internal("MV unsettled effect count exceeds BIGINT".into())
-                })?;
             row.state = Some(MaterializedViewStateFacts {
                 projection: MvKeyedDocumentProjection::try_from_current(current)
                     .map_err(SystemTableError::Internal)?,
@@ -1136,8 +1127,6 @@ impl CoordinatorSystemTableFacts {
                     .manageability
                     .take()
                     .unwrap_or(MvListedManageability::Manageable),
-                phase: MvManagementPhase::NotObserved,
-                unsettled_effects,
             });
         }
         Ok(Some(row))

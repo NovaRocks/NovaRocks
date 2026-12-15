@@ -1173,12 +1173,6 @@ impl MvKeyedDocumentProjection {
             &self.source.target.table,
         )
     }
-    pub fn management_dependencies(
-        &self,
-        control: ConnectorControlRuntimeId,
-    ) -> crate::management::ManagementDependencySet {
-        self.source.management_dependencies(control)
-    }
     pub const fn data_eligibility(&self) -> Option<MvCurrentDataEligibility> {
         self.data_eligibility
     }

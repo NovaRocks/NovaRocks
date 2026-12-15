@@ -367,15 +367,6 @@ impl MvRefreshStepOriginal {
                 });
             }
         }
-        if let Some(source) = &self.execution.source {
-            // The logical per-target activity ends here. Its independent GC,
-            // actual Distributed receipt and unknown publication stay in this Source.
-            if let Err(error) = source.release_business_activity()
-                && result.is_ok()
-            {
-                result = Err(error.into());
-            }
-        }
         if let Err(error) = &result {
             let class = super::classify_refresh_execution_failure(&error.service);
             tracing::info!(
@@ -1186,12 +1177,6 @@ pub(super) fn product_failure(error: MvProductError) -> MvPhaseFailure {
 
 fn product_error(error: MvProductError) -> QueryServiceError {
     if let Some(cause) = error.original_failure() {
-        if cause
-            .downcast_ref::<novarocks_mv::management::ManagementAdmissionError>()
-            .is_some_and(|error| error.is_retryable_name_admission())
-        {
-            return QueryServiceError::unavailable_with_cause(cause.clone());
-        }
         return QueryServiceError::from_failure_cause(cause.clone())
             .with_compile_control(error.compile_control_error());
     }
@@ -1209,35 +1194,6 @@ mod product_failure_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_mv::product::MvProductErrorKind;
-
-    #[test]
-    fn retryable_name_admission_retains_its_cause_and_service_class() {
-        use crate::mv::domain::staged_create::create_original::CreatePhaseFailure;
-        use novarocks_mv::management::{ManagementAdmissionError, NameStartupGrace};
-        use novarocks_query::session_error::QueryServiceErrorKind;
-
-        let original = ManagementAdmissionError::StartupGrace {
-            state: NameStartupGrace::Discovering,
-        };
-        let cause = SharedFailureCause::new(original);
-        let blocked = MvProductError::new(MvProductErrorKind::Unavailable, "MV name unavailable")
-            .with_original_failure(cause.clone());
-        let selected = product_error(blocked);
-        assert_eq!(selected.kind(), QueryServiceErrorKind::Unavailable);
-        assert!(selected.execution_failure().is_none());
-        assert_eq!(selected.failure_cause(), Some(&cause));
-        let create = CreatePhaseFailure::name_admission(original);
-        assert_eq!(create.service.kind(), QueryServiceErrorKind::Unavailable);
-        assert!(create.service.execution_failure().is_none());
-        assert_eq!(
-            create
-                .service
-                .failure_cause()
-                .unwrap()
-                .downcast_ref::<ManagementAdmissionError>(),
-            Some(&original),
-        );
-    }
 
     #[test]
     fn product_failure_keeps_its_actual_owner_and_corruption_fact() {

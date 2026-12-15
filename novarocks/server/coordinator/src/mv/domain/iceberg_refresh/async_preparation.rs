@@ -485,10 +485,10 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let current_version = target_binding.require_public_view()?.version.version_id;
     let version_changed = refresh_view_version_changed(&observed_current, current_version);
     let mv_definition = io
-        .install_named_current(
+        .statement_projection(
             source,
-            observed_current.clone(),
-            Some(target_binding.planning_pin()),
+            &observed_current,
+            &target_binding,
             connector_context.clone(),
         )
         .await
@@ -2255,11 +2255,10 @@ mod partition_planning_tests {
         host.register(binding).unwrap();
         let planning = host.acquire_current(&instance).unwrap();
         let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let entrance = crate::mv::domain::test_admission::management_entrance();
         let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
             novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
             tokio::runtime::Handle::current(),
-            entrance.clone(),
+            Default::default(),
         ));
         let ports = {
             let trc_catalog =
@@ -2269,7 +2268,7 @@ mod partition_planning_tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
-            IcebergMvCorePorts::new_with_management_entrance(
+            IcebergMvCorePorts::new(
                 Arc::new(
                     novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
                 ),
@@ -2279,7 +2278,6 @@ mod partition_planning_tests {
                 host.clone(),
                 readiness,
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
-                entrance,
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,

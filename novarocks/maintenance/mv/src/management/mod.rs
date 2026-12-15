@@ -15,64 +15,74 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure MV management admission and readmission policy.
-//!
-//! The module neither performs provider I/O nor persists an attempt ledger.
-//! It consumes exact connector observations and produces bounded, target-local
-//! admission decisions for the application owner.
-
-mod admission;
-mod audit;
-mod continuation;
-mod effects;
-mod name_lifecycle;
-mod observation;
+//! Identities and effects held by the original materialized view statement.
 mod ownership;
-mod readmission;
-mod startup_isolation;
+use novarocks_connector_types::ConnectorControlRuntimeId;
+pub use ownership::{ManagedMvTarget, ManagementOwnershipError};
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ManagementDependencySet {
+    definition_revision: [u8; 32],
+    interpretation_revision: [u8; 32],
+    publication_base: Option<[u8; 32]>,
+    control_runtime_id: ConnectorControlRuntimeId,
+}
 
-pub use admission::{
-    ManagementAdmissionError, ManagementCreateAdmission, ManagementCreateNameObservationObligation,
-    ManagementDependencySet, ManagementEntrance, ManagementEntranceObligation,
-    ManagementEntranceTicket, ManagementRequest, MvCurrentManagementAdmission, MvManagementPhase,
-    SlotChangeConvergence,
-};
-pub use audit::{
-    MAX_MANAGEMENT_AUDIT_FIELD_BYTES, ManagementAuditAction, ManagementAuditOutcome,
-    ManagementAuditRecord, ManagementAuditSink,
-};
-pub use continuation::{
-    ManagementContinuationService, MvManagementStatus, MvResumeDeclaration,
-    MvUnsettledEffectStatus, RemoteEffectPolicy, StartupContinuation,
-};
-pub use effects::{
-    CreateIntentResponsibility, EffectDisposition, EffectIdentity, EffectPath,
-    EffectResponsibility, EffectScope, EffectTerminalFact, PublicationRecoveryEvidence,
-    UnsettledEffect,
-};
-pub use name_lifecycle::{
-    NameStartupGrace, NameStartupGraceEnd, NameStartupGraceObservation, PublicMvMutationKey,
-    PublicMvMutationObligation,
-};
-pub use observation::{
-    FreshManagementObservation, ManagementContinuation, ManagementObservationError,
-    ManagementObservationFailure, ManagementObservationPhase, ManagementObservationRequestId,
-    ManagementObservationState, PendingManagementObservation,
-};
-pub use ownership::{
-    CreateIntent, DeploymentOwner, ManagedMvTarget, ManagementOwnershipError, ProcessIncarnation,
-};
-pub use startup_isolation::{
-    StartupIsolationDeclaration, StartupIsolationError, StartupIsolationEvidence,
-    StartupIsolationScope, StartupNonce,
-};
+impl ManagementDependencySet {
+    pub const fn new(
+        definition_revision: [u8; 32],
+        interpretation_revision: [u8; 32],
+        publication_base: Option<[u8; 32]>,
+        control_runtime_id: ConnectorControlRuntimeId,
+    ) -> Self {
+        Self {
+            definition_revision,
+            interpretation_revision,
+            publication_base,
+            control_runtime_id,
+        }
+    }
+}
 
-pub use readmission::{
-    ActualCompletionEvidence, GarbageCollectionSafetyPolicy, IsolationEvidence, ManagementClock,
-    ManagementTimestamp, ManualReadmissionDeclaration, ReadmissionChallenge, ReadmissionError,
-    ReadmissionEvaluator, ReadmissionMode, ReadmissionPermit, RemoteEffectGuaranteeBasis,
-    RemoteEffectLifetimeGuarantee, SystemManagementClock, VirtualManagementClock,
-};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EffectDisposition {
+    KnownCommitted,
+    KnownUncommitted,
+    CommitUnknown,
+}
 
+/// Local dispatch state. The original provider call owns any passive
+/// evidence until actual exit. Nothing is carried into another statement.
+#[derive(Debug)]
+pub struct StatementMutation {
+    operation: [u8; 16],
+    dispatched: bool,
+    outcome: Option<EffectDisposition>,
+}
+impl StatementMutation {
+    pub const fn new(operation: [u8; 16]) -> Self {
+        Self {
+            operation,
+            dispatched: false,
+            outcome: None,
+        }
+    }
+    pub fn dispatch(&mut self, operation: [u8; 16]) -> Result<(), &'static str> {
+        if self.operation != operation || self.dispatched || self.outcome.is_some() {
+            return Err("MV dispatch changed or repeated its original operation");
+        }
+        self.dispatched = true;
+        Ok(())
+    }
+    pub fn finish(&mut self, outcome: EffectDisposition) -> Result<(), &'static str> {
+        if !self.dispatched && outcome != EffectDisposition::KnownUncommitted {
+            return Err("MV mutation has no dispatched operation");
+        }
+        if self.outcome.is_some_and(|original| original != outcome) {
+            return Err("MV mutation changed its original outcome");
+        }
+        self.outcome = Some(outcome);
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests;

@@ -15,21 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::mv::domain::{
-    application::{MvApplicationError, MvApplicationErrorKind},
-    iceberg_refresh::IcebergMvCorePorts,
-};
+use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
 use novarocks_connector_api::connector::{
     CommitConclusion, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-    ConnectorControlPlanningPin, ConnectorDocumentManagementOperation, ConnectorOperationControl,
-    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationFinalization,
-    ExternalMutationOutcome,
+    ConnectorControlPlanningPin, ConnectorOperationControl, ConnectorRequestContext,
+    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::ConnectorMutationOperationId;
 use novarocks_mv::{
-    management::{
-        EffectDisposition, EffectIdentity, EffectResponsibility, EffectScope, ManagementRequest,
-    },
+    management::EffectDisposition,
     persistence::{
         aggregate_state::AggregateStateBinding, keyed_documents::MvKeyedObservedCurrentDocuments,
     },
@@ -84,7 +78,6 @@ impl ResetEffects {
 }
 
 pub(super) async fn reset_storage(
-    source: &IcebergMvCorePorts,
     planning: &ConnectorControlPlanningPin,
     observed: &MvKeyedObservedCurrentDocuments,
     operation_id: ConnectorMutationOperationId,
@@ -92,27 +85,8 @@ pub(super) async fn reset_storage(
     context: ConnectorRequestContext,
     effects: &ResetEffects,
     cleanup: ResetAggregateCleanup,
-    cancelled: impl std::future::Future<Output = ()>,
 ) -> Result<(), MvApplicationError> {
     use super::io_gate::provider_error;
-    let entrance = source.management_entrance().map_err(invalid)?;
-    let runtime = planning.control_runtime_id();
-    entrance.bind_named_current(observed, runtime);
-    let mut management = entrance
-        .acquire_async(
-            ManagementRequest::try_new(
-                observed.management_target.catalog().clone(),
-                observed.view.table.clone(),
-                Some(observed.view.object_id.clone()),
-                ConnectorDocumentManagementOperation::Publication,
-                Some(observed.management_dependencies(runtime)),
-                EffectScope::CATALOG_COMMIT,
-            )
-            .map_err(|error| invalid(error.to_string()))?,
-            cancelled,
-        )
-        .await
-        .map_err(|error| invalid(error.to_string()))?;
     context
         .original_operation_control()
         .check_active()
@@ -122,15 +96,6 @@ pub(super) async fn reset_storage(
         .map_err(provider_error)?;
     let lease = planning.derive_mutation_lease().map_err(provider_error)?;
     let receiving = &effects.publication;
-    management
-        .mark_dispatched(EffectResponsibility::new(
-            EffectIdentity::from_bytes(operation_id.to_bytes()),
-            observed.management_target.clone(),
-            entrance.incarnation().clone(),
-            EffectScope::CATALOG_COMMIT,
-            crate::mv::domain::staged_create::now_management_timestamp().map_err(invalid)?,
-        ))
-        .map_err(|error| invalid(error.to_string()))?;
     let call = lease
         .execute_operation_async_in(operation_id, operation, context.clone(), receiving)
         .await;
@@ -209,9 +174,6 @@ pub(super) async fn reset_storage(
         ),
     };
     *effects.settled.lock().unwrap_or_else(|p| p.into_inner()) = Some(disposition);
-    management
-        .record_terminal_in_place(disposition)
-        .map_err(|error| invalid(error.to_string()))?;
     let retire = match disposition {
         EffectDisposition::KnownCommitted => cleanup.retired_after_commit,
         EffectDisposition::KnownUncommitted => cleanup.new_if_uncommitted,

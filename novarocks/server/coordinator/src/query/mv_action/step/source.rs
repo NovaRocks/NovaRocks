@@ -25,7 +25,7 @@ use crate::mv::domain::{
     refresh::target_binding::MvTargetBinding,
     staged_create::{
         AdmittedMvDataPublication, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
-        CurrentProjectionServices, install_published_current_projection_async_in,
+        CurrentProjectionServices, install_current_projection_async_in,
     },
 };
 use crate::query_execution::{
@@ -61,7 +61,6 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_mv::{
-    activity::{MvActivityAdmissionError, MvActivityPermit},
     management::EffectDisposition,
     product::{MvRefreshAttemptIdentity, MvTarget as ProductMvTarget},
     publication::{MvRefreshPublicationFinalizationFacts, MvRefreshPublicationIntent},
@@ -137,7 +136,6 @@ struct Body {
     preparation: MvRefreshTurnCustody,
     preparation_input: Arc<MvRefreshPreparationInput>,
     preparation_started: bool,
-    activity: Option<Result<MvActivityPermit, MvActivityAdmissionError>>,
     activation_started: bool,
     preparation_result: Option<Result<MvRefreshPreparationOutput, MvApplicationError>>,
     precommit: Option<MvRefreshTurnCustody>,
@@ -242,7 +240,8 @@ impl StepSource {
             wake: wake.clone(),
             requests: requests.clone(),
         };
-        let gate = MvRefreshPreparationIo::new(services, original).with_public_mv_mutation();
+        let gate =
+            MvRefreshPreparationIo::new(services, original).with_activity(input.activity.clone());
         #[cfg(novarocks_dev_controls)]
         let gate =
             gate.with_source_window_control(input.services.controls.clone(), target.clone())?;
@@ -299,7 +298,6 @@ impl StepSource {
                 preparation,
                 preparation_input,
                 preparation_started: false,
-                activity: None,
                 activation_started: false,
                 preparation_result: None,
                 precommit: None,
@@ -529,30 +527,6 @@ impl StepSource {
             .requires_result_withdrawals)
     }
 
-    pub(super) fn release_business_activity(&self) -> Result<(), QueryServiceError> {
-        if self.active.load(Ordering::Acquire) {
-            return Err(service("MV business phase Future has not exited"));
-        }
-        let mut loan = self.loan()?;
-        let body = loan.body.as_mut().unwrap();
-        let retired = match body.activity.take() {
-            Some(Ok(lease)) => Some(lease),
-            original => {
-                body.activity = original;
-                None
-            }
-        };
-        // Restore all original facts before releasing the gate and notifying
-        // its next waiter; cleanup keeps this same Source independently.
-        drop(loan);
-        let mut guard = PollGuard {
-            source: self,
-            normal: false,
-        };
-        drop(retired);
-        guard.normal = true;
-        Ok(())
-    }
     pub(super) fn refresh_identity(
         &self,
     ) -> Result<Option<(ProductMvTarget, MvRefreshAttemptIdentity)>, QueryServiceError> {
@@ -707,7 +681,7 @@ impl StepSource {
                 ));
             }
         };
-        // The actual management author consumes its one lease, never a wrapper Future.
+        // Consume the original statement admission only after its last CPU borrower exits.
         let mut guard = PollGuard {
             source: self,
             normal: false,
@@ -818,33 +792,6 @@ impl Body {
             return Err(phase_service("MV original preparation was already started"));
         }
         self.preparation_started = true;
-        // Preserve the original activity-before-preparation order, including
-        // NoOp. The supplied cancellation Future owns no timer or authority.
-        let product = self.input.product.clone();
-        let cancellation = self.cancellation.clone();
-        let mut waiting = Box::pin(product.acquire_foreground_async(
-            crate::mv::activity::canonical_mv_target(&self.preparation_input.request.target),
-            async {
-                let _ = cancellation.cancelled().await;
-            },
-        ));
-        let raw = waiting.as_mut().await;
-        self.activity = Some(raw);
-        // Result/lease is in the original Body before the gate F's destructor.
-        drop(waiting);
-        if let Some(Err(error)) = self.activity.as_ref() {
-            return Err(domain_error(MvApplicationError::new(
-                MvApplicationErrorKind::ShutdownCancelled,
-                match error {
-                    MvActivityAdmissionError::Cancelled => {
-                        "MV statement was cancelled while waiting for activity gate"
-                    }
-                    MvActivityAdmissionError::Stopping => {
-                        "coordinator MV activity admission is closed"
-                    }
-                },
-            )));
-        }
         // The outer Step installed this Source before this first child exists.
         let original = MvRefreshPreparationOriginal::for_refresh(
             self.preparation_input.clone(),
@@ -1522,16 +1469,14 @@ impl Body {
             self.runtime.clone(),
             self.wake.clone(),
         );
-        let entrance = self.input.ports.management_entrance().map_err(service)?;
         let target = self
             .target
             .as_ref()
             .ok_or_else(|| phase_service("MV publication lost the original storage binding"))?;
         let public = target.require_public_view().map_err(connector_error)?;
         let physical = target.identity();
-        install_published_current_projection_async_in(
+        install_current_projection_async_in(
             CurrentProjectionServices {
-                entrance,
                 readiness: &readiness,
                 connector_control: self.input.ports.connector_control(),
                 metadata_cpu: &factory,
@@ -1545,7 +1490,8 @@ impl Body {
             ),
             *self.attempt.publication_id.as_uuid(),
             project.context.clone(),
-            public,
+            Some(public),
+            published.intent().target_object_id(),
         )
         .await
         .map_err(|error| {

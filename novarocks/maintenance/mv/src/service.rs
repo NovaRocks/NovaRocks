@@ -31,8 +31,7 @@ use crate::product::{
     MvProductResult, MvRefreshAttemptIdentity, MvStagedTarget, MvTarget,
 };
 use crate::publication::MvRefreshPublicationFinalizationFacts;
-use crate::readiness::{MvDropReadiness, MvKeyedReadinessService, MvPublicationPermit};
-use crate::repository::{MvRepositoryError, MvRepositoryErrorKind};
+use crate::readiness::{MvDropReadiness, MvKeyedReadinessService};
 
 mod create_progress;
 mod drop_progress;
@@ -48,25 +47,21 @@ pub struct MvKeyedProductService {
 pub struct MvProductOperations {
     activity_gate: MvActivityGate,
     readiness: Option<MvKeyedReadinessService>,
-    management: Option<Arc<crate::management::ManagementEntrance>>,
-    continuation: Option<Arc<crate::management::ManagementContinuationService>>,
 }
 
 /// One product refresh transition stored in the original Action's step slot.
 /// Dropping a borrowed polling future does not drop this state or its port.
-/// On a foreign unwind the original Source retains it, including the lease;
+/// On a foreign unwind the original Source retains it;
 /// the query application's existing health/loan kernel owns the raw panic.
 pub struct MvRefreshTransition {
     target: MvTarget,
     attempt: MvRefreshAttemptIdentity,
-    publication: Option<MvPublicationPermit>,
     phase: RefreshPhase,
     result: Option<Result<MvProductResult, MvProductError>>,
 }
 
 #[derive(Clone, Copy)]
 enum RefreshPhase {
-    New,
     Executing,
     Projecting,
     Finished,
@@ -78,8 +73,7 @@ impl MvRefreshTransition {
         Self {
             target,
             attempt,
-            publication: None,
-            phase: RefreshPhase::New,
+            phase: RefreshPhase::Executing,
             result: None,
         }
     }
@@ -89,11 +83,7 @@ impl MvRefreshTransition {
     }
 
     fn finish(&mut self, result: Result<MvProductResult, MvProductError>) {
-        // Stable business classification precedes the original lease's Drop.
-        // No Source lock is held. A destructor unwind leaves this poisoned.
         self.result = Some(result);
-        self.phase = RefreshPhase::Poisoned;
-        drop(self.publication.take());
         self.phase = RefreshPhase::Finished;
     }
 }
@@ -130,22 +120,7 @@ impl MvProductOperations {
         Self {
             activity_gate: MvActivityGate::default(),
             readiness: None,
-            management: None,
-            continuation: None,
         }
-    }
-
-    /// Borrow the product-owned authority for exact provider-port adaptation.
-    pub fn management_entrance(&self) -> Option<Arc<crate::management::ManagementEntrance>> {
-        self.management.clone()
-    }
-
-    /// The single process-local owner of management continuation. Absent on
-    /// unit-only products, which have no management authority to continue.
-    pub fn management_continuation(
-        &self,
-    ) -> Option<Arc<crate::management::ManagementContinuationService>> {
-        self.continuation.clone()
     }
 
     /// Reserve the one immutable identity for a product refresh publication.
@@ -153,25 +128,6 @@ impl MvProductOperations {
     /// cannot mint a second identity for the same product transition.
     pub fn reserve_refresh_attempt(&self) -> MvRefreshAttemptIdentity {
         MvRefreshAttemptIdentity::reserve()
-    }
-
-    /// Begin the product-owned process publication lifetime before any
-    /// provider effect. The returned lease releases the exact target and
-    /// publication identity when the refresh transition unwinds.
-    pub fn begin_refresh_publication(
-        &self,
-        target: &MvTarget,
-        attempt: &MvRefreshAttemptIdentity,
-    ) -> Result<MvPublicationPermit, MvProductError> {
-        let readiness = self.readiness.as_ref().ok_or_else(|| {
-            MvProductError::new(
-                MvProductErrorKind::Unavailable,
-                "MV product has no configured readiness runtime",
-            )
-        })?;
-        readiness
-            .begin_publication(target.clone(), attempt.publication_id)
-            .map_err(readiness_error)
     }
 
     /// Execute and finalize one product-owned refresh transition. The outer
@@ -183,7 +139,6 @@ impl MvProductOperations {
         attempt: &MvRefreshAttemptIdentity,
         execution: Box<dyn MvRefreshExecutionPort + 'a>,
     ) -> Result<MvProductResult, MvProductError> {
-        let _publication = self.begin_refresh_publication(target, attempt)?;
         let known_committed = execution
             .execute_refresh(target, attempt)
             .map_err(MvProviderFailure::into_product_error)?;
@@ -206,20 +161,6 @@ impl MvProductOperations {
     ) -> Poll<()> {
         loop {
             match transition.phase {
-                RefreshPhase::New => {
-                    transition.phase = RefreshPhase::Poisoned;
-                    match self.begin_refresh_publication(&transition.target, &transition.attempt) {
-                        Ok(publication) => {
-                            // Install the original lease before crossing the port.
-                            transition.publication = Some(publication);
-                            transition.phase = RefreshPhase::Executing;
-                        }
-                        Err(error) => {
-                            transition.finish(Err(error));
-                            return Poll::Ready(());
-                        }
-                    }
-                }
                 RefreshPhase::Executing => {
                     transition.phase = RefreshPhase::Poisoned;
                     if execution
@@ -285,33 +226,22 @@ impl MvProductOperations {
         create_progress::create_immediate(self, operation, create, provider, catalog_registration)
     }
 
-    pub async fn acquire_foreground_async(
-        &self,
-        target: MvTarget,
-        cancelled: impl std::future::Future<Output = ()>,
-    ) -> Result<MvActivityPermit, MvActivityAdmissionError> {
-        self.activity_gate
-            .acquire_foreground_async(target, cancelled)
-            .await
+    pub fn activity_gate(&self) -> MvActivityGate {
+        self.activity_gate.clone()
+    }
+    pub fn begin_activity(&self) -> Result<MvActivityPermit, MvActivityAdmissionError> {
+        self.activity_gate.begin()
     }
 }
 
 impl MvKeyedProductService {
     pub fn begin_stopping(&self) {
         self.operations.activity_gate.begin_stopping();
-        if let Some(management) = &self.operations.management {
-            management.begin_stopping();
-        }
     }
 
     #[doc(hidden)]
     pub fn has_active_activity(&self) -> bool {
         self.operations.activity_gate.has_active_activity()
-            || self
-                .operations
-                .management
-                .as_ref()
-                .is_some_and(|entrance| entrance.has_active_activity())
     }
 }
 
@@ -320,8 +250,7 @@ impl MvKeyedProductService {
 /// A staged target is discarded only when the publish proved it never became
 /// visible. An unknown publication keeps its stage: aborting it could delete
 /// the objects of a create that actually succeeded, and re-running it could
-/// publish a second time. That case stays unsettled for the management owner
-/// to adjudicate against the provider.
+/// publish a second time. The original provider evidence stays with the statement.
 fn settle_stage_abort(
     primary: MvProductError,
     abort: Result<(), MvProviderFailure>,
@@ -377,34 +306,13 @@ fn validate_published_refresh(
     Ok(())
 }
 
-fn readiness_error(error: MvRepositoryError) -> MvProductError {
-    let kind = match error.kind() {
-        MvRepositoryErrorKind::InvalidRequest => MvProductErrorKind::InvalidRequest,
-        MvRepositoryErrorKind::NotFound => MvProductErrorKind::TargetReplaced,
-        MvRepositoryErrorKind::Conflict => MvProductErrorKind::Conflict,
-        MvRepositoryErrorKind::Corruption => MvProductErrorKind::Corruption,
-        MvRepositoryErrorKind::Unavailable => MvProductErrorKind::Unavailable,
-        MvRepositoryErrorKind::CommitUnknown => MvProductErrorKind::CommitUnknown,
-    };
-    MvProductError::new(kind, error.to_string())
-}
-
 impl MvKeyedProductService {
-    pub fn new_with_keyed_management_continuation(
+    pub fn with_readiness(
         repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
-        runtime: Arc<ProcessRuntime<MvTarget, novarocks_connector_types::LakePublicationId>>,
-        management: Arc<crate::management::ManagementEntrance>,
-        policy: crate::management::RemoteEffectPolicy,
+        runtime: Arc<ProcessRuntime<MvTarget>>,
     ) -> Self {
         let mut operations = MvProductOperations::new();
         operations.readiness = Some(MvKeyedReadinessService::new(repository, runtime));
-        operations.continuation = Some(Arc::new(
-            crate::management::ManagementContinuationService::new(
-                management.as_ref().clone(),
-                policy,
-            ),
-        ));
-        operations.management = Some(management);
         Self {
             operations: Arc::new(operations),
         }

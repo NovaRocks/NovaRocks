@@ -123,10 +123,6 @@ pub struct IcebergMvCorePorts {
     typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     readiness: Arc<MvReadinessPort>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
-    /// The one FE-process management authority every document-managed effect
-    /// commits under. The composed constructor installs this original authority;
-    /// its existing operation-facing getter retains the Result contract.
-    management_entrance: Option<Arc<novarocks_mv::management::ManagementEntrance>>,
 }
 
 impl IcebergMvCorePorts {
@@ -137,7 +133,7 @@ impl IcebergMvCorePorts {
         clippy::too_many_arguments,
         reason = "Composition explicitly names the original role leaves rather than introducing a service locator for the shared system relation source."
     )]
-    pub(crate) fn new_with_management_entrance(
+    pub(crate) fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
@@ -145,7 +141,6 @@ impl IcebergMvCorePorts {
         typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
         readiness: Arc<MvReadinessPort>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
-        management_entrance: Arc<novarocks_mv::management::ManagementEntrance>,
         constant_policy: novarocks_functions::ConstantValidation,
         view_service: Arc<dyn novarocks_query::view::ViewService>,
         system_relations: Arc<novarocks_query::system_tables::SystemTableRegistry>,
@@ -163,7 +158,6 @@ impl IcebergMvCorePorts {
             typed_connector_control,
             readiness,
             storage_observation,
-            management_entrance: Some(management_entrance),
         }
     }
 
@@ -175,14 +169,6 @@ impl IcebergMvCorePorts {
 
     pub(crate) fn view_service(&self) -> &Arc<dyn novarocks_query::view::ViewService> {
         &self.view_service
-    }
-
-    pub(crate) fn management_entrance(
-        &self,
-    ) -> Result<&Arc<novarocks_mv::management::ManagementEntrance>, String> {
-        self.management_entrance.as_ref().ok_or_else(|| {
-            "document-managed MV effects require the composed FE management entrance".to_string()
-        })
     }
 
     pub(crate) fn typed_connector_control(&self) -> &Arc<novarocks_catalog::ConnectorControlHost> {

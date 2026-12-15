@@ -163,9 +163,6 @@ impl DocumentExpiryClaim {
         }
         self.ensure_active(context)
     }
-    pub(crate) async fn closed(&self) {
-        self.claim.cancellation().cancelled().await;
-    }
     pub(crate) fn ensure_active(
         &self,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,

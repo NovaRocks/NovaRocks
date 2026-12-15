@@ -53,10 +53,7 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
     ConnectorReadSourcePreparationRequest,
 };
-use novarocks_mv::management::{
-    ManagementAdmissionError, ManagementDependencySet, ManagementEntrance, PublicMvMutationKey,
-    PublicMvMutationObligation,
-};
+use novarocks_mv::activity::MvActivityRegistration;
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedObservedCurrentDocuments, StoredKeyedMvProjection,
 };
@@ -66,14 +63,11 @@ use novarocks_mv::persistence::keyed_documents::{
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
-    AcquirePublicMvMutation {
-        entrance: Arc<ManagementEntrance>,
-        key: PublicMvMutationKey,
-    },
-    InstallNamedCurrent {
+    ResolveIdentity {
         source: IcebergMvCorePorts,
-        observed: Box<crate::mv::domain::lake_rebuild::NamedCurrent>,
-        mutation_planning: Option<ConnectorControlPlanningPin>,
+        planning: ConnectorControlPlanningPin,
+        target: novarocks_mv::management::ManagedMvTarget,
+        public: Arc<novarocks_connector_types::ConnectorCurrentView>,
         context: ConnectorRequestContext,
     },
     ObserveCurrent {
@@ -96,7 +90,6 @@ enum Request {
     #[cfg(novarocks_dev_controls)]
     AggregateStateObservedBarrier,
     ResetStorage {
-        source: IcebergMvCorePorts,
         planning: ConnectorControlPlanningPin,
         observed: Box<MvKeyedObservedCurrentDocuments>,
         operation_id: novarocks_connector_types::ConnectorMutationOperationId,
@@ -115,10 +108,8 @@ enum Request {
         context: ConnectorRequestContext,
     },
     Admit {
-        source: IcebergMvCorePorts,
         planning_pin: ConnectorControlPlanningPin,
         projection: StoredKeyedMvProjection,
-        management_dependencies: ManagementDependencySet,
         id: novarocks_connector_types::LakePublicationId,
         context: ConnectorRequestContext,
     },
@@ -164,8 +155,7 @@ enum Request {
     },
 }
 enum Response {
-    AcquirePublicMvMutation(Result<PublicMvMutationObligation, MvApplicationError>),
-    InstallNamedCurrent(Box<Result<StoredKeyedMvProjection, MvApplicationError>>),
+    ResolveIdentity(Result<i64, MvApplicationError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
     ObserveAggregateState(
@@ -296,7 +286,7 @@ struct SourceWindowControl {
 }
 
 pub(crate) struct MvRefreshPreparationIo {
-    public_mutation: Option<Mutex<Vec<(PublicMvMutationKey, PublicMvMutationObligation)>>>,
+activity:Option<MvActivityRegistration>,
     state: Mutex<Option<State>>,
     poisoned: AtomicBool,
     retired_originals: Mutex<Option<Vec<Retained>>>,
@@ -339,7 +329,7 @@ impl MvRefreshPreparationIo {
         original: ConnectorOriginalResultScope,
     ) -> Self {
         Self {
-            public_mutation: None,
+            activity: None,
             state: Mutex::new(Some(State::Idle)),
             poisoned: AtomicBool::new(false),
             retired_originals: Mutex::new(Some(Vec::new())),
@@ -359,51 +349,21 @@ impl MvRefreshPreparationIo {
         }
     }
 
-    pub(crate) fn with_public_mv_mutation(mut self) -> Self {
-        self.public_mutation = Some(Mutex::new(Vec::new()));
+    pub(crate) fn with_activity(mut self, activity: MvActivityRegistration) -> Self {
+        self.activity = Some(activity);
         self
     }
-
-    pub(super) async fn acquire_public_mv_mutation(
-        &self,
-        source: &IcebergMvCorePorts,
-        key: PublicMvMutationKey,
-    ) -> Result<(), MvApplicationError> {
-        let Some(retained) = &self.public_mutation else {
-            return Ok(());
-        };
-        if retained
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .iter()
-            .any(|(held, _)| held == &key)
-        {
-            return Ok(());
-        }
-        let obligation = self.acquire_public_mv_key(source, key.clone()).await?;
-        retained
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .push((key, obligation));
-        Ok(())
+    pub(crate) fn activity(&self) -> Option<&MvActivityRegistration> {
+        self.activity.as_ref()
     }
-
-    pub(crate) async fn acquire_public_mv_key(
+    pub(crate) fn protect(
         &self,
-        source: &IcebergMvCorePorts,
-        key: PublicMvMutationKey,
-    ) -> Result<PublicMvMutationObligation, MvApplicationError> {
-        let entrance = source
-            .management_entrance()
-            .map_err(contract_error)?
-            .clone();
-        let Response::AcquirePublicMvMutation(result) = self
-            .exchange(Request::AcquirePublicMvMutation { entrance, key })
-            .await
-        else {
-            panic!("MV gate returned another response to public mutation admission");
-        };
-        result
+        table: &novarocks_connector_types::ConnectorTableIdentity,
+        object: &novarocks_connector_types::ConnectorTableObjectId,
+    ) {
+        if let Some(activity) = self.activity() {
+            activity.protect(table, object);
+        }
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -439,7 +399,6 @@ impl MvRefreshPreparationIo {
 
     pub(crate) async fn reset_storage(
         &self,
-        source: &IcebergMvCorePorts,
         planning: &ConnectorControlPlanningPin,
         observed: &MvKeyedObservedCurrentDocuments,
         operation_id: novarocks_connector_types::ConnectorMutationOperationId,
@@ -449,7 +408,6 @@ impl MvRefreshPreparationIo {
     ) -> Result<(), MvApplicationError> {
         let Response::ResetStorage(result) = self
             .exchange(Request::ResetStorage {
-                source: source.clone(),
                 planning: planning.clone(),
                 observed: Box::new(observed.clone()),
                 operation_id,
@@ -554,22 +512,6 @@ impl MvRefreshPreparationIo {
             let original_gate = Arc::downgrade(self);
             let operation: Operation = Box::pin(async move {
                 match request {
-                    Request::AcquirePublicMvMutation { entrance, key } => {
-                        let mut cancellation = std::pin::pin!(services.cancellation.cancelled());
-                        let wait = std::future::poll_fn(|cx| {
-                            let _runtime = services.runtime.enter();
-                            cancellation.as_mut().poll(cx).map(drop)
-                        });
-                        let result = entrance.acquire_public_mv_mutation([key], wait).await
-                            .map_err(|error| match error {
-                                ManagementAdmissionError::Cancelled => MvApplicationError::new(
-                                    MvApplicationErrorKind::ShutdownCancelled,
-                                    "MV statement was cancelled while waiting for the public name or view",
-                                ),
-                                error => contract_error(error.to_string()),
-                            });
-                        Response::AcquirePublicMvMutation(result)
-                    }
                     Request::ContentStatistics {
                         planning_pin,
                         request,
@@ -594,51 +536,27 @@ impl MvRefreshPreparationIo {
                         };
                         Response::ContentStatistics(result)
                     }
-                    Request::InstallNamedCurrent {
+                    Request::ResolveIdentity {
                         source,
-                        observed,
-                        mutation_planning,
+                        planning,
+                        target,
+                        public,
                         context,
                     } => {
-                        let result = async {
-                            let current = &observed.0;
-                            let mutation = if let Some(planning) = mutation_planning {
-                                let entrance =
-                                    source.management_entrance().map_err(contract_error)?;
-                                let documents = planning
-                                    .derive_document_storage_lease()
-                                    .map_err(provider_error)?;
-                                let request = crate::mv::domain::staged_create::keyed_request(
-                                    &documents,
-                                    current.view.table.clone(),
-                                    current.view.object_id.clone(),
-                                    context.clone(),
-                                );
-                                entrance
-                                    .reconcile_named_publications(current, &documents, request)
-                                    .await
-                                    .map_err(provider_error)?;
-                                Some((entrance, planning.control_runtime_id()))
-                            } else {
-                                None
-                            };
-                            let ready = source
-                                .readiness()
-                                .in_requests(Arc::clone(&services.requests));
-                            let projection = ready
-                                .observe_named_current_and_install(
-                                    crate::mv::domain::lake_rebuild::NamedCurrent(current.clone()),
-                                    context,
-                                )
+                        let ready = source
+                            .readiness()
+                            .in_requests(Arc::clone(&services.requests));
+                        let identity = crate::mv::domain::lake_rebuild::IdentityObservation {
+                            planning,
+                            public,
+                            target,
+                        };
+                        Response::ResolveIdentity(
+                            ready
+                                .resolve_id(&identity, context)
                                 .await
-                                .map_err(projection_error)?;
-                            if let Some((entrance, runtime_id)) = mutation {
-                                entrance.bind_named_current(current, runtime_id);
-                            }
-                            Ok(projection)
-                        }
-                        .await;
-                        Response::InstallNamedCurrent(Box::new(result))
+                                .map_err(projection_error),
+                        )
                     }
                     Request::ObserveCurrent {
                         documents,
@@ -704,7 +622,6 @@ impl MvRefreshPreparationIo {
                         Response::AggregateStateObservedBarrier(result)
                     }
                     Request::ResetStorage {
-                        source,
                         planning,
                         observed,
                         operation_id,
@@ -719,7 +636,6 @@ impl MvRefreshPreparationIo {
                         drop(gate);
                         Response::ResetStorage(
                             super::reset_io::reset_storage(
-                                &source,
                                 &planning,
                                 &observed,
                                 operation_id,
@@ -727,9 +643,6 @@ impl MvRefreshPreparationIo {
                                 context,
                                 &effects,
                                 *cleanup,
-                                async {
-                                    let _ = services.cancellation.cancelled().await;
-                                },
                             )
                             .await,
                         )
@@ -752,6 +665,7 @@ impl MvRefreshPreparationIo {
                             .expect("original MV gate outlives private state creation");
                         let original = gate.reset_state.clone();
                         let receiving = gate.reset_state_receiving.clone();
+                        let activity = gate.activity().cloned();
                         drop(gate);
                         let result = async {
                             let staged = planning
@@ -771,6 +685,9 @@ impl MvRefreshPreparationIo {
                             creator
                                 .create(
                                     &PrivateAggregateCreateInput {
+                                        activity: activity.as_ref().ok_or_else(|| {
+                                            contract_error("MV reset has no registered activity")
+                                        })?,
                                         host: source.typed_connector_control(),
                                         planning: &planning,
                                         origin,
@@ -794,31 +711,18 @@ impl MvRefreshPreparationIo {
                         Response::CreateResetState(Box::new(result))
                     }
                     Request::Admit {
-                        source,
                         planning_pin,
                         projection,
-                        management_dependencies,
                         id,
                         context,
                     } => {
-                        let result = match source.management_entrance() {
-                            Ok(entrance) => {
-                                crate::mv::domain::staged_create::admit_mv_publication_async_in(
-                                    entrance,
-                                    &planning_pin,
-                                    &projection,
-                                    management_dependencies,
-                                    id,
-                                    &context,
-                                    async {
-                                        let _ = services.cancellation.cancelled().await;
-                                    },
-                                    &admission,
-                                )
-                                .await
-                            }
-                            Err(error) => Err(contract_error(error)),
-                        };
+                        let result = crate::mv::domain::staged_create::admit_mv_publication_in(
+                            &planning_pin,
+                            &projection,
+                            id,
+                            &context,
+                            &admission,
+                        );
                         Response::Admit(result)
                     }
                     Request::CompleteTableObservation {
@@ -1098,25 +1002,30 @@ impl MvRefreshPreparationIo {
         }
     }
 
-    pub(crate) async fn install_named_current(
+    pub(crate) async fn statement_projection(
         &self,
         source: &IcebergMvCorePorts,
-        observed: MvKeyedObservedCurrentDocuments,
-        mutation_planning: Option<&ConnectorControlPlanningPin>,
+        observed: &MvKeyedObservedCurrentDocuments,
+        binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
         context: ConnectorRequestContext,
     ) -> Result<StoredKeyedMvProjection, MvApplicationError> {
-        match self
-            .exchange(Request::InstallNamedCurrent {
+        let facts=novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(observed.clone()).map_err(contract_error)?;
+        let Response::ResolveIdentity(id) = self
+            .exchange(Request::ResolveIdentity {
                 source: source.clone(),
-                observed: Box::new(crate::mv::domain::lake_rebuild::NamedCurrent(observed)),
-                mutation_planning: mutation_planning.cloned(),
+                planning: binding.planning_pin().clone(),
+                target: observed.management_target.clone(),
+                public: binding
+                    .require_public_view()
+                    .map_err(provider_error)?
+                    .clone(),
                 context,
             })
             .await
-        {
-            Response::InstallNamedCurrent(result) => *result,
-            _ => panic!("named MV Current installation response changed kind"),
-        }
+        else {
+            panic!("MV identity response changed kind")
+        };
+        Ok(StoredKeyedMvProjection { mv_id: id?, facts })
     }
 
     pub(crate) async fn observe_current(
@@ -1183,7 +1092,6 @@ impl MvRefreshPreparationIo {
     }
     pub(crate) async fn admit(
         &self,
-        source: &IcebergMvCorePorts,
         planning_pin: &ConnectorControlPlanningPin,
         projection: &StoredKeyedMvProjection,
         id: novarocks_connector_types::LakePublicationId,
@@ -1191,12 +1099,8 @@ impl MvRefreshPreparationIo {
     ) -> Result<AdmittedMvPublication, MvApplicationError> {
         let Response::Admit(result) = self
             .exchange(Request::Admit {
-                source: source.clone(),
                 planning_pin: planning_pin.clone(),
                 projection: projection.clone(),
-                management_dependencies: projection
-                    .facts
-                    .management_dependencies(planning_pin.control_runtime_id()),
                 id,
                 context: context.clone(),
             })

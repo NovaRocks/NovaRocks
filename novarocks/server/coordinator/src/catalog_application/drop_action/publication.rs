@@ -42,7 +42,6 @@ use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, DropP
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, ConnectorTableObjectId,
 };
-use novarocks_mv::management::{ManagedMvTarget, MvManagementPhase, PublicMvMutationKey};
 
 pub(super) async fn run(
     input: Input,
@@ -84,41 +83,17 @@ async fn captured_id(
 fn require_no_known_write(
     input: &Input,
     table: &ConnectorTableIdentity,
-    object: Option<&ConnectorTableObjectId>,
+    object: &ConnectorTableObjectId,
 ) -> Result<(), CommandError> {
-    let management = input.executor.mv_readiness().management();
-    let activity = management.activity_observation(table);
-    let unsettled = matches!(
-        management.management_phase(table),
-        MvManagementPhase::Managing
-            | MvManagementPhase::AwaitingCreateBinding
-            | MvManagementPhase::AwaitingEffectSettlement { .. }
-            | MvManagementPhase::AwaitingConvergence
-    );
-    let retained = if let Some(object) = object {
-        let catalog = input
-            .pin
-            .binding()
-            .catalog_handle()
-            .map_err(command_error_from_connector)?
-            .clone();
-        let target =
-            ManagedMvTarget::try_new(catalog, table.clone(), object.clone()).map_err(|error| {
-                command_error_from_connector(ConnectorError::new(
-                    ConnectorErrorKind::Internal,
-                    error.to_string(),
-                ))
-            })?;
-        management
-            .observed_unsettled_effect_count(&target)
-            .is_some_and(|count| count != 0)
-    } else {
-        false
-    };
-    if activity.active || activity.waiting != 0 || activity.stopping || unsettled || retained {
+    if input
+        .executor
+        .mv_readiness()
+        .activity()
+        .protects(table, object)
+    {
         return Err(CommandError::new(
             CommandErrorKind::Conflict,
-            "The MV storage object has locally observed activity or an unsettled effect",
+            "The MV storage object has locally observed activity",
         ));
     }
     Ok(())
@@ -131,7 +106,6 @@ async fn drop_private(
     requests: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
-    require_no_known_write(input, target, None)?;
     let expected = match captured_id(&input.pin, target, context).await {
         Ok(object) => object,
         Err(error) if input.if_exists && error.kind() == ConnectorErrorKind::NotFound => {
@@ -142,9 +116,9 @@ async fn drop_private(
     let proof = confirm_private_mv_drop(&input.pin, target, &expected, context.clone())
         .await
         .map_err(command_error_from_connector)?;
-    require_no_known_write(input, target, Some(&expected))?;
+    require_no_known_write(input, target, &expected)?;
     if let Some(owner) = proof.storage_owner() {
-        require_no_known_write(input, &owner.table, Some(&owner.object_id))?;
+        require_no_known_write(input, &owner.table, &owner.object_id)?;
     }
     let (observed, _owner) = proof.into_parts();
     let documents = input
@@ -312,30 +286,17 @@ async fn drop_public_view(
     readiness: Option<&crate::mv::domain::readiness::MvReadinessExecution>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
-    let catalog = input
-        .pin
-        .binding()
-        .catalog_handle()
-        .map_err(command_error_from_connector)?
-        .clone();
-    let _activity = input
+    let activity = input
         .executor
         .mv_readiness()
-        .management()
-        .acquire_public_mv_mutation(
-            [
-                PublicMvMutationKey::Name(original.identity.clone()),
-                PublicMvMutationKey::View {
-                    catalog,
-                    uuid: original.version.uuid,
-                },
-            ],
-            async {
-                input.cancellation.cancelled().await;
-            },
-        )
-        .await
-        .map_err(|error| CommandError::from_failure_cause(SharedFailureCause::new(error)))?;
+        .activity()
+        .begin()
+        .map_err(|_| {
+            CommandError::new(
+                CommandErrorKind::Conflict,
+                "MV activity admission is closed",
+            )
+        })?;
     let Some(view) =
         observe_public_view(&input.pin, original.identity.clone(), context.clone(), None)
             .await
@@ -355,6 +316,9 @@ async fn drop_public_view(
             None
         }
     };
+    if let Some(storage) = &storage {
+        activity.protect(&storage.result, &storage.object);
+    }
     let committed = dispatch(
         input,
         ConnectorCatalogMutationOperation::MaterializedView(

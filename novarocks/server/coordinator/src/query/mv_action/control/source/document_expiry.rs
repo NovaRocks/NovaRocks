@@ -33,11 +33,8 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorInstanceId;
 use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
 use novarocks_failure_types::BoundedDetail;
-use novarocks_mv::{
-    management::{EffectScope, ManagementRequest},
-    persistence::{
-        documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
-    },
+use novarocks_mv::persistence::{
+    documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
 
@@ -115,41 +112,18 @@ impl ControlSource {
         let documents = planning
             .derive_document_storage_lease()
             .map_err(connector)?;
-        let entrance = body.input.ports.management_entrance().map_err(invalid)?;
         let runtime = planning.control_runtime_id();
         let dependencies = initial.management_dependencies(runtime);
-        entrance.bind_named_current(&initial, runtime);
         let table = initial.view.table.clone();
         let object_id = initial.view.object_id.clone();
-        let request = ManagementRequest::try_new(
-            catalog.clone(),
-            table.clone(),
-            Some(object_id.clone()),
-            ConnectorDocumentManagementOperation::SingleTargetUpdate,
-            Some(dependencies.clone()),
-            EffectScope::CATALOG_COMMIT,
-        )
-        .map_err(invalid)?;
-        let admission = entrance
-            .acquire_async(request, async {
-                tokio::select! {
-                    _ = self.cancelled_or_refused(body.cancel.clone()) => {},
-                    _ = context.stop().stopped() => {},
-                    _ = tokio::time::sleep_until(context.deadline().into()) => {},
-                    _ = claim.closed() => {},
-                }
-            })
-            .await;
+        body.input.activity.protect(&table, &object_id);
         context
             .original_operation_control()
             .check_active()
             .map_err(connector)?;
         self.check_business_refusal()?;
         claim.ensure_active(&context).map_err(invalid)?;
-        body.management = Some(admission.map_err(invalid)?);
-
-        // FIFO admission can outlive another writer. Re-observe the exact
-        // public version and capture the full history in a fresh request.
+        // Confirm the exact public version and capture history before dispatch.
         let context = context.after_external_effect();
         if observe(&planning, &identity, context.clone()).await? != public {
             return Err(invalid(

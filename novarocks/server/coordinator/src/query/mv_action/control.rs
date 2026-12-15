@@ -174,17 +174,11 @@ impl MvControlStepOriginal {
         mut result: Result<(), MvPhaseFailure>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
         if let Some(source) = &self.source {
-            if let Err(error) = source.finish_management()
-                && result.is_ok()
-            {
-                result = Err(super::step::product_failure(error.into_product_error()));
-            }
             if result.is_ok()
                 && let Some(error) = source.finalization_failure()
             {
                 result = Err(super::step::product_failure(error.into_product_error()));
             }
-            source.release_activity();
         }
         self.selected = Some(result.clone());
         Poll::Ready(result)
@@ -298,7 +292,9 @@ impl MvControlStepOriginal {
             return self.select(Ok(()));
         }
         // NoOp has no necessary Current authority and no false committed marker.
-        if matches!(self.request, MvControlRequest::PublicView { .. }) || !source.applied() {
+        if matches!(self.request, MvControlRequest::PublicView { ref action, .. } if !matches!(action, PublicMvDdl::Rename { .. }))
+            || !source.applied()
+        {
             return self.select(Ok(()));
         }
         if matches!(self.request, MvControlRequest::Drop { .. }) {

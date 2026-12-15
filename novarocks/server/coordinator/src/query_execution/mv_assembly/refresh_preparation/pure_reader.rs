@@ -229,7 +229,6 @@ async fn prepare_refresh_inner(
             AggregateResultPublication::AdvanceProgress { state_snapshot } => {
                 let (write, admitted) = prepare_aggregate_metadata_publication(
                     io,
-                    source,
                     &private,
                     &plan.contract,
                     &request.attempt,
@@ -918,7 +917,6 @@ async fn prepare_coordinator_first_refresh_write(
     };
     let mut admitted_publication = io
         .admit(
-            source,
             &planning_pin,
             projection,
             attempt.publication_id,
@@ -1365,7 +1363,6 @@ pub(crate) async fn prepare_aggregate_result(
     if let AggregateResultPublication::AdvanceProgress { state_snapshot } = continuation {
         let (write, admitted) = prepare_aggregate_metadata_publication(
             io,
-            source,
             private,
             &prepared.result_contract,
             attempt,
@@ -1390,7 +1387,6 @@ pub(crate) async fn prepare_aggregate_result(
         .ok_or("Aggregate result replacement has no SQL state layout")?;
     let (intent, admitted) = prepare_aggregate_result_admission(
         io,
-        source,
         private,
         &prepared.result_contract,
         attempt,
@@ -1450,7 +1446,6 @@ pub(crate) async fn prepare_aggregate_result(
 
 async fn prepare_aggregate_metadata_publication(
     io: &MvRefreshPreparationIo,
-    source: &IcebergMvCorePorts,
     private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
@@ -1461,7 +1456,6 @@ async fn prepare_aggregate_metadata_publication(
 ) -> Result<(PreparedMvMetadataOnlyWrite, AdmittedMvDataPublication), PreparationError> {
     let (intent, admitted) = prepare_aggregate_result_admission(
         io,
-        source,
         private,
         contract,
         attempt,
@@ -1483,7 +1477,6 @@ async fn prepare_aggregate_metadata_publication(
 
 async fn prepare_aggregate_result_admission(
     io: &MvRefreshPreparationIo,
-    source: &IcebergMvCorePorts,
     private: &crate::mv::domain::iceberg_refresh::async_preparation::PlannedPrivateAggregateRefresh,
     contract: &RefreshPlanContract,
     attempt: &MvRefreshAttemptIdentity,
@@ -1497,7 +1490,6 @@ async fn prepare_aggregate_result_admission(
     use crate::query_execution::mv_assembly::aggregate_state_write::aggregate_publication_bases;
     let mut admission = io
         .admit(
-            source,
             private.result_target.planning_pin(),
             &private.result,
             attempt.publication_id,
@@ -1590,7 +1582,6 @@ async fn prepare_metadata_only_publication(
     let storage = target_binding.identity();
     let admitted = io
         .admit(
-            source,
             target_binding.planning_pin(),
             projection,
             attempt.publication_id,
@@ -2432,7 +2423,6 @@ async fn prepare_coordinator_incremental_write(
         )?;
         let admitted_publication = io
             .admit(
-                source,
                 target_binding.planning_pin(),
                 rewrite.mv_definition.as_ref(),
                 attempt.publication_id,
@@ -2658,7 +2648,6 @@ async fn prepare_canonical_incremental_write(
     )?;
     let admitted_publication = io
         .admit(
-            source,
             target_binding.planning_pin(),
             rewrite.mv_definition.as_ref(),
             attempt.publication_id,

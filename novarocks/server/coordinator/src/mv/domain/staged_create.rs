@@ -28,6 +28,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_api::connector::document_storage::{
     ConnectorDocumentManagementAdmission, ConnectorDocumentManagementAdmissionRequest,
     ConnectorDocumentManagementOperation, ConnectorDocumentPublicationSlotUpdate,
@@ -38,11 +39,7 @@ use novarocks_connector_types::{
     CatalogHandle, ConnectorExactSemanticRevision, ConnectorMutationOperationId,
     ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
 };
-use novarocks_mv::management::{
-    EffectDisposition, EffectIdentity, EffectResponsibility, EffectScope, ManagedMvTarget,
-    ManagementDependencySet, ManagementEntrance, ManagementEntranceObligation, ManagementRequest,
-    ManagementTimestamp, ProcessIncarnation,
-};
+use novarocks_mv::management::{EffectDisposition, ManagedMvTarget, StatementMutation};
 use novarocks_mv::persistence::codec::InterpretationDocument;
 use novarocks_mv::persistence::definition::MvAcceleratorSourceRevision;
 use novarocks_mv::persistence::publication_facts::MvPublicationInputs;
@@ -60,10 +57,6 @@ pub(crate) use current_metadata_cpu::{
     new_current_metadata_capture,
 };
 
-pub(crate) fn now_management_timestamp() -> Result<ManagementTimestamp, String> {
-    now_unix_millis().map(ManagementTimestamp::from_unix_millis)
-}
-
 pub(crate) fn now_unix_millis() -> Result<u64, String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -73,7 +66,6 @@ pub(crate) fn now_unix_millis() -> Result<u64, String> {
 
 /// Borrowed services for one original Current projection; owns no request state.
 pub(crate) struct CurrentProjectionServices<'a> {
-    pub(crate) entrance: &'a ManagementEntrance,
     pub(crate) readiness: &'a crate::mv::domain::readiness::MvReadinessExecution,
     pub(crate) connector_control:
         &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
@@ -84,16 +76,16 @@ pub(crate) struct CurrentProjectionServices<'a> {
 /// Observe and install through the caller's original request view. The caller
 /// keeps `registration` and this exact F in its stable Action/Management source;
 /// a returned business result does not close the registration child.
-async fn install_current_projection_async_in(
+pub(crate) async fn install_current_projection_async_in(
     services: CurrentProjectionServices<'_>,
     catalog: CatalogHandle,
     target: novarocks_mv::product::MvTarget,
     operation_id: uuid::Uuid,
     context: ConnectorRequestContext,
     public: Option<&novarocks_connector_types::ConnectorCurrentView>,
+    expected: &ConnectorTableObjectId,
 ) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
     let CurrentProjectionServices {
-        entrance,
         readiness,
         connector_control,
         metadata_cpu,
@@ -101,93 +93,22 @@ async fn install_current_projection_async_in(
     } = services;
     let request = MvCurrentProjectionRequest::try_new(catalog, target, context)?;
     let source = OriginalManagedTargetCurrentSource {
-        entrance,
+        expected,
         connector_control,
         metadata_cpu,
         registration,
         public,
     };
-    readiness
+    use novarocks_mv::readiness::MvKeyedProjectionInstallOutcome as Outcome;
+    match readiness
         .observe_current_and_install(operation_id, request, &source)
-        .await
-        .map(|_| ())
-}
-
-pub(crate) async fn install_created_current_projection_async_in(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
-    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
-    catalog: CatalogHandle,
-    target: novarocks_mv::product::MvTarget,
-    operation_id: uuid::Uuid,
-    context: ConnectorRequestContext,
-    metadata_cpu: &CurrentProjectionMetadataCpu,
-    registration: &CurrentProjectionCapture,
-    public: Option<&novarocks_connector_types::ConnectorCurrentView>,
-) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
-    install_current_projection_async_in(
-        CurrentProjectionServices {
-            entrance,
-            readiness,
-            connector_control,
-            metadata_cpu,
-            registration,
-        },
-        catalog,
-        target,
-        operation_id,
-        context,
-        public,
-    )
-    .await
-}
-
-pub(crate) async fn install_admitted_current_projection_async_in(
-    entrance: &ManagementEntrance,
-    readiness: &crate::mv::domain::readiness::MvReadinessExecution,
-    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
-    catalog: CatalogHandle,
-    target: novarocks_mv::product::MvTarget,
-    operation_id: uuid::Uuid,
-    context: ConnectorRequestContext,
-    metadata_cpu: &CurrentProjectionMetadataCpu,
-    registration: &CurrentProjectionCapture,
-    public: Option<&novarocks_connector_types::ConnectorCurrentView>,
-) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
-    install_current_projection_async_in(
-        CurrentProjectionServices {
-            entrance,
-            readiness,
-            connector_control,
-            metadata_cpu,
-            registration,
-        },
-        catalog,
-        target,
-        operation_id,
-        context,
-        public,
-    )
-    .await
-}
-
-pub(crate) async fn install_published_current_projection_async_in(
-    services: CurrentProjectionServices<'_>,
-    catalog: CatalogHandle,
-    target: novarocks_mv::product::MvTarget,
-    operation_id: uuid::Uuid,
-    context: ConnectorRequestContext,
-    public: &novarocks_connector_types::ConnectorCurrentView,
-) -> Result<(), novarocks_mv::readiness::MvProjectionError> {
-    install_current_projection_async_in(
-        services,
-        catalog,
-        target,
-        operation_id,
-        context,
-        Some(public),
-    )
-    .await
+        .await?
+    {
+        Outcome::Installed(_) | Outcome::Unchanged(_) | Outcome::Superseded => Ok(()),
+        _ => Err(current_projection_conflict(
+            "MV Current could not install the original target",
+        )),
+    }
 }
 
 pub(crate) fn keyed_request(
@@ -302,7 +223,7 @@ impl CurrentProjectionCapture {
 
 struct OriginalManagedTargetCurrentSource<'a> {
     public: Option<&'a novarocks_connector_types::ConnectorCurrentView>,
-    entrance: &'a ManagementEntrance,
+    expected: &'a ConnectorTableObjectId,
     connector_control: &'a dyn novarocks_connector_api::connector::ConnectorControlResolver,
     metadata_cpu: &'a CurrentProjectionMetadataCpu,
     registration: &'a CurrentProjectionCapture,
@@ -316,10 +237,7 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
         &self,
         request: novarocks_mv::readiness::MvCurrentProjectionRequest,
     ) -> Result<
-        (
-            novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-            novarocks_mv::management::MvCurrentManagementAdmission,
-        ),
+        novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
         novarocks_mv::readiness::MvProjectionError,
     > {
         use novarocks_mv::readiness::{MvProjectionError, MvProjectionErrorKind};
@@ -366,36 +284,42 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
             .await
             .map_err(current_metadata_cpu::CaptureFailure::into_projection)?;
         validate_current_capture_target(&table, &binding).map_err(conflict)?;
+        if &binding.object_id != self.expected {
+            return Err(current_projection_conflict(
+                "MV Current storage was replaced",
+            ));
+        }
         let public = self
             .public
             .ok_or_else(|| conflict("MV Current lacks its observed public view".into()))?;
-        let observed =
-            current_for_captured_view(&lease, &binding, public, request.context().clone())?
-                .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
-        let admission = self
-            .entrance
-            .bind_named_current(&observed, lease.control_runtime_id());
-        Ok((observed, admission))
+        let observed_public =
+            crate::catalog_application::query_catalog::relation::observe_public_view(
+                &lease,
+                public.identity.clone(),
+                request.context().clone(),
+                None,
+            )
+            .await
+            .map_err(current_projection_connector)?
+            .filter(|actual| actual.version.uuid == public.version.uuid)
+            .ok_or_else(|| conflict("MV public view disappeared or was replaced".into()))?;
+        let observed = current_for_captured_view(
+            &lease,
+            &binding,
+            &observed_public,
+            request.context().clone(),
+        )?
+        .ok_or_else(|| conflict("CREATE storage has no managed MV root".into()))?;
+        Ok(observed)
     }
 }
 
-/// One admitted MV publication: the management lease it commits under and the
-/// provider admission its declaration is built from.
-///
-/// The lease is held for the whole publication. Dropping it without an
-/// explicit terminal records `CommitUnknown`, which is the conservative answer
-/// when nobody could say whether the commit happened.
+/// One statement owns the original Provider admission and exact dispatch.
 pub(crate) struct AdmittedMvPublication {
-    management: ManagementEntranceObligation,
+    mutation: StatementMutation,
     admission: ConnectorDocumentManagementAdmission,
-    /// The exact target and incarnation this publication took responsibility
-    /// under, so the responsibility it dispatches cannot name another.
     managed_target: ManagedMvTarget,
-    incarnation: ProcessIncarnation,
-    /// The exact D/L generation the entrance admitted this publication
-    /// against. P references both revisions, so they are retained here rather
-    /// than re-read at commit time, where they could name a later generation
-    /// than the one this publication was admitted for.
+    /// The original D/L generation is retained for this publication.
     source_revision: MvAcceleratorSourceRevision,
     /// Logical cardinality of that same admitted P, not physical file totals.
     previous_logical_rows: Option<u64>,
@@ -571,15 +495,9 @@ impl AdmittedMvPublication {
         &mut self,
         publication_id: LakePublicationId,
     ) -> Result<(), String> {
-        self.management
-            .mark_dispatched(EffectResponsibility::new(
-                EffectIdentity::from_bytes(publication_id.to_bytes()),
-                self.managed_target.clone(),
-                self.incarnation.clone(),
-                EffectScope::CATALOG_COMMIT,
-                now_management_timestamp()?,
-            ))
-            .map_err(|error| format!("dispatch the MV publication effect: {error:?}"))
+        self.mutation
+            .dispatch(publication_id.to_bytes())
+            .map_err(str::to_owned)
     }
 
     fn publication_binding(&self) -> &novarocks_mv::persistence::codec::BindingDocument {
@@ -719,22 +637,27 @@ impl AdmittedMvPublication {
     /// Close either the local admission or the dispatched publication with
     /// its actual outcome. A pre-dispatch refusal owns no external effect.
     pub(crate) fn record_unknown_publication(
-        self,
+        mut self,
         publication_id: LakePublicationId,
         original: &novarocks_connector_api::connector::ExternalMutationEvidence,
         observation: Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
     ) -> Result<(), String> {
-        self.management
-            .record_unknown_publication(publication_id, original, observation)
-            .map_err(|error| format!("retain original MV publication evidence: {error:?}"))
+        use novarocks_connector_api::connector::{CommitConclusion, UnknownCommitIdentity};
+        if self.admission.operation_id().to_bytes()!=publication_id.to_bytes()
+ || self.managed_target.table().instance_id != original.descriptor().instance_id
+ || observation.as_ref().is_some_and(|observed| {
+ observed.publication_id!=publication_id || matches!(observed.conclusion,CommitConclusion::Committed(_))
+ || !matches!(&observed.evidence.identity,UnknownCommitIdentity::SnapshotDispatch(dispatch)
+ if dispatch.operation_id==original.operation_id() && &dispatch.target==self.managed_target.object_id()
+ && !dispatch.records.is_empty() && observed.evidence.preselected_snapshot>0)
+ }) {return Err("MV publication evidence does not identify the original dispatch".into());}
+        self.mutation
+            .finish(EffectDisposition::CommitUnknown)
+            .map_err(str::to_owned)
     }
 
-    pub(crate) fn record_terminal(self, disposition: EffectDisposition) -> Result<(), String> {
-        self.management
-            .record_publication_terminal(disposition)
-            .map_err(|error| {
-                format!("record the MV publication terminal responsibility: {error:?}")
-            })
+    pub(crate) fn record_terminal(mut self, disposition: EffectDisposition) -> Result<(), String> {
+        self.mutation.finish(disposition).map_err(str::to_owned)
     }
 }
 
@@ -915,12 +838,7 @@ impl std::fmt::Debug for AdmittedMvDataPublication {
 }
 
 /// The preparation Action owns this receiving slot before polling admission.
-/// Its future only borrows the slot; neither a refusal nor an unwinding foreign
-/// admission call can drop the only granted management lease.
-///
-/// The Action must retain the slot through the original future's actual exit
-/// (including its raw-health path). This slot does not grant publication or
-/// Current authority: only the original entrance and document lease do that.
+/// The Action retains the input, original request and exact refusal through actual exit.
 pub(crate) struct MvPublicationAdmissionReceiving {
     input: std::sync::OnceLock<MvPublicationAdmissionInput>,
     document: std::sync::OnceLock<MvPublicationAdmissionDocument>,
@@ -928,10 +846,8 @@ pub(crate) struct MvPublicationAdmissionReceiving {
 }
 
 struct MvPublicationAdmissionInput {
-    entrance: ManagementEntrance,
     planning: ConnectorControlPlanningPin,
     projection: novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
-    management_dependencies: ManagementDependencySet,
     publication_id: LakePublicationId,
     context: ConnectorRequestContext,
 }
@@ -944,17 +860,13 @@ struct MvPublicationAdmissionDocument {
 #[derive(Default)]
 struct MvPublicationAdmissionBody {
     claimed: bool,
-    management: Option<ManagementEntranceObligation>,
     prepared: Option<MvPublicationAdmissionParts>,
     result: Option<Result<AdmittedMvPublication, super::application::MvApplicationError>>,
     taken: bool,
 }
 
-// All potentially failing or allocating preparation precedes the final move
-// of the original management lease. Finishing these parts only moves fields.
 struct MvPublicationAdmissionParts {
     managed_target: ManagedMvTarget,
-    incarnation: ProcessIncarnation,
     source_revision: MvAcceleratorSourceRevision,
     previous_logical_rows: Option<u64>,
     interpretation: InterpretationDocument,
@@ -964,16 +876,11 @@ struct MvPublicationAdmissionParts {
 }
 
 impl MvPublicationAdmissionParts {
-    fn finish(
-        self,
-        management: ManagementEntranceObligation,
-        admission: ConnectorDocumentManagementAdmission,
-    ) -> AdmittedMvPublication {
+    fn finish(self, admission: ConnectorDocumentManagementAdmission) -> AdmittedMvPublication {
         AdmittedMvPublication {
-            management,
+            mutation: StatementMutation::new(admission.operation_id().to_bytes()),
             admission,
             managed_target: self.managed_target,
-            incarnation: self.incarnation,
             source_revision: self.source_revision,
             previous_logical_rows: self.previous_logical_rows,
             interpretation: self.interpretation,
@@ -1022,8 +929,6 @@ impl MvPublicationAdmissionReceiving {
             .body
             .lock()
             .expect("MV publication admission receiving");
-        // Do not retire the management turn while the failure is being passed
-        // back to the Action. Its stable slot remains the only lease owner.
         assert!(body.result.is_none() && !body.taken);
         body.result = Some(Err(error));
     }
@@ -1060,24 +965,18 @@ impl MvPublicationAdmissionReceiving {
     }
 }
 
-/// Admits the data publication on the original management and Provider leases.
-pub(crate) async fn admit_mv_publication_async_in(
-    entrance: &ManagementEntrance,
+pub(crate) fn admit_mv_publication_in(
     planning: &ConnectorControlPlanningPin,
     projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
-    management_dependencies: ManagementDependencySet,
     publication_id: LakePublicationId,
     context: &ConnectorRequestContext,
-    cancelled: impl std::future::Future<Output = ()> + Send,
     receiving: &MvPublicationAdmissionReceiving,
 ) -> Result<(), super::application::MvApplicationError> {
     use super::application::{MvApplicationError, MvApplicationErrorKind};
     receiving.claim()?;
     let input = MvPublicationAdmissionInput {
-        entrance: entrance.clone(),
         planning: planning.clone(),
         projection: projection.clone(),
-        management_dependencies,
         publication_id,
         context: context.clone(),
     };
@@ -1085,7 +984,7 @@ pub(crate) async fn admit_mv_publication_async_in(
         unreachable!("single claimed MV admission input")
     }
     let input = receiving.input.get().expect("installed MV admission input");
-    let run: Result<(), super::application::MvApplicationError> = async {
+    let run: Result<(), super::application::MvApplicationError> = (|| {
         let catalog = input
             .planning
             .binding()
@@ -1095,37 +994,13 @@ pub(crate) async fn admit_mv_publication_async_in(
             })?
             .clone();
         let source = input.projection.facts.source_revision();
-        let request = ManagementRequest::try_new(
-            catalog.clone(),
-            source.target.clone(),
-            Some(source.target_object_id.clone()),
-            ConnectorDocumentManagementOperation::Publication,
-            Some(input.management_dependencies.clone()),
-            EffectScope::CATALOG_COMMIT,
-        )
-        .map_err(|error| {
-            MvApplicationError::new(
-                MvApplicationErrorKind::Engine,
-                format!("build the MV publication admission request: {error:?}"),
-            )
-        })?;
-        let management = input
-            .entrance
-            .acquire_async(request, cancelled)
-            .await
+        input
+            .context
+            .original_operation_control()
+            .check_active()
             .map_err(|error| {
-                MvApplicationError::new(
-                    MvApplicationErrorKind::Engine,
-                    format!("admit the MV publication through the management entrance: {error:?}"),
-                )
+                MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
             })?;
-        // This is the first operation after the gate returns its lease. The
-        // subsequent document author cannot unwind through a temporary owner.
-        receiving
-            .body
-            .lock()
-            .expect("MV publication admission receiving")
-            .management = Some(management);
         let document_lease = input
             .planning
             .derive_document_storage_lease()
@@ -1157,7 +1032,6 @@ pub(crate) async fn admit_mv_publication_async_in(
         })?;
         let parts = MvPublicationAdmissionParts {
             managed_target,
-            incarnation: input.entrance.incarnation().clone(),
             source_revision: source.clone(),
             previous_logical_rows: input
                 .projection
@@ -1201,14 +1075,9 @@ pub(crate) async fn admit_mv_publication_async_in(
             .lock()
             .expect("MV publication admission receiving");
         let parts = body.prepared.take().expect("prepared MV admission parts");
-        let management = body
-            .management
-            .take()
-            .expect("original MV management lease");
-        body.result = Some(Ok(parts.finish(management, admission)));
+        body.result = Some(Ok(parts.finish(admission)));
         Ok(())
-    }
-    .await;
+    })();
     if let Err(error) = &run {
         receiving.refuse(error.clone());
     }
@@ -1266,148 +1135,12 @@ pub(crate) fn check_publication_base(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_mv::management::CreateIntent;
-
-    fn admission_wait_fixture() -> (
-        ManagementEntrance,
-        ConnectorControlPlanningPin,
-        novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
-        ConnectorRequestContext,
-    ) {
-        use novarocks_connector_api::connector::*;
-        use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
-        use novarocks_mv::product::MvTarget;
-        let facts = super::super::test_admission::sample_keyed_projection(
-            MvTarget::from_parts(Some("ice"), "sales", "mv"),
-            Some(17),
-        );
-        let source = facts.source_revision();
-        let entrance = ManagementEntrance::new(
-            novarocks_mv::management::DeploymentOwner::parse("test-deployment").unwrap(),
-            ProcessIncarnation::parse("test-process").unwrap(),
-        );
-        let instance = source.target.instance_id.clone();
-        let binding =
-            novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8)
-                .with_catalog_properties(super::super::test_admission::catalog_properties(
-                    &instance,
-                ))
-                .unwrap();
-        let planning = ConnectorControlPlanningPin::new(Arc::new(binding), || {});
-        let context = ConnectorRequestContext::try_new(
-            std::time::Instant::now() + std::time::Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
-            4096,
-            65536,
-        )
-        .unwrap();
-        (
-            entrance,
-            planning,
-            StoredKeyedMvProjection { mv_id: 1, facts },
-            context,
-        )
-    }
-
-    fn admission_blocker_request(
-        planning: &ConnectorControlPlanningPin,
-        projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
-    ) -> ManagementRequest {
-        ManagementRequest::for_create_intent(
-            CreateIntent::try_new(
-                planning.binding().catalog_handle().unwrap().clone(),
-                projection.facts.source_revision().target.clone(),
-                EffectIdentity::from_bytes(*uuid::Uuid::now_v7().as_bytes()),
-            )
-            .unwrap(),
-            EffectScope::CATALOG_COMMIT,
-        )
-    }
-
-    #[tokio::test]
-    async fn publication_admission_wait_keeps_original_input_and_caller_cancellation() {
-        use std::future::{Future, pending};
-        use std::task::{Context, Poll};
-        let (entrance, planning, projection, context) = admission_wait_fixture();
-        let blocker = entrance
-            .acquire_async(admission_blocker_request(&planning, &projection), pending())
-            .await
-            .unwrap();
-        let receiving = MvPublicationAdmissionReceiving::new();
-        let publication_id = novarocks_connector_types::testkit::lake_publication_id();
-        let management_dependencies = projection
-            .facts
-            .management_dependencies(planning.control_runtime_id());
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let mut future = std::pin::pin!(admit_mv_publication_async_in(
-            &entrance,
-            &planning,
-            &projection,
-            management_dependencies.clone(),
-            publication_id,
-            &context,
-            async move { stopped.await.unwrap() },
-            &receiving,
-        ));
-        let mut cx = Context::from_waker(futures::task::noop_waker_ref());
-        assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
-        assert_eq!(
-            receiving.input.get().unwrap().publication_id,
-            publication_id
-        );
-        assert_eq!(&receiving.input.get().unwrap().projection, &projection);
-        assert!(receiving.body.lock().unwrap().management.is_none());
-        assert!(receiving.document.get().is_none());
-        // Reentry cannot make a second ticket or replace the original input.
-        assert!(
-            admit_mv_publication_async_in(
-                &entrance,
-                &planning,
-                &projection,
-                management_dependencies,
-                publication_id,
-                &context,
-                pending(),
-                &receiving,
-            )
-            .await
-            .is_err()
-        );
-        stop.send(()).unwrap();
-        let original = future.await.unwrap_err();
-        let mut target = None;
-        assert_eq!(
-            receiving.take_admitted_in(&mut target).unwrap_err(),
-            original
-        );
-        assert!(target.is_none());
-        assert!(receiving.document.get().is_none());
-        drop(blocker);
-        // The cancelled admission's original FIFO ticket has really retired.
-        let next = entrance
-            .acquire_async(admission_blocker_request(&planning, &projection), pending())
-            .await
-            .unwrap();
-        drop(next);
-    }
-
-    #[tokio::test]
-    async fn publication_admission_refusal_retains_same_cause_and_granted_turn() {
+    #[test]
+    fn publication_admission_refusal_retains_the_original_cause() {
         use super::super::application::{MvApplicationError, MvApplicationErrorKind};
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-        let (entrance, planning, projection, _) = admission_wait_fixture();
-        let granted = entrance
-            .acquire_async(
-                admission_blocker_request(&planning, &projection),
-                std::future::pending(),
-            )
-            .await
-            .unwrap();
         let receiving = MvPublicationAdmissionReceiving::new();
         receiving.claim().unwrap();
-        // Exercise lease custody using a real, undispatched entrance turn;
-        // this does not fabricate a publication admission or installed Current.
-        receiving.body.lock().unwrap().management = Some(granted);
         let failure = MvApplicationError::from_connector(
             MvApplicationErrorKind::Engine,
             ConnectorError::new(
@@ -1417,21 +1150,10 @@ mod tests {
         );
         let cause = failure.original_failure().unwrap().clone();
         receiving.refuse(failure);
-        let mut next = Box::pin(entrance.acquire_async(
-            admission_blocker_request(&planning, &projection),
-            std::future::pending(),
-        ));
-        assert!(futures::poll!(&mut next).is_pending());
         let mut target = None;
         let observed = receiving.take_admitted_in(&mut target).unwrap_err();
         assert_eq!(observed.original_failure(), Some(&cause));
         assert!(receiving.claim().is_err());
-        assert!(futures::poll!(&mut next).is_pending());
-        drop(receiving);
-        let actual_next = next
-            .await
-            .expect("lease exits only with its receiving owner");
-        drop(actual_next);
     }
 
     #[test]

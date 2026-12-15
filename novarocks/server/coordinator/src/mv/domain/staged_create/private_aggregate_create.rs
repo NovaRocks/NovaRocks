@@ -87,6 +87,7 @@ pub(crate) struct PrivateAggregateCreate {
 }
 
 pub(crate) struct PrivateAggregateCreateInput<'a> {
+    pub(crate) activity: &'a novarocks_mv::activity::MvActivityRegistration,
     pub(crate) host: &'a Arc<novarocks_catalog::ConnectorControlHost>,
     pub(crate) planning: &'a ConnectorControlPlanningPin,
     pub(crate) origin: LakePublicationId,
@@ -232,6 +233,16 @@ impl PrivateAggregateCreate {
         let target = handle
             .document_target()
             .ok_or_else(|| invalid("aggregate state stage has no exact object"))?;
+        if target.target() != &table {
+            return Err(invalid("Aggregate state staged a different table").into());
+        }
+        register_staged_state(
+            input.activity,
+            input.result_table,
+            input.result_object,
+            &table,
+            target.object_id(),
+        );
         let version = bind_layout(layout, target)?;
         let binding = AggregateStateBinding {
             table_name,
@@ -749,5 +760,48 @@ fn check_finalization(
             &failure,
         )
         .into()),
+    }
+}
+
+fn register_staged_state(
+    activity: &novarocks_mv::activity::MvActivityRegistration,
+    result: &novarocks_connector_types::ConnectorTableIdentity,
+    result_id: &ConnectorTableObjectId,
+    state: &novarocks_connector_types::ConnectorTableIdentity,
+    state_id: &ConnectorTableObjectId,
+) {
+    activity.protect(result, result_id);
+    activity.protect(state, state_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn staged_state_is_protected_before_dispatch_even_without_a_visible_result() {
+        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
+        let table = |name: &'static str| ConnectorTableIdentity {
+            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            namespace: "db".into(),
+            table: name.into(),
+        };
+        let id = |value: &'static [u8]| {
+            ConnectorTableObjectId::try_new(bytes::Bytes::from_static(value)).unwrap()
+        };
+        let gate = novarocks_mv::activity::MvActivityGate::default();
+        let original = gate.begin().unwrap();
+        let registration = original.registration();
+        register_staged_state(
+            &registration,
+            &table("s"),
+            &id(b"s"),
+            &table("t"),
+            &id(b"t"),
+        );
+        assert!(gate.protects(&table("t"), &id(b"t")));
+        assert!(gate.protects(&table("s"), &id(b"s")));
+        assert!(!gate.protects(&table("t"), &id(b"other")));
+        drop(original);
+        assert!(!gate.protects(&table("t"), &id(b"t")));
     }
 }

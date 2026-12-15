@@ -74,25 +74,14 @@ impl ControlSource {
     pub(super) async fn prepare_public_drop(
         &self,
         body: &mut Body,
-        entrance: &ManagementEntrance,
         planning: &ConnectorControlPlanningPin,
         if_exists: bool,
     ) -> Result<(), MvProviderFailure> {
-        use novarocks_mv::management::PublicMvMutationKey;
         let identity = ConnectorViewIdentity {
             instance_id: planning.binding().descriptor().instance_id.clone(),
             namespace: self.target.namespace().into(),
             view: self.target.name().into(),
         };
-        body.public_mutation.push(
-            entrance
-                .acquire_public_mv_mutation(
-                    [PublicMvMutationKey::Name(identity.clone())],
-                    self.cancelled_or_refused(body.cancel.clone()),
-                )
-                .await
-                .map_err(|error| shared(SharedFailureCause::new(error)))?,
-        );
         self.check_business_refusal()?;
         let context =
             crate::connector::context_for_planning_pin_typed(planning, body.context.clone())
@@ -148,23 +137,6 @@ impl ControlSource {
         if !matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }) {
             return Err(drop_mv_not_found(&self.target, Some(view.kind)));
         }
-        let catalog = planning
-            .binding()
-            .catalog_handle()
-            .map_err(connector)?
-            .clone();
-        body.public_mutation.push(
-            entrance
-                .acquire_public_mv_mutation(
-                    [PublicMvMutationKey::View {
-                        catalog,
-                        uuid: view.version.uuid,
-                    }],
-                    self.cancelled_or_refused(body.cancel.clone()),
-                )
-                .await
-                .map_err(|error| shared(SharedFailureCause::new(error)))?,
-        );
         self.check_business_refusal()?;
         let storage = match observed_drop_storage(planning, &view, context).await {
             Ok(storage) => storage,
@@ -173,6 +145,11 @@ impl ControlSource {
                 None
             }
         };
+        if let Some(storage) = &storage {
+            body.input
+                .activity
+                .protect(&storage.result, &storage.object);
+        }
         body.operation = Some(ConnectorCatalogMutationOperation::MaterializedView(
             ConnectorMaterializedViewMutation::Drop {
                 view: identity,

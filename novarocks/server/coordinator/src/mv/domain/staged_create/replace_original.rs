@@ -23,7 +23,6 @@ use crate::query_execution::mv_assembly::create_preparation::ObservedMvReplaceme
 use novarocks_connector_api::connector::{
     CommitConclusion, ConnectorDocumentVersion, ConnectorTableRequest,
 };
-use novarocks_mv::management::EffectResponsibility;
 
 impl CreateOriginal {
     pub(super) fn reset_committed(&self) -> bool {
@@ -39,26 +38,9 @@ impl Body {
     ) -> Result<(), CreatePhaseFailure> {
         let current = &replacement.current;
         let original = ConnectorDocumentManagementOperation::Publication;
-        let runtime = self.input.planning.control_runtime_id();
-        self.entrance.bind_named_current(current, runtime);
-        let request = ManagementRequest::try_new(
-            self.catalog.clone(),
-            current.view.table.clone(),
-            Some(current.view.object_id.clone()),
-            original,
-            Some(current.management_dependencies(runtime)),
-            EffectScope::CATALOG_COMMIT,
-        )
-        .map_err(|error| invalid(format!("Prepare MV replacement admission: {error}")))?;
-        let cancellation = self.input.cancellation.clone();
-        let management = self
-            .entrance
-            .acquire_async(request, async move {
-                let _ = cancellation.cancelled().await;
-            })
-            .await
-            .map_err(CreatePhaseFailure::name_admission)?;
-        self.management = Some(Ok(management));
+        self.input
+            .activity
+            .protect(&current.view.table, &current.view.object_id);
         let admission = ConnectorDocumentManagementAdmissionRequest::try_new(
             self.document_storage.owner().clone(),
             self.catalog.clone(),
@@ -128,6 +110,7 @@ impl Body {
                 let prepared = child
                     .create(
                         &private_aggregate_create::PrivateAggregateCreateInput {
+                            activity: &self.input.activity,
                             host: self.input.ports.typed_connector_control(),
                             planning: &self.input.planning,
                             origin: LakePublicationId::try_from_uuid(self.input.operation_id)
@@ -183,6 +166,7 @@ impl Body {
             .document_storage
             .project_keyed_documents_from_observed(&original, self.input.context.clone())
             .map_err(|error| invalid(error.to_string()))?;
+        self.input.activity.protect(&view.table, &view.object_id);
         let owner = novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
             .map_err(provider)?;
         if !owner.as_ref().is_some_and(|owner| {
@@ -231,16 +215,14 @@ impl Body {
             .planning
             .derive_mutation_lease()
             .map_err(provider)?;
-        let responsibility = EffectResponsibility::new(
-            EffectIdentity::from_bytes(self.operation.to_bytes()),
-            replacement.current.management_target.clone(),
-            self.entrance.incarnation().clone(),
-            EffectScope::CATALOG_COMMIT,
-            super::super::now_management_timestamp().map_err(invalid)?,
-        );
-        self.management_mut()?
-            .mark_dispatched(responsibility)
-            .map_err(|error| invalid(error.to_string()))?;
+        if self.table != replacement.current.view.table
+            || self.catalog != *replacement.current.management_target.catalog()
+        {
+            return Err(invalid("MV replacement lost its original target").into());
+        }
+        self.mutation
+            .dispatch(self.operation.to_bytes())
+            .map_err(invalid)?;
         let call = lease
             .execute_operation_async_in(
                 self.operation,
