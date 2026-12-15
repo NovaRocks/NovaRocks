@@ -493,6 +493,7 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         })
     }
 
+    // Design: ADR-0330 (docs/adr/ADR-0330-separate-byte-layout-admission-row-demand-and-materialization.md)
     fn admit_selected_profile_observed(
         &self,
         selected: &FunctionBindingSelection,

@@ -34,3 +34,32 @@ fn uri_components_and_form_encoding() {
     check("url_encode", &[varchar("a +", 3)], varchar("a+%2B", 36));
     check("url_decode", &[text("a+%2B")], text("a +"));
 }
+
+#[test]
+fn malformed_escapes_and_utf8_have_distinct_outcomes() {
+    invalid(
+        "url_decode",
+        &[text("prefix%2")],
+        text(""),
+        "URLDecoder: incomplete trailing escape (%) pattern",
+    );
+    invalid(
+        "url_decode",
+        &[text("prefix%AG")],
+        text(""),
+        "URLDecoder: illegal hexadecimal digit in escape (%) pattern",
+    );
+    check("url_decode", &[text("%ED%A0%80%41+%C3%A9")], text("�A é"));
+    check("url_encode", &[text("~ /é")], text("%7E+%2F%C3%A9"));
+}
+
+#[test]
+fn long_uri_scans_and_form_conversion_can_stop_inside_one_value() {
+    let path = "abc".repeat(8192);
+    cancel_long_call(
+        "url_extract_path",
+        &[text(&format!("https://example.org/{path}"))],
+    );
+    cancel_long_call("url_decode", &[text(&"%41".repeat(8192))]);
+    cancel_long_call("url_encode", &[text(&path)]);
+}

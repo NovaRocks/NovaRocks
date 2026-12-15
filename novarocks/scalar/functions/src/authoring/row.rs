@@ -17,6 +17,15 @@
 
 //! Typed row functions. The framework binds readers and output storage once
 //! per invocation and applies the selected call's NULL and error contracts.
+//!
+//! Use `Variadic<Text>` or `Variadic<Bytes>` for a homogeneous suffix. A
+//! fresh iterator starts at the first suffix argument, including NULLs. The
+//! signature supplies the minimum arity. Declare strict positions separately.
+//! For offset output, `TextPreflight::Total` measures successful rows before
+//! writing. Keep validation in both paths because views skip that pass.
+//! Report invalid input through `RowFailure::Data` only on demand. Preserve
+//! cancellation, allocation and contract failures as call failures. Row
+//! reuse and per-position broadcast are independent of the writer strategy.
 
 use std::marker::PhantomData;
 use std::sync::Arc;

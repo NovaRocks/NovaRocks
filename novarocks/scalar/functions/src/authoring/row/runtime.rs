@@ -453,6 +453,7 @@ enum StrictInput<'a> {
     Encoded(EvaluatedArgument<'a>),
 }
 
+// Design: ADR-0330 (docs/adr/ADR-0330-separate-byte-layout-admission-row-demand-and-materialization.md)
 struct StrictInputs<'a> {
     // Keep fixed-arity readers inline. Variadic calls spill only nullable
     // strict positions and have no additional arity limit.
