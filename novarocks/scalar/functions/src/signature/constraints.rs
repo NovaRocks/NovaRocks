@@ -228,7 +228,13 @@ fn orderable(
 impl super::Signature {
     pub(crate) fn validate_authored(&self, has_hook: bool) -> Result<(), &'static str> {
         use TypeSpec::{Comparison, Decimal128Of, Extrema};
-        if matches!(self.ret, TypeSpec::JsonText | TypeSpec::SqlDecimal) {
+        if matches!(
+            self.ret,
+            TypeSpec::JsonText
+                | TypeSpec::JsonBinary
+                | TypeSpec::JsonDocument
+                | TypeSpec::SqlDecimal
+        ) {
             return Err("a direct input pattern cannot declare a result");
         }
         if self.explicit_result_layout && !matches!(self.ret, TypeSpec::Utf8 | TypeSpec::Binary) {

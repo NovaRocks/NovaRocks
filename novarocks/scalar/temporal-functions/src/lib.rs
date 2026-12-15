@@ -35,3 +35,78 @@ impl FunctionBundleContributor for TemporalFunctions {
         arithmetic::contribute(builder)
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+mod calendar;
+#[cfg(novarocks_dev_controls)]
+mod context;
+
+#[cfg(novarocks_dev_controls)]
+impl TemporalFunctions {
+    pub fn contribute_calendar_and_context(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+    ) -> Result<(), FunctionCatalogError> {
+        calendar::contribute(builder)?;
+        context::contribute(builder)
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+fn overload<S>(
+    signature: S,
+    implementation_id: &novarocks_functions::PureImplementationId,
+    body: novarocks_functions::authoring::row::RowKernelFactory,
+    dependencies: &[novarocks_scalar_types::SemanticParameterKey],
+    result_type: Option<novarocks_functions::authoring::ResultTypeHook>,
+) -> novarocks_functions::authoring::ScalarOverload<S> {
+    use novarocks_functions::{
+        FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVolatility,
+        authoring::{
+            ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState,
+            FunctionNullBehavior, ObservableEffects, ScalarImplementation, ScalarOverload,
+        },
+    };
+    ScalarOverload {
+        signature,
+        effects: FunctionEffectDeclaration {
+            value_stability: FunctionVolatility::Immutable,
+            own_row_error: FunctionIntrinsicRowError::MayRaise,
+            failure_behavior: FunctionFailureBehavior::Propagate,
+            null_behavior: FunctionNullBehavior::Strict,
+            argument_control: ArgumentControl::OrderedNull,
+            instance_state: FunctionInstanceState::None,
+            observable_effects: ObservableEffects::NONE,
+            environment_dependencies: dependencies.into(),
+        },
+        implementation_id: implementation_id.clone(),
+        support_version: "temporal-profile-v1",
+        result_type,
+        static_row_error: None,
+        refine_effects: None,
+        implementation: ScalarImplementation::Row(body),
+    }
+}
+
+#[cfg(novarocks_dev_controls)]
+fn strict_result(
+    args: &[novarocks_functions::FunctionValueType],
+    _: &novarocks_functions::FunctionValueType,
+    work: &mut novarocks_functions::authoring::CompileCheckpoints<'_>,
+) -> Result<
+    novarocks_functions::authoring::ScalarResultType,
+    novarocks_functions::FunctionBindingError,
+> {
+    work.step()?;
+    Ok(novarocks_functions::authoring::ScalarResultType::Declared {
+        nullable: args
+            .iter()
+            .any(novarocks_functions::FunctionValueType::nullable),
+    })
+}
+
+#[cfg(novarocks_dev_controls)]
+fn varchar(name: &'static str) -> novarocks_functions::authoring::TypeSpec {
+    use novarocks_functions::authoring::{CharacterKind, CharacterWidth, TypeSpec};
+    TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument(name))
+}

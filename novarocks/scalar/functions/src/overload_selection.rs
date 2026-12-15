@@ -722,7 +722,11 @@ fn value_signature_decision_with_creation<'a, H>(
         let spec = signature_spec_at(signature, index, arguments.len());
         let target = match spec {
             TypeSpec::Comparison(_) if preserve_arrays => actual.clone(),
-            TypeSpec::AnyType | TypeSpec::JsonText | TypeSpec::SqlDecimal => actual.clone(),
+            TypeSpec::AnyType
+            | TypeSpec::JsonText
+            | TypeSpec::JsonBinary
+            | TypeSpec::JsonDocument
+            | TypeSpec::SqlDecimal => actual.clone(),
             TypeSpec::AnyDecimal128 if matches!(actual.data_type(), DataType::Decimal128(..)) => {
                 actual.clone()
             }

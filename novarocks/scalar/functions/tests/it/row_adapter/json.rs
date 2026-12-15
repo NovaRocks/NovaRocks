@@ -438,3 +438,106 @@ fn json_scratch_and_journal_growth_refusals_keep_the_first_cause() {
         ));
     }
 }
+
+#[test]
+fn json_host_rejections_preserve_all_causes_and_release_each_original_block() {
+    use novarocks_functions::opaque_memory::OpaqueAllocationHost;
+    use std::{alloc::Layout, ptr::NonNull, sync::Mutex};
+
+    struct Host {
+        inner: CountingAllocator,
+        live: Mutex<Vec<(usize, Layout)>>,
+        armed: Mutex<Option<(bool, KernelFailure)>>,
+        refused: std::sync::atomic::AtomicBool,
+    }
+    impl Host {
+        fn check(&self, opaque: bool) -> Result<(), KernelFailure> {
+            assert!(
+                !self.refused.load(Ordering::Relaxed),
+                "allocation after refusal"
+            );
+            if let Some((channel, error)) = &*self.armed.lock().unwrap()
+                && *channel == opaque
+            {
+                self.refused.store(true, Ordering::Relaxed);
+                return Err(error.clone());
+            }
+            Ok(())
+        }
+    }
+    impl AggregateStateAllocator for Host {
+        fn opaque_allocation_host(&self) -> Option<&dyn OpaqueAllocationHost> {
+            Some(self)
+        }
+        fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+            self.check(false)?;
+            let block = self.inner.allocate(layout)?;
+            self.live
+                .lock()
+                .unwrap()
+                .push((block.as_ptr().addr(), layout));
+            Ok(block)
+        }
+        unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+            let mut live = self.live.lock().unwrap();
+            let index = live
+                .iter()
+                .position(|entry| *entry == (block.as_ptr().addr(), layout))
+                .expect("exact original block");
+            live.swap_remove(index);
+            // SAFETY: this live block came from inner with exactly this layout.
+            unsafe { self.inner.release(block, layout) };
+        }
+    }
+    impl OpaqueAllocationHost for Host {
+        fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
+            self.check(true)?;
+            self.inner.reserve_opaque(bytes)
+        }
+        fn release_opaque(&self, bytes: usize) {
+            self.inner.release_opaque(bytes)
+        }
+    }
+
+    let catalog = rendered(RowKernelFactory::new(TextResult));
+    let types = [document(), FunctionValueType::new(DataType::Utf8, true)];
+    let doc: ArrayRef = Arc::new(LargeBinaryArray::from(vec![TRUE]));
+    let text: ArrayRef = Arc::new(StringArray::from(vec![""]));
+    let args = [
+        EvaluatedArgument::Column(&doc),
+        EvaluatedArgument::Column(&text),
+    ];
+    for opaque in [true, false] {
+        for cause in [
+            KernelFailure::Cancelled,
+            KernelFailure::DeadlineExceeded,
+            KernelFailure::ResourceExhausted,
+            KernelFailure::InvalidProgram(KernelDiagnostic::new("host original")),
+            KernelFailure::Internal(KernelDiagnostic::new("host original")),
+            KernelFailure::Operational(KernelDiagnostic::new("host original")),
+            KernelFailure::InstanceFailed,
+        ] {
+            let host = Arc::new(Host {
+                inner: CountingAllocator::new(1024 * 1024),
+                live: Mutex::default(),
+                armed: Mutex::default(),
+                refused: false.into(),
+            });
+            let mut call = instantiate(&catalog, &types, Some(host.clone()));
+            *host.armed.lock().unwrap() = Some((opaque, cause.clone()));
+            assert_eq!(
+                call.evaluate(Selection::all(1), &args, &Control)
+                    .unwrap_err(),
+                cause
+            );
+            assert!(host.refused.load(Ordering::Relaxed));
+            assert!(matches!(
+                call.evaluate(Selection::all(1), &args, &Control),
+                Err(KernelFailure::InstanceFailed)
+            ));
+            drop(call);
+            assert!(host.live.lock().unwrap().is_empty());
+            assert_eq!(host.inner.outstanding(), 0);
+        }
+    }
+}

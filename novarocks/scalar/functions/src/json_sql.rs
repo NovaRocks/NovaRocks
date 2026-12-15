@@ -249,14 +249,7 @@ impl JsonFunction {
                     is_text(argument) || argument.data_type() == &DataType::Null
                 }
                 Scalar => supports_scalar_read(argument),
-                ReadBinary { .. } => {
-                    (argument.value_type().kind() == &ValueKind::Binary
-                        && matches!(
-                            argument.data_type(),
-                            DataType::Binary | DataType::BinaryView
-                        ))
-                        || argument.data_type() == &DataType::Null
-                }
+                ReadBinary { .. } => is_binary(argument) || argument.data_type() == &DataType::Null,
                 Format | SerializeBinary(_) => {
                     is_json(argument) || argument.data_type() == &DataType::Null
                 }
@@ -277,6 +270,11 @@ pub fn is_text(value: &FunctionValueType) -> bool {
         value.value_type().kind(),
         ValueKind::String | ValueKind::BoundedCharacter(_)
     ) && matches!(value.data_type(), DataType::Utf8 | DataType::Utf8View)
+}
+
+pub(crate) fn is_binary(ty: &FunctionValueType) -> bool {
+    matches!(ty.value_type().kind(), ValueKind::Binary)
+        && matches!(ty.data_type(), DataType::Binary | DataType::BinaryView)
 }
 
 pub fn is_json(value: &FunctionValueType) -> bool {

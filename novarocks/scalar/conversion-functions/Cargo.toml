@@ -33,6 +33,7 @@ novarocks-functions.workspace = true
 [dev-dependencies]
 novarocks-scalar-types.workspace = true
 arrow-array.workspace = true
+arrow-buffer.workspace = true
 arrow-schema.workspace = true
 
 [package.metadata.novarocks.test]

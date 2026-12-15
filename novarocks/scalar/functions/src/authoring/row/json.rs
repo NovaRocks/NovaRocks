@@ -30,7 +30,7 @@ use novarocks_value_arrays::decode::PreparedTemporalArray;
 
 use crate::{
     FunctionValueType, KernelFailure,
-    json_sql::{is_json, is_text},
+    json_sql::{is_binary as binary, is_json, is_text},
     json_value::{JsonWork, Scalar},
     kernel_control::{compile_failure, internal, invalid},
     opaque_memory::{OpaqueReservation, OpaqueRetainedCharge},
@@ -110,11 +110,6 @@ pub enum JsonScalarValue<'batch> {
 
 fn unknown(ty: &FunctionValueType) -> bool {
     matches!(ty.value_type().kind(), ValueKind::Scalar(DataType::Null)) && ty.nullable()
-}
-
-fn binary(ty: &FunctionValueType) -> bool {
-    matches!(ty.value_type().kind(), ValueKind::Binary)
-        && matches!(ty.data_type(), DataType::Binary | DataType::BinaryView)
 }
 
 fn downcast<T: Array + 'static>(array: &dyn Array) -> Result<&T, KernelFailure> {

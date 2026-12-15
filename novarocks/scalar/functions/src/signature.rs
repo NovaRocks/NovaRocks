@@ -68,6 +68,10 @@ pub enum TypeSpec {
     Number,
     /// A direct JSON text reader preserves CHAR padding and untyped NULL.
     JsonText,
+    /// A SQL/JSON binary reader takes the original Binary, BinaryView or UNKNOWN.
+    JsonBinary,
+    /// A document reader accepts nominal JSON or UNKNOWN without coercion.
+    JsonDocument,
     /// A direct SQL DECIMAL(p,s) input. Unlike coefficient-only operations
     /// this requires a nonnegative scale and never promotes another type.
     SqlDecimal,
@@ -340,10 +344,10 @@ impl TypeSpec {
             Self::Float64 => output.push_str("double"),
             Self::Utf8 => output.push_str("varchar"),
             Self::Character(_, _) => self.write_canonical(output),
-            Self::Json => output.push_str("json"),
+            Self::Json | Self::JsonDocument => output.push_str("json"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
-            Self::Binary => output.push_str("varbinary"),
+            Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
             Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
@@ -395,6 +399,8 @@ impl TypeSpec {
             Self::Unknown => output.push_str("unknown"),
             Self::Number => output.push_str("number"),
             Self::JsonText => output.push_str("json-text"),
+            Self::JsonBinary => output.push_str("json-binary"),
+            Self::JsonDocument => output.push_str("json-document"),
             Self::FixedTemporal(ty) => {
                 output.push_str("fixed<");
                 output.push_str(&display::temporal_name(*ty));
@@ -548,6 +554,8 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         // type variable in it has to go through unification, or the variable
         // would be left for the return type to realize with nothing bound.
         (spec, DataType::Null) if names_a_type(spec) => true,
+        (TypeSpec::JsonBinary, DataType::Binary | DataType::BinaryView) => true,
+        (TypeSpec::JsonDocument, DataType::LargeBinary) => true,
         (TypeSpec::JsonText, DataType::Utf8 | DataType::Utf8View) => true,
         (TypeSpec::FixedTemporal(ty), actual) => ty.carrier() == *actual,
         (TypeSpec::Boolean, DataType::Boolean) => true,
@@ -663,7 +671,10 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
     Ok(match spec {
         TypeSpec::Unknown => DataType::Null,
         TypeSpec::Number => DataType::LargeBinary,
-        TypeSpec::JsonText | TypeSpec::SqlDecimal => {
+        TypeSpec::JsonText
+        | TypeSpec::JsonBinary
+        | TypeSpec::JsonDocument
+        | TypeSpec::SqlDecimal => {
             return Err("a direct input pattern requires its original type".into());
         }
         TypeSpec::FixedTemporal(ty) => ty.carrier(),
@@ -1514,6 +1525,8 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
             ValueKind::Scalar(DataType::Decimal128(p, s)) if sql_decimal(*p, *s)),
         TypeSpec::Unknown => ty.data_type() == &DataType::Null,
         TypeSpec::Number => ty.logical_type() == ValueLogicalType::Number,
+        TypeSpec::JsonBinary => crate::json_sql::is_binary(ty) || ty.data_type() == &DataType::Null,
+        TypeSpec::JsonDocument => crate::json_sql::is_json(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonText => crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null,
         // Final matching below uses the complete declared type including precision.
         TypeSpec::FixedTemporal(_) => true,

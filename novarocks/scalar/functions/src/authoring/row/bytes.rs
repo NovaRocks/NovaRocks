@@ -1074,7 +1074,7 @@ mod tests {
         };
         let mut buffer = ByteBuffer::nested(ByteLayout::Utf8, &work).unwrap();
         buffer.offset = i32::MAX as u64 - 1;
-        for fail in [true, false] {
+        for (fail, measured) in [(true, false), (false, false), (false, true)] {
             let result = {
                 let mut writer = TextWriter(ValueWriter {
                     layout: ByteLayout::Utf8,
@@ -1089,6 +1089,14 @@ mod tests {
                 });
                 writer.preflight(1).unwrap();
                 writer.preflight(1).unwrap();
+                if measured {
+                    let failure = writer.finish_preflight().unwrap_err();
+                    let facts = failure.failure_fact().representation().unwrap();
+                    assert_eq!(facts.boundary, RepresentationBoundary::SingleOutput);
+                    assert_eq!(facts.required, Some(i32::MAX as u64 + 1));
+                    assert_eq!(writer.0.written, 0);
+                    continue;
+                }
                 writer.append("A").unwrap();
                 writer.append("B").unwrap();
                 let result = if fail {

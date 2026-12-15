@@ -639,7 +639,7 @@ const DAYS_PER_GREGORIAN_ERA: i64 = 146097;
 
 /// The forward half of the same calendar geometry. Callers validate month/day
 /// and bound the year to nine decimal digits.
-pub(crate) fn gregorian_epoch_day_from_valid_parts(year: i64, month: i64, day: i64) -> i64 {
+pub fn gregorian_epoch_day_from_valid_parts(year: i64, month: i64, day: i64) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let year_of_era = year - era * 400;

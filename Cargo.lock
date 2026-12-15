@@ -3436,6 +3436,7 @@ name = "novarocks-conversion-functions"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "novarocks-functions",
  "novarocks-scalar-types",
@@ -4630,6 +4631,7 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "arrow-select",
  "novarocks-functions",
  "novarocks-scalar-types",
 ]
