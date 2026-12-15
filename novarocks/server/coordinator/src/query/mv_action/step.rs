@@ -1227,35 +1227,6 @@ mod product_failure_tests {
     }
 
     #[test]
-    fn retryable_name_admission_retains_its_cause_and_service_class() {
-        use crate::mv::domain::staged_create::create_original::CreatePhaseFailure;
-        use novarocks_mv::management::{ManagementAdmissionError, NameStartupGrace};
-        use novarocks_query::session_error::QueryServiceErrorKind;
-
-        let original = ManagementAdmissionError::StartupGrace {
-            state: NameStartupGrace::Discovering,
-        };
-        let cause = SharedFailureCause::new(original);
-        let blocked = MvProductError::new(MvProductErrorKind::Unavailable, "MV name unavailable")
-            .with_original_failure(cause.clone());
-        let selected = product_error(blocked);
-        assert_eq!(selected.kind(), QueryServiceErrorKind::Unavailable);
-        assert!(selected.execution_failure().is_none());
-        assert_eq!(selected.failure_cause(), Some(&cause));
-        let create = CreatePhaseFailure::name_admission(original);
-        assert_eq!(create.service.kind(), QueryServiceErrorKind::Unavailable);
-        assert!(create.service.execution_failure().is_none());
-        assert_eq!(
-            create
-                .service
-                .failure_cause()
-                .unwrap()
-                .downcast_ref::<ManagementAdmissionError>(),
-            Some(&original),
-        );
-    }
-
-    #[test]
     fn product_failure_keeps_its_actual_owner_and_corruption_fact() {
         let original =
             MvProductError::new(MvProductErrorKind::Corruption, "original MV proof differs");

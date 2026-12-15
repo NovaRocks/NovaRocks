@@ -18,7 +18,6 @@
 //! Statistics consumers; domain algorithms remain with their original authors.
 
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
-use novarocks_connector_types::ConnectorTableObjectId;
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
