@@ -94,7 +94,7 @@ pub(crate) fn is_negation(function: &novarocks_scalar_types::FunctionId) -> bool
 
     matches!(
         OperatorFunction::from_function_id(function),
-        Some(OperatorFunction::Negation | OperatorFunction::TemporalNegation)
+        Some(OperatorFunction::Negation)
     )
 }
 

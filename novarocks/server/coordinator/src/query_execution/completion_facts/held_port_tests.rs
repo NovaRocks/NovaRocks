@@ -237,7 +237,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
         query_control::QueryApplicationControl,
         session_control::{QueryControlService, SessionIdentity},
     };
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::NonZeroUsize;
     let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
     let session = service
         .register_session(SessionIdentity::client_statement(
@@ -254,11 +254,7 @@ fn observe_actual_completion_port(kind: ActualCompletionPort, class: ResultWindo
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::MIN,
-                    NonZeroU32::MIN,
-                    Duration::from_secs(1),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
             service.clone(),
         );

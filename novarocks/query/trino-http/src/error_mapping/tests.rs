@@ -735,10 +735,6 @@ fn execution_facts_retain_their_class_before_dependency_refinement() {
         ),
         (QueryFailureReason::TransportRefused, "PAGE_TRANSPORT_ERROR"),
         (
-            QueryFailureReason::RecoveryPreparationBudgetExceeded,
-            "REMOTE_TASK_ERROR",
-        ),
-        (
             QueryFailureReason::TransportCapacity,
             "GENERIC_INSUFFICIENT_RESOURCES",
         ),
@@ -1082,11 +1078,12 @@ fn invalid_function_argument_keeps_the_original_fact_at_both_client_exits() {
 
 #[test]
 fn temporal_row_errors_keep_their_data_fact_at_both_client_exits() {
-    use novarocks_execution_types::failure::{FailureReason, domain};
-    use std::num::NonZeroU16;
+    use novarocks_failure_types::kernel_reason::{NUMERIC_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE};
 
-    for (code, expected) in [(53, "GENERIC_INTERNAL_ERROR"), (54, "NOT_SUPPORTED")] {
-        let reason = FailureReason::new(domain::KERNEL, NonZeroU16::new(code).unwrap());
+    for (reason, expected) in [
+        (NUMERIC_OUT_OF_RANGE, "NUMERIC_VALUE_OUT_OF_RANGE"),
+        (UNKNOWN_EPOCH_TIME_ZONE, "NOT_SUPPORTED"),
+    ] {
         let fact = FailureFact::new(FailureClass::Data, reason);
         let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
             fact,

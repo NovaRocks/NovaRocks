@@ -38,7 +38,7 @@
 //!
 //! Two cases do not release, and both are worth naming rather than hiding:
 //!
-//! * An attempt abandoned while dispatched is released only when a host drives
+//! * An attempt abandoned after a possible write is released only when a host drives
 //!   `AttemptSupervisor::drain_abandoned_attempts`, which the coordinator drives
 //!   on a cadence and once more at shutdown. Until a sweep runs, such an
 //!   attempt keeps both its key and its capacity slot.
@@ -341,11 +341,11 @@ pub(super) async fn supervise_commit(
     prepared: PreparedCommit,
     started: StdInstant,
 ) -> CommitOutcome {
-    // Dispatch is recorded before the native commit can leave any trace a later
+    // A write is marked possible before the native commit can leave any trace a later
     // reader might see. Until this call lands, an unwitnessed attempt answers
     // "not committed" on the strength of "nothing reached storage"; after it,
     // a dropped handle is an abandoned attempt rather than a free slot.
-    if let Err(error) = prepared.attempt.mark_dispatched() {
+    if let Err(error) = prepared.attempt.mark_write_possible() {
         return CommitOutcome::DefiniteFailure(error);
     }
     let metrics = Arc::clone(&prepared.metrics);
@@ -848,7 +848,7 @@ fn deadline_error() -> StateStoreError {
 fn deadline_unknown() -> StateStoreError {
     StateStoreError::new(
         StateStoreErrorKind::DeadlineExceeded,
-        "FoundationDB transaction commit timed out after dispatch",
+        "FoundationDB transaction commit timed out after a possible write",
     )
 }
 

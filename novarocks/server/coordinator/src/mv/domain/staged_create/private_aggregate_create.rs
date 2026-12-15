@@ -352,7 +352,7 @@ impl PrivateAggregateCreate {
                 let observation = receiving.publication.observation();
                 let kind = if observation.applied_receipt().is_some() {
                     Kind::KnownCommittedFinalizeFailed
-                } else if observation.confirmed_not_dispatched() {
+                } else if observation.confirmed_not_sent() {
                     Kind::Engine
                 } else {
                     receiving.unknown.store(true, Ordering::Release);
@@ -400,10 +400,7 @@ impl PrivateAggregateCreate {
                 ConnectorStagedCreatePublishOutcome::Conflict { .. }
                 | ConnectorStagedCreatePublishOutcome::KnownUncommitted { .. },
             )) => true,
-            Some(Err(_)) => receiving
-                .publication
-                .observation()
-                .confirmed_not_dispatched(),
+            Some(Err(_)) => receiving.publication.observation().confirmed_not_sent(),
             None => self.publication.is_none() && self.empty.allows_staged_abort(),
             _ => false,
         }
@@ -778,7 +775,7 @@ fn register_staged_state(
 mod tests {
     use super::*;
     #[test]
-    fn staged_state_is_protected_before_dispatch_even_without_a_visible_result() {
+    fn staged_state_is_protected_before_send_even_without_a_visible_result() {
         use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
         let table = |name: &'static str| ConnectorTableIdentity {
             instance_id: ConnectorInstanceId::parse("ice").unwrap(),

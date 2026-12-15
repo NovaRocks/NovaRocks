@@ -20,19 +20,37 @@
 use std::sync::Arc;
 
 use crate::{
-    FunctionBindingError, FunctionSemantics, FunctionValueType, FunctionVisibility, KernelFailure,
+    FunctionBindingError, FunctionValueType, FunctionVisibility, KernelFailure,
     PreparedScalarKernel, PureImplementationId, ScalarCallContract,
 };
 
-pub use crate::signature::{CharacterWidth, Signature, TypeSpec};
+pub use crate::signature::{
+    CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, Signature, TypeSpec,
+    render_value_type, write_type_name,
+};
+pub use arrow_buffer::i256;
+pub use arrow_schema::DataType;
 pub use novarocks_scalar_types::{
-    ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, FunctionEffectDeclaration,
-    FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
-    TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
+    ArgumentControl, CallEffects, CharacterKind, CompileCheckpoints, DecimalOverflowPolicy,
+    FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior, NumberRef,
+    ObservableEffects, PureCompileControl, SemanticParameterKey, SemanticParameterValue,
+    TemporalCarrier, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, ValueKind,
 };
 
+mod exact;
+pub use exact::{ExactPattern, TEMPORAL_SYNTAX_NAME, TemporalSyntax};
+mod diagnostic;
 pub(crate) mod registration;
 pub mod row;
+
+pub use diagnostic::{ScalarCallDiagnostic, diagnose_unmatched_scalar};
+
+fn scalar_overload_id(
+    name: &str,
+    canonical: &str,
+) -> Result<crate::FunctionOverloadId, novarocks_scalar_types::FunctionIdentityError> {
+    crate::FunctionOverloadId::try_new(format!("builtin.scalar/{name}/{canonical}"))
+}
 
 /// Facts that belong to the scalar name and are shared by all its authors.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,14 +58,20 @@ pub struct ScalarFunctionFacts {
     pub name: &'static str,
     pub visibility: FunctionVisibility,
     pub description: &'static str,
-    pub semantics: FunctionSemantics,
 }
 
 /// A contributor's ordered overloads for a scalar name.
-pub struct ScalarPartialDefinition {
+pub struct ScalarPartialDefinition<S = Signature> {
     pub facts: ScalarFunctionFacts,
-    pub overloads: Vec<ScalarOverload>,
+    pub overloads: Vec<ScalarOverload<S>>,
 }
+
+/// Verify the implementation needed by a winner without selecting a different overload.
+pub type OperationRequirement = fn(
+    arguments: &[FunctionValueType],
+    result: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError>;
 
 /// Derive the result from the current applicable candidate's exact bindings.
 pub type ResultTypeHook = fn(
@@ -76,6 +100,12 @@ pub enum ScalarResultType {
     },
 }
 
+/// Narrow the declaration using only the selected types, without preparing a call.
+pub type StaticRowErrorHook = fn(
+    selected: &crate::FunctionBindingSelection,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::FunctionIntrinsicRowError, FunctionBindingError>;
+
 /// Refine the original use effects under the exact selected call.
 pub type RefineEffectsHook = fn(
     input: crate::CallEffectInput<'_>,
@@ -84,14 +114,49 @@ pub type RefineEffectsHook = fn(
 ) -> Result<CallEffects, FunctionBindingError>;
 
 /// A statically declared signature and the implementation that executes it.
-pub struct ScalarOverload {
-    pub signature: Signature,
+pub struct ScalarOverload<S = Signature> {
+    pub signature: S,
     pub effects: FunctionEffectDeclaration,
     pub implementation_id: PureImplementationId,
     pub support_version: &'static str,
     pub result_type: Option<ResultTypeHook>,
+    pub static_row_error: Option<StaticRowErrorHook>,
     pub refine_effects: Option<RefineEffectsHook>,
     pub implementation: ScalarImplementation,
+}
+
+/// Ordinary SQL candidates compete by argument types. Exact patterns also
+/// require an authorized purpose and a complete target.
+pub enum ScalarPattern {
+    Ordinary(Signature),
+    Exact(ExactPattern),
+}
+
+impl From<Signature> for ScalarPattern {
+    fn from(signature: Signature) -> Self {
+        Self::Ordinary(signature)
+    }
+}
+
+impl From<ExactPattern> for ScalarPattern {
+    fn from(pattern: ExactPattern) -> Self {
+        Self::Exact(pattern)
+    }
+}
+
+impl<S: Into<ScalarPattern>> ScalarOverload<S> {
+    fn into_pattern(self) -> ScalarOverload<ScalarPattern> {
+        ScalarOverload {
+            signature: self.signature.into(),
+            effects: self.effects,
+            implementation_id: self.implementation_id,
+            support_version: self.support_version,
+            result_type: self.result_type,
+            static_row_error: self.static_row_error,
+            refine_effects: self.refine_effects,
+            implementation: self.implementation,
+        }
+    }
 }
 
 pub enum ScalarImplementation {

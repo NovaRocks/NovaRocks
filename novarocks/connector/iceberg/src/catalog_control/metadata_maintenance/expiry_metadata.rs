@@ -143,7 +143,7 @@ fn backing_overflow() -> ConnectorError {
 }
 
 fn read_error(error: Error, path: &str) -> ConnectorError {
-    let failure = crate::commit::attempt::before_dispatch_failure(&error);
+    let failure = crate::commit::attempt::before_send_failure(&error);
     match failure.connector_source() {
         Some(source) if source.kind() == ConnectorErrorKind::NotFound => {
             invalid_metadata(format!("Manifest file does not exist: {path}"))

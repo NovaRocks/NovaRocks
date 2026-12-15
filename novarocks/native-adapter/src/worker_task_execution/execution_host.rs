@@ -161,15 +161,6 @@ pub trait TaskParticipationFacts: Send + Sync {
         HostRejection,
     >;
 
-    #[cfg(novarocks_dev_controls)]
-    fn prepare_replacement_memory(
-        &self,
-        _identity: TaskIdentity,
-        _memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-    ) -> Result<(), HostRejection> {
-        Ok(())
-    }
-
     /// The immutable execution options installed by this participation.
     fn query_options(
         &self,
@@ -1848,11 +1839,6 @@ impl TaskExecutionHost for RpcTaskExecutionHost {
         binding
             .validate_task_runtime(identity, &self.execution_runtime)
             .map_err(host_failure)?;
-        // The targeted fixture uses the winning Create's original preparation
-        // before compiler or pipeline allocations change the requested budget.
-        #[cfg(novarocks_dev_controls)]
-        self.participation_facts
-            .prepare_replacement_memory(identity, &binding)?;
         let observation = binding.observation();
         let mut prepared = binding
             .run_attributed(|| {
@@ -9218,9 +9204,8 @@ pub(crate) mod tests {
         };
         use novarocks_connector_api::PureProviderProgramCatalog;
         use novarocks_functions::{
-            ConstantValidation, EngineFunctionCatalogBuilder, FunctionId, FunctionKind,
-            FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
-            PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+            ConstantValidation, EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
+            PureEngineFunctionCatalog,
         };
         use novarocks_physical_plan::{
             FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
@@ -9266,42 +9251,7 @@ pub(crate) mod tests {
         /// A real sealed RAND-only subset; `SELECT 1` binds no function, but
         /// the compiler refuses an empty pure catalog. Not the Server catalogue.
         pub(crate) fn sealed_rand_subset() -> PureEngineFunctionCatalog {
-            let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .expect("builtin catalogue");
-            let mut builder = EngineFunctionCatalogBuilder::new();
-            builder
-                .register(
-                    actual
-                        .definition("rand", FunctionKind::Scalar)
-                        .expect("rand")
-                        .clone(),
-                )
-                .expect("register rand");
-            builder
-                .seal_pure(
-                    [
-                        "builtin.scalar/rand/()->f64;strict;legacy",
-                        "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                        "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                        "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                        "builtin.scalar/rand/(i64)->i64;strict;coerce",
-                    ]
-                    .into_iter()
-                    .map(|overload| InstalledPureKernel {
-                        function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                        kind: FunctionKind::Scalar,
-                        implementation: PureImplementationDeclaration {
-                            overload: FunctionOverloadId::try_new(overload).unwrap(),
-                            implementation: PureImplementationId::try_new(
-                                "builtin.scalar/rand/selected-v1",
-                            )
-                            .unwrap(),
-                            abi: PureKernelAbi::ScalarV1,
-                        },
-                        aggregate_state_format: None,
-                    }),
-                )
-                .expect("sealed rand subset")
+            novarocks_builtin_functions::testkit::rng_subset()
         }
 
         pub(crate) fn interpreter() -> CompiledPackageInterpreter<std::convert::Infallible> {

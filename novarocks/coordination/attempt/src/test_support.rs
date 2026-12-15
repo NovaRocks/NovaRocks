@@ -166,7 +166,6 @@ pub(crate) fn execution_with_graph(graph: TaskGraph) -> crate::execution::QueryT
         ordinary_request_max_bytes: 1_048_576,
         control_request_max_bytes: 1_048_576,
         ordinary_queued_max_bytes: 1_048_576,
-        control_queued_max_bytes: 1_048_576,
         max_query_backend_queued_operations: 1024,
         max_query_backend_queued_bytes: 1_048_576,
         max_backend_queued_operations: 4096,

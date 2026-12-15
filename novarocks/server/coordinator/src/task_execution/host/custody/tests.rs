@@ -338,13 +338,13 @@ impl TestActor for WithdrawalTarget {
                     if matches!(
                         value.as_ref(),
                         AttemptInput::Executor(ExecutorFact::ReadProgress(_))
-                        | AttemptInput::Port(novarocks_coordination_types::LogicalToAttempt {
-                            body: novarocks_coordination_types::LogicalToAttemptBody::PreReadyReplacementChanged { .. }, ..
-                        })
                     ) =>
                 {
                     assert_eq!(envelope.class, InputClass::Ordinary);
-                    assert_eq!(crate::task_execution::host::adapter::input_class(value),envelope.class);
+                    assert_eq!(
+                        crate::task_execution::host::adapter::input_class(value),
+                        envelope.class
+                    );
                     return;
                 }
                 _ => {}
@@ -1115,7 +1115,6 @@ async fn publication_host_returns_original_result_and_typed_failure() {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -1360,7 +1359,6 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -1581,8 +1579,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             };
             let expected_class = match &message.body {
                 CanonicalBody::AuthorizationRequest { .. }
-                | CanonicalBody::EstablishSettlement { .. }
-                | CanonicalBody::PreReadyReplacementQuery { .. } => InputClass::Ordinary,
+                | CanonicalBody::EstablishSettlement { .. } => InputClass::Ordinary,
                 _ => InputClass::Lifecycle,
             };
             assert_eq!(envelope.class, expected_class);
@@ -1653,7 +1650,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     }
     struct PortCalls {
         scope: ScopeHandle,
-        calls: [Arc<Mutex<AttemptCallSource>>; 3],
+        calls: [Arc<Mutex<AttemptCallSource>>; 2],
         process: Arc<Mutex<AttemptCallSource>>,
         requests: Arc<AttemptRequests>,
         bank: Arc<AttemptFactBank>,
@@ -1662,7 +1659,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         published: Arc<AtomicUsize>,
         loan: Option<FactPositionLoanObligation>,
         selected: Option<FactRole>,
-        rows: [Option<Row>; 3],
+        rows: [Option<Row>; 2],
         next: usize,
         closed: bool,
     }
@@ -1741,7 +1738,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             .unwrap();
             let request = match message.body {
                 CanonicalBody::AuthorizationRequest { token, .. }
-                | CanonicalBody::PreReadyReplacementQuery { token, .. }
                 | CanonicalBody::EstablishSettlement { token, .. } => Some(token),
                 _ => None,
             };
@@ -1789,8 +1785,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             } else {
                 &self.calls[if action.get() <= 4 {
                     FactRole::Authorization
-                } else if action.get() == 5 {
-                    FactRole::PreReady
                 } else {
                     FactRole::Lifecycle
                 }
@@ -1828,11 +1822,11 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
         ) -> SourceProgress {
             let mut units = 0;
             let mut progressed = false;
-            while units < budget.min(4) {
+            while units < budget.min(self.rows.len() + 1) {
                 let index = self.next;
-                self.next = (self.next + 1) % 4;
+                self.next = (self.next + 1) % (self.rows.len() + 1);
                 units += 1;
-                if index < 3 {
+                if index < self.rows.len() {
                     if let Some(row) = &mut self.rows[index] {
                         if let Some(token) = row.token
                             && let Some(original) = self.requests.take_replied(token)
@@ -2010,17 +2004,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             },
         },
     ));
-    let permission = AttemptEffectEnvelope::new(AttemptEffect {
-        id: AttemptActionId::new(id(5)),
-        class: EffectClass::Settlement,
-        body: EffectBody::Port(port(
-            5,
-            AttemptToLogicalBody::PreReadyReplacementQuery {
-                token: token(5),
-                refusal: refusal.clone(),
-            },
-        )),
-    });
     let sample = AttemptEffectEnvelope::new(AttemptEffect {
         id: AttemptActionId::new(id(6)),
         class: EffectClass::Settlement,
@@ -2064,10 +2047,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     let mailbox = [10, 8, 8, 8];
     let inbox = WithdrawalInbox::with_commands(
         &fixture.scope,
-        [
-            begin, grant, first, second, permission, sample, terminal, remote, local,
-        ]
-        .map(|effect| (effect, None)),
+        [begin, grant, first, second, sample, terminal, remote, local].map(|effect| (effect, None)),
         mailbox,
     );
     let runtime = &inbox.runtime;
@@ -2225,7 +2205,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -2514,40 +2493,9 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     );
     retire_commands(&commands);
     drive_host();
-    // QA permission and the independent residual convergence process read
-    // have different source authors and neither can stand in for the other.
-    let permission_command = inbox.submit_command(&parent);
-    assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    let permission = await_fact(5).await;
-    let CanonicalBody::PreReadyReplacementQuery {
-        token: exact,
-        refusal: original_refusal,
-    } = permission.body
-    else {
-        unreachable!()
-    };
-    assert_eq!(exact, token(5));
-    assert!(original_refusal.pre_ready_replacement().is_none());
-    reply(
-        5,
-        LogicalToAttemptBody::PreReadyReplacementReply {
-            token: token(5),
-            may_observe: false,
-        },
-    );
-    await_reply(5).await;
-    assert!(
-        matches!(commit_reply(), LogicalToAttemptBody::PreReadyReplacementReply {
-        token: reply_token, may_observe: false,
-    } if reply_token == token(5))
-    );
-    inbox
-        .runtime
-        .retire_input(inbox.registration.actor(), permission_command)
-        .unwrap();
     let sample_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(6).await;
+    await_reply(5).await;
     assert!(matches!(inbox.try_commit_attempt_from(process_source),
         Some((_, AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
             request, participation: exact, sampled_at,
@@ -2561,7 +2509,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     drive_host();
     let terminal_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(7).await;
+    await_reply(6).await;
     let terminal_fact = await_fact(7).await;
     let CanonicalBody::AttemptTerminal(
         novarocks_coordination_types::logical_port::AttemptTerminal::Failed(failure),
@@ -2569,7 +2517,6 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     else {
         panic!("original typed refusal actual handoff")
     };
-    assert!(failure.pre_ready_replacement().is_none());
     assert_eq!(
         failure.input().site(),
         novarocks_query::execution_error::ExecutionFailureSite::Operation {
@@ -2586,7 +2533,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     inbox.assert_no_result();
     let remote_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(8).await;
+    await_reply(7).await;
     let original_remote = await_fact(8).await;
     assert!(
         matches!(&original_remote.body, CanonicalBody::ConvergenceProgress {
@@ -2600,7 +2547,7 @@ async fn qa_host_serializes_admission_and_establish_through_one_reply_credit() {
     retire_commands(&[remote_command]);
     let local_command = inbox.submit_command(&parent);
     assert!(inbox.runtime.poll_one(Tick(1)).unwrap());
-    await_reply(9).await;
+    await_reply(8).await;
     let original_local = await_fact(9).await;
     assert!(
         matches!(&original_local.body, CanonicalBody::ConvergenceProgress {
@@ -2978,7 +2925,6 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
         startup: None,
         capacity: None,
         membership: None,
-
         local_exit: None,
         ordered_observations: None,
     })
@@ -3086,7 +3032,9 @@ async fn original_admission_installs_wc_grant_and_payload_pin_before_publishing(
                     queued_at: MonotonicInstant::ORIGIN,
                     queued_inputs: Box::new([grant]),
                 },
-                reservation: novarocks_attempt::capacity::ReservationToken(NonZeroU64::MIN),
+                reservation: Some(novarocks_attempt::capacity::ReservationToken(
+                    NonZeroU64::MIN,
+                )),
             },
         })
     };

@@ -184,7 +184,7 @@ impl Body {
                 .downcast_ref::<Decimal256Array>()
                 .ok_or_else(|| internal("decimal integer CAST has a foreign carrier"))?
                 .value(row);
-            let integral = decimal_integral_coefficient(value, *scale, work)?
+            let integral = decimal_integral_coefficient(value, *scale, || work.step())?
                 .and_then(|value| i64::try_from(value).ok())
                 .and_then(
                     |value| match SignedWidth::from_type(recipe.result.data_type()) {
@@ -393,11 +393,11 @@ fn finish_numeric_null(
 pub(crate) fn decimal_integral_coefficient(
     value: i256,
     scale: i8,
-    work: &mut EvaluationCheckpoints<'_>,
+    mut step: impl FnMut() -> Result<(), KernelFailure>,
 ) -> Result<Option<i128>, KernelFailure> {
     let mut factor = Some(i256::ONE);
     for _ in 0..scale.unsigned_abs() {
-        work.step()?;
+        step()?;
         factor = factor.and_then(|value| value.checked_mul(i256::from_i128(10)));
     }
     Ok(factor

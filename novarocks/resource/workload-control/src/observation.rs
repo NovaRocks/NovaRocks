@@ -40,7 +40,6 @@ pub struct ObligationKey(pub [u8; 32]);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObligationKind {
     RunningWork,
-    RetiredAttempt,
     UnknownCreate,
     ExternalCompletion,
 }
@@ -78,7 +77,6 @@ pub struct ScopeSnapshot {
     pub children: usize,
     pub business_admitted: bool,
     pub occupied_stages: Vec<Stage>,
-    pub restarts: usize,
     pub reserved_bytes: u64,
     pub used_bytes: u64,
     pub result_windows: crate::ResultCapacitySnapshot,
@@ -153,7 +151,6 @@ pub struct WorkloadSnapshot {
     pub waiting_bytes: u64,
     pub peak_admission_records: usize,
     pub peak_waiting_bytes: u64,
-    pub old_attempts: usize,
     pub unknown_creates: usize,
     /// All live obligations, including kinds that do not consume a dedicated
     /// per-kind limit.
@@ -241,7 +238,6 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
         waiting_bytes: state.waiting_bytes,
         peak_admission_records: state.peak_waiting,
         peak_waiting_bytes: state.peak_waiting_bytes,
-        old_attempts: state.old_attempts,
         unknown_creates: state.unknown_creates,
         obligations: state.obligations,
         obligation_endings: state.obligation_endings,
@@ -273,7 +269,6 @@ fn snapshot(inner: &crate::scope::Inner) -> WorkloadSnapshot {
                 children: node.children,
                 business_admitted: node.business,
                 occupied_stages: node.stages.iter().copied().collect(),
-                restarts: node.restarts,
                 reserved_bytes: node.reserved_bytes,
                 used_bytes: node.used_bytes,
                 result_windows: node.result_windows,
@@ -327,7 +322,6 @@ impl WorkloadControl {
 impl WorkScope {
     /// Register responsibility before sending/starting work. Duplicate exact
     /// keys share one record. Drop does not settle an unknown outcome.
-    /// A retired attempt also consumes this logical work's restart allowance.
     pub fn register_obligation(
         &self,
         key: ObligationKey,
@@ -350,31 +344,10 @@ impl WorkScope {
             if state.obligations >= config.obligation_records_limit {
                 return Err(WorkError::Capacity("obligation records"));
             }
-            match kind {
-                ObligationKind::RetiredAttempt => {
-                    let old = node
-                        .obligations
-                        .values()
-                        .filter(|record| record.kind == ObligationKind::RetiredAttempt)
-                        .count();
-                    if node.restarts >= config.restarts_per_work {
-                        return Err(WorkError::Capacity("restart allowance"));
-                    }
-                    if old >= config.old_attempts_per_work
-                        || state.old_attempts >= config.old_attempts_limit
-                    {
-                        return Err(WorkError::Capacity("retired attempts"));
-                    }
-                    if state.unknown_creates >= config.unknown_creates_limit {
-                        return Err(WorkError::Capacity("unknown creates"));
-                    }
-                }
-                ObligationKind::UnknownCreate
-                    if state.unknown_creates >= config.unknown_creates_limit =>
-                {
-                    return Err(WorkError::Capacity("unknown creates"));
-                }
-                _ => {}
+            if kind == ObligationKind::UnknownCreate
+                && state.unknown_creates >= config.unknown_creates_limit
+            {
+                return Err(WorkError::Capacity("unknown creates"));
             }
             let generation = state.next_id()?;
             let node = state.nodes.get_mut(&self.id).unwrap();
@@ -387,13 +360,8 @@ impl WorkScope {
                 },
             );
             state.obligations += 1;
-            match kind {
-                ObligationKind::RetiredAttempt => {
-                    state.old_attempts += 1;
-                    node.restarts += 1;
-                }
-                ObligationKind::UnknownCreate => state.unknown_creates += 1,
-                _ => {}
+            if kind == ObligationKind::UnknownCreate {
+                state.unknown_creates += 1;
             }
             Ok(Obligation {
                 scope: self.clone(),
@@ -488,9 +456,7 @@ impl Obligation {
             if record.generation != self.generation
                 || !matches!(
                     record.kind,
-                    ObligationKind::RunningWork
-                        | ObligationKind::RetiredAttempt
-                        | ObligationKind::UnknownCreate
+                    ObligationKind::RunningWork | ObligationKind::UnknownCreate
                 )
             {
                 return false;
@@ -531,10 +497,8 @@ fn remove_obligation(
     }
     let record = node.obligations.remove(&key).unwrap();
     state.obligations -= 1;
-    match record.kind {
-        ObligationKind::RetiredAttempt => state.old_attempts -= 1,
-        ObligationKind::UnknownCreate => state.unknown_creates -= 1,
-        _ => {}
+    if record.kind == ObligationKind::UnknownCreate {
+        state.unknown_creates -= 1;
     }
     match ending {
         ObligationEndReason::SettledWithEvidence => {

@@ -18,7 +18,7 @@
 //! The original ordinary CREATE's two closed pure metadata CPU phases.
 
 use super::*;
-use crate::catalog::publication_dispatch::PreparationResult;
+use crate::catalog::publication_send::PreparationResult;
 use crate::catalog_control::statistics::scoped_cpu::{
     IcebergMetadataCpuOriginal, run_provider_metadata,
 };

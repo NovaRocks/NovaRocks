@@ -397,7 +397,6 @@ impl ArrayStructureOwner {
 pub(super) fn register_reverse(
     builder: &mut crate::EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    use crate::FunctionSemantics;
     use crate::authoring::{
         ScalarFunctionFacts, ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
         ScalarResultType, Signature, TypeSpec,
@@ -412,7 +411,6 @@ pub(super) fn register_reverse(
                 name: "reverse",
                 visibility: FunctionVisibility::Public,
                 description: "",
-                semantics: FunctionSemantics::from_effects(&effects),
             },
             overloads: vec![ScalarOverload {
                 signature: Signature::new(vec![array.clone()], array),
@@ -427,6 +425,7 @@ pub(super) fn register_reverse(
                         nullable: true,
                     })
                 }),
+                static_row_error: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Batch(Box::new(prepare_authored_reverse)),
             }],

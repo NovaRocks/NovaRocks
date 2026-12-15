@@ -20,7 +20,7 @@
 use super::async_existing::{Original, publish_catalog_request};
 use super::*;
 use crate::catalog::catalog_request::{CatalogPublicationRequest, FrozenCatalogPublication};
-use crate::catalog::publication_dispatch::{PreparationFailure, PreparationResult};
+use crate::catalog::publication_send::{PreparationFailure, PreparationResult};
 use crate::catalog::view_request::{self, ValidatedViewReplace};
 use crate::catalog_control::views::current;
 use crate::commit::attempt::observation::PublicationReceipts;

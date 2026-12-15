@@ -48,7 +48,6 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
         // The real original producer declares Full and registers its waiter.
         let full_before_consume = bank.try_loan(FactRole::Lifecycle).is_none();
         let life = bank.progress(1, false, false).unwrap();
-        let auth = bank.progress(1, false, false).unwrap();
         let old_frontier = {
             let state = bank.lock();
             (state.cursor, state.remaining, state.rescan_requested)
@@ -75,7 +74,7 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
             }
         }
         let hint_does_not_wake = wake.0.load(Ordering::SeqCst) == wake_before_hint;
-        // This visit is still the previous pass's PreReady, not Lifecycle.
+        // This visit is still the previous pass's Authorization, not Lifecycle.
         let old_tail = bank.progress(1, false, false).unwrap();
         let tail_frontier = {
             let state = bank.lock();
@@ -146,21 +145,20 @@ fn original_consumer_index_rescan_survives_the_partial_fact_pass_and_coalesces()
             "the real empty batch still has its original index charge"
         );
         assert_eq!(life.units, 1);
-        assert_eq!(auth.units, 1);
-        assert!(!life.progressed && !auth.progressed && life.more && auth.more);
-        assert_eq!(old_frontier, (2, 1, false));
+        assert!(!life.progressed && life.more);
+        assert_eq!(old_frontier, (1, 1, false));
         assert!(hint_does_not_wake && same_inventory);
         assert_eq!(old_tail.units, 1);
         assert!(!old_tail.progressed && still_original);
         assert_eq!(old_tail.more, request_rescan);
         assert_eq!(
             tail_frontier,
-            (0, if request_rescan { 3 } else { 0 }, false)
+            (0, if request_rescan { 2 } else { 0 }, false)
         );
         assert_eq!(
             followup.len(),
-            if request_rescan { 3 } else { 0 },
-            "eight index hints coalesce into exactly one original three-role pass"
+            if request_rescan { 2 } else { 0 },
+            "eight index hints coalesce into exactly one original two-role pass"
         );
         assert!(!more);
         assert_eq!(final_frontier, (0, 0, false));

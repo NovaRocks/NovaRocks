@@ -1212,10 +1212,7 @@ mod tests {
         use novarocks_cluster_types::WorkerProcessId;
         use novarocks_coordination_types::{AttemptFailureClass, MonotonicInstant};
         use novarocks_execution_types::OperationKind;
-        use novarocks_query::{
-            api::AttemptTopologyRequirement,
-            execution_error::{ExecutionFailurePresentation, QueryFailureReason},
-        };
+        use novarocks_query::execution_error::QueryFailureReason;
 
         struct Units;
         impl StepContext for Units {
@@ -1553,11 +1550,6 @@ mod tests {
         );
         assert!(!terminal.error().message().contains("opaque provider text"));
         assert_eq!(terminal.class(), AttemptFailureClass::ResourceGovernance);
-        assert_eq!(
-            terminal.input().topology_requirement(),
-            AttemptTopologyRequirement::LiveSnapshot
-        );
-        assert!(terminal.pre_ready_replacement().is_none());
         assert!(!retirement.is_empty());
         assert!(!source.local_exited());
         assert!(!original.deliveries().producer_closed());

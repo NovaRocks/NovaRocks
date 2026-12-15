@@ -205,6 +205,13 @@ impl RpcTaskResultTransport {
             }
             endpoints.insert(process_id, descriptor.endpoint().clone());
         }
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(control), Some(execution)) = (
+            &data_runtime.control_rpc,
+            data_runtime.observation_execution,
+        ) {
+            control.bind_clients(execution, data_runtime.handle(), &clients)?;
+        }
         Ok(Self {
             clients,
             endpoints,
@@ -228,7 +235,7 @@ impl RpcTaskResultTransport {
             let expires_at = tokio::time::Instant::now() + DYNAMIC_FILTER_READ_TIMEOUT;
             let mut grpc = tokio::time::timeout_at(
                 expires_at,
-                client.grpc_with_channel_error(RpcMethod::FetchTaskDynamicFilters),
+                client.grpc_for_short_read(RpcMethod::FetchTaskDynamicFilters, expires_at),
             )
             .await
             .map_err(|_| {
@@ -247,7 +254,12 @@ impl RpcTaskResultTransport {
                     })?
                     .map(tonic::Response::into_inner)
                     .map_err(|error| classify_dynamic_filter_status(&address, &error))?;
-            decode_dynamic_filter_response(&address, identity, response)
+            let read = decode_dynamic_filter_response(&address, identity, response)?;
+            #[cfg(novarocks_dev_controls)]
+            if let Some(control) = client.control_rpc() {
+                control.read(identity, "filter", read.feedback().len());
+            }
+            Ok(read)
         })
     }
 
@@ -362,6 +374,34 @@ impl TaskResultTransport for RpcTaskResultTransport {
         &self,
         key: FinalTaskInfoKey,
     ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
+        #[cfg(novarocks_dev_controls)]
+        if let Ok((client, _)) = self.client_of(key.identity())
+            && let Some(control) = client.control_rpc()
+            && let Some(replay) = control.replay_for(key.identity())
+        {
+            return Box::pin(async move {
+                self.client_of(replay.identity())?
+                    .0
+                    .retire_short_probe_channel()?;
+                let (held, actual) = tokio::join!(biased;
+                    self.read_final_info(replay),
+                    self.read_final_info(key),
+                );
+                if !matches!(held?, FinalTaskInfoRead::Available(_)) {
+                    return Err("retained statistics were unavailable on replay".into());
+                }
+                actual
+            });
+        }
+        self.read_final_info(key)
+    }
+}
+
+impl RpcTaskResultTransport {
+    fn read_final_info(
+        &self,
+        key: FinalTaskInfoKey,
+    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, String>> {
         Box::pin(async move {
             let identity = key.identity();
             let (client, address) = self.client_of(identity)?;
@@ -377,7 +417,7 @@ impl TaskResultTransport for RpcTaskResultTransport {
             let response = loop {
                 let mut grpc = tokio::time::timeout_at(
                     expires_at,
-                    client.grpc_with_channel_error(RpcMethod::GetFinalTaskInfo),
+                    client.grpc_for_short_read(RpcMethod::GetFinalTaskInfo, expires_at),
                 )
                 .await
                 .map_err(|_| {
@@ -412,7 +452,14 @@ impl TaskResultTransport for RpcTaskResultTransport {
             match result {
                 novarocks_proto::novarocks::get_final_task_info_response::Result::Info(info) => {
                     decode_final_task_info(key, &info, FieldPath::root("final_task_info"))
-                        .map(|info| FinalTaskInfoRead::Available(Arc::new(info)))
+                        .map(|info| {
+                            #[cfg(novarocks_dev_controls)]
+                            if let Some(control) = client.control_rpc() {
+                                control.remember_statistics(key);
+                                control.read(identity, "statistics", 1);
+                            }
+                            FinalTaskInfoRead::Available(Arc::new(info))
+                        })
                         .map_err(|error| format!("{address}: {error}"))
                 }
                 novarocks_proto::novarocks::get_final_task_info_response::Result::Unavailable(
@@ -711,10 +758,6 @@ mod tests {
             );
             assert_eq!(failure.class(), AttemptFailureClass::ExecutionFailure);
             assert_eq!(
-                failure.topology_requirement(),
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
-            );
-            assert_eq!(
                 failure.input().site(),
                 ExecutionFailureSite::RootRead { root }
             );
@@ -728,22 +771,23 @@ mod tests {
         assert!(!capacity.error().message().contains("private"));
     }
     #[test]
-    fn original_typed_connection_loss_excludes_only_its_exact_backend() {
+    fn original_typed_connection_loss_preserves_its_exact_backend() {
         let root = root();
         let status = tonic::Status::from_error(Box::new(std::io::Error::new(
             std::io::ErrorKind::ConnectionReset,
             "private socket detail",
         )));
         let failure = classify_fetch_root_result_rpc_status(status, root);
+        assert_eq!(failure.class(), AttemptFailureClass::ExecutionFailure);
         assert_eq!(
-            failure.class(),
-            AttemptFailureClass::RecoverableInfrastructure
+            failure.input().site(),
+            ExecutionFailureSite::Backend {
+                process: root.worker_process_id()
+            }
         );
         assert_eq!(
-            failure.topology_requirement(),
-            novarocks_query::api::AttemptTopologyRequirement::ExcludeProcess(
-                root.worker_process_id()
-            )
+            failure.input().fact(),
+            QueryFailureReason::BackendLost.failure_fact()
         );
         assert!(!failure.error().message().contains("private"));
     }
@@ -782,10 +826,6 @@ mod tests {
             assert_eq!(
                 failure.input().site(),
                 ExecutionFailureSite::RootRead { root }
-            );
-            assert_eq!(
-                failure.topology_requirement(),
-                novarocks_query::api::AttemptTopologyRequirement::LiveSnapshot
             );
         }
     }

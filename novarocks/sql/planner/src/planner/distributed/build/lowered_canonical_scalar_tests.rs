@@ -77,7 +77,7 @@ pub(in crate::planner::distributed::build) fn repeat_plan(nested: bool) -> Physi
         probe_runtime_filters: vec![],
     };
     let lower = lower_call(reference(&source), DecimalOverflowPolicy::ReportError);
-    assert_eq!(lower.value_type, ValueType::new(DataType::Utf8, false));
+    assert_eq!(lower.value_type, ValueType::new(DataType::Utf8View, false));
     let expression = if nested { upper_call(lower) } else { lower };
     let mut project = emission_plan(expression);
     project.children = vec![repeat];
@@ -231,7 +231,7 @@ fn canonical_scalar_repeat_child_nullable_is_authored_before_parent_and_result_p
     let old = receipt.captured().request();
     assert_eq!(
         old.expected_result_type,
-        Some(&ValueType::new(DataType::Utf8, false))
+        Some(&ValueType::new(DataType::Utf8View, false))
     );
     assert!(
         matches!(&old.arguments[0], FunctionArgument::Value { value_type, constant: None } if value_type == &ValueType::new(DataType::Utf8, false))
@@ -253,7 +253,7 @@ fn canonical_scalar_repeat_child_nullable_is_authored_before_parent_and_result_p
         fragment.nodes().get(&node).unwrap().kind,
         NodeKind::Repeat { .. }
     ));
-    let expected = ValueType::new(DataType::Utf8, true);
+    let expected = ValueType::new(DataType::Utf8View, true);
     assert_canonical(&owner, fragment, unit_node, source, &expected);
     assert_result(&owner, fragment, unit_node, source, &expected);
     assert_eq!(
@@ -270,7 +270,7 @@ fn canonical_scalar_nested_upper_consumes_lower_actual_nullable_result_once() {
     let (upper_fragment, upper_node, upper) = source_named(&owner, "upper");
     assert!(std::ptr::eq(fragment, upper_fragment));
     assert!(std::ptr::eq(unit_node, upper_node));
-    let expected = ValueType::new(DataType::Utf8, true);
+    let expected = ValueType::new(DataType::Utf8View, true);
     assert_canonical(&owner, fragment, unit_node, lower, &expected);
     assert_canonical(&owner, fragment, unit_node, upper, &expected);
     let receipt = loan(&owner, fragment, unit_node, upper, &Control::default()).unwrap();
@@ -278,7 +278,7 @@ fn canonical_scalar_nested_upper_consumes_lower_actual_nullable_result_once() {
     assert!(constant(&receipt.captured().request().arguments[0]).is_none());
     assert_eq!(
         receipt.captured().request().expected_result_type,
-        Some(&ValueType::new(DataType::Utf8, false))
+        Some(&ValueType::new(DataType::Utf8View, false))
     );
     assert_result(&owner, fragment, unit_node, upper, &expected);
 }
@@ -312,7 +312,7 @@ fn canonical_scalar_original_none_survives_nested_and_identity_cast_constant_chi
                 .unwrap(),
             Some("ABC")
         );
-        let expected = ValueType::new(DataType::Utf8, false);
+        let expected = ValueType::new(DataType::Utf8View, false);
         assert_canonical(&owner, fragment, unit_node, source, &expected);
         assert_result(&owner, fragment, unit_node, source, &expected);
     }
@@ -361,8 +361,9 @@ fn canonical_scalar_cv_and_real_sql_preserve_source_and_elide_static_null() {
         );
         assert!(Arc::ptr_eq(retained.pool().field_ref(), &field));
     }
-    assert_canonical(&owner, fragment, unit_node, source, &ty);
-    assert_result(&owner, fragment, unit_node, source, &ty);
+    let expected = ValueType::new(DataType::Utf8View, true);
+    assert_canonical(&owner, fragment, unit_node, source, &expected);
+    assert_result(&owner, fragment, unit_node, source, &expected);
 
     let expression = analyze_scalar_fixture("SELECT LOWER(NULL)");
     let ExprKind::FunctionCall { args, .. } = &expression.kind else {

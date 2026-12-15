@@ -233,7 +233,7 @@ impl Fixture {
                 } => {}
                 StaticExprKind::BoundCall { .. } => assert_eq!(
                     self.call(at).call_contract().function_id().as_str(),
-                    "builtin.scalar/value_domain_conversion/v1",
+                    "builtin.scalar/__value_domain_conversion/v1",
                 ),
                 other => panic!("missing real conversion to {source:?} from {other:?}"),
             }

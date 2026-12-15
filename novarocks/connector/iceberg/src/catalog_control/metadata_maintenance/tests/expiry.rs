@@ -319,7 +319,7 @@ fn expiry_distinguishes_a_missing_snapshot_from_a_late_ref_http_rejection() {
         } if receipt.operation_id() == plan.operation_id()
     ));
     let ExternalMutationOutcome::CommitUnknown { evidence, .. } = late else {
-        panic!("the previously dispatched ref must retain its unknown result: {late:?}");
+        panic!("the previously sent ref must retain its unknown result: {late:?}");
     };
     assert_eq!(evidence.operation_id(), tag_operation_id);
     let after = read_expiry_race_table(&executor, &base, before.identifier());
@@ -331,7 +331,7 @@ fn expiry_distinguishes_a_missing_snapshot_from_a_late_ref_http_rejection() {
     );
     let posts = warehouse.requests_to("POST", EXPIRY_RACE_TABLE_PATH);
     let [tag, expire] = &posts[initial_posts..] else {
-        panic!("expected exactly one late ref dispatch and one expiry");
+        panic!("expected exactly one late ref send and one expiry");
     };
     let responses = warehouse.responses_to("POST", EXPIRY_RACE_TABLE_PATH);
     let [(expire_wire, 200), (tag_wire, 400)] = &responses[initial_posts..] else {
@@ -625,7 +625,7 @@ fn v3_expiry_publishes_one_source_uuid_and_keeps_exactly_the_original_head() {
     );
 }
 #[test]
-fn gc_disabled_real_lease_refuses_before_dispatch_and_preserves_shared_source_rows_and_files() {
+fn gc_disabled_real_lease_refuses_before_send_and_preserves_shared_source_rows_and_files() {
     use arrow::array::Int64Array;
     use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
     use arrow::record_batch::RecordBatch;
@@ -1011,8 +1011,8 @@ fn gc_disabled_real_lease_refuses_before_dispatch_and_preserves_shared_source_ro
             .collect::<BTreeMap<_, _>>()
     };
     let physical_before = inventory();
-    let dispatches = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&dispatches);
+    let sends = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&sends);
     let lease = real_maintenance_lease(recorded_adapter(
         &base,
         Arc::new(move |_, _| {
@@ -1053,7 +1053,7 @@ fn gc_disabled_real_lease_refuses_before_dispatch_and_preserves_shared_source_ro
     assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unsupported);
     assert!(failure.message().contains("gc.enabled is false"));
     assert_eq!(cleanup, ExternalMutationFinalization::Complete);
-    assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+    assert_eq!(sends.load(Ordering::SeqCst), 0);
     assert_eq!(plan.provider_payload(), &fixed_payload);
     assert_eq!(plan.intent_digest(), fixed_intent);
     let current = executor.block_on(
@@ -1344,7 +1344,7 @@ fn clean_expired_metadata_replans_dictionary_only_commit_on_confirmed_conflict()
             let (current, removals) = match ordinal {
                 0 => (2, vec![1]),
                 1 => (1, vec![2]),
-                _ => panic!("unexpected expiry dispatch"),
+                _ => panic!("unexpected expiry send"),
             };
             assert!(
                 requirements.contains(&TableRequirement::CurrentSchemaIdMatch {

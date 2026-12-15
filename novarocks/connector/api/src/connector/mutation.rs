@@ -1221,7 +1221,7 @@ impl ConnectorCatalogMutationSession {
         Ok(outcome)
     }
 
-    /// Dispatch once while the caller retains the original receiving Source.
+    /// Call the Provider once while the caller retains the original receiving Source.
     pub async fn execute_operation_async_in(
         &self,
         operation_id: ConnectorMutationOperationId,
@@ -1397,12 +1397,12 @@ struct CatalogMutationReceivingState {
     needed_validation: Option<Result<(), ConnectorError>>,
     original_owner: Option<ConnectorProcessLocalPayload>,
     finalization_context: Option<Result<ConnectorRequestContext, ConnectorError>>,
-    dispatched: bool,
+    provider_call_started: bool,
     provider_exited: bool,
 }
 
 /// The original catalog operation's fixed receiving point. It grants no
-/// dispatch, recovery, finalization or resource authority by observation.
+/// invocation, recovery, finalization or resource authority by observation.
 #[derive(Default)]
 pub struct ConnectorCatalogMutationReceiving {
     state: Mutex<CatalogMutationReceivingState>,
@@ -1473,8 +1473,8 @@ impl ConnectorCatalogMutationObservation<'_> {
     pub fn finalization_context(&self) -> Option<&Result<ConnectorRequestContext, ConnectorError>> {
         self.state.finalization_context.as_ref()
     }
-    pub fn dispatched(&self) -> bool {
-        self.state.dispatched
+    pub fn provider_call_started(&self) -> bool {
+        self.state.provider_call_started
     }
     pub fn provider_exited(&self) -> bool {
         self.state.provider_exited
@@ -1552,7 +1552,7 @@ impl ConnectorCatalogMutationReceiving {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .dispatched = true;
+            .provider_call_started = true;
         self.in_foreign.store(true, Ordering::Release);
     }
     fn enter_poll(&self) -> bool {
@@ -1669,10 +1669,10 @@ impl ConnectorCatalogMutationReceiving {
             request.operation_kind,
             receipt,
         )?;
-        if !state.dispatched {
+        if !state.provider_call_started {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation Applied receipt precedes Provider dispatch",
+                "catalog mutation Applied receipt precedes Provider invocation",
             ));
         }
         if let Some(original) = &state.applied_receipt {
@@ -1713,10 +1713,10 @@ impl ConnectorCatalogMutationReceiving {
             receipt,
         )
         .and_then(|()| {
-            if !state.dispatched {
+            if !state.provider_call_started {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "catalog mutation necessary committed fact precedes Provider dispatch",
+                    "catalog mutation necessary committed fact precedes Provider invocation",
                 ));
             }
             if state.applied_receipt.is_some() && effect != ExternalMutationEffect::Applied {
@@ -1781,7 +1781,7 @@ impl ConnectorCatalogMutationReceiving {
             request.operation_kind,
             receipt,
         )?;
-        if !state.dispatched || state.original_owner.is_none() {
+        if !state.provider_call_started || state.original_owner.is_none() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "catalog mutation finalization context requires its original Provider owner",
@@ -1823,10 +1823,10 @@ impl ConnectorCatalogMutationReceiving {
             instance_id: request.descriptor.instance_id.clone(),
             incarnation: request.target.incarnation,
         })?;
-        if !state.dispatched {
+        if !state.provider_call_started {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "catalog mutation original owner precedes Provider dispatch",
+                "catalog mutation original owner precedes Provider invocation",
             ));
         }
         if state.original_owner.is_some() {
@@ -1943,7 +1943,7 @@ mod tests {
     };
 
     #[test]
-    fn catalog_mutation_preflight_defaults_to_unsupported_without_dispatch() {
+    fn catalog_mutation_preflight_defaults_to_unsupported_without_provider_call() {
         use super::*;
         struct Capability {
             descriptor: ConnectorInstanceDescriptor,
@@ -1960,7 +1960,7 @@ mod tests {
                 _: ConnectorCatalogMutationRequest,
             ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>
             {
-                panic!("preflight must not dispatch a mutation")
+                panic!("preflight must not call the mutation provider")
             }
             fn reconcile(
                 &self,
@@ -2671,7 +2671,7 @@ mod tests {
             assert_eq!(observed.target(), Some(&same.target));
             assert_eq!(observed.operation_id(), Some(same.operation_id));
             assert_eq!(observed.operation_kind(), Some(same.operation.kind()));
-            assert!(observed.dispatched());
+            assert!(observed.provider_call_started());
             assert!(!observed.provider_exited());
             assert!(observed.raw_outcome().is_none());
         }
@@ -2837,7 +2837,7 @@ mod tests {
         );
         let observed = receiving.observation();
         assert_eq!(observed.operation_id(), Some(same_id));
-        assert!(!observed.dispatched());
+        assert!(!observed.provider_call_started());
         assert!(!observed.provider_exited());
         assert!(observed.raw_outcome().is_none());
         assert_eq!(
@@ -3345,7 +3345,7 @@ mod tests {
             );
             let observed = receiving.observation();
             assert_eq!(observed.operation_id(), Some(request.operation_id));
-            assert!(!observed.dispatched());
+            assert!(!observed.provider_call_started());
             assert!(!observed.provider_exited());
             assert!(observed.raw_outcome().is_none());
         }
@@ -3365,7 +3365,7 @@ mod tests {
         assert!(
             matches!(poll_async(future.as_mut()), std::task::Poll::Ready(Err(e)) if e.kind() == ConnectorErrorKind::InvalidRequest)
         );
-        assert!(!receiving.observation().dispatched());
+        assert!(!receiving.observation().provider_call_started());
         assert_eq!(
             capability.calls.load(std::sync::atomic::Ordering::SeqCst),
             0

@@ -5,7 +5,7 @@ UnsupportedCompiledShape	Execution	Active
 query.execution.cancelled	Execution	Active
 query.execution.commit_unknown	Execution	Active
 query.execution.control	Execution	Active
-query.execution.date_result_out_of_range	Execution	Active
+query.execution.date_result_out_of_range	Execution	Deprecated
 query.execution.deadline_exceeded	Execution	Active
 query.execution.dependency	Execution	Active
 query.execution.division_by_zero	Execution	Active

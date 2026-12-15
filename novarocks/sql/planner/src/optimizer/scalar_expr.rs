@@ -251,21 +251,31 @@ pub(crate) fn nonnull_signed_literal_widening(
     !source.nullable() && signed_widening_domains(source, result)
 }
 
+fn signed_integer_type(value: &novarocks_scalar_types::FunctionValueType) -> Option<&DataType> {
+    // Intervals can have the same Arrow storage, but carry different units
+    // and overflow rules. Only an actual SQL integer supplies these bounds.
+    match value.value_type().kind() {
+        novarocks_scalar_types::ValueKind::Scalar(
+            ty @ (DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64),
+        ) if ty == value.data_type() => Some(ty),
+        _ => None,
+    }
+}
+
 fn signed_widening_domains(
     source: &novarocks_scalar_types::FunctionValueType,
     result: &novarocks_scalar_types::FunctionValueType,
 ) -> bool {
-    use novarocks_scalar_types::ValueLogicalType;
-    source.logical_type() == ValueLogicalType::Physical
-        && result.logical_type() == ValueLogicalType::Physical
-        && matches!(
-            (source.data_type(), result.data_type()),
-            (
-                DataType::Int8,
-                DataType::Int16 | DataType::Int32 | DataType::Int64
-            ) | (DataType::Int16, DataType::Int32 | DataType::Int64)
-                | (DataType::Int32, DataType::Int64)
-        )
+    matches!(
+        (signed_integer_type(source), signed_integer_type(result)),
+        (
+            Some(DataType::Int8),
+            Some(DataType::Int16 | DataType::Int32 | DataType::Int64)
+        ) | (
+            Some(DataType::Int16),
+            Some(DataType::Int32 | DataType::Int64)
+        ) | (Some(DataType::Int32), Some(DataType::Int64))
+    )
 }
 
 pub(crate) fn signed_integer_fits(value: i64, data_type: &DataType) -> bool {
@@ -284,20 +294,15 @@ pub(crate) fn signed_integer_fits(value: i64, data_type: &DataType) -> bool {
 pub(crate) fn signed_integer_literal(arena: &ScalarArena, mut expression: ScalarId) -> Option<i64> {
     loop {
         let value_type = arena.value_type(expression);
-        if value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
-            return None;
-        }
+        let integer = signed_integer_type(value_type)?;
         match arena.node(expression) {
             ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value)))
-                if !value_type.nullable()
-                    && signed_integer_fits(*value, value_type.data_type()) =>
+                if !value_type.nullable() && signed_integer_fits(*value, integer) =>
             {
                 return Some(*value);
             }
             ScalarNode::Constant(value)
-                if !value_type.nullable()
-                    && signed_integer_fits(0, value_type.data_type())
-                    && value.value_type() == value_type =>
+                if !value_type.nullable() && value.value_type() == value_type =>
             {
                 return value.try_i64().ok().flatten();
             }
@@ -771,10 +776,7 @@ fn signed_integer_bounds(arena: &ScalarArena, mut expression: ScalarId) -> Optio
             expression = *child;
             continue;
         }
-        if value_type.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
-            return None;
-        }
-        return match value_type.data_type() {
+        return match signed_integer_type(value_type)? {
             DataType::Int8 => Some((i64::from(i8::MIN), i64::from(i8::MAX))),
             DataType::Int16 => Some((i64::from(i16::MIN), i64::from(i16::MAX))),
             DataType::Int32 => Some((i64::from(i32::MIN), i64::from(i32::MAX))),
@@ -793,7 +795,7 @@ pub(super) fn prove_signed_integer_operator_total(
     args: &[ScalarId],
 ) -> Option<()> {
     use novarocks_functions::FunctionResultType;
-    use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction, ValueLogicalType};
+    use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction};
 
     let Some(operator @ (OperatorFunction::Add | OperatorFunction::Modulo)) =
         OperatorFunction::from_function_id(&binding.function_id)
@@ -811,16 +813,12 @@ pub(super) fn prove_signed_integer_operator_total(
     let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
         return None;
     };
-    let carrier = result.data_type();
+    let carrier = signed_integer_type(result)?;
     if result != result_type
-        || result.logical_type() != ValueLogicalType::Physical
-        || !signed_integer_fits(0, carrier)
         || selected_left != arena.value_type(*left)
         || selected_right != arena.value_type(*right)
-        || selected_left.logical_type() != ValueLogicalType::Physical
-        || selected_right.logical_type() != ValueLogicalType::Physical
-        || selected_left.data_type() != carrier
-        || selected_right.data_type() != carrier
+        || signed_integer_type(selected_left)? != carrier
+        || signed_integer_type(selected_right)? != carrier
     {
         return None;
     }
@@ -1178,6 +1176,85 @@ mod intrinsic_error_consumer_tests {
                 result.clone(),
             );
             assert_eq!(arena.effects(expression).may_raise_data(), expected);
+        }
+    }
+
+    #[test]
+    fn interval_addition_cannot_borrow_an_integer_zero_or_widening_proof() {
+        use novarocks_scalar_types::{
+            CompilePhase, DecimalOverflowPolicy, IntervalField::*, IntervalQualifier,
+            OperatorFunction, TemporalMicros, TemporalPrecision, TemporalType, TemporalValue,
+            ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+        };
+        let control = crate::compiler::SqlCompileControl::unbounded();
+        for (start, end, precision, zero, carrier) in [
+            (
+                Year,
+                Month,
+                TemporalPrecision::WHOLE_SECONDS,
+                TemporalValue::IntervalYearMonth(0),
+                DataType::Int32,
+            ),
+            (
+                Day,
+                Second,
+                TemporalPrecision::MICROSECONDS,
+                TemporalValue::IntervalDayTime(TemporalMicros::from_picos(0).unwrap()),
+                DataType::Int64,
+            ),
+        ] {
+            let declared =
+                TemporalType::Interval(IntervalQualifier::new(start, end, 9, precision).unwrap());
+            let ty = FunctionValueType::try_from_value(
+                ValueTypeRef::try_new(
+                    ValueKind::Temporal(declared),
+                    false,
+                    ValueTypeStorageLifetime::pure(),
+                )
+                .unwrap(),
+                ValueLayout::try_new(&declared.carrier(), ValueTypeStorageLifetime::pure())
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(ty.data_type(), &carrier);
+            let value = novarocks_functions::ConstantValue::from_temporal(
+                std::sync::Arc::new(ty.try_to_field("interval").unwrap()),
+                ty.clone(),
+                zero,
+                crate::constant::test_constant_policy(),
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let mut arena = ScalarArena::new();
+            let column = arena.intern(ScalarNode::ColumnRef(ColumnId(1)), ty.clone());
+            let constant = arena.intern(ScalarNode::Constant(value), ty.clone());
+            assert_eq!(signed_integer_literal(&arena, constant), None);
+            assert_eq!(signed_integer_bounds(&arena, column), None);
+            assert!(!lossless_signed_widening(
+                &ty,
+                &FunctionValueType::new(DataType::Int64, false)
+            ));
+            assert!(!nonnull_signed_literal_widening(
+                &FunctionValueType::new(DataType::Int16, false),
+                &ty
+            ));
+            let add = arena.test_intern_operator(
+                crate::common::BinOp::Add,
+                column,
+                constant,
+                DecimalOverflowPolicy::OutputNull,
+            );
+            let ScalarNode::FunctionCall { binding, args, .. } = arena.node(add) else {
+                panic!("expected interval addition")
+            };
+            assert_eq!(binding.function_id, OperatorFunction::Add.function_id());
+            assert!(
+                prove_signed_integer_operator_total(&arena, arena.value_type(add), binding, args)
+                    .is_none()
+            );
+            assert!(arena.effects(add).may_raise_data());
+            assert!(!arena.effects(add).can_share());
         }
     }
 

@@ -108,7 +108,7 @@ pub enum MvApplicationErrorKind {
     Engine,
     Unavailable,
     /// An exact target binding or source snapshot captured by preparation
-    /// changed before provider dispatch. A fresh preparation may be attempted.
+    /// changed before provider call. A fresh preparation may be attempted.
     BindingInvalidated,
     AlreadyActive,
     ShutdownCancelled,

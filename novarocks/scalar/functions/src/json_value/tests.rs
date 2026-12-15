@@ -117,7 +117,12 @@ fn text(raw: &str) -> String {
 #[test]
 fn layouts_preserve_compact_wire_facts() {
     let mut work = TestWork::default();
-    assert_eq!(parse("null", &mut work).unwrap(), [VERSION, 0x20]);
+    assert_eq!(parse("null", &mut work).unwrap(), [2, 0x20]);
+    assert!(matches!(
+        Node::from_root(&[2, 0x20]).unwrap().kind(),
+        Ok(Kind::Null)
+    ));
+    assert!(Node::from_root(&[1, 0x20]).is_err());
     assert_eq!(
         parse("12.99", &mut work).unwrap(),
         [VERSION, 0x52, 4, 2, 2, 0x13, 0x05]
@@ -506,4 +511,31 @@ fn typed_scalars_preserve_bits_temporal_coordinates_and_standard_text() {
         format(&encoded, &mut work).unwrap(),
         r#"["2024-02-29","00:30:00.123456789123+05:30","1969-12-31 23:59:59.123","2024-10-01 00:00:00.123456789123 America/New_York","NaN","-Infinity","+Infinity"]"#
     );
+}
+
+#[test]
+fn repeated_member_scan_matches_the_original_frames_without_a_member_array() {
+    use std::cell::Cell;
+    let mut work = TestWork::default();
+    let nested = parse("[1,true]", &mut work).unwrap();
+    let node = Node::from_root(&nested).unwrap();
+    for (object, expected) in [
+        (false, "[[1,true],null]"),
+        (true, r#"{"k":[1,true],"k":null}"#),
+    ] {
+        let pass = Cell::new(0);
+        let bytes = encode_members(object, &mut work, || {
+            pass.set(pass.get() + 1);
+            [Some(node), None]
+                .into_iter()
+                .map(move |value| Ok((object.then_some("k"), value)))
+        })
+        .unwrap();
+        assert_eq!(pass.get(), 2);
+        assert_eq!(bytes, parse(expected, &mut work).unwrap());
+    }
+    for (object, expected) in [(false, "[]"), (true, "{}")] {
+        let bytes = encode_members(object, &mut work, std::iter::empty).unwrap();
+        assert_eq!(bytes, parse(expected, &mut work).unwrap());
+    }
 }

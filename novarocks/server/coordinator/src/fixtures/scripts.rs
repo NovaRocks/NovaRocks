@@ -20,20 +20,12 @@
 use super::*;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::logical_port::LogicalToAttempt;
-use novarocks_coordination_types::{
-    ExecutionEffect, IdSeed, MonotonicInstant, OperationIds, RecoveryMode,
-};
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, AdmissionEpochCapability, AdmissionTicketId,
-    LeaseValidFor, ParticipationAdmissionTicketReceipt, ParticipationRef,
-};
+use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant, OperationIds};
+use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::{
     effect::{BackendEffect, ConsumerEffect},
-    input::{
-        ActionResult, BackendFact, ConsumerFact, QualificationSettlement, QualifiedAdmission,
-        QualifiedReplacementFacts,
-    },
+    input::{ActionResult, BackendFact, ConsumerFact},
     start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
         ObservationBudgets,
@@ -44,11 +36,7 @@ use novarocks_query::{
     coordination::executor::{BackendCleanupActive, BackendCleanupInventory},
 };
 use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
-use std::{
-    collections::VecDeque,
-    num::{NonZeroU32, NonZeroUsize},
-    time::Instant,
-};
+use std::{num::NonZeroUsize, time::Instant};
 use tokio::sync::Notify;
 
 #[derive(Default)]
@@ -77,12 +65,6 @@ impl Gate {
         }
     }
 }
-#[derive(Clone)]
-pub(crate) struct SuccessorScript {
-    pub(crate) execution: QueryExecutionId,
-    pub(crate) participations: Vec<ParticipationRef>,
-}
-type PreparedRosters = Vec<(QueryExecutionId, Arc<[ParticipationRef]>)>;
 #[derive(Clone, Default)]
 pub(crate) struct LogicalScript {
     pub(crate) run: Arc<Gate>,
@@ -90,11 +72,9 @@ pub(crate) struct LogicalScript {
     pub(crate) omit_run_result: Arc<AtomicBool>,
     pub(crate) panic_run: Arc<AtomicBool>,
     pub(crate) core_panic: Arc<AtomicBool>,
-    pub(crate) successors: Arc<Mutex<VecDeque<SuccessorScript>>>,
     seen: Arc<Mutex<Vec<LogicalEffectBody>>>,
     calls: Arc<Mutex<Vec<BackendEffect>>>,
     governor_seen: Arc<Mutex<Vec<GovernanceObligationSnapshot>>>,
-    prepared_rosters: Arc<Mutex<PreparedRosters>>,
 }
 pub(crate) fn participations(execution: QueryExecutionId, n: usize) -> Vec<ParticipationRef> {
     let mut process = OperationIds::new(IdSeed::new(500, 1));
@@ -115,7 +95,7 @@ pub(crate) fn participations(execution: QueryExecutionId, n: usize) -> Vec<Parti
         .collect()
 }
 impl LogicalScript {
-    pub(crate) fn start(ordinal: u64, roster: usize, max_attempts: u32) -> LogicalStart {
+    pub(crate) fn start(ordinal: u64, roster: usize) -> LogicalStart {
         let query = QueryId::new(9000, i64::try_from(ordinal).unwrap());
         let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
         let activation = AttemptActivationIdentity::from_parts(ordinal + 100, execution, 1);
@@ -123,11 +103,6 @@ impl LogicalScript {
             identity: query,
             actor_instance: activation.actor(),
             policy: LogicalPolicy {
-                recovery: if max_attempts > 1 {
-                    RecoveryMode::RestartAttemptBeforeVisibility
-                } else {
-                    RecoveryMode::NoRecovery
-                },
                 effect: ExecutionEffect::None,
                 output: LogicalOutputMode::CompletionOnly,
                 finish: LogicalFinishBoundary::TaskCompletion,
@@ -136,9 +111,6 @@ impl LogicalScript {
                 internal_plan: None,
             },
             budgets: LogicalBudgets {
-                max_attempts: NonZeroU32::new(max_attempts).unwrap(),
-                replacement_reservation_valid_for: (max_attempts > 1)
-                    .then_some(Duration::from_secs(1)),
                 remote_cleanup_timeout: Duration::from_secs(1),
                 admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
                 establish_per_participation: NonZeroUsize::new(2).unwrap(),
@@ -157,17 +129,6 @@ impl LogicalScript {
             started_at: MonotonicInstant::ORIGIN,
         }
     }
-    pub(super) fn prepared_roster(
-        &self,
-        execution: QueryExecutionId,
-    ) -> Option<Arc<[ParticipationRef]>> {
-        self.prepared_rosters
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(e, _)| *e == execution)
-            .map(|(_, r)| r.clone())
-    }
     pub(crate) fn effects(&self) -> Vec<LogicalEffectBody> {
         self.seen.lock().unwrap().clone()
     }
@@ -176,14 +137,6 @@ impl LogicalScript {
     }
     pub(crate) fn governor_snapshot(&self) -> Vec<GovernanceObligationSnapshot> {
         self.governor_seen.lock().unwrap().clone()
-    }
-    pub(crate) fn successor_activation(&self) -> Option<AttemptActivationIdentity> {
-        self.effects().iter().rev().find_map(|e| match e {
-            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { activation, .. }) => {
-                Some(*activation)
-            }
-            _ => None,
-        })
     }
 }
 pub(super) fn governor(
@@ -201,14 +154,13 @@ pub(super) fn governor(
     root.business.release();
     (
         Arc::new(
-            GovernanceExecutor::new(start.identity, start.actor_instance, root.owner, stage)
-                .unwrap(),
+            GovernanceExecutor::new(start.first_attempt.activation, root.owner, stage).unwrap(),
         ),
         cancellation,
     )
 }
 struct State {
-    active: Vec<BackendCleanupActive>,
+    active: Option<BackendCleanupActive>,
     preparation_retired: bool,
     body_closed: bool,
 }
@@ -223,11 +175,11 @@ struct ScriptOriginals {
     failure: Mutex<Option<QueryExecutionError>>,
     installed_at: Instant,
     started_at: MonotonicInstant,
-    clock: Arc<crate::task_execution::clock::ManualClock>,
 }
 impl ScriptOriginals {
     fn remember_governor(&self) {
-        *self.script.governor_seen.lock().unwrap() = self.governor.cleanup_inventory();
+        *self.script.governor_seen.lock().unwrap() =
+            self.governor.cleanup_inventory().into_iter().collect();
     }
     async fn backend(&self, effect: BackendEffect) -> BackendFact {
         self.script.calls.lock().unwrap().push(effect.clone());
@@ -244,20 +196,16 @@ impl ScriptOriginals {
                             .wait_initialized()
                             .await
                             .expect("same original AP bootstrap exited");
-                        self.backend
-                            .lock()
-                            .unwrap()
-                            .active
-                            .push(BackendCleanupActive {
-                                activation,
-                                read_root: None,
-                                read_closing: false,
-                                read_sealed: false,
-                                resources_exited: false,
-                                adopted: false,
-                                dormant_retired: false,
-                                terminal_cut: None,
-                            });
+                        self.backend.lock().unwrap().active = Some(BackendCleanupActive {
+                            activation,
+                            read_root: None,
+                            read_closing: false,
+                            read_sealed: false,
+                            resources_exited: false,
+                            adopted: false,
+                            dormant_retired: false,
+                            terminal_cut: None,
+                        });
                         return BackendFact::AttemptActivated {
                             activation,
                             root: None,
@@ -280,83 +228,6 @@ impl ScriptOriginals {
                 self.script.run.wait().await;
                 BackendFact::RunCompleted { activation }
             }
-            BackendEffect::PrepareSuccessor { replacement, .. } => {
-                let original = self
-                    .script
-                    .successors
-                    .lock()
-                    .unwrap()
-                    .pop_front()
-                    .expect("test supplied exact successor backend response");
-                assert_eq!(
-                    original.execution, replacement,
-                    "same original PrepareSuccessor execution"
-                );
-                let roster: Arc<[ParticipationRef]> = original.participations.into();
-                self.script
-                    .prepared_rosters
-                    .lock()
-                    .unwrap()
-                    .push((replacement, roster.clone()));
-                BackendFact::SuccessorPrepared {
-                    execution: replacement,
-                    participations: roster,
-                }
-            }
-            BackendEffect::DispatchQualification {
-                identity,
-                operation_id,
-                replacement_participations,
-                issued_at,
-                expires_at,
-                ..
-            } => {
-                let valid_for =
-                    LeaseValidFor::new(expires_at.saturating_duration_since(issued_at)).unwrap();
-                let mut ids =
-                    OperationIds::new(IdSeed::new(3000 + u128::from(identity.generation), 1));
-                let admissions = replacement_participations
-                    .iter()
-                    .map(|p| {
-                        let operation = ids.issue();
-                        let raw = operation.to_bytes();
-                        QualifiedAdmission {
-                            request: AcquireParticipationAdmissionTicket::new(
-                                operation,
-                                *p,
-                                valid_for,
-                                AdmissionEpochCapability::try_from_bytes(raw).unwrap(),
-                            ),
-                            receipt: ParticipationAdmissionTicketReceipt::new(
-                                AdmissionTicketId::try_from_bytes(raw).unwrap(),
-                                *p,
-                                valid_for,
-                            ),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-                BackendFact::QualificationSettled {
-                    identity,
-                    operation_id,
-                    dispatched_at: Some(novarocks_coordination_types::MonotonicClock::now(
-                        self.clock.as_ref(),
-                    )),
-                    settlement: QualificationSettlement::Qualified(QualifiedReplacementFacts {
-                        identity,
-                        operation_id,
-                        topology_revision: 1,
-                        admissions,
-                    }),
-                }
-            }
-            BackendEffect::ActivateReservation {
-                identity,
-                operation_id,
-            } => BackendFact::ReservationActivated {
-                identity,
-                operation_id,
-            },
             BackendEffect::SealRootRead { .. } => {
                 panic!("Script Backend declares no original root read port")
             }
@@ -389,16 +260,11 @@ impl ScriptOriginals {
                 }
                 BackendFact::Applied
             }
-            BackendEffect::ConvergeDormant { execution, .. } => {
-                BackendFact::DormantConverged { execution }
-            }
             BackendEffect::RetirePreparation => {
                 self.backend.lock().unwrap().preparation_retired = true;
                 BackendFact::Applied
             }
-            BackendEffect::CancelQualification { .. }
-            | BackendEffect::AbandonReservation { .. }
-            | BackendEffect::RecordStreamingSuccess { .. }
+            BackendEffect::RecordStreamingSuccess { .. }
             | BackendEffect::RecordComputationReady { .. } => BackendFact::Applied,
         }
     }
@@ -428,9 +294,8 @@ impl LogicalFailureOriginals for ScriptOriginals {
     fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
         Ok(BackendCleanupInventory {
             initial_activation: self.initial,
-            preparations: Vec::new(),
-            active: self.backend.lock().unwrap().active.clone(),
-            qualifications: Vec::new(),
+            preparation: None,
+            active: self.backend.lock().unwrap().active,
         })
     }
     fn original_cleanup_deadline(&self, deadline: MonotonicInstant) -> Instant {
@@ -488,7 +353,6 @@ impl ScriptExecutor {
         script: LogicalScript,
         governor: Arc<GovernanceExecutor>,
         start: LogicalStart,
-        clock: Arc<crate::task_execution::clock::ManualClock>,
     ) -> Self {
         let cancel = Arc::new(
             novarocks_query::coordination::executor::CancelObserver::new(
@@ -506,14 +370,13 @@ impl ScriptExecutor {
                 links: parts.links.clone(),
                 initial: start.first_attempt.activation,
                 backend: Mutex::new(State {
-                    active: Vec::new(),
+                    active: None,
                     preparation_retired: false,
                     body_closed: false,
                 }),
                 failure: Mutex::new(None),
                 installed_at: Instant::now(),
                 started_at: start.started_at,
-                clock,
             }),
         }
     }

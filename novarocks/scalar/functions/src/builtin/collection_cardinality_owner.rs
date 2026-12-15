@@ -249,7 +249,10 @@ impl PureScalarImplementation for CollectionCardinalityOwner {
 }
 
 fn data_type_is_collection(data_type: &DataType) -> bool {
-    matches!(data_type, DataType::List(_) | DataType::Map(_, _))
+    matches!(
+        data_type,
+        DataType::List(_) | DataType::LargeList(_) | DataType::Map(_, _)
+    )
 }
 
 /// Metadata binding may select a canonical collection for raw inputs; CPU

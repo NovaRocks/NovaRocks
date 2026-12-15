@@ -205,7 +205,6 @@ fn user_binding_refuses_retired_nominal_family_conversions() {
     let catalog = builtin_engine_function_catalog();
     let largeint = || logical(DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt);
     let cases = [
-        ("upper", vec![value(json())]),
         (
             "coalesce",
             vec![value(json()), value(physical(DataType::Utf8))],
@@ -213,10 +212,6 @@ fn user_binding_refuses_retired_nominal_family_conversions() {
         (
             "ifnull",
             vec![value(largeint()), value(physical(DataType::Int32))],
-        ),
-        (
-            "bitwise_and",
-            vec![value(largeint()), value(physical(DataType::Int64))],
         ),
         (
             "coalesce",
@@ -259,7 +254,7 @@ fn undeclared_domains_do_not_gain_conversion_authority_from_carriers() {
             )),
             value(other),
         ];
-        for name in ["coalesce", "ifnull", "bitwise_and"] {
+        for name in ["coalesce", "ifnull"] {
             assert!(
                 catalog
                     .resolve_bound_user(
@@ -318,34 +313,6 @@ fn nested_common_domain_and_null_variable_targets_keep_exact_conversion_recipes(
 }
 
 #[test]
-fn actual_ordinary_integer_widening_keeps_physical_targets() {
-    let arguments = [
-        value(physical(DataType::Utf8)),
-        value(physical(DataType::Int16)),
-    ];
-    let binding = builtin_engine_function_catalog()
-        .resolve_bound_user(
-            "substring",
-            FunctionKind::Scalar,
-            request(&arguments),
-            crate::binding_test_control(),
-        )
-        .unwrap();
-    assert_eq!(
-        binding.selected.argument_types[1],
-        FunctionArgumentType::Value(physical(DataType::Int64))
-    );
-    let materialized = [arguments[0].clone(), value(physical(DataType::Int64))];
-    builtin_engine_function_catalog()
-        .validate_bound(
-            &binding,
-            request(&materialized),
-            crate::binding_test_control(),
-        )
-        .unwrap();
-}
-
-#[test]
 fn largeint_anchor_has_exact_domain_and_numeric_results_are_owner_declared() {
     let catalog = builtin_engine_function_catalog();
     for source in [
@@ -353,16 +320,6 @@ fn largeint_anchor_has_exact_domain_and_numeric_results_are_owner_declared() {
         logical(DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
     ] {
         let arguments = [value(source)];
-        assert!(
-            catalog
-                .resolve_bound_user(
-                    "abs",
-                    FunctionKind::Scalar,
-                    request(&arguments),
-                    crate::binding_test_control()
-                )
-                .is_err()
-        );
         assert!(
             catalog
                 .resolve_bound_user(
@@ -378,17 +335,6 @@ fn largeint_anchor_has_exact_domain_and_numeric_results_are_owner_declared() {
         DataType::FixedSizeBinary(16),
         ValueLogicalType::LargeInt,
     ))];
-    assert_eq!(
-        catalog
-            .resolve_bound_user(
-                "abs",
-                FunctionKind::Scalar,
-                request(&arguments),
-                crate::binding_test_control(),
-            )
-            .unwrap_err(),
-        FunctionBindingError::NoMatchingOverload,
-    );
     for (name, kind) in [
         ("sum", FunctionKind::Aggregate),
         ("multi_distinct_sum", FunctionKind::Aggregate),
@@ -418,12 +364,6 @@ fn largeint_anchor_has_exact_domain_and_numeric_results_are_owner_declared() {
             );
         }
     }
-    let abs_integer = resolve(
-        "abs",
-        FunctionKind::Scalar,
-        &[value(physical(DataType::Int64))],
-    );
-    assert_eq!(output(&abs_integer), &physical(DataType::Int64));
 }
 
 #[test]
@@ -509,14 +449,9 @@ fn legacy_json_text_bindings_keep_their_original_overloads_and_unavailable_imple
 #[test]
 fn json_producer_domains_follow_exact_registered_owners() {
     let catalog = builtin_engine_function_catalog();
-    for (name, arguments) in [
-        ("json_parse", vec![value(physical(DataType::Utf8))]),
-        ("json_scalar", vec![value(physical(DataType::Int64))]),
-        (
-            "json_query",
-            vec![value(json()), value(physical(DataType::Utf8))],
-        ),
-    ] {
+    {
+        let name = "json_query";
+        let arguments = [value(json()), value(physical(DataType::Utf8))];
         let binding = resolve(name, FunctionKind::Scalar, &arguments);
         assert_eq!(
             output(&binding).logical_type(),
@@ -734,10 +669,10 @@ fn array_literal_and_sortby_preserve_complete_json_child_identity() {
         value(physical(DataType::Utf8)),
         value(physical(DataType::Utf8)),
     ];
-    let text_literal = resolve("__array_literal", FunctionKind::Scalar, &strings);
+    let text_literal = resolve_with_materialized_assignments("__array_literal", &strings);
     assert_eq!(
         output(&text_literal).data_type(),
-        &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
+        &DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)))
     );
     assert_eq!(
         output(&text_literal).child_at(0).unwrap().logical_type(),
@@ -749,7 +684,7 @@ fn array_literal_and_sortby_preserve_complete_json_child_identity() {
             .selected
             .argument_types
             .iter()
-            .all(|argument| argument == &FunctionArgumentType::Value(physical(DataType::Utf8)))
+            .all(|argument| argument == &FunctionArgumentType::Value(physical(DataType::Utf8View)))
     );
     assert!(
         catalog

@@ -461,14 +461,14 @@ impl ControlSource {
             return Poll::Ready(Err(error));
         }
         self.poll_progress(cx);
-        let (needed, validation, raw, dispatched) = {
+        let (needed, validation, raw, provider_call_started) = {
             let o = self.call.receiving.observation();
             (
                 o.needed_committed().cloned(),
                 o.needed_validation().cloned(),
                 o.validated_outcome()
                     .map(|r| r.cloned().map_err(Clone::clone)),
-                o.dispatched(),
+                o.provider_call_started(),
             )
         };
         if let Some(Err(error)) = validation {
@@ -515,7 +515,7 @@ impl ControlSource {
             )),
             Some(Err(error)) => Poll::Ready(Err(rekind(
                 connector(error),
-                if dispatched {
+                if provider_call_started {
                     MvProviderFailureKind::CommitUnknown
                 } else {
                     MvProviderFailureKind::KnownUncommitted
@@ -534,7 +534,7 @@ impl ControlSource {
                 error.map_or(Poll::Pending, |error| {
                     Poll::Ready(Err(rekind(
                         connector(error),
-                        if dispatched {
+                        if provider_call_started {
                             MvProviderFailureKind::CommitUnknown
                         } else {
                             MvProviderFailureKind::KnownUncommitted
@@ -616,7 +616,7 @@ impl ControlSource {
                 return Poll::Pending;
             }
             let observation = call.receiving.observation();
-            if observation.dispatched() && !observation.provider_exited() {
+            if observation.provider_call_started() && !observation.provider_exited() {
                 return Poll::Pending;
             }
         }
@@ -625,7 +625,7 @@ impl ControlSource {
         self.physical_closed.store(true, Ordering::Release);
         for call in calls.into_iter().filter(|call| call.started()) {
             let o = call.receiving.observation();
-            if o.dispatched()
+            if o.provider_call_started()
                 && !matches!(
                     o.validated_outcome(),
                     Some(Ok(ExternalMutationOutcome::KnownCommitted {
@@ -674,7 +674,7 @@ fn observation_effect(
         })) => Some(E::KnownCommitted),
         Some(Ok(ExternalMutationOutcome::KnownUncommitted { .. })) => Some(E::KnownUncommitted),
         Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => Some(E::CommitUnknown),
-        _ if o.dispatched() => Some(E::CommitUnknown),
+        _ if o.provider_call_started() => Some(E::CommitUnknown),
         _ => None,
     }
 }

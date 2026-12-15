@@ -72,7 +72,7 @@ const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 // three-destination shuffle, above its share of the 8 KiB budget.
 // Each sender scans two files, so its successor can wait for receive credit.
 const PARTITIONING_BUFFER_BYTES: u64 = 8192;
-const REPLAY_DISPATCH_HOLD: &str =
+const REPLAY_SEND_HOLD: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliverBeforeDemandHold.as_str();
 const HOLD: Duration = Duration::from_millis(2500);
 const POLL: Duration = Duration::from_millis(20);
@@ -96,9 +96,11 @@ pub(super) struct FlowSnapshot {
     pub(super) calls: u64,
     pub(super) bytes: u64,
     pub(super) waiting_streams: u64,
-    pub(super) dispatched_data_rpcs: u64,
-    pub(super) dispatched_units: u64,
-    pub(super) dispatched_wire_bytes: u64,
+    pub(super) send_data_rpcs: u64,
+    pub(super) send_units: u64,
+    pub(super) send_replay_units: u64,
+    pub(super) send_wire_bytes: u64,
+    pub(super) send_replay_wire_bytes: u64,
     pub(super) credit_publications: u64,
     pub(super) standalone_backlogs: u64,
     pub(super) standalone_ends: u64,
@@ -200,11 +202,18 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
                 Some(("resource", name)),
             )
         };
-        let dispatched = |event| {
+        let send_event = |event| {
             metric(
                 &text,
-                "novarocks_exchange_dispatch_events_total",
+                "novarocks_exchange_send_events_total",
                 Some(("event", event)),
+            )
+        };
+        let send_bytes = |kind| {
+            metric(
+                &text,
+                "novarocks_exchange_send_wire_bytes_total",
+                Some(("kind", kind)),
             )
         };
         let snapshot = FlowSnapshot {
@@ -229,22 +238,20 @@ pub(super) fn flow_snapshots(context: &mut ScenarioContext) -> Result<Option<Vec
             calls: activity("calls")?,
             bytes: activity("bytes")?,
             waiting_streams: activity("waiting_streams")?,
-            dispatched_data_rpcs: dispatched("data_rpcs")?,
-            dispatched_units: dispatched("data_units")?,
-            dispatched_wire_bytes: metric(
-                &text,
-                "novarocks_exchange_dispatched_wire_bytes_total",
-                Some(("kind", "all")),
-            )?,
+            send_data_rpcs: send_event("data_rpcs")?,
+            send_units: send_event("data_units")?,
+            send_replay_units: send_event("replay_units")?,
+            send_wire_bytes: send_bytes("all")?,
+            send_replay_wire_bytes: send_bytes("replay")?,
             credit_publications: metric(
                 &text,
                 "novarocks_exchange_credit_events_total",
                 Some(("event", "credit_publications")),
             )?,
-            standalone_backlogs: dispatched("standalone_backlogs")?,
-            standalone_ends: dispatched("standalone_ends")?,
-            piggybacked_backlogs: dispatched("piggybacked_backlogs")?,
-            piggybacked_ends: dispatched("piggybacked_ends")?,
+            standalone_backlogs: send_event("standalone_backlogs")?,
+            standalone_ends: send_event("standalone_ends")?,
+            piggybacked_backlogs: send_event("piggybacked_backlogs")?,
+            piggybacked_ends: send_event("piggybacked_ends")?,
         };
         ensure!(
             snapshot.receive_window_bytes > 0
@@ -986,7 +993,7 @@ impl Scenario for ExchangeFlow {
                 sql,
                 faults: if matches!(self.case, Case::Replay) {
                     (0..cluster_size)
-                        .map(|index| (index, REPLAY_DISPATCH_HOLD))
+                        .map(|index| (index, REPLAY_SEND_HOLD))
                         .collect()
                 } else {
                     vec![]
@@ -1838,7 +1845,7 @@ fn await_pressure(
         let observed = fault.exchange_observation();
         ensure!(
             original_still_held(&observed),
-            "held Unit was dispatched before release"
+            "held Unit was sent before release"
         );
         // The receiver has outstanding credit for the held Unit and a complete
         // successor still needs credit. The exact window may contain a queue head
@@ -2269,11 +2276,11 @@ fn end_replay_holds(context: &mut ScenarioContext, token: &str) -> Result<()> {
     for backend in 0..context.handle().be_count() {
         let result = match context
             .handle()
-            .armed_query_lifecycle_fault_token(backend, REPLAY_DISPATCH_HOLD)
+            .armed_query_lifecycle_fault_token(backend, REPLAY_SEND_HOLD)
         {
             Ok(Some(original)) if original == token => context
                 .handle()
-                .end_selected_query_lifecycle_fault(backend, REPLAY_DISPATCH_HOLD, token),
+                .end_selected_query_lifecycle_fault(backend, REPLAY_SEND_HOLD, token),
             Ok(None) => Ok(()),
             Ok(Some(_)) => Err(anyhow::anyhow!(
                 "replay cleanup encountered another statement's hold"
@@ -2443,7 +2450,7 @@ impl ExchangeFlow {
         )?;
         context.handle().end_selected_query_lifecycle_fault(
             backlog.backend,
-            REPLAY_DISPATCH_HOLD,
+            REPLAY_SEND_HOLD,
             &token,
         )?;
         let candidate = bind_candidate(context, fault, &jobs[0], &receiver)?;
@@ -2519,13 +2526,46 @@ impl ExchangeFlow {
         let rows = jobs[0].finish(context, Outcome::Rows)?;
         let receipt = await_fault_exit(context, fault)?;
         let after = await_flow_idle(context)?;
+        // The fault identifies the receiver. Compute sender deltas across all
+        // workers, matching each process's counters before summing them.
+        ensure!(
+            before
+                .iter()
+                .map(|s| s.backend_index)
+                .eq(after.iter().map(|s| s.backend_index)),
+            "Exchange worker set changed during replay"
+        );
+        let increase = |name: &str, read: fn(&FlowSnapshot) -> u64| -> Result<u64> {
+            let mut total = 0_u64;
+            for (old, new) in before.iter().zip(&after) {
+                let delta = read(new).checked_sub(read(old)).with_context(|| {
+                    format!("Exchange {name} regressed on worker {}", old.backend_index)
+                })?;
+                total = total
+                    .checked_add(delta)
+                    .context("Exchange send delta overflow")?;
+            }
+            ensure!(total > 0, "Exchange {name} did not increase during replay");
+            Ok(total)
+        };
+        let data_rpcs = increase("data_rpcs", |s| s.send_data_rpcs)?;
+        let units = increase("data_units", |s| s.send_units)?;
+        let replay_units = increase("replay_units", |s| s.send_replay_units)?;
+        let bytes = increase("all wire bytes", |s| s.send_wire_bytes)?;
+        let replay_bytes = increase("replay wire bytes", |s| s.send_replay_wire_bytes)?;
+        ensure!(
+            replay_units <= units && replay_bytes <= bytes,
+            "Exchange replay exceeds total sends: {replay_units}/{units} Units, {replay_bytes}/{bytes} bytes"
+        );
         ensure!(
             after[candidate.backend_index].replays > before[candidate.backend_index].replays,
             "reply replay did not reach the original receiver admission author"
         );
         phase(
             evidence,
-            json!({"result":rows,"receiver_before":before,"receiver_after":after,"fault":receipt}),
+            json!({"result":rows,"receiver_before":before,"receiver_after":after,"fault":receipt,
+                "send_delta":{"data_rpcs":data_rpcs,"data_units":units,"replay_units":replay_units,
+                    "wire_bytes":bytes,"replay_wire_bytes":replay_bytes}}),
         );
         Ok(())
     }

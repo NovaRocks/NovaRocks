@@ -17,7 +17,7 @@
 
 //! Budgeted selection of the next exact original Backend batch.
 
-use super::{LANES, OperationDispatcher, batch_allowance, lane_index};
+use super::{LANES, OperationSendQueue, batch_allowance, lane_index};
 use crate::capacity::{QueueStage, StepContext};
 use crate::config::DispatchLane;
 use crate::effect::{AttemptEffect, AttemptEffectId, EffectBody, EffectClass, OperationIntent};
@@ -70,13 +70,13 @@ impl BatchDispatchPass {
 
     pub(crate) fn advance(
         &mut self,
-        dispatcher: &mut OperationDispatcher,
+        dispatcher: &mut OperationSendQueue,
         effect: AttemptEffectId,
         context: &mut dyn StepContext,
         mut validate_send: impl FnMut(&OperationIntent) -> Result<(), TaskExecutionError>,
     ) -> Result<BatchDispatch, TaskExecutionError> {
         let backends = dispatcher.rotation.len();
-        if dispatcher.queued_items == 0 {
+        if dispatcher.queued_routes.is_empty() {
             *self = Self::new();
             return Ok(BatchDispatch::Empty);
         }
@@ -119,7 +119,7 @@ impl BatchDispatchPass {
                     .backends
                     .get_mut(&backend)
                     .expect("original backend");
-                if queues.blocked_dispatch_pass == serial {
+                if !self.control && queues.blocked_dispatch_pass == serial {
                     self.offset += 1;
                     continue;
                 }
@@ -128,7 +128,7 @@ impl BatchDispatchPass {
                 } else if queues.is_empty() {
                     None
                 } else {
-                    OperationDispatcher::pick_lane(queues, dispatcher.budget)
+                    OperationSendQueue::pick_lane(queues, dispatcher.budget)
                 };
                 let Some(lane) = lane else {
                     self.offset += 1;
@@ -174,34 +174,40 @@ impl BatchDispatchPass {
             for entry in queue.entries.values().take(prefix.items) {
                 validate_send(&entry.intent)?;
             }
-            let reservation = match context.reserve_queue_stage(
-                LANES[lane],
-                prefix.control_progress,
-                backend,
-                prefix.items,
-                prefix.bytes,
-            ) {
-                QueueStage::Granted(reservation) => reservation,
-                QueueStage::TargetFull(target) if target == backend => {
-                    dispatcher
-                        .backends
-                        .get_mut(&backend)
-                        .expect("quoted backend")
-                        .blocked_dispatch_pass = serial;
-                    self.skipped_target = true;
-                    self.selected_lane = None;
-                    self.offset += 1;
-                    continue;
-                }
-                QueueStage::TargetFull(_) => {
-                    return Err(TaskExecutionError::Schedule(
-                        "capacity refusal differs from its original backend".into(),
-                    ));
-                }
-                QueueStage::ProcessFull => {
-                    *self = Self::new();
-                    return Ok(BatchDispatch::Blocked);
-                }
+            let reservation = if prefix.control_progress {
+                None
+            } else {
+                Some(
+                    match context.reserve_queue_stage(
+                        LANES[lane],
+                        prefix.control_progress,
+                        backend,
+                        prefix.items,
+                        prefix.bytes,
+                    ) {
+                        QueueStage::Granted(reservation) => reservation,
+                        QueueStage::TargetFull(target) if target == backend => {
+                            dispatcher
+                                .backends
+                                .get_mut(&backend)
+                                .expect("quoted backend")
+                                .blocked_dispatch_pass = serial;
+                            self.skipped_target = true;
+                            self.selected_lane = None;
+                            self.offset += 1;
+                            continue;
+                        }
+                        QueueStage::TargetFull(_) => {
+                            return Err(TaskExecutionError::Schedule(
+                                "capacity refusal differs from its original backend".into(),
+                            ));
+                        }
+                        QueueStage::ProcessFull => {
+                            *self = Self::new();
+                            return Ok(BatchDispatch::Blocked);
+                        }
+                    },
+                )
             };
             let batch = dispatcher.take_batch_prefix(backend, lane, prefix);
             dispatcher.accept_emitted(&batch, effect)?;

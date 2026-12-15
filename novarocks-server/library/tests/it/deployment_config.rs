@@ -202,6 +202,42 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 }
 
 #[test]
+fn coordinator_rejects_both_spellings_of_retired_automatic_restart_settings() {
+    let fixture = Directory::role("fe");
+    let sidecar = fixture.path().join("novarocks.properties");
+    let original = fs::read_to_string(&sidecar).unwrap();
+    for prefix in ["coordinator-workload", "frontend-workload"] {
+        for suffix in [
+            "restarts-per-work",
+            "old-attempts-per-work",
+            "old-attempts-limit",
+            "logical-replacement-reservation-ms",
+        ] {
+            let key = format!("novarocks.runtime.{prefix}.{suffix}");
+            fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
+            let refusal = fixture.refuses(
+                "fe",
+                DiagnosticKind::Unsupported(Impact::Result),
+                Some(&key),
+            );
+            assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
+            assert_eq!(refusal.source.line, Some(2));
+            assert!(
+                refusal.to_string().contains(
+                    "Remove this key. Failed statements are no longer restarted automatically."
+                ),
+                "{refusal}"
+            );
+        }
+    }
+    fixture.write("novarocks.properties", original);
+    assert!(matches!(
+        fixture.prepare("fe").unwrap(),
+        ResolvedServerLaunch::Fe(_)
+    ));
+}
+
+#[test]
 fn worker_retired_exchange_keys_report_their_replacements() {
     let fixture = Directory::role("be");
     let sidecar = fixture.path().join("novarocks.properties");

@@ -22,6 +22,7 @@
 mod count_handoff_tests {
     use super::*;
     use futures::FutureExt;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_execution_types::QueryProcessNamespace;
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_query::{
@@ -38,10 +39,9 @@ mod count_handoff_tests {
         },
         session_error::QueryServiceError,
     };
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
-        num::{NonZeroU32, NonZeroUsize},
+        num::NonZeroUsize,
         panic::{AssertUnwindSafe, catch_unwind},
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         time::{Duration, Instant},
@@ -143,13 +143,12 @@ mod count_handoff_tests {
             Vec::new(),
             OutputContract::CompletionOnly,
             novarocks_coordination_types::ExecutionEffect::None,
-            novarocks_coordination_types::RecoveryMode::NoRecovery,
             Vec::new(),
             FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
         )
         .unwrap();
-        QueryExecutionRequest::bind(description, None, HeldOriginalPreparation(gate))
+        QueryExecutionRequest::bind(description, HeldOriginalPreparation(gate))
     }
     async fn wait_entered(gate: &PreparationGate) {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -196,11 +195,7 @@ mod count_handoff_tests {
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::MIN,
                 NonZeroUsize::MIN,
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::MIN,
-                    NonZeroU32::MIN,
-                    Duration::from_secs(5),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         );
         let mut release_on_exit = ReleaseOnExit(Vec::new());

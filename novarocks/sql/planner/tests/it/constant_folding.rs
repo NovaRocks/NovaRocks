@@ -491,7 +491,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     let receipts = probe.receipts.lock().unwrap();
     let receipt = receipts.iter().find(|receipt| {
         matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/temporal_statement_syntax/current_timestamp/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Syntax(novarocks_functions::authoring::TemporalSyntax::CurrentTimestamp).identity().unwrap())
     }).expect("the original SQL fold observes the selected clock overload");
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
@@ -514,7 +514,7 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     );
     assert!(!expression_sources(&physical).any(|(_, _, node)| {
         matches!(&node.kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/temporal_statement_syntax/current_timestamp/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Syntax(novarocks_functions::authoring::TemporalSyntax::CurrentTimestamp).identity().unwrap())
     }));
 }
 
@@ -538,7 +538,7 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     let receipts = probe.receipts.lock().unwrap();
     let receipt = receipts.iter().find(|receipt| {
         matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
-            if function.overload.as_str() == "builtin.scalar/value_domain_conversion/temporal_zone/v1")
+            if function.overload == novarocks_functions::authoring::ExactPattern::Conversion(novarocks_functions::value_conversion::Conversion::TemporalZone).identity().unwrap())
     }).expect("the original SQL fold observes the selected local timestamp conversion");
     assert_eq!(
         receipt.parameters.entries().values().collect::<Vec<_>>(),
@@ -556,4 +556,78 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
             zone,
         })
     );
+}
+
+#[test]
+fn nested_scalar_folds_preserve_the_original_error_scope() {
+    for (sql, name) in [
+        (
+            "SELECT euclidean_distance(ARRAY[3,4],ARRAY[6,8])",
+            "euclidean_distance",
+        ),
+        (
+            "SELECT cosine_similarity(ARRAY[3,4],ARRAY[6,8])",
+            "cosine_similarity",
+        ),
+        ("SELECT split('a,b,', ',')", "split"),
+        ("SELECT split('a,b,', '')", "split"),
+    ] {
+        let probe = Arc::new(FoldProbe::default());
+        let owner = compile(sql, &probe);
+        let id = format!("builtin.scalar/{name}/v1");
+        let receipts = probe.receipts.lock().unwrap();
+        let mut attempts = receipts.iter().filter(|r| r.is_call(&id));
+        let attempt = attempts
+            .next()
+            .expect("expected the exact folding candidate");
+        assert!(attempts.next().is_none());
+        let retained = expression_sources(&owner).any(|(_, _, expression)| {
+            matches!(&expression.kind, ExprKind::FunctionCall { function, .. } if function.function_id.as_str() == id)
+        });
+        let ty = &owner.plan().result_port().unwrap().fields[0].ty;
+        let expected = sql != "SELECT split('a,b,', '')";
+        assert_eq!(attempt.result.is_some(), expected);
+        assert_eq!(retained, !expected);
+        assert_eq!(ty.nullable(), name != "euclidean_distance");
+        if name == "split" {
+            let DataType::List(child) = ty.data_type() else {
+                panic!("expected an array")
+            };
+            assert!(child.is_nullable());
+            assert_eq!(child.data_type(), &DataType::Utf8View);
+            if let Some(result) = &attempt.result {
+                let control = SqlCompileControl::unbounded();
+                let fields = result
+                    .utf8_list_observed(CompilePhase::Validate, &control)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(fields.len(), 3);
+                for (index, text) in ["a", "b", ""].into_iter().enumerate() {
+                    assert_eq!(
+                        fields
+                            .item(index, CompilePhase::Validate, &control)
+                            .unwrap(),
+                        Some(text)
+                    );
+                }
+            }
+        } else {
+            assert_eq!(ty.data_type(), &DataType::Float64);
+            let value = attempt
+                .result
+                .as_ref()
+                .unwrap()
+                .try_f64_bits()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                f64::from_bits(value),
+                if name == "euclidean_distance" {
+                    5.0
+                } else {
+                    1.0
+                }
+            );
+        }
+    }
 }

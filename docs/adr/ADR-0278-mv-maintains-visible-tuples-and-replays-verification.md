@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0333
     scope: "Cross-statement replay, durable verification and retirement, and the dedicated execution budget. Visible tuples, actual withdrawals and coverage remain in force."
     link: "ADR-0333-verify-materialized-view-refreshes-within-the-statement.md"
+  - id: ADR-0329
+    scope: "Rule 6 permits rescheduling a failed step within the same statement on temporary shortages. Explicit recovery still verifies the original Pending record."
+    link: "ADR-0329-start-each-logical-execution-at-most-once.md"
   - id: ADR-0282
     scope: "Current named observations and exact lake conditions replace old writer registration and startup grace."
     link: "ADR-0282-materialized-view-mutations-use-lake-evidence.md"
@@ -43,7 +46,7 @@ code-anchors:
   - "novarocks/frontend-application/src/mv/domain/refresh/decision.rs (verify_native_refresh)"
   - "novarocks/frontend-application/src/mv/domain/refresh/recovery.rs (prove_strict_recovery)"
   - "novarocks/mv-application/src/management/name_lifecycle.rs (NameStartupGrace, NameLifecycle)"
-  - "novarocks/connector/iceberg/src/commit/mv_dispatch.rs (FullRefreshStageWitness, require_full_refresh_marker_keys)"
+  - "novarocks/connector/iceberg/src/commit/mv_send.rs (FullRefreshStageWitness, require_full_refresh_marker_keys)"
   - "novarocks/connector/iceberg/src/commit/retirement.rs (RetirementPreparer)"
 ---
 

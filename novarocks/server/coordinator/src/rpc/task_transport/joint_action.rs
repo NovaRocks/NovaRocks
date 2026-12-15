@@ -333,9 +333,6 @@ impl RpcMethodRunProgress {
     pub(crate) fn foreground(self) -> Result<JointResources, WorkError> {
         self.original.action(JointLane::Foreground)
     }
-    pub(crate) fn settlement(self) -> Result<JointResources, WorkError> {
-        self.original.action(JointLane::Settlement)
-    }
     /// Canonical reply only. Previously admitted queued-input custody remains
     /// with its original producer; it must not be charged a second time here.
     pub(crate) fn custody(self) -> JointResources {
@@ -422,15 +419,9 @@ impl RpcTaskOperationSink {
             .map_err(|failure| RpcAdmissionFailure::Unsent(failure.to_string()))?;
         if batch.backend_pending.is_none() {
             let quote = self.quote_original_batch(batch)?;
-            let lane = if batch
-                .operations()
-                .iter()
-                .any(OperationIntent::requires_control_progress)
-            {
-                JointLane::Settlement
-            } else {
-                JointLane::Foreground
-            };
+            // This test-only wire harness always borrows a foreground
+            // fixture. Control delivery is tested by the real actor host.
+            let lane = JointLane::Foreground;
             let admission = self
                 .authority
                 .action_source(lane, quote)?

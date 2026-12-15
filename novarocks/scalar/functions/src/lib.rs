@@ -62,15 +62,14 @@ pub mod array_projection;
 pub mod authoring;
 mod binding;
 mod binding_control;
-pub mod bit_array;
-pub mod bit_numeric;
 pub mod bitmap_value;
 pub mod builtin;
+mod ordered_regexp;
 mod overload_selection;
 mod scalar_construction;
 mod scalar_type_recipe;
 pub mod signature;
-pub use builtin::regexp_count::f10::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow};
+pub use ordered_regexp::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow, RegexpText};
 pub mod calendar_julian;
 pub mod calendar_numeric;
 mod call_contract;
@@ -84,17 +83,22 @@ pub mod constant_diagnostic;
 pub mod control_values;
 pub mod datasketches_hll;
 pub mod datasketches_hll_failure;
+pub mod date_shift;
 pub mod datetime_value;
 pub mod decimal256_digits;
 pub mod decimal_text;
 mod effect_metadata;
 mod effect_refinement;
+pub mod json_sql;
+mod json_sql_selected;
 mod scoped_relation_effects;
+mod temporal_output;
+pub mod value_conversion;
+mod value_conversion_kernel;
+mod value_conversion_temporal;
 pub use scoped_relation_effects::*;
 mod evaluation;
 mod evaluation_failure;
-#[cfg(test)]
-mod exact_installed_owner_selection_tests;
 #[cfg(test)]
 mod exact_overload_selection_tests;
 mod frozen_writer_preparation;
@@ -135,16 +139,18 @@ pub use frozen_writer_preparation::{
     prepare_frozen_writer_aggregate_with_empty_order_keys,
     prepare_frozen_writer_aggregate_with_empty_order_keys_and_creator_in,
 };
+pub mod radix;
 mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
+mod selected_strings;
 pub mod sketch_hash;
 mod specialization;
 mod table_call;
 mod table_kernel;
 mod temporal_call;
 pub mod temporal_carrier;
-mod unicode_decimal;
+pub mod unicode_decimal;
 pub mod variant_value;
 mod window_call;
 mod window_kernel;
@@ -185,8 +191,8 @@ pub use novarocks_constant_types::{
 };
 pub use novarocks_scalar_types::{
     AggregateStateArgumentContract, AggregateStateFormatId as AggregateStateFormatIdentity,
-    FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior, FunctionId,
-    FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
+    ArithmeticOperator, FunctionArgumentEvaluation, FunctionArgumentType, FunctionFailureBehavior,
+    FunctionId, FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
     FunctionVolatility, ValueLogicalType,
 };
 pub use pure_catalogue::*;
@@ -1614,10 +1620,10 @@ impl EngineFunctionCatalogBuilder {
     }
 
     /// Add one builtin contributor's ordered overloads.
-    pub fn register_partial_scalar(
+    pub fn register_partial_scalar<S: Into<authoring::ScalarPattern>>(
         &mut self,
         bundle: &'static str,
-        part: authoring::ScalarPartialDefinition,
+        part: authoring::ScalarPartialDefinition<S>,
     ) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
             return Err(error.clone());
@@ -2852,8 +2858,8 @@ pub mod binary_text;
 pub mod decimal_float_cast;
 pub mod float_decimal128;
 
-mod temporal_arithmetic;
-mod temporal_cast;
+pub mod temporal_arithmetic;
+pub mod temporal_cast;
 pub mod temporal_value;
 pub mod temporal_zone_rules;
 pub mod time_text_cast;

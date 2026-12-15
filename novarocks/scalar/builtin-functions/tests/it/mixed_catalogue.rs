@@ -236,3 +236,1292 @@ fn mixed_reverse_dispatches_all_three_overloads_by_name_and_exact_identity() {
         }
     }
 }
+
+#[test]
+fn only_the_complete_catalogue_installs_all_operators() {
+    use novarocks_functions::{
+        OperatorFunctionCatalogError, validate_installed_operator_functions,
+    };
+    use novarocks_scalar_types::OperatorFunction;
+
+    let control = CompileRecorder::new(None);
+    let complete = shared_installed_builtin_owner_catalogue();
+    validate_installed_operator_functions(&complete, &control).unwrap();
+    let subset = novarocks_builtin_functions::testkit::rng_subset();
+    assert_eq!(subset.metadata().definitions().len(), 1);
+    assert!(
+        subset
+            .metadata()
+            .definition("rand", FunctionKind::Scalar)
+            .is_some()
+    );
+    assert!(matches!(
+        validate_installed_operator_functions(&subset, &control),
+        Err(OperatorFunctionCatalogError::MissingDefinition(id))
+            if id == OperatorFunction::Negation.function_id()
+    ));
+}
+
+fn temporal_type(ty: novarocks_scalar_types::TemporalType) -> FunctionValueType {
+    use novarocks_scalar_types::{ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime};
+    let storage = ValueTypeStorageLifetime::pure();
+    let value = ValueTypeRef::try_new(ValueKind::Temporal(ty), false, storage.clone()).unwrap();
+    let layout = ValueLayout::try_new(&ty.carrier(), storage).unwrap();
+    FunctionValueType::try_from_value(value, layout).unwrap()
+}
+
+#[test]
+fn arithmetic_overloads_compete_across_bundles_and_replay_the_selected_formals() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionBindingError, FunctionResultType,
+        authoring::render_value_type, testkit::PreparedCallPair,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Month, Second, Year},
+        IntervalQualifier,
+        OperatorFunction::*,
+        TemporalPrecision, TemporalType,
+    };
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let sql_null = FunctionValueType::new(DataType::Null, true);
+    let integer = FunctionValueType::new(DataType::Int32, false);
+    let bigint = FunctionValueType::new(DataType::Int64, false);
+    let double = FunctionValueType::new(DataType::Float64, false);
+    let decimal = FunctionValueType::new(DataType::Decimal128(2, 1), false);
+    let date = FunctionValueType::new(DataType::Date32, false);
+    let interval = |first, last: novarocks_scalar_types::IntervalField| {
+        temporal_type(TemporalType::Interval(
+            IntervalQualifier::new(first, last, 9, last.default_fractional_precision()).unwrap(),
+        ))
+    };
+    let day = interval(Day, Day);
+    let ds = interval(Day, Second);
+    let year = interval(Year, Year);
+    let ym = interval(Year, Month);
+    let millis = temporal_type(TemporalType::Timestamp(TemporalPrecision::DEFAULT));
+    let micros = temporal_type(TemporalType::Timestamp(TemporalPrecision::MICROSECONDS));
+    let argument = |value_type: &FunctionValueType| FunctionArgument::Value {
+        value_type: value_type.clone(),
+        constant: None,
+    };
+    let bind = |operator: novarocks_scalar_types::OperatorFunction,
+                types: &[&FunctionValueType]| {
+        let args = types.iter().map(|ty| argument(ty)).collect::<Vec<_>>();
+        CallCase::scalar(
+            operator.catalog_name(),
+            &catalog,
+            CallBinding::Operator(operator),
+            &args,
+        )
+        .bind(&control)
+    };
+    for (operator, types) in [
+        (Add, [&sql_null, &sql_null]),
+        (Subtract, [&sql_null, &sql_null]),
+        (Multiply, [&sql_null, &sql_null]),
+        (Divide, [&sql_null, &sql_null]),
+        (Multiply, [&sql_null, &bigint]),
+        (Divide, [&sql_null, &double]),
+        (Add, [&sql_null, &ds]),
+        (Add, [&ds, &sql_null]),
+        (Add, [&sql_null, &ym]),
+        (Add, [&ym, &sql_null]),
+        (Add, [&millis, &sql_null]),
+    ] {
+        let failure = bind(operator, &types).unwrap_err();
+        let FunctionBindingError::AmbiguousOverload {
+            arguments,
+            candidates,
+        } = failure
+        else {
+            panic!("unexpected {operator:?} failure: {failure:?}")
+        };
+        assert_eq!(&*arguments, &types.map(render_value_type));
+        assert!(candidates.len() > 1, "{operator:?} {arguments:?}");
+    }
+    assert!(matches!(
+        bind(Negation, &[&sql_null]),
+        Err(FunctionBindingError::AmbiguousOverload { .. })
+    ));
+    for (operator, types) in [
+        (Modulo, [&day, &integer]),
+        (Add, [&date, &integer]),
+        (Divide, [&decimal, &day]),
+    ] {
+        assert_eq!(
+            bind(operator, &types).unwrap_err(),
+            FunctionBindingError::NoMatchingOverload
+        );
+    }
+    let day_name = "interval day(9)";
+    let ds_name = "interval day(9) to second(6)";
+    let ym_name = "interval year(9) to month";
+    let typed_null = FunctionValueType::new(DataType::Int32, true);
+    for (operator, types, expected, result) in [
+        (
+            Modulo,
+            [&sql_null, &sql_null],
+            ["tinyint", "tinyint"],
+            "tinyint",
+        ),
+        (
+            Multiply,
+            [&sql_null, &integer],
+            ["integer", "integer"],
+            "integer",
+        ),
+        (Divide, [&double, &sql_null], ["double", "double"], "double"),
+        (Multiply, [&day, &decimal], [day_name, "double"], day_name),
+        (Multiply, [&decimal, &day], ["double", day_name], day_name),
+        (Divide, [&day, &decimal], [day_name, "double"], day_name),
+        (Divide, [&day, &typed_null], [day_name, "double"], day_name),
+        (Divide, [&day, &sql_null], [day_name, "double"], day_name),
+        (Add, [&sql_null, &day], [ds_name, day_name], ds_name),
+        (Add, [&day, &sql_null], [day_name, ds_name], ds_name),
+        (
+            Add,
+            [&sql_null, &year],
+            [ym_name, "interval year(9)"],
+            ym_name,
+        ),
+        (
+            Add,
+            [&year, &sql_null],
+            ["interval year(9)", ym_name],
+            ym_name,
+        ),
+        (
+            Add,
+            [&date, &day],
+            ["date", "interval day(9) to second(0)"],
+            "date",
+        ),
+        (
+            Add,
+            [&millis, &day],
+            ["timestamp(3)", "interval day(9) to second(0)"],
+            "timestamp(3)",
+        ),
+        (
+            Add,
+            [&millis, &ds],
+            ["timestamp(3)", ds_name],
+            "timestamp(6)",
+        ),
+        (
+            Add,
+            [&micros, &day],
+            ["timestamp(6)", "interval day(9) to second(0)"],
+            "timestamp(6)",
+        ),
+    ] {
+        let bound = bind(operator, &types).unwrap();
+        assert_eq!(bound.function_id, operator.function_id());
+        let coerced = bound
+            .selected
+            .argument_types
+            .iter()
+            .enumerate()
+            .map(|(index, formal)| {
+                let FunctionArgumentType::Value(ty) = formal else {
+                    panic!("expected scalar argument")
+                };
+                assert_eq!(
+                    render_value_type(ty),
+                    expected[index],
+                    "{operator:?} {types:?}"
+                );
+                assert_eq!(ty.nullable(), types[index].nullable());
+                argument(ty)
+            })
+            .collect::<Vec<_>>();
+        let FunctionResultType::Scalar(output) = &bound.selected.result_type else {
+            panic!("expected scalar result")
+        };
+        assert_eq!(render_value_type(output), result, "{operator:?} {types:?}");
+        assert_eq!(output.nullable(), types.iter().any(|ty| ty.nullable()));
+        let call = CallCase::scalar(
+            operator.catalog_name(),
+            &catalog,
+            CallBinding::Operator(operator),
+            &coerced,
+        );
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let frozen = call
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        PreparedCallPair::try_new(bound, fresh, frozen).unwrap();
+    }
+}
+
+#[test]
+fn values_and_hidden_subscripts_use_the_same_combined_installation() {
+    use novarocks_functions::{FunctionResultType, testkit::PreparedCallPair};
+    use novarocks_scalar_types::{OperatorFunction, ValueLogicalType};
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let variant = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        false,
+        ValueLogicalType::Variant,
+    )
+    .unwrap();
+    let number = FunctionValueType::new(DataType::Int64, false);
+    let boolean = FunctionValueType::new(DataType::Boolean, false);
+    let key = FunctionValueType::new(DataType::Utf8View, false);
+    let missing = variant.with_nullable(true).unwrap();
+    let subscript = OperatorFunction::VariantSubscript;
+    let equal = OperatorFunction::Equal;
+    for (binding, left, right, result) in [
+        (
+            CallBinding::Operator(subscript),
+            &variant,
+            &number,
+            &variant,
+        ),
+        (CallBinding::Operator(subscript), &variant, &key, &missing),
+        (CallBinding::Operator(equal), &number, &number, &boolean),
+        (CallBinding::User("greatest"), &number, &number, &number),
+        (CallBinding::User("least"), &number, &number, &number),
+    ] {
+        let args = [left, right].map(|ty| FunctionArgument::Value {
+            value_type: ty.clone(),
+            constant: None,
+        });
+        let call = CallCase::scalar("combined value declarations", &catalogue, binding, &args);
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(
+            *bound.selected.argument_types,
+            args.each_ref().map(FunctionArgument::argument_type)
+        );
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(result.clone())
+        );
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let frozen = call
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        PreparedCallPair::try_new(bound, fresh, frozen).unwrap();
+    }
+    assert!(
+        !catalogue
+            .public_function_overloads()
+            .any(|row| row.function_id == &subscript.function_id()
+                || row.function_id == &equal.function_id())
+    );
+}
+
+#[test]
+fn public_mod_preserves_compact_arguments_for_every_numeric_overload() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let mut forms = catalogue
+        .public_function_overloads()
+        .filter(|row| row.name == "mod")
+        .map(|row| (row.argument_types, row.return_type))
+        .collect::<Vec<_>>();
+    forms.sort_unstable();
+    assert_eq!(
+        forms,
+        [
+            ("bigint,bigint", "bigint"),
+            (
+                "decimal(p1,s1),decimal(p2,s2)",
+                "decimal(result_precision,result_scale)"
+            ),
+            ("double,double", "double"),
+            ("integer,integer", "integer"),
+            ("real,real", "real"),
+            ("smallint,smallint", "smallint"),
+            ("tinyint,tinyint", "tinyint"),
+        ]
+    );
+}
+
+#[test]
+fn numeric_installations_keep_exact_profiles_and_per_overload_effects() {
+    use novarocks_functions::{
+        FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVolatility,
+        authoring::{
+            ArgumentControl, FunctionInstanceState, FunctionNullBehavior, ObservableEffects,
+        },
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let unary = [
+        "acos", "asin", "atan", "cbrt", "ceil", "ceiling", "cos", "degrees", "exp", "floor", "ln",
+        "log10", "log2", "radians", "sign", "sin", "sqrt", "tan",
+    ];
+    let profiles = [
+        ("abs", 7, "abs-profile-v1"),
+        ("mod", 7, "binary-operator-profile-v1"),
+        ("rand", 5, "rand-profile-v1"),
+        ("random", 5, "rand-profile-v1"),
+        ("log", 1, "numeric-elementary-profile-v1"),
+        ("pi", 1, "numeric-elementary-profile-v1"),
+        ("e", 1, "numeric-elementary-profile-v1"),
+        ("round", 14, "round-profile-v1"),
+        ("truncate", 4, "truncate-profile-v1"),
+    ];
+    for (name, count, support) in profiles.into_iter().chain(unary.map(|name| {
+        let count = if matches!(name, "ceil" | "ceiling" | "floor" | "sign") {
+            7
+        } else {
+            1
+        };
+        (name, count, "numeric-unary-profile-v1")
+    })) {
+        let metadata = catalogue.metadata();
+        let declaration = metadata
+            .definition(name, FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap();
+        let function = declaration.function_id();
+        assert_eq!(function.as_str(), format!("builtin.scalar/{name}/v1"));
+        assert_eq!(declaration.overloads().len(), count);
+        assert_eq!(
+            metadata
+                .checked_pure_installations()
+                .filter(|record| &record.identity().function == function)
+                .count(),
+            count
+        );
+        let random = matches!(name, "rand" | "random");
+        let version = if matches!(name, "round" | "truncate") {
+            2
+        } else {
+            1
+        };
+        for overload in declaration.overloads() {
+            let installed = catalogue
+                .installed_overload_observed(
+                    function,
+                    FunctionKind::Scalar,
+                    &overload.identity,
+                    &control,
+                )
+                .unwrap();
+            let (kernel, actual_support) = installed.checked_installation().unwrap();
+            assert_eq!(actual_support, support);
+            assert_eq!(kernel.implementation.overload, overload.identity);
+            assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+            assert_eq!(
+                kernel.implementation.implementation.as_str(),
+                format!("builtin.scalar/{name}/selected-v{version}")
+            );
+            let effects = installed.effects();
+            assert_eq!(
+                effects.value_stability,
+                if random {
+                    FunctionVolatility::Volatile
+                } else {
+                    FunctionVolatility::Immutable
+                }
+            );
+            assert_eq!(
+                effects.instance_state,
+                if random {
+                    FunctionInstanceState::ScalarInstance
+                } else {
+                    FunctionInstanceState::None
+                }
+            );
+            let may_raise = name == "round"
+                || name == "mod" && !overload.argument_pattern.starts_with("(f")
+                || (name == "abs" || random) && overload.argument_pattern.starts_with("(i");
+            assert_eq!(
+                effects.own_row_error,
+                if may_raise {
+                    FunctionIntrinsicRowError::MayRaise
+                } else {
+                    FunctionIntrinsicRowError::NoRowError
+                },
+                "{name} {}",
+                overload.argument_pattern
+            );
+            assert_eq!(effects.failure_behavior, FunctionFailureBehavior::Propagate);
+            assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+            let mut observable = ObservableEffects::NONE;
+            observable.rng_sampling = random;
+            assert_eq!(effects.observable_effects, observable);
+            assert!(effects.environment_dependencies.is_empty());
+        }
+    }
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    assert!(
+        metadata
+            .definition("dround", FunctionKind::Scalar)
+            .is_none()
+    );
+    for name in ["sinh", "cosh", "tanh"] {
+        let declaration = metadata
+            .definition(name, FunctionKind::Scalar)
+            .unwrap()
+            .binding_declaration()
+            .unwrap();
+        assert_eq!(declaration.overloads().len(), 1);
+        assert!(
+            metadata
+                .checked_pure_installations()
+                .all(|record| &record.identity().function != declaration.function_id())
+        );
+    }
+}
+
+#[test]
+fn abs_sealing_requires_the_complete_original_installation_in_any_order() {
+    use novarocks_functions::EngineFunctionCatalogBuilder;
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let definition = metadata.definition("abs", FunctionKind::Scalar).unwrap();
+    let function = definition.binding_declaration().unwrap().function_id();
+    let seal = |entries| {
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(definition.clone()).unwrap();
+        builder.seal_checked_pure(entries)
+    };
+    let mut entries = metadata
+        .checked_pure_installations()
+        .filter(|record| &record.identity().function == function)
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 7);
+    let original = seal(entries.clone()).unwrap();
+    entries.reverse();
+    assert_eq!(original.digest(), seal(entries.clone()).unwrap().digest());
+    entries.pop();
+    assert!(seal(entries).is_err());
+}
+
+#[test]
+fn concatenation_selects_the_original_scalar_and_array_implementations() {
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let text = DataType::Utf8View;
+    let item = DataType::Int64;
+    let array = DataType::List(Arc::new(Field::new_list_field(item.clone(), true)));
+    let texts = DataType::List(Arc::new(Field::new_list_field(text.clone(), true)));
+    for (name, types, result, implementation, strict_tail) in [
+        (
+            "concat",
+            vec![text.clone(); 2],
+            text.clone(),
+            "selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![DataType::BinaryView; 2],
+            DataType::BinaryView,
+            "selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone()],
+            array.clone(),
+            "array-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone(); 2],
+            array.clone(),
+            "array-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![item.clone(), array.clone()],
+            array.clone(),
+            "prepend-selected-v1",
+            true,
+        ),
+        (
+            "concat",
+            vec![array.clone(), item],
+            array,
+            "append-selected-v1",
+            true,
+        ),
+        (
+            "concat_ws",
+            vec![text.clone(); 2],
+            text.clone(),
+            "selected-v1",
+            false,
+        ),
+        (
+            "concat_ws",
+            vec![text.clone(), texts],
+            text,
+            "selected-v1",
+            true,
+        ),
+    ] {
+        let args = types
+            .iter()
+            .map(|ty| FunctionArgument::Value {
+                value_type: FunctionValueType::from_legacy_declared_projection(ty.clone(), true),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &args);
+        let bound = call.bind(&control).unwrap();
+        let selected = &bound.selected;
+        let installed = catalogue
+            .installed_overload_observed(
+                &bound.function_id,
+                bound.kind,
+                &selected.overload,
+                &control,
+            )
+            .unwrap();
+        let (kernel, support) = installed.checked_installation().unwrap();
+        assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+        assert_eq!(
+            kernel.implementation.implementation.as_str(),
+            format!("builtin.scalar/{name}/{implementation}")
+        );
+        assert_eq!(
+            selected.result_type,
+            novarocks_functions::FunctionResultType::Scalar(
+                FunctionValueType::from_legacy_declared_projection(result, true)
+            )
+        );
+        assert!(installed.effects().null_behavior.rejects_null_at(0));
+        assert_eq!(
+            installed.effects().null_behavior.rejects_null_at(1),
+            strict_tail
+        );
+        let exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &selected.overload,
+            },
+            &args,
+        );
+        assert_eq!(exact.bind(&control).unwrap().selected, *selected);
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let effects = fresh.call_contract().effects();
+        let frozen = exact.prepare_frozen(&bound, effects, &control).unwrap();
+        let novarocks_functions::PreparedPureKernel::Scalar(kernel) = frozen.into_prepared() else {
+            panic!("scalar")
+        };
+        assert!(kernel.permits_selected_row_reuse());
+        for position in 0..types.len() {
+            let broadcast = implementation == "array-selected-v1"
+                || (implementation == "selected-v1"
+                    && !types.iter().any(|ty| matches!(ty, DataType::List(_))));
+            assert_eq!(
+                kernel.supports_scalar_broadcast(position),
+                broadcast,
+                "{name} {types:?}"
+            );
+        }
+        let static_effects = installed
+            .static_scalar_effects_observed(&bound.function_id, selected, &control)
+            .unwrap();
+        assert!(!support.is_empty());
+        let may_raise = !matches!(implementation, "prepend-selected-v1" | "append-selected-v1");
+        use novarocks_functions::FunctionIntrinsicRowError::MayRaise;
+        assert_eq!(installed.effects().own_row_error == MayRaise, may_raise);
+        assert_eq!(static_effects.own_effects.may_raise_row_error, may_raise);
+        assert_eq!(
+            effects.own_row_error == MayRaise,
+            implementation == "selected-v1" || types.len() == 1
+        );
+    }
+}
+
+#[test]
+fn string_signatures_reject_wrong_domains_and_preserve_selected_assignments() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionBindingError, FunctionBindingRequest, FunctionResultType,
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let metadata = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let control = CompileRecorder::new(None);
+    let value = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let physical = |ty| value(FunctionValueType::new(ty, false));
+    let text = || physical(DataType::Utf8);
+    let bind = |name, args: &[FunctionArgument]| {
+        metadata.resolve_bound_user(
+            name,
+            FunctionKind::Scalar,
+            FunctionBindingRequest {
+                arguments: args,
+                logical_argument_count: args.len(),
+                expected_result_type: None,
+            },
+            &control,
+        )
+    };
+    for n in 0..=4 {
+        let args = (0..n).map(|_| text()).collect::<Vec<_>>();
+        let result = bind("concat", &args);
+        if n < 2 {
+            assert!(result.is_err());
+        } else {
+            assert!(
+                matches!(result.unwrap().selected.result_type,FunctionResultType::Scalar(ref ty) if ty.data_type()==&DataType::Utf8View)
+            );
+        }
+    }
+    let unknown = || value(FunctionValueType::new(DataType::Null, true));
+    let separator = bind("concat_ws", &[unknown(), unknown()]).unwrap();
+    assert_eq!(
+        separator.selected.result_type,
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
+    );
+    let installed_catalogue = shared_installed_builtin_owner_catalogue();
+    let installed = installed_catalogue
+        .installed_overload_observed(
+            &separator.function_id,
+            separator.kind,
+            &separator.selected.overload,
+            &control,
+        )
+        .unwrap();
+    assert!(installed.effects().null_behavior.rejects_null_at(0));
+    let upper = bind("upper", &[text()]).unwrap();
+    assert_eq!(
+        upper.selected.result_type,
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
+    );
+    let json = FunctionValueType::try_with_logical_type(
+        DataType::LargeBinary,
+        true,
+        ValueLogicalType::Json,
+    )
+    .unwrap();
+    for (name, args) in [
+        ("upper", vec![value(json)]),
+        ("upper", vec![text(), text()]),
+        ("substring", vec![text()]),
+        ("substring", vec![text(), text()]),
+        (
+            "substring",
+            vec![
+                text(),
+                physical(DataType::List(Arc::new(Field::new(
+                    "item",
+                    DataType::Int32,
+                    true,
+                )))),
+            ],
+        ),
+    ] {
+        assert!(
+            matches!(
+                bind(name, &args),
+                Err(FunctionBindingError::NoMatchingOverload)
+            ),
+            "{name}"
+        );
+    }
+    for (offset, nullable) in [(DataType::Int16, false), (DataType::Null, true)] {
+        let source = [text(), value(FunctionValueType::new(offset, nullable))];
+        let bound = bind("substring", &source).unwrap();
+        let target = FunctionValueType::new(DataType::Int64, nullable);
+        assert_eq!(
+            bound.selected.argument_types[1],
+            FunctionArgumentType::Value(target.clone())
+        );
+        let materialized = [text(), value(target)];
+        metadata
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    logical_argument_count: 2,
+                    arguments: &materialized,
+                    expected_result_type: None,
+                },
+                &control,
+            )
+            .unwrap();
+    }
+}
+
+#[test]
+fn hidden_predicates_bind_only_by_operator_identity() {
+    use novarocks_functions::FunctionIntrinsicRowError as Error;
+    use novarocks_scalar_types::OperatorFunction;
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    for (operator, ty, count, expected) in [
+        (
+            OperatorFunction::Like,
+            DataType::Utf8View,
+            2,
+            Error::NoRowError,
+        ),
+        (
+            OperatorFunction::Like,
+            DataType::Utf8View,
+            3,
+            Error::MayRaise,
+        ),
+        (
+            OperatorFunction::BooleanNot,
+            DataType::Boolean,
+            1,
+            Error::NoRowError,
+        ),
+    ] {
+        let args = vec![
+            FunctionArgument::Value {
+                value_type: FunctionValueType::new(ty, false),
+                constant: None
+            };
+            count
+        ];
+        let call = CallCase::scalar(
+            "predicate",
+            &catalogue,
+            CallBinding::Operator(operator),
+            &args,
+        );
+        let bound = call.bind(&control).unwrap();
+        assert_eq!(bound.function_id, operator.function_id());
+        let prepared = call.prepare_fresh(&bound, &control).unwrap();
+        assert_eq!(prepared.call_contract().effects().own_row_error, expected);
+        assert!(
+            !catalogue
+                .public_function_overloads()
+                .any(|row| row.function_id == &bound.function_id)
+        );
+    }
+}
+
+#[test]
+fn array_calls_prepare_the_original_overload_after_exact_layout_conversions() {
+    use novarocks_functions::{FunctionArgumentType, FunctionResultType, PreparedPureKernel};
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let list = |child: DataType, nullable, large| {
+        let field = Arc::new(Field::new_list_field(child, nullable));
+        if large {
+            DataType::LargeList(field)
+        } else {
+            DataType::List(field)
+        }
+    };
+    let check = |name: &str, actual: &[DataType], target: &[DataType], expected: DataType| {
+        let arguments = |types: &[DataType]| {
+            types
+                .iter()
+                .map(|ty| FunctionArgument::Value {
+                    value_type: FunctionValueType::from_legacy_declared_projection(
+                        ty.clone(),
+                        true,
+                    ),
+                    constant: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let raw = arguments(actual);
+        let original = CallCase::scalar(name, &catalogue, CallBinding::User(name), &raw);
+        let bound = original.bind(&control).unwrap();
+        assert_eq!(bound.selected.argument_types.len(), target.len());
+        for (formal, expected) in bound.selected.argument_types.iter().zip(target) {
+            let FunctionArgumentType::Value(ty) = formal else {
+                panic!("expected value")
+            };
+            assert_eq!(ty.data_type(), expected, "{name} {actual:?}");
+        }
+        let FunctionResultType::Scalar(result) = &bound.selected.result_type else {
+            panic!("expected scalar")
+        };
+        assert_eq!(result.data_type(), &expected, "{name} {actual:?}");
+        let args = arguments(target);
+        let exact = CallCase::scalar(
+            name,
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &args,
+        );
+        let converted = exact.bind(&control).unwrap();
+        assert_eq!(converted.selected, bound.selected);
+        let fresh = exact.prepare_fresh(&converted, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&converted, fresh.call_contract().effects(), &control)
+            .unwrap();
+        for prepared in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(kernel) = prepared.into_prepared() else {
+                panic!("expected scalar")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+        }
+    };
+    let text = list(DataType::Utf8View, true, false);
+    for sep in [DataType::Utf8, DataType::Utf8View] {
+        for item in [DataType::Utf8, DataType::Utf8View] {
+            check(
+                "concat_ws",
+                &[sep.clone(), list(item, false, false)],
+                &[sep.clone(), text.clone()],
+                DataType::Utf8View,
+            );
+        }
+    }
+    let required = list(DataType::Int32, false, false);
+    let nullable = list(DataType::Int32, true, false);
+    for types in [
+        vec![required.clone()],
+        vec![required.clone(); 2],
+        vec![required.clone(), DataType::Int32],
+        vec![DataType::Int32, required.clone()],
+    ] {
+        check("concat", &types, &types, nullable.clone());
+    }
+    let outer = list(nullable.clone(), true, false);
+    for raw in [
+        vec![list(required.clone(), true, false), outer.clone()],
+        vec![outer.clone(), list(required.clone(), true, false)],
+    ] {
+        check(
+            "concat",
+            &raw,
+            &[outer.clone(), outer.clone()],
+            outer.clone(),
+        );
+    }
+    check(
+        "concat",
+        &[outer.clone(), required.clone()],
+        &[outer.clone(), nullable.clone()],
+        outer.clone(),
+    );
+    check(
+        "concat",
+        &[required.clone(), outer.clone()],
+        &[nullable.clone(), outer.clone()],
+        outer.clone(),
+    );
+    for (layouts, view) in [
+        (
+            [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View],
+            DataType::Utf8View,
+        ),
+        (
+            [
+                DataType::Binary,
+                DataType::LargeBinary,
+                DataType::BinaryView,
+            ],
+            DataType::BinaryView,
+        ),
+    ] {
+        for left in &layouts {
+            for right in &layouts {
+                for (la, lb) in [(false, false), (true, false), (false, true), (true, true)] {
+                    let result = list(view.clone(), true, la || lb);
+                    check(
+                        "concat",
+                        &[list(left.clone(), true, la), list(right.clone(), true, lb)],
+                        &[result.clone(), result.clone()],
+                        result,
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_overloads_reselect_exactly_and_prepare_on_selected_layouts() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionFailureBehavior, FunctionIntrinsicRowError,
+        FunctionVolatility, PreparedPureKernel,
+        authoring::{
+            ArgumentControl, CharacterKind, CharacterWidth, FunctionInstanceState,
+            FunctionNullBehavior, Signature, TypeSpec,
+        },
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    // Public signatures expose the candidate set, independently of ranking.
+    for (name, signatures) in [
+        (
+            "split",
+            vec![
+                ("varchar(x), varchar(y)", "array(varchar(x))"),
+                ("varchar(x), varchar(y), bigint", "array(varchar(x))"),
+            ],
+        ),
+        (
+            "euclidean_distance",
+            vec![("array(double), array(double)", "double")],
+        ),
+        (
+            "cosine_similarity",
+            vec![("array(double), array(double)", "double")],
+        ),
+    ] {
+        let candidates = catalogue
+            .public_function_overloads()
+            .filter(|row| row.name == name)
+            .collect::<Vec<_>>();
+        assert_eq!(candidates.len(), signatures.len());
+        for (arguments, result) in signatures {
+            assert!(
+                candidates.iter().any(|row| row.kind == FunctionKind::Scalar
+                    && row.deterministic
+                    && row.argument_types == arguments
+                    && row.return_type == result),
+                "{name}({arguments})"
+            );
+        }
+    }
+    let arg = |ty| FunctionArgument::Value {
+        value_type: ty,
+        constant: None,
+    };
+    let check = |name: &str, values: Vec<FunctionValueType>, target: Vec<FunctionValueType>| {
+        let arguments = values.iter().cloned().map(arg).collect::<Vec<_>>();
+        let call = CallCase::scalar(name, &catalogue, CallBinding::User(name), &arguments);
+        let bound = call.bind(&control).unwrap();
+        let exact = CallBinding::Exact {
+            function: &bound.function_id,
+            overload: &bound.selected.overload,
+        };
+        let raw_exact = CallCase::scalar(name, &catalogue, exact, &arguments).bind(&control);
+        let raw = call.prepare_fresh(&bound, &control);
+        let compatible = values.iter().zip(&target).all(|(input, parameter)| {
+            input
+                .fits_physical_binding_observed(parameter, || Ok::<_, ()>(()))
+                .unwrap()
+        });
+        if compatible {
+            assert_eq!(raw_exact.unwrap().selected, bound.selected);
+            assert!(raw.is_ok());
+        } else {
+            assert!(matches!(
+                raw_exact,
+                Err(novarocks_functions::FunctionBindingError::InvalidBinding(_))
+            ));
+            assert!(raw.is_err());
+        }
+        let list = |ty| TypeSpec::List(Box::new(ty));
+        let (signature, expected_result) = match name {
+            "split" => {
+                let x = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("x"));
+                let y = TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::Argument("y"));
+                let mut inputs = vec![x.clone(), y];
+                if values.len() == 3 {
+                    inputs.push(TypeSpec::Int64);
+                }
+                (
+                    Signature::new(inputs, list(x)),
+                    FunctionValueType::new(
+                        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true))),
+                        true,
+                    ),
+                )
+            }
+            "reverse" => {
+                let ty = list(TypeSpec::Any("T"));
+                (
+                    Signature::new(vec![ty.clone()], ty),
+                    target[0].with_nullable(true).unwrap(),
+                )
+            }
+            "euclidean_distance" | "cosine_similarity" => (
+                Signature::new(vec![list(TypeSpec::Float64); 2], TypeSpec::Float64),
+                FunctionValueType::new(
+                    DataType::Float64,
+                    name == "cosine_similarity" || values.iter().any(FunctionValueType::nullable),
+                ),
+            ),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            bound.selected.overload.as_str(),
+            format!("builtin.scalar/{name}/{}", signature.canonical())
+        );
+        assert_eq!(
+            bound.selected.argument_types.as_ref(),
+            target
+                .iter()
+                .cloned()
+                .map(FunctionArgumentType::Value)
+                .collect::<Vec<_>>()
+                .as_slice()
+        );
+        let args = target.into_iter().map(arg).collect::<Vec<_>>();
+        let selected = CallCase::scalar(name, &catalogue, exact, &args);
+        let rebound = selected.bind(&control).unwrap();
+        assert_eq!(bound.selected, rebound.selected);
+        let fresh = selected.prepare_fresh(&rebound, &control).unwrap();
+        let frozen = selected
+            .prepare_frozen(&rebound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        let expected_profile = match name {
+            "split" => "string-split-profile-v1",
+            "reverse" => "string-reverse-profile-v1",
+            _ => "scalar-rows-profile-v1",
+        };
+        let installed = catalogue
+            .installed_overload_observed(
+                &bound.function_id,
+                FunctionKind::Scalar,
+                &bound.selected.overload,
+                &control,
+            )
+            .unwrap();
+        let (kernel, profile) = installed.checked_installation().unwrap();
+        assert_eq!(profile, expected_profile);
+        assert_eq!(kernel.implementation.abi, PureKernelAbi::ScalarV1);
+        for prepared in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(k) = prepared.prepared() else {
+                panic!("expected scalar")
+            };
+            let migrated = name != "reverse";
+            let suffix = if migrated {
+                "selected-v1"
+            } else {
+                "array-selected-v1"
+            };
+            assert_eq!(
+                kernel.implementation.implementation.as_str(),
+                format!("builtin.scalar/{name}/{suffix}")
+            );
+            assert_eq!(k.contract().result_type(), &expected_result);
+            let effects = k.contract().effects();
+            assert_eq!(effects.value_stability, FunctionVolatility::Immutable);
+            assert_eq!(
+                effects.own_row_error,
+                if migrated {
+                    FunctionIntrinsicRowError::MayRaise
+                } else {
+                    FunctionIntrinsicRowError::NoRowError
+                }
+            );
+            assert_eq!(effects.failure_behavior, FunctionFailureBehavior::Propagate);
+            assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
+            assert_eq!(effects.argument_control, ArgumentControl::OrderedNull);
+            assert_eq!(effects.instance_state, FunctionInstanceState::None);
+            assert!(effects.observable_effects.is_empty() && effects.environment.is_empty());
+            assert_eq!(k.permits_selected_row_reuse(), migrated);
+            for ordinal in 0..args.len() {
+                assert_eq!(k.supports_scalar_broadcast(ordinal), migrated);
+            }
+        }
+    };
+    for nullable in [true, false] {
+        for input in [DataType::Float64, DataType::Int32, DataType::Float32] {
+            let ty = FunctionValueType::new(
+                DataType::List(Arc::new(Field::new("coord", input.clone(), false))),
+                nullable,
+            );
+            assert_eq!(
+                ty.data_type(),
+                &DataType::List(Arc::new(Field::new_list_field(input.clone(), false)))
+            );
+            let target = FunctionValueType::new(
+                DataType::List(Arc::new(Field::new_list_field(DataType::Float64, true))),
+                nullable,
+            );
+            for name in ["euclidean_distance", "cosine_similarity"] {
+                check(name, vec![ty.clone(); 2], vec![target.clone(); 2]);
+            }
+            if input == DataType::Float64 {
+                check("reverse", vec![ty.clone()], vec![ty]);
+            }
+        }
+    }
+    for input in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
+        for limited in [false, true] {
+            let mut values = vec![
+                FunctionValueType::new(input.clone(), true),
+                FunctionValueType::new(DataType::Utf8, true),
+            ];
+            if limited {
+                values.push(FunctionValueType::new(DataType::Int64, true));
+            }
+            let mut target = values.clone();
+            if input == DataType::LargeUtf8 {
+                target[0] = FunctionValueType::new(DataType::Utf8View, true);
+            }
+            check("split", values, target);
+        }
+    }
+}
+
+#[test]
+fn anonymous_map_roles_are_normalized_at_the_binding_boundary() {
+    let map = |entry, key, value| {
+        DataType::Map(
+            Arc::new(Field::new(
+                entry,
+                DataType::Struct(
+                    vec![
+                        Field::new(key, DataType::Int64, false),
+                        Field::new(value, DataType::Float64, true),
+                    ]
+                    .into(),
+                ),
+                false,
+            )),
+            false,
+        )
+    };
+    assert_eq!(
+        FunctionValueType::new(map("pairs", "k", "v"), true).data_type(),
+        &map("entries", "key", "value")
+    );
+}
+
+#[test]
+fn hidden_conversions_install_each_exact_purpose_once() {
+    use novarocks_functions::{
+        authoring::ExactPattern,
+        value_conversion::{Conversion::*, VALUE_CONVERSION_NAME},
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let purposes = [
+        OpaqueBinary,
+        SignedLargeInt,
+        BooleanLargeInt,
+        Decimal128LargeInt,
+        Decimal256LargeInt,
+        Float32LargeInt,
+        Float64LargeInt,
+        LargeIntSigned,
+        LargeIntDecimal,
+        LargeIntFloat,
+        LargeIntText,
+        TextLargeInt,
+        NullLift,
+        Temporal,
+        TemporalWiden,
+        TemporalZone,
+        TemporalClock,
+        TryTemporal,
+        TryTemporalZone,
+        TryTemporalClock,
+        ArrayCommon,
+        TemporalWriteAssignment,
+        OperatorDecimalFloat,
+    ];
+    assert!(
+        !catalogue
+            .public_function_overloads()
+            .any(|row| row.name == VALUE_CONVERSION_NAME)
+    );
+    let function = ExactPattern::Conversion(Temporal).function_id().unwrap();
+    assert_eq!(
+        catalogue
+            .metadata()
+            .checked_pure_installations()
+            .filter(|entry| entry.identity().function == function)
+            .count(),
+        purposes.len()
+    );
+    for purpose in purposes {
+        let overload = ExactPattern::Conversion(purpose).identity().unwrap();
+        let installed = catalogue
+            .installed_overload_observed(&function, FunctionKind::Scalar, &overload, &control)
+            .unwrap();
+        let (kernel, support) = installed.checked_installation().unwrap();
+        assert_eq!(support, "value-conversion-profile-v2");
+        assert_eq!(
+            kernel.implementation.implementation.as_str(),
+            "builtin.scalar/__value_domain_conversion/selected-v2"
+        );
+    }
+}
+
+#[test]
+fn timezone_offsets_select_and_replay_distinct_public_and_syntax_formals() {
+    use novarocks_functions::{
+        FunctionArgumentType, FunctionResultType,
+        authoring::{ExactPattern, TemporalSyntax},
+        testkit::PreparedCallPair,
+    };
+    use novarocks_scalar_types::{
+        IntervalField::{Day, Hour, Second},
+        IntervalQualifier, TemporalPrecision as P, TemporalType as T,
+    };
+    let catalogue = shared_installed_builtin_owner_catalogue();
+    let control = CompileRecorder::new(None);
+    let zoned = temporal_type(T::TimestampWithTimeZone(P::DEFAULT));
+    let hour = temporal_type(T::Interval(
+        IntervalQualifier::new(Hour, Hour, 1, P::WHOLE_SECONDS).unwrap(),
+    ));
+    let range = temporal_type(T::Interval(
+        IntervalQualifier::new(Day, Second, 1, P::WHOLE_SECONDS).unwrap(),
+    ));
+    let arg = |value_type| FunctionArgument::Value {
+        value_type,
+        constant: None,
+    };
+    let actual = [arg(zoned.clone()), arg(hour.clone())];
+    let syntax = ExactPattern::Syntax(TemporalSyntax::AtTimestampInterval);
+    let id = syntax.function_id().unwrap();
+    let overload = syntax.identity().unwrap();
+    let explicit = CallBinding::Exact {
+        function: &id,
+        overload: &overload,
+    };
+    let mut syntax_call = CallCase::scalar("AT TIME ZONE", &catalogue, explicit, &actual);
+    syntax_call.request.expected_result_type = Some(&zoned);
+    let public = CallCase::scalar(
+        "at_timezone",
+        &catalogue,
+        CallBinding::User("at_timezone"),
+        &actual,
+    );
+    for (call, formal) in [(public, range), (syntax_call, hour)] {
+        let bound = call.bind(&control).unwrap();
+        if bound.function_id == id {
+            assert_eq!(bound.selected.overload, overload);
+        } else {
+            assert_eq!(bound.function_id.as_str(), "builtin.scalar/at_timezone/v1");
+            assert!(
+                bound
+                    .selected
+                    .overload
+                    .as_str()
+                    .contains("interval-day-second<q>")
+            );
+        }
+        assert_eq!(
+            *bound.selected.argument_types,
+            [zoned.clone(), formal.clone()].map(FunctionArgumentType::Value)
+        );
+        assert_eq!(
+            bound.selected.result_type,
+            FunctionResultType::Scalar(zoned.clone())
+        );
+        let args = [arg(zoned.clone()), arg(formal)];
+        let mut exact = CallCase::scalar(
+            "converted offset",
+            &catalogue,
+            CallBinding::Exact {
+                function: &bound.function_id,
+                overload: &bound.selected.overload,
+            },
+            &args,
+        );
+        exact.request.expected_result_type = Some(&zoned);
+        let replay = exact.bind(&control).unwrap();
+        assert_eq!(replay.selected, bound.selected);
+        let fresh = exact.prepare_fresh(&replay, &control).unwrap();
+        let frozen = exact
+            .prepare_frozen(&replay, fresh.call_contract().effects(), &control)
+            .unwrap();
+        PreparedCallPair::try_new(replay, fresh, frozen).unwrap();
+    }
+}

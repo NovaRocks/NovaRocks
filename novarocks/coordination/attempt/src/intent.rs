@@ -16,7 +16,7 @@
 // under the License.
 
 //! Passive request metadata retained by the pure protocol owners.
-use crate::config::{DispatchBudget, DispatchLane};
+use crate::config::DispatchLane;
 use crate::effect::{OPERATION_FIXED_BYTES, OperationIntent, TaskDomainIntent};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
@@ -41,10 +41,15 @@ impl TaskOperationQueueRequest {
         }
     }
     pub fn task_update(backend: WorkerProcessId, domain: &TaskDomainIntent) -> Self {
+        let control_progress = matches!(domain, TaskDomainIntent::CloseExchangeDestination { .. });
         Self {
             backend,
-            lane: DispatchLane::Update,
-            control_progress: matches!(domain, TaskDomainIntent::CloseExchangeDestination { .. }),
+            lane: if control_progress {
+                DispatchLane::Control
+            } else {
+                DispatchLane::Update
+            },
+            control_progress,
             queued_bytes: domain.queued_bytes().saturating_add(OPERATION_FIXED_BYTES),
         }
     }
@@ -111,7 +116,7 @@ impl TaskUpdateRequest {
         let intent = self.intent();
         TaskOperationQueueRequest {
             backend: self.identity.worker_process_id(),
-            lane: DispatchBudget::lane_of(intent.shape()),
+            lane: intent.lane(),
             control_progress: intent.requires_control_progress(),
             queued_bytes: intent.queued_bytes(),
         }
@@ -130,7 +135,7 @@ impl crate::effect::DispatchBatch {
         assert_eq!(
             operations.len(),
             queue_permits.len(),
-            "every queued operation retains its original input grant"
+            "each operation carries its original generation and encoded length"
         );
         let control_progress = operations
             .first()

@@ -24,7 +24,7 @@ use crate::{
     scalar_construction::{
         Failure, ResolutionFailure, borrow_creator, with_binding_creation, with_resolution_creation,
     },
-    signature::{BindMode, Bindings, Signature, TypeSpec},
+    signature::{BindMode, Bindings, JsonGroups, Signature, TypeSpec},
 };
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
@@ -118,7 +118,7 @@ pub struct ResolvedScalarValueSignature {
 pub(crate) struct ScalarValueSignatureDecision<'a> {
     pub(crate) argument_types: Vec<FunctionValueType>,
     signature: &'a Signature,
-    bindings: Bindings,
+    bindings: Bindings<'a>,
     // The original pass's return legality/physical hard-bound check still
     // constructs this temporary. It is not a borrowed source or new proof.
     // Removing it requires the sole layout preflight to support a borrowed
@@ -156,18 +156,72 @@ impl ScalarValueSignatureDecision<'_> {
         creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
+        self.finish_candidate(actuals, result_type, creation, work)?;
+        self.apply_result_layout(actuals, work)?;
+        Ok(())
+    }
+
+    // Apply an explicit layout only after ranking. It cannot disqualify a
+    // competing candidate or change the return type used in UNKNOWN ties.
+    fn apply_result_layout(
+        &mut self,
+        actuals: ScalarTypes<'_>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingError> {
+        let Some(expected) = actuals
+            .expected()
+            .filter(|_| self.signature.explicit_result_layout)
+        else {
+            return Ok(());
+        };
+        work.step()?;
+        let declared = &self.checked_return_type;
+        if declared.value_type().kind() != expected.value_type().kind()
+            || declared.nullable() != expected.nullable()
+            || !matches!(
+                (declared.data_type(), expected.data_type()),
+                (DataType::Utf8View, DataType::Utf8 | DataType::Utf8View)
+                    | (
+                        DataType::BinaryView,
+                        DataType::Binary | DataType::BinaryView
+                    )
+            )
+        {
+            return Err(FunctionBindingError::InvalidBinding(
+                "requested layout differs from the declared byte result".into(),
+            ));
+        }
+        self.checked_return_type = expected.clone();
+        Ok(())
+    }
+
+    fn finish_candidate<H>(
+        &mut self,
+        actuals: ScalarTypes<'_>,
+        result_type: Option<ResultTypeHook>,
+        creation: Option<&mut dyn ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), FunctionBindingCreationFailure<H>> {
         for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
             work.step()?;
-            // A structural List recipe can synthesize new element metadata
-            // without changing the Trino type. Keep the original layout when
-            // no element conversion is required.
-            if matches!(signature_spec_at(self.signature, index), TypeSpec::List(_))
-                && matches!(actual.data_type(), DataType::List(_))
-                && novarocks_scalar_types::trino_same_type(
-                    actual.value_type(),
-                    bound.value_type(),
-                    work,
-                )?
+            // Design: ADR-0330 (docs/adr/ADR-0330-commit-nested-scalar-output-at-the-parent-row.md)
+            // Only direct ARRAY(T) permits retaining a required element.
+            // The template still owns the result declaration. A fixed element
+            // or any change below the copied root requires the chosen target.
+            if let TypeSpec::List(item) = signature_spec_at(self.signature, index, actuals.len())
+                && matches!(item.as_ref(), TypeSpec::Any(_))
+                && matches!(
+                    (actual.data_type(), bound.data_type()),
+                    (DataType::List(_), DataType::List(_))
+                        | (DataType::LargeList(_), DataType::LargeList(_))
+                )
+                && let Some(source) = actual.typed_binding().borrowed().child_at(0)
+                && let Some(target) = bound.typed_binding().borrowed().child_at(0)
+                && (!source.value_type().nullable() || target.value_type().nullable())
+                && source
+                    .same_physical_binding_ignoring_root_nullability_observed(target, || {
+                        work.step()
+                    })?
             {
                 *bound = actual.clone();
             }
@@ -175,6 +229,14 @@ impl ScalarValueSignatureDecision<'_> {
         if let Some(result_type) = result_type {
             work.flush()?;
             let result = result_type(&self.argument_types, &self.checked_return_type, work)?;
+            if matches!(self.signature.ret, TypeSpec::DecimalResult(_))
+                && !matches!(result, ScalarResultType::Decimal128 { .. })
+            {
+                return Err(FunctionBindingError::InvalidBinding(
+                    "derived decimal result requires a decimal recipe".into(),
+                )
+                .into());
+            }
             self.checked_return_type = self.realize_authored_result(result, creation, work)?;
             binding_control::value_type(&self.checked_return_type, work)?;
         }
@@ -235,6 +297,7 @@ pub(crate) fn select_overload_observed(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, ResolvedScalarValueSignature), ResolveError> {
     select_overload_with(candidates, arguments, work, |error| error, |_, _, _| Ok(()))
+        .map(|(index, decision)| (index, decision.into_signature()))
 }
 
 pub(crate) fn select_authored_overload_observed(
@@ -242,19 +305,28 @@ pub(crate) fn select_authored_overload_observed(
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, ResolvedScalarValueSignature), FunctionBindingError> {
-    select_overload_with(
+    let (index, mut decision) = select_overload_with(
         candidates,
         arguments,
         work,
         binding_resolution_error,
         |candidate, decision, work| {
-            decision.finish_authored(arguments, candidate.result_type, work)
+            decision
+                .finish_candidate::<std::convert::Infallible>(
+                    arguments,
+                    candidate.result_type,
+                    None,
+                    work,
+                )
+                .map_err(FunctionBindingCreationFailure::into_pure)
         },
-    )
+    )?;
+    decision.apply_result_layout(arguments, work)?;
+    Ok((index, decision.into_signature()))
 }
 
-fn select_overload_with<E>(
-    candidates: &[OverloadCandidate<'_>],
+fn select_overload_with<'a, E>(
+    candidates: &[OverloadCandidate<'a>],
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
     map_error: impl Fn(ResolveError) -> E,
@@ -263,7 +335,7 @@ fn select_overload_with<E>(
         &mut ScalarValueSignatureDecision<'_>,
         &mut CompileCheckpoints<'_>,
     ) -> Result<(), E>,
-) -> Result<(usize, ResolvedScalarValueSignature), E> {
+) -> Result<(usize, ScalarValueSignatureDecision<'a>), E> {
     validate_value_arguments(arguments, work).map_err(&map_error)?;
     for pass in [MatchPass::Exact, MatchPass::Generic, MatchPass::Coercion] {
         let mut matches = Vec::new();
@@ -293,7 +365,7 @@ fn select_overload_with<E>(
         if let Some((index, decision)) =
             select_match(matches, arguments, pass, candidates, work).map_err(&map_error)?
         {
-            return Ok((index, decision.into_signature()));
+            return Ok((index, decision));
         }
     }
     Err(map_error(ResolveError::NoMatchingSignature {
@@ -410,7 +482,7 @@ pub(crate) fn validate_value_arguments(
     arguments: ScalarTypes<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ResolveError> {
-    for argument in arguments.iter() {
+    for argument in arguments.iter().chain(arguments.expected()) {
         work.step()?;
         binding_control::value_type(argument, work).map_err(binding_to_resolution)?;
     }
@@ -577,25 +649,40 @@ fn value_signature_decision_with_creation<'a, H>(
         return Ok(None);
     }
     let allow_coercion = matches!(pass, MatchPass::Coercion);
+    if allow_coercion && signature.exact_inputs {
+        return Ok(None);
+    }
     let mode = if allow_coercion {
         BindMode::TrinoCoercion
     } else {
         BindMode::Strict
     };
+    let preserve_arrays = signature.preserves_array_pair(arguments);
     let mut bindings = Bindings::default();
-    if let Some(expected) = arguments.expected() {
-        work.step()?;
-        bindings.observe_ordinary_view(expected);
-    }
     for (index, actual) in arguments.iter().enumerate() {
         work.step()?;
         work.flush()?;
-        bindings.observe_ordinary_view(actual);
-        let spec = signature_spec_at(signature, index);
+        if preserve_arrays {
+            continue;
+        }
+        let spec = signature_spec_at(signature, index, arguments.len());
+        if signature.json_groups.is_some() {
+            // Constructors consume already lowered inputs. A typed NULL
+            // stays in its own group, an untyped argument is not a JSON value.
+            let admitted = match spec {
+                TypeSpec::JsonText => crate::json_sql::is_text(actual),
+                TypeSpec::Json => crate::json_sql::is_json(actual),
+                _ => false,
+            };
+            if !admitted {
+                return Ok(None);
+            }
+            continue;
+        }
         if allow_coercion
             && index == 1
             && let (TypeSpec::Any(probe), TypeSpec::Map(key, _)) =
-                (spec, signature_spec_at(signature, 0))
+                (spec, signature_spec_at(signature, 0, arguments.len()))
             && matches!(key.as_ref(), TypeSpec::Any(map_key) if map_key == probe)
             && let Some(key) = bindings.lookup_value_borrowed(probe)
         {
@@ -623,7 +710,6 @@ fn value_signature_decision_with_creation<'a, H>(
             return Ok(None);
         }
     }
-    bindings.default_ordinary_views();
     with_resolution_creation(borrow_creator(&mut creation), work, |creation| {
         creation.array::<FunctionValueType>(arguments.len())
     })?;
@@ -633,8 +719,14 @@ fn value_signature_decision_with_creation<'a, H>(
         // Recursive realization/domain recipes retain their existing policies;
         // their opaque internal allocation work is not certified by this step.
         work.flush()?;
-        let target = match signature_spec_at(signature, index) {
-            TypeSpec::AnyType => actual.clone(),
+        let spec = signature_spec_at(signature, index, arguments.len());
+        let target = match spec {
+            TypeSpec::Comparison(_) if preserve_arrays => actual.clone(),
+            TypeSpec::AnyType
+            | TypeSpec::JsonText
+            | TypeSpec::JsonBinary
+            | TypeSpec::JsonDocument
+            | TypeSpec::SqlDecimal => actual.clone(),
             TypeSpec::AnyDecimal128 if matches!(actual.data_type(), DataType::Decimal128(..)) => {
                 actual.clone()
             }
@@ -643,7 +735,7 @@ fn value_signature_decision_with_creation<'a, H>(
                 super::signature::realize_value_with_construction(
                     spec,
                     &bindings,
-                    actual.nullable(),
+                    actual.nullable() || actual.data_type() == &DataType::Null,
                     creation,
                 )
             })?,
@@ -662,13 +754,78 @@ fn value_signature_decision_with_creation<'a, H>(
         if !applies {
             return Ok(None);
         }
+        // Direct byte readers accept an exact offset input. This does not
+        // select the result layout or participate in a shared type variable.
+        // Compound targets and semantic coercions keep their full recipes.
+        let direct = matches!(
+            (spec, actual.data_type(), target.data_type()),
+            (
+                TypeSpec::Utf8 | TypeSpec::Character(..),
+                DataType::Utf8,
+                DataType::Utf8View
+            ) | (TypeSpec::Binary, DataType::Binary, DataType::BinaryView)
+        );
+        // Comparisons produce a boolean, and compare two identical offsets
+        // directly. Mixed layouts still require the selected common type.
+        let comparable = matches!(spec, TypeSpec::Comparison(_))
+            && matches!(actual.data_type(), DataType::Utf8 | DataType::Binary)
+            && arguments.len() == 2
+            && arguments.get(1 - index).is_some_and(|peer| {
+                peer.data_type() == actual.data_type()
+                    && peer.value_type().kind() == actual.value_type().kind()
+            });
+        let target =
+            if (direct || comparable) && actual.value_type().kind() == target.value_type().kind() {
+                actual.clone()
+            } else {
+                target
+            };
+        if signature.exact_inputs
+            && !binding_control::exact_type(actual, &target, work).map_err(binding_to_resolution)?
+        {
+            return Ok(None);
+        }
+        // ARRAY(T) and each matching element probe must fit the reviewed
+        // ARRAY coercion domain before the candidate enters ranking.
+        let common_array = match spec {
+            TypeSpec::List(item) => matches!(item.as_ref(), TypeSpec::Any(_)),
+            TypeSpec::Any(_) => signature.args.iter().any(
+                |parameter| matches!(parameter, TypeSpec::List(item) if item.as_ref() == spec),
+            ),
+            _ => false,
+        };
+        if common_array
+            && !novarocks_scalar_types::array_common_coercion_types_valid_observed(
+                actual,
+                &target,
+                || work.step(),
+            )?
+        {
+            return Ok(None);
+        }
         argument_types.push(target);
     }
+    if !signature.admits_pair_or_sequence(&argument_types, work)? {
+        return Ok(None);
+    }
     work.flush()?;
+    // A result hook computing a decimal shape receives the bound source
+    // declaration. No guessed precision or scale is published as the result.
+    let result_spec = if matches!(signature.ret, TypeSpec::DecimalResult(_)) {
+        &signature.args[0]
+    } else {
+        &signature.ret
+    };
+    let result_nullable = !matches!(signature.args.as_slice(), [TypeSpec::Extrema(_)])
+        || argument_types.iter().any(FunctionValueType::nullable);
     let checked_return_type =
         with_resolution_creation(borrow_creator(&mut creation), work, |creation| {
-            super::scalar_type_recipe::ScalarTypeRecipe::new(&signature.ret, &bindings, true)
-                .materialize_with_construction(creation)
+            super::scalar_type_recipe::ScalarTypeRecipe::new(
+                result_spec,
+                &bindings,
+                result_nullable,
+            )
+            .materialize_with_construction(creation)
         })?;
     binding_control::value_type(&checked_return_type, work).map_err(binding_to_resolution)?;
     Ok(Some(ScalarValueSignatureDecision {
@@ -680,17 +837,24 @@ fn value_signature_decision_with_creation<'a, H>(
 }
 
 fn check_arity(sig: &Signature, n_args: usize) -> bool {
+    if sig.json_groups == Some(JsonGroups::Pairs) {
+        return n_args.is_multiple_of(2);
+    }
     if sig.variadic {
         // At least the non-variadic prefix must be present; the last spec
         // covers all trailing positions.
-        !sig.args.is_empty() && n_args >= sig.args.len() - 1
+        !sig.args.is_empty()
+            && n_args >= sig.args.len() - 1
+            && (n_args > 0 || !matches!(sig.args.as_slice(), [TypeSpec::Extrema(_)]))
     } else {
         sig.args.len() == n_args
     }
 }
 
-fn signature_spec_at(sig: &Signature, idx: usize) -> &super::signature::TypeSpec {
-    if sig.variadic && idx >= sig.args.len() - 1 {
+fn signature_spec_at(sig: &Signature, idx: usize, count: usize) -> &TypeSpec {
+    if sig.json_groups == Some(JsonGroups::Pairs) {
+        &sig.args[usize::from(idx >= count / 2)]
+    } else if sig.variadic && idx >= sig.args.len() - 1 {
         sig.args
             .last()
             .expect("variadic signature must have at least one spec")
@@ -728,6 +892,112 @@ mod tests {
         value_resolution_scope(crate::binding_test_control(), |work| {
             select_overload_observed(&candidates, ScalarTypes::from_values(arguments), work)
         })
+    }
+
+    fn authored(
+        signature: &Signature,
+        inputs: &[FunctionValueType],
+    ) -> ResolvedScalarValueSignature {
+        value_resolution_scope(crate::binding_test_control(), |work| {
+            let arguments = ScalarTypes::from_values(inputs);
+            let (_, bound) = select_authored_overload_observed(
+                &[OverloadCandidate {
+                    index: 0,
+                    signature,
+                    canonical: &signature.canonical(),
+                    returns_null_on_unknown: false,
+                    result_type: None,
+                }],
+                arguments,
+                work,
+            )
+            .map_err(binding_to_resolution)?;
+            Ok(bound)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn fixed_array_targets_and_exact_wildcards_are_independent() {
+        let text = FunctionValueType::new(DataType::Utf8, false);
+        let array = FunctionValueType::new(
+            DataType::List(std::sync::Arc::new(arrow_schema::Field::new(
+                "coord",
+                DataType::Utf8,
+                false,
+            ))),
+            true,
+        );
+        let signature = Signature::new(
+            vec![
+                TypeSpec::AnyType,
+                TypeSpec::Utf8,
+                TypeSpec::List(Box::new(TypeSpec::Utf8)),
+            ],
+            TypeSpec::Utf8,
+        );
+        let bound = authored(&signature, &[text.clone(), text.clone(), array]);
+        assert_eq!(bound.argument_types[0], text);
+        assert_eq!(bound.argument_types[1], text);
+        let DataType::List(field) = bound.argument_types[2].data_type() else {
+            panic!("expected List")
+        };
+        assert_eq!(
+            field.as_ref(),
+            &arrow_schema::Field::new("item", DataType::Utf8View, true)
+        );
+        assert!(bound.argument_types[2].nullable());
+        assert_eq!(
+            bound.return_type,
+            FunctionValueType::new(DataType::Utf8View, true)
+        );
+    }
+
+    #[test]
+    fn direct_array_variables_keep_only_copyable_elements_and_merge_offsets() {
+        let array = TypeSpec::List(Box::new(TypeSpec::Any("T")));
+        let signature = Signature::variadic(vec![array.clone()], array);
+        let list = |item, nullable| {
+            DataType::List(std::sync::Arc::new(arrow_schema::Field::new(
+                "item", item, nullable,
+            )))
+        };
+        let required = FunctionValueType::new(list(DataType::Int32, false), false);
+        let bound = authored(&signature, &[required.clone(), required.clone()]);
+        assert_eq!(bound.argument_types, [required.clone(), required]);
+        assert_eq!(
+            bound.return_type,
+            FunctionValueType::new(list(DataType::Int32, true), true)
+        );
+
+        let nested = |inner_nullable| {
+            FunctionValueType::new(list(list(DataType::Int32, inner_nullable), false), false)
+        };
+        let bound = authored(&signature, &[nested(false), nested(true)]);
+        let widened = list(list(DataType::Int32, true), true);
+        assert_eq!(
+            bound.argument_types[0],
+            FunctionValueType::new(widened.clone(), false)
+        );
+        assert_eq!(bound.argument_types[1], nested(true));
+        assert_eq!(bound.return_type, FunctionValueType::new(widened, true));
+
+        let large = |kind| {
+            DataType::LargeList(std::sync::Arc::new(arrow_schema::Field::new(
+                "item", kind, true,
+            )))
+        };
+        let small = FunctionValueType::new(list(DataType::Binary, false), false);
+        let wide = FunctionValueType::new(large(DataType::LargeBinary), false);
+        for inputs in [[small.clone(), wide.clone()], [wide, small]] {
+            let bound = authored(&signature, &inputs);
+            let expected = FunctionValueType::new(large(DataType::BinaryView), false);
+            assert_eq!(bound.argument_types, [expected.clone(), expected]);
+            assert_eq!(
+                bound.return_type,
+                FunctionValueType::new(large(DataType::BinaryView), true)
+            );
+        }
     }
 
     #[test]
@@ -828,6 +1098,129 @@ mod tests {
     }
 
     #[test]
+    fn unknown_preference_preserves_all_interval_fields_and_both_operand_orders() {
+        use crate::signature::IntervalPattern::*;
+        use novarocks_scalar_types::{IntervalField::*, IntervalQualifier, TemporalPrecision as P};
+        let null = FunctionValueType::new(DataType::Null, true);
+        for (start, end, independent, shift, short, full) in [
+            (
+                Day,
+                Second,
+                DayTime,
+                DayToSecond,
+                "interval day(9)",
+                "interval day(9) to second(6)",
+            ),
+            (
+                Year,
+                Month,
+                YearMonth,
+                YearToMonth,
+                "interval year(9)",
+                "interval year(9) to month",
+            ),
+        ] {
+            let interval = |end: novarocks_scalar_types::IntervalField| {
+                timestamp(TemporalType::Interval(
+                    IntervalQualifier::new(start, end, 9, end.default_fractional_precision())
+                        .unwrap(),
+                ))
+            };
+            let narrow = interval(start);
+            let wide = interval(end);
+            assert_eq!(render_type(&narrow), short);
+            assert_eq!(render_type(&wide), full);
+            for reverse in [false, true] {
+                let pair = |mut args: Vec<TypeSpec>, ret| {
+                    if reverse {
+                        args.reverse();
+                    }
+                    Signature::new(args, ret)
+                };
+                let input = |known: &FunctionValueType| {
+                    if reverse {
+                        [known.clone(), null.clone()]
+                    } else {
+                        [null.clone(), known.clone()]
+                    }
+                };
+                let delta = TypeSpec::Interval(independent, "u");
+                let sum = pair(
+                    vec![delta.clone(), TypeSpec::Interval(independent, "i")],
+                    delta,
+                );
+                let translate = pair(
+                    vec![TypeSpec::Date, TypeSpec::Interval(shift, "i")],
+                    TypeSpec::Date,
+                );
+                let (_, translated) =
+                    choose(std::slice::from_ref(&translate), &input(&narrow)).unwrap();
+                let known = usize::from(!reverse);
+                let target = &translated.argument_types[known];
+                let expected = TemporalType::Interval(
+                    IntervalQualifier::new(start, end, 9, P::WHOLE_SECONDS).unwrap(),
+                );
+                assert_eq!(target.value_type().temporal(), Some(expected));
+                assert_ne!(target, &narrow);
+                for signatures in [[sum.clone(), translate.clone()], [translate, sum]] {
+                    let (_, picked) = choose(&signatures, &input(&narrow)).unwrap();
+                    assert_eq!(picked.argument_types[known], narrow);
+                    assert_eq!(picked.return_type, wide);
+                    let ResolveError::AmbiguousSignature {
+                        arguments,
+                        candidates,
+                    } = choose(&signatures, &input(&wide)).unwrap_err()
+                    else {
+                        panic!("expected competing shift and interval sum")
+                    };
+                    assert_eq!(arguments[known], full);
+                    assert_eq!(arguments[1 - known], "unknown");
+                    assert_eq!(candidates.len(), 2);
+                    assert!(candidates.contains(&format!("({full}, {full}) -> {full}")));
+                    assert!(candidates.contains(&if reverse {
+                        format!("({full}, date) -> date")
+                    } else {
+                        format!("(date, {full}) -> date")
+                    }));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn temporal_domains_and_shared_precision_survive_coercion() {
+        use novarocks_scalar_types::TemporalPrecision as P;
+        for (plain, zoned, target) in [
+            (
+                TemporalType::Time(P::PICOSECONDS),
+                TemporalType::TimeWithTimeZone(P::DEFAULT),
+                TypeSpec::TimeWithTimeZone("p"),
+            ),
+            (
+                TemporalType::Timestamp(P::PICOSECONDS),
+                TemporalType::TimestampWithTimeZone(P::DEFAULT),
+                TypeSpec::TimestampWithTimeZone("p"),
+            ),
+        ] {
+            let expected = timestamp(plain.common_type(zoned).unwrap());
+            let signature = Signature::new(vec![target.clone(), target.clone()], target);
+            let (_, bound) = choose(&[signature], &[timestamp(plain), timestamp(zoned)]).unwrap();
+            assert_eq!(bound.argument_types, [expected.clone(), expected.clone()]);
+            assert_eq!(bound.return_type, expected);
+        }
+        let stamp = TypeSpec::Timestamp("p");
+        let difference = Signature::new(vec![stamp.clone(), stamp.clone()], stamp);
+        let date = FunctionValueType::new(DataType::Date32, false);
+        let (_, bound) = choose(&[difference], &[date.clone(), date]).unwrap();
+        assert_eq!(
+            bound.return_type.value_type().temporal(),
+            Some(TemporalType::Timestamp(P::WHOLE_SECONDS))
+        );
+        let time = Signature::new(vec![TypeSpec::Time("p")], TypeSpec::Time("p"));
+        assert!(choose(&[time], &[FunctionValueType::new(DataType::Int64, false)]).is_err());
+    }
+
+    #[test]
     fn unknown_fact_follows_function_kind_and_the_selected_null_position() {
         use crate::FunctionKind;
         use novarocks_scalar_types::FunctionNullBehavior;
@@ -875,7 +1268,7 @@ mod tests {
             storage.clone(),
         )
         .unwrap();
-        let layout = ValueLayout::try_new(&DataType::Utf8, storage).unwrap();
+        let layout = ValueLayout::try_new(&DataType::Utf8View, storage).unwrap();
         FunctionValueType::try_from_value(value, layout).unwrap()
     }
 
@@ -894,12 +1287,12 @@ mod tests {
             ),
             (
                 character(kind, CharacterType::MAX_VARCHAR_LENGTH, false),
-                FunctionValueType::new(DataType::Utf8, true),
+                FunctionValueType::new(DataType::Utf8View, true),
                 character(kind, CharacterType::MAX_VARCHAR_LENGTH, true),
             ),
             (
                 FunctionValueType::new(DataType::Utf8, false),
-                FunctionValueType::new(DataType::Utf8, true),
+                FunctionValueType::new(DataType::Utf8View, true),
                 character(kind, 36, true),
             ),
         ];

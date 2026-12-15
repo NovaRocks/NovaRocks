@@ -73,7 +73,7 @@ struct ExchangeFlowMetrics {
     receive_window: IntGaugeVec,
     send_buffer: IntGaugeVec,
     credit_events: IntCounterVec,
-    dispatch_events: IntCounterVec,
+    send_events: IntCounterVec,
     sent_wire_bytes: IntCounterVec,
     receive_events: IntCounterVec,
     received_wire_bytes: IntCounter,
@@ -111,22 +111,22 @@ impl ExchangeFlowMetrics {
             &["event"],
         )
         .map_err(|error| format!("construct exchange credit event observations: {error}"))?;
-        let dispatch_events = IntCounterVec::new(
+        let send_events = IntCounterVec::new(
             Opts::new(
-                "novarocks_exchange_dispatch_events_total",
-                "Exchange data calls, Units and control operations dispatched by the sender.",
+                "novarocks_exchange_send_events_total",
+                "Exchange data calls, Units and control operations counted at send start.",
             ),
             &["event"],
         )
-        .map_err(|error| format!("construct exchange dispatch event observations: {error}"))?;
+        .map_err(|error| format!("construct exchange send event observations: {error}"))?;
         let sent_wire_bytes = IntCounterVec::new(
             Opts::new(
-                "novarocks_exchange_dispatched_wire_bytes_total",
-                "Wire payload bytes dispatched by the sender, including replay.",
+                "novarocks_exchange_send_wire_bytes_total",
+                "Wire payload bytes counted at send start, including replay.",
             ),
             &["kind"],
         )
-        .map_err(|error| format!("construct exchange dispatched bytes observations: {error}"))?;
+        .map_err(|error| format!("construct exchange send byte observations: {error}"))?;
         let receive_events = IntCounterVec::new(
             Opts::new(
                 "novarocks_exchange_receive_events_total",
@@ -155,7 +155,7 @@ impl ExchangeFlowMetrics {
             Box::new(receive_window.clone()),
             Box::new(send_buffer.clone()),
             Box::new(credit_events.clone()),
-            Box::new(dispatch_events.clone()),
+            Box::new(send_events.clone()),
             Box::new(sent_wire_bytes.clone()),
             Box::new(receive_events.clone()),
             Box::new(received_wire_bytes.clone()),
@@ -173,7 +173,7 @@ impl ExchangeFlowMetrics {
             receive_window,
             send_buffer,
             credit_events,
-            dispatch_events,
+            send_events,
             sent_wire_bytes,
             receive_events,
             received_wire_bytes,
@@ -264,23 +264,19 @@ impl ExchangeFlowMetrics {
                 .set(i64::try_from(value).unwrap_or(i64::MAX));
         }
         for (event, value) in [
-            ("data_rpcs", sender.dispatch.data_rpcs),
-            ("data_units", sender.dispatch.data_units),
-            ("replay_units", sender.dispatch.replay_units),
-            ("piggybacked_backlogs", sender.dispatch.piggybacked_backlogs),
-            ("piggybacked_ends", sender.dispatch.piggybacked_ends),
-            ("standalone_backlogs", sender.dispatch.standalone_backlogs),
-            ("standalone_ends", sender.dispatch.standalone_ends),
+            ("data_rpcs", sender.counters.data_rpcs),
+            ("data_units", sender.counters.data_units),
+            ("replay_units", sender.counters.replay_units),
+            ("piggybacked_backlogs", sender.counters.piggybacked_backlogs),
+            ("piggybacked_ends", sender.counters.piggybacked_ends),
+            ("standalone_backlogs", sender.counters.standalone_backlogs),
+            ("standalone_ends", sender.counters.standalone_ends),
         ] {
-            update_exchange_counter(
-                &self.dispatch_events.with_label_values(&[event]),
-                event,
-                value,
-            )?;
+            update_exchange_counter(&self.send_events.with_label_values(&[event]), event, value)?;
         }
         for (kind, value) in [
-            ("all", sender.dispatch.data_wire_bytes),
-            ("replay", sender.dispatch.replay_wire_bytes),
+            ("all", sender.counters.data_wire_bytes),
+            ("replay", sender.counters.replay_wire_bytes),
         ] {
             update_exchange_counter(
                 &self.sent_wire_bytes.with_label_values(&[kind]),
@@ -2054,6 +2050,42 @@ mod tests {
         assert!(rows.iter().any(|row| row["tags"]["metric"]
             == "novarocks_exchange_flow_snapshot_available"
             && row["value"].as_f64() == Some(1.0)));
+        for (metric, label, names) in [
+            (
+                "novarocks_exchange_send_events_total",
+                "event",
+                &[
+                    "data_rpcs",
+                    "data_units",
+                    "replay_units",
+                    "piggybacked_backlogs",
+                    "piggybacked_ends",
+                    "standalone_backlogs",
+                    "standalone_ends",
+                ][..],
+            ),
+            (
+                "novarocks_exchange_send_wire_bytes_total",
+                "kind",
+                &["all", "replay"][..],
+            ),
+        ] {
+            for name in names {
+                assert!(
+                    rows.iter().any(|row| row["tags"]["metric"] == metric
+                        && row["tags"][label] == *name
+                        && row["value"].as_f64() == Some(0.0)),
+                    "missing idle {metric}/{name}"
+                );
+            }
+        }
+
+        // Repeated scrapes of a cumulative value must contribute only its delta.
+        let counter = IntCounter::new("sample_total", "Repeated samples").unwrap();
+        for value in [2, 2, 3, 3] {
+            update_exchange_counter(&counter, "data_units", value).unwrap();
+            assert_eq!(counter.get(), value);
+        }
     }
 
     struct UnusedPreparationHost;

@@ -31,7 +31,6 @@ pub(crate) enum SchemaState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum OpenDecision {
     WriteSchema,
-    Opened,
     DeliveryGranted,
 }
 
@@ -48,16 +47,6 @@ pub(crate) enum ResultPathRefusal {
     InvalidEnd,
     EndAlreadyConsumed,
     EndSlotNotRequested,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FailureDisposition {
-    /// The original failure is retained while recovery is decided.
-    Freeze,
-    /// A visible prefix cannot be replayed by a successor.
-    Conclude,
-    /// A committed success or Ready cannot be rewritten by transport cleanup.
-    Residual,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -86,7 +75,7 @@ struct OpenDelivery {
     end_slot_requested: bool,
 }
 
-/// Schema is logical-execution-wide; only the current delivery changes on retry.
+/// Schema, delivery and the End commitment belong to the original execution.
 #[derive(Debug)]
 pub(crate) struct VisibilityState {
     output: LogicalOutputMode,
@@ -148,9 +137,10 @@ impl VisibilityState {
         if root.query_execution_id() != activation.execution() {
             return Err(ResultPathRefusal::ForeignActivation);
         }
-        if let Some(open) = self.open
-            && open.activation == activation
-        {
+        if let Some(open) = self.open {
+            if open.activation != activation {
+                return Err(ResultPathRefusal::ForeignActivation);
+            }
             return Err(if open.root == root {
                 ResultPathRefusal::DuplicateOpen
             } else {
@@ -167,12 +157,8 @@ impl VisibilityState {
         match self.output {
             LogicalOutputMode::InternalResultStream => Ok(OpenDecision::DeliveryGranted),
             LogicalOutputMode::ResultStream => {
-                if self.schema == SchemaState::NotStarted {
-                    self.schema = SchemaState::InFlight;
-                    Ok(OpenDecision::WriteSchema)
-                } else {
-                    Ok(OpenDecision::Opened)
-                }
+                self.schema = SchemaState::InFlight;
+                Ok(OpenDecision::WriteSchema)
             }
             LogicalOutputMode::CompletionOnly => Err(ResultPathRefusal::CarrierMismatch),
         }
@@ -212,17 +198,9 @@ impl VisibilityState {
         Ok(())
     }
 
-    pub(crate) fn failure(
-        &mut self,
-        activation: AttemptActivationIdentity,
-        current: bool,
-        concluded: bool,
-    ) -> Result<FailureDisposition, ResultPathRefusal> {
-        if self.committed || concluded {
-            return Ok(FailureDisposition::Residual);
-        }
-        if !current {
-            return Err(ResultPathRefusal::ForeignActivation);
+    pub(crate) fn freeze(&mut self, activation: AttemptActivationIdentity) {
+        if self.committed {
+            return;
         }
         self.frozen = Some(activation);
         if let Some(open) = self.open.as_mut()
@@ -230,11 +208,6 @@ impl VisibilityState {
         {
             open.frozen = true;
         }
-        Ok(if self.visible_to == Some(activation) {
-            FailureDisposition::Conclude
-        } else {
-            FailureDisposition::Freeze
-        })
     }
 
     pub(crate) fn end_consumed(

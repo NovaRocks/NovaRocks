@@ -31,9 +31,7 @@ mod selected_preparation_tests;
 #[cfg(test)]
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_builtin_functions::builtin_engine_function_catalog;
-pub(crate) use novarocks_functions::builtin::catalogue::{
-    builtin_function_volatility, resolve_bound_aggregate,
-};
+pub(crate) use novarocks_functions::builtin::catalogue::resolve_bound_aggregate;
 
 use std::sync::Arc;
 
@@ -407,7 +405,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         target: &FunctionValueType,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
-        novarocks_functions::builtin::value_conversion::resolve_array_common_coercion_binding(
+        novarocks_functions::value_conversion::resolve_array_common_coercion_binding(
             self, argument, target, control,
         )
     }
@@ -419,7 +417,7 @@ impl crate::compiler::SqlFunctionCatalog for EngineFunctionCatalog {
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ResolvedFunctionBinding, FunctionBindingError> {
         self.resolve_bound_trusted(
-            novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_NAME,
+            novarocks_functions::value_conversion::VALUE_CONVERSION_NAME,
             FunctionKind::Scalar,
             FunctionBindingRequest {
                 arguments: std::slice::from_ref(argument),
@@ -809,6 +807,10 @@ fn bind_aggregate_arguments(
     }
     work.finish()?;
     result
+}
+
+pub(crate) fn builtin_function_volatility(name: &str) -> FunctionVolatility {
+    builtin_sql_function_catalog().volatility(name)
 }
 
 pub fn builtin_sql_function_catalog() -> &'static dyn crate::compiler::SqlFunctionCatalog {
@@ -1229,7 +1231,9 @@ mod tests {
 
     #[test]
     fn builtin_snapshot_distinguishes_volatile_calls_and_frozen_statement_clocks() {
-        use novarocks_functions::builtin::temporal_context::{FUNCTION_NAME, TemporalSyntax};
+        use novarocks_functions::authoring::{
+            ExactPattern, TEMPORAL_SYNTAX_NAME as FUNCTION_NAME, TemporalSyntax,
+        };
         use novarocks_scalar_types::SemanticParameterKey as Key;
 
         let catalog = builtin_sql_function_catalog();
@@ -1244,20 +1248,25 @@ mod tests {
 
         let engine = builtin_engine_function_catalog();
         for (name, clock) in [
-            ("now", TemporalSyntax::Now),
-            ("current_date", TemporalSyntax::QuotedCurrentDate),
-            (FUNCTION_NAME, TemporalSyntax::CurrentDate),
-            (FUNCTION_NAME, TemporalSyntax::CurrentTime),
-            (FUNCTION_NAME, TemporalSyntax::CurrentTimestamp),
-            (FUNCTION_NAME, TemporalSyntax::LocalTime),
-            (FUNCTION_NAME, TemporalSyntax::LocalTimestamp),
+            ("now", None),
+            ("current_date", None),
+            (FUNCTION_NAME, Some(TemporalSyntax::CurrentDate)),
+            (FUNCTION_NAME, Some(TemporalSyntax::CurrentTime)),
+            (FUNCTION_NAME, Some(TemporalSyntax::CurrentTimestamp)),
+            (FUNCTION_NAME, Some(TemporalSyntax::LocalTime)),
+            (FUNCTION_NAME, Some(TemporalSyntax::LocalTimestamp)),
         ] {
             let declaration = engine
                 .definition(name, FunctionKind::Scalar)
                 .unwrap()
                 .binding_declaration()
                 .unwrap();
-            let overload = FunctionOverloadId::try_new(clock.identity()).unwrap();
+            let overload = if let Some(syntax) = clock {
+                ExactPattern::Syntax(syntax).identity().unwrap()
+            } else {
+                assert_eq!(declaration.overloads().len(), 1);
+                declaration.overloads()[0].identity.clone()
+            };
             let effects = declaration.effect_declaration(&overload).unwrap();
             assert_eq!(
                 effects.value_stability,
@@ -1287,7 +1296,7 @@ mod tests {
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
             .expect("registered function resolves through snapshot");
-        assert_eq!(resolved.return_type, DataType::Utf8);
+        assert_eq!(resolved.return_type, DataType::Utf8View);
     }
 
     #[test]
@@ -1329,11 +1338,12 @@ mod tests {
             Some(novarocks_catalog_types::schema::SqlType::Json)
         );
 
-        let signatures = novarocks_functions::builtin::registry::builtin_scalar_declarations()
-            .into_iter()
-            .find(|(name, _)| name == "json_parse")
+        let signatures = builtin
+            .definition("json_parse", FunctionKind::Scalar)
             .unwrap()
-            .1;
+            .binding_declaration()
+            .unwrap()
+            .overloads();
         let overloads = (0..signatures.len())
             .map(|index| {
                 FunctionOverloadId::try_new(format!("test.shadow.json_parse/{index}/v1")).unwrap()
@@ -1349,13 +1359,13 @@ mod tests {
             overloads
                 .iter()
                 .cloned()
-                .zip(&signatures)
+                .zip(signatures)
                 .map(|(identity, signature)| FunctionOverloadDeclaration {
                     effects: None,
                     semantics: bound.semantics,
                     identity,
-                    argument_pattern: signature.clone().into_boxed_str(),
-                    result_pattern: signature.clone().into_boxed_str(),
+                    argument_pattern: signature.argument_pattern.clone(),
+                    result_pattern: signature.result_pattern.clone(),
                     aggregate: None,
                 }),
         )

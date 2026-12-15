@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observes physical object inventory, dispatches and original receipts at terminal cuts.
+//! Observes physical object inventory, sends and original receipts at terminal cuts.
 
 use super::*;
 use crate::commit::fast_append::CompactFastAppendPreparer;
@@ -102,7 +102,7 @@ async fn second_manifest_store_refusal_cleans_the_written_prefix_and_received_fi
     .unwrap()
     .metadata;
     let (intent, receipts, paths) = populated_compact_append(&fixture, &base, 6);
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), async {
@@ -115,7 +115,7 @@ async fn second_manifest_store_refusal_cleans_the_written_prefix_and_received_fi
         })
         .await;
     let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
-        panic!("a manifest storage refusal cannot dispatch: {report:?}");
+        panic!("a manifest storage refusal cannot send: {report:?}");
     };
     assert!(failure.message().contains("injected Avro store refusal"));
     assert!(publisher.requests.lock().unwrap().is_empty());
@@ -159,8 +159,11 @@ async fn conflict_retry_preserves_compact_manifest_until_real_terminal_cleanup()
     let changed = append_state(&contender, base.clone(), 4).await;
     let fixture = Fixture::new();
     let (intent, receipts, data) = populated_compact_append(&fixture, &base, 3);
-    let publisher =
-        ControlledPublisher::new(&fixture, base, Dispatch::ConflictThen(Box::new(changed)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        base,
+        SendScenario::ConflictThen(Box::new(changed)),
+    );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), run_compact(&fixture, &intent, &publisher))
@@ -179,10 +182,10 @@ async fn conflict_retry_preserves_compact_manifest_until_real_terminal_cleanup()
     let remaining = files_under(&fixture.directory.path().join("metadata"));
     assert_eq!(remaining.len(), 2);
     let events = trace.lock().unwrap();
-    let dispatches: Vec<_> = events
+    let sends: Vec<_> = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| event.operation == "dispatch")
+        .filter(|(_, event)| event.operation == "send")
         .map(|(i, _)| i)
         .collect();
     let actual_deletes: Vec<_> = events
@@ -191,7 +194,7 @@ async fn conflict_retry_preserves_compact_manifest_until_real_terminal_cleanup()
         .filter(|(_, event)| event.operation == "delete")
         .collect();
     assert_eq!(actual_deletes.len(), 1);
-    assert!(actual_deletes[0].0 > dispatches[1]);
+    assert!(actual_deletes[0].0 > sends[1]);
 }
 
 #[tokio::test]
@@ -208,7 +211,7 @@ async fn committed_merge_keeps_data_and_only_frozen_metadata_references() {
     .metadata;
     let fixture = Fixture::new();
     let (intent, receipts, data) = populated_compact_append(&fixture, &base, 3);
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let report = run_compact(&fixture, &intent, &publisher).await;
     assert!(
         matches!(report.publication, PublicationOutcome::Committed(_)),
@@ -342,7 +345,7 @@ async fn registered_write_refusal_cleans_only_operation_owned_metadata() {
         .intent(&base, "main", Vec::new())
         .with_compact_stage(0)
         .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), async {
@@ -395,7 +398,7 @@ async fn registered_cancel_before_preparation_refunds_all_inputs_and_keeps_sourc
         .intent(&base, "main", Vec::new())
         .with_compact_stage(0)
         .unwrap();
-    let mut publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let mut publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     publisher.cancel_after_load = true;
     let report = run_compact(&fixture, &intent, &publisher).await;
     let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
@@ -427,7 +430,7 @@ async fn registered_unknown_exits_preparation_before_retaining_only_owned_metada
         .intent(&base, "main", Vec::new())
         .with_compact_stage(0)
         .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Unknown);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Unknown);
     let report = run_compact(&fixture, &intent, &publisher).await;
     assert!(matches!(
         report.publication,
@@ -488,7 +491,7 @@ async fn registered_merge_preserves_added_paths_and_keeps_external_files() {
         .intent(&base, "main", Vec::new())
         .with_compact_stage(0)
         .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let report = run_compact(&fixture, &intent, &publisher).await;
     assert!(
         matches!(report.publication, PublicationOutcome::Committed(_)),

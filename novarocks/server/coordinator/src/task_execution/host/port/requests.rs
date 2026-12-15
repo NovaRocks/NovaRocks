@@ -46,7 +46,6 @@ use std::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RequestKind {
     Authorization,
-    PreReadyReplacement,
     EstablishSettlement(AttemptAuthorizationRef),
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -454,9 +453,6 @@ impl AttemptRequests {
                 token: descriptor.token,
                 decision: Err(novarocks_coordination_types::logical_port::AttemptAuthorizationFailure::Rejected(failure.clone())),
             },
-            RequestKind::PreReadyReplacement => LogicalToAttemptBody::PreReadyReplacementOwnerFailed {
-                token: descriptor.token, failure: failure.clone(),
-            },
             RequestKind::EstablishSettlement(authorization) => LogicalToAttemptBody::EstablishSettlementReply {
                 token: descriptor.token, authorization, result: Err(failure.clone()),
             },
@@ -576,9 +572,6 @@ fn descriptor(request: &AttemptToLogical) -> Result<Descriptor, RequestError> {
         AttemptToLogicalBody::AuthorizationRequest { token, .. } => {
             (token, RequestKind::Authorization)
         }
-        AttemptToLogicalBody::PreReadyReplacementQuery { token, .. } => {
-            (token, RequestKind::PreReadyReplacement)
-        }
         AttemptToLogicalBody::EstablishSettlement {
             token,
             authorization,
@@ -606,7 +599,6 @@ fn original_descriptor(job: &PreparedEffectJob) -> Result<Descriptor, RequestErr
     }
     let (token, kind) = match request.body {
         ApBody::AuthorizationRequest { token, .. } => (token, RequestKind::Authorization),
-        ApBody::PreReadyReplacementQuery { token, .. } => (token, RequestKind::PreReadyReplacement),
         ApBody::EstablishSettlement {
             token,
             authorization,
@@ -627,9 +619,6 @@ fn reply_descriptor(
     match reply.body {
         LogicalToAttemptBody::AuthorizationReply { token, .. } => {
             Ok((token, RequestKind::Authorization))
-        }
-        LogicalToAttemptBody::PreReadyReplacementReply { token, .. } => {
-            Ok((token, RequestKind::PreReadyReplacement))
         }
         LogicalToAttemptBody::EstablishSettlementReply {
             token,
@@ -666,16 +655,6 @@ fn same_ticket_reply(ticket: &EffectTicket<CoordinatorEffect>, reply: &LogicalTo
             LogicalToAttemptBody::AuthorizationReply {
                 token: b,
                 decision: y,
-            },
-        ) => a == b && x == y,
-        (
-            LogicalToAttemptBody::PreReadyReplacementReply {
-                token: a,
-                may_observe: x,
-            },
-            LogicalToAttemptBody::PreReadyReplacementReply {
-                token: b,
-                may_observe: y,
             },
         ) => a == b && x == y,
         (

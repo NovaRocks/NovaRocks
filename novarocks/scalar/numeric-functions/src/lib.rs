@@ -19,8 +19,8 @@
 
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionBundleContributor,
-    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionSemantics,
-    FunctionValueType, FunctionVisibility, FunctionVolatility, KernelFailure, PureImplementationId,
+    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionValueType,
+    FunctionVisibility, FunctionVolatility, KernelFailure, PureImplementationId,
     ScalarCallContract,
     authoring::{
         ArgumentControl, FunctionEffectDeclaration, FunctionInstanceState, FunctionNullBehavior,
@@ -42,46 +42,20 @@ impl FunctionBundleContributor for NumericFunctions {
             ("power", BinaryMath::Power),
             ("pow", BinaryMath::Power),
         ] {
-            let effects = FunctionEffectDeclaration {
-                value_stability: FunctionVolatility::Immutable,
-                own_row_error: FunctionIntrinsicRowError::NoRowError,
-                failure_behavior: FunctionFailureBehavior::Propagate,
-                null_behavior: FunctionNullBehavior::Strict,
-                argument_control: ArgumentControl::OrderedNull,
-                instance_state: FunctionInstanceState::None,
-                observable_effects: ObservableEffects::NONE,
-                environment_dependencies: Box::new([]),
-            };
-            let facts = ScalarFunctionFacts {
-                name,
-                visibility: FunctionVisibility::Public,
-                description: "",
-                semantics: FunctionSemantics::from_effects(&effects),
-            };
-            let overload = ScalarOverload {
-                signature: Signature::new(vec![TypeSpec::Float64; 2], TypeSpec::Float64),
-                effects,
-                implementation_id: PureImplementationId::try_new(format!(
-                    "builtin.scalar/{name}/selected-v1"
-                ))?,
-                support_version: "numeric-binary-profile-v1",
-                result_type: Some(|arguments, _, _| {
-                    Ok(ScalarResultType::Declared {
-                        nullable: arguments.iter().any(FunctionValueType::nullable),
-                    })
-                }),
-                refine_effects: None,
-                implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
-            };
-            builder.register_partial_scalar(
-                "numeric-functions",
-                ScalarPartialDefinition {
-                    facts,
-                    overloads: vec![overload],
-                },
+            let profile = Profile::new(name, "numeric-binary-profile-v1")?;
+            profile.register(
+                builder,
+                FunctionVisibility::Public,
+                vec![profile.overload(
+                    vec![TypeSpec::Float64; 2],
+                    TypeSpec::Float64,
+                    FunctionIntrinsicRowError::NoRowError,
+                    RowKernelFactory::new(body),
+                )],
             )?;
         }
-        Ok(())
+        contribute_ordinary(builder)?;
+        arithmetic::contribute(builder)
     }
 }
 
@@ -120,5 +94,105 @@ impl RowFunction for BinaryMath {
             Self::Power => left.powf(right),
         };
         Ok(RowResult::Value(result))
+    }
+}
+
+mod arithmetic;
+mod bitwise;
+mod math;
+mod numeric_text;
+mod primitive;
+mod random;
+mod rounding;
+mod vector_distance;
+
+fn contribute_ordinary(
+    builder: &mut EngineFunctionCatalogBuilder,
+) -> Result<(), FunctionCatalogError> {
+    vector_distance::contribute(builder)?;
+    math::contribute(builder)?;
+    numeric_text::contribute(builder)?;
+    bitwise::contribute(builder)?;
+    rounding::contribute(builder)?;
+    random::contribute(builder)
+}
+
+struct Profile {
+    name: &'static str,
+    support_version: &'static str,
+    implementation_id: PureImplementationId,
+}
+
+impl Profile {
+    fn new(
+        name: &'static str,
+        support_version: &'static str,
+    ) -> Result<Self, FunctionCatalogError> {
+        Self::version(name, support_version, 1)
+    }
+
+    fn version(
+        name: &'static str,
+        support_version: &'static str,
+        version: u8,
+    ) -> Result<Self, FunctionCatalogError> {
+        Ok(Self {
+            name,
+            support_version,
+            implementation_id: PureImplementationId::try_new(format!(
+                "builtin.scalar/{name}/selected-v{version}"
+            ))?,
+        })
+    }
+
+    fn overload(
+        &self,
+        arguments: Vec<TypeSpec>,
+        result: TypeSpec,
+        own_row_error: FunctionIntrinsicRowError,
+        body: RowKernelFactory,
+    ) -> ScalarOverload {
+        ScalarOverload {
+            signature: Signature::new(arguments, result),
+            effects: FunctionEffectDeclaration {
+                value_stability: FunctionVolatility::Immutable,
+                own_row_error,
+                failure_behavior: FunctionFailureBehavior::Propagate,
+                null_behavior: FunctionNullBehavior::Strict,
+                argument_control: ArgumentControl::OrderedNull,
+                instance_state: FunctionInstanceState::None,
+                observable_effects: ObservableEffects::NONE,
+                environment_dependencies: Box::new([]),
+            },
+            implementation_id: self.implementation_id.clone(),
+            support_version: self.support_version,
+            result_type: Some(|arguments, _, _| {
+                Ok(ScalarResultType::Declared {
+                    nullable: arguments.iter().any(FunctionValueType::nullable),
+                })
+            }),
+            static_row_error: None,
+            refine_effects: None,
+            implementation: ScalarImplementation::Row(body),
+        }
+    }
+
+    fn register(
+        &self,
+        builder: &mut EngineFunctionCatalogBuilder,
+        visibility: FunctionVisibility,
+        overloads: Vec<ScalarOverload>,
+    ) -> Result<(), FunctionCatalogError> {
+        builder.register_partial_scalar(
+            "numeric-functions",
+            ScalarPartialDefinition {
+                facts: ScalarFunctionFacts {
+                    name: self.name,
+                    visibility,
+                    description: "",
+                },
+                overloads,
+            },
+        )
     }
 }

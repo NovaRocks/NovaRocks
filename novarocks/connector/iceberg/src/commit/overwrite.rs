@@ -255,7 +255,7 @@ pub(super) async fn prepare_filtered_delete_snapshot_change(
             super::model::CommitProtocol::MvRefresh { .. }
         )
     {
-        use super::mv_dispatch::{FULL_REFRESH_STAGE_SUMMARY_KEY, FullRefreshStageWitness};
+        use super::mv_send::{FULL_REFRESH_STAGE_SUMMARY_KEY, FullRefreshStageWitness};
         properties.insert(
             FULL_REFRESH_STAGE_SUMMARY_KEY.to_owned(),
             FullRefreshStageWitness::prepare(view, snapshot_id)?,

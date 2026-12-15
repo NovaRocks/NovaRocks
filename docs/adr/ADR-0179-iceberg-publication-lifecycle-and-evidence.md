@@ -26,7 +26,7 @@ code-anchors:
   - "novarocks/connector/iceberg/src/rest_protocol/attempt.rs (SessionGate, ensure_session)"
   - "novarocks/connector/iceberg/src/catalog/publication.rs (CatalogEvidencePolicy, PublicationGeneration)"
   - "novarocks/connector/iceberg/src/commit/attempt/observation.rs (PublicationJournal)"
-  - "novarocks/connector/iceberg/src/commit/attempt/observation/dispatch.rs (publish_once)"
+  - "novarocks/connector/iceberg/src/commit/attempt/observation/send.rs (publish_once)"
   - "novarocks/connector/iceberg/src/commit/model/request.rs (FrozenRequest)"
   - "novarocks/connector/iceberg/src/commit/snapshot_lifecycle_helpers/retention.rs"
   - "novarocks/connector/iceberg/src/commit/snapshot_lifecycle_helpers/reclamation.rs"

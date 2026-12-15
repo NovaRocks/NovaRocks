@@ -118,10 +118,7 @@ fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Backend(
-            BackendEffect::ActivateAttempt { .. }
-                | BackendEffect::RunAttempt { .. }
-                | BackendEffect::PrepareSuccessor { .. }
-                | BackendEffect::DispatchQualification { .. }
+            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
         ) | LogicalEffectBody::Relay(RelayEffect::Start { .. })
     )));
     no_finish(&f);
@@ -219,18 +216,10 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
         register.action,
         ActionResult::Governance(GovernanceFact::ObligationRegistered {
             activation: activation(1),
-            kind: ObligationKind::RunningWork,
         }),
     );
-    assert!(!f.core.facts().attempts().next().unwrap().activated);
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .all_participations_closed
-    );
+    assert!(!f.core.facts().attempt().activated);
+    assert!(f.core.facts().attempt().all_participations_closed);
     for p in participants {
         assert_eq!(
             f.core
@@ -258,7 +247,6 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
         resolve.action,
         ActionResult::Governance(GovernanceFact::ObligationResolved {
             activation: activation(1),
-            kind: ObligationKind::RunningWork,
         }),
     );
     let resources = f.take(|b| {
@@ -267,17 +255,17 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )
     });
-    assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(!f.core.facts().attempt().cleanup_complete);
     f.result(
         resources.action,
         ActionResult::Backend(BackendFact::DormantConverged {
             execution: activation(1).execution(),
         }),
     );
-    assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(!f.core.facts().attempt().cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
     f.exit(resources.action);
-    assert!(f.core.facts().attempts().next().unwrap().cleanup_complete);
+    assert!(f.core.facts().attempt().cleanup_complete);
 }
 
 #[test]
@@ -307,7 +295,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         no_finish(&f);
         f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
         f.send(LogicalInput::Timer);
-        let attempt = f.core.facts().attempts().next().unwrap();
+        let attempt = f.core.facts().attempt();
         assert!(attempt.remote_tracking_ended);
         assert!(!attempt.all_participations_closed);
         assert!(!attempt.cleanup_complete);
@@ -328,7 +316,6 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
             ending.action,
             ActionResult::Governance(GovernanceFact::RemoteTrackingEnded {
                 activation: activation(1),
-                kind: ObligationKind::RunningWork,
             }),
         );
         if !exit_first {
@@ -351,16 +338,9 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
             participation: participants[1],
             convergence: RegistryParticipationConvergence::WorkerProcessReplaced,
         });
-        assert!(
-            f.core
-                .facts()
-                .attempts()
-                .next()
-                .unwrap()
-                .all_participations_closed
-        );
+        assert!(f.core.facts().attempt().all_participations_closed);
         assert_eq!(
-            f.core.facts().attempts().next().unwrap().cleanup_path,
+            f.core.facts().attempt().cleanup_path,
             Some(CleanupPath::EndTrackingThenAbandon)
         );
         if exit_first {
@@ -376,10 +356,10 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
             lifecycle_runtime_filters: None,
         });
         if !exit_first {
-            assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+            assert!(!f.core.facts().attempt().cleanup_complete);
             f.exit(resources.action);
         }
-        assert!(f.core.facts().attempts().next().unwrap().cleanup_complete);
+        assert!(f.core.facts().attempt().cleanup_complete);
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
@@ -499,103 +479,9 @@ fn nonempty_convergence_closure_rejects_missing_duplicate_and_foreign_members() 
             result,
             Err(novarocks_logical_execution::CoreFault::UnexpectedInput)
         );
-        assert!(!f.core.facts().attempts().next().unwrap().cleanup_complete);
+        assert!(!f.core.facts().attempt().cleanup_complete);
         assert!(!f.core.facts().protocol_join_ready());
     }
-}
-
-#[test]
-fn late_abort_facts_for_residual_a_cannot_revoke_or_settle_running_successor_b() {
-    use crate::recovery::contract::{
-        RecoveryFixture, admission, at, backend_failure, roster as recovery_roster,
-    };
-    use novarocks_coordination_types::AttemptIssueSettlement;
-    let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
-    r.establish_initial(AttemptIssueSettlement::TransportOwned);
-    let original = backend_failure(1, "original predecessor failure");
-    r.fail(activation(1), original.clone());
-    let (dispatch, _) = r.prepare(recovery_roster(2));
-    r.f.now = at(10);
-    let grants: Vec<_> = dispatch
-        .replacement
-        .iter()
-        .enumerate()
-        .map(|(i, p)| admission(*p, 30 + i as u8, 1000))
-        .collect();
-    r.qualify(&dispatch, grants.clone(), at(5));
-    let (b, _) = r.activate(&dispatch);
-    r.f.acknowledge_original_read_close(activation(1));
-    let original_aborts = aborts(&mut r.f);
-    assert_eq!(original_aborts.len(), 2);
-    let (first, request) = original_aborts[0];
-    r.send_port(
-        activation(1),
-        AttemptToLogicalBody::AbortSettlement {
-            abort_action: first,
-            participation: request.participation(),
-            operation_id: request.envelope().operation_id(),
-            settlement: AbortIssueSettlement::FailedClosed,
-        },
-    );
-    // A real late Worker reply may refine A's FailedClosed uncertainty. It
-    // remains A's fact, even though B is now the only current authority.
-    r.send_port(
-        activation(1),
-        AttemptToLogicalBody::AbortSettlement {
-            abort_action: first,
-            participation: request.participation(),
-            operation_id: request.envelope().operation_id(),
-            settlement: AbortIssueSettlement::Worker {
-                outcome: OperationOutcome::Accepted,
-                closure: AbortWorkerClosure::TerminalRetained,
-            },
-        },
-    );
-    let (second, request2) = original_aborts[1];
-    r.send_port(
-        activation(1),
-        AttemptToLogicalBody::AbortSettlement {
-            abort_action: second,
-            participation: request2.participation(),
-            operation_id: request2.envelope().operation_id(),
-            settlement: AbortIssueSettlement::Worker {
-                outcome: OperationOutcome::Gone,
-                closure: AbortWorkerClosure::Gone,
-            },
-        },
-    );
-    assert_eq!(r.f.core.facts().current_activation(), Some(b));
-    assert_eq!(r.f.core.facts().conclusion(), None);
-    let predecessor =
-        r.f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == activation(1))
-            .unwrap();
-    assert_eq!(predecessor.accepted_failure, Some(original.input()));
-    assert!(!predecessor.all_participations_closed);
-    let successor =
-        r.f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == b)
-            .unwrap();
-    assert!(successor.authority_open);
-    assert!(successor.activated);
-    assert!(successor.accepted_failure.is_none());
-    assert!(!successor.cleanup_complete);
-    let issued = r.issue(b, grants[0].request.participation(), grants[0], 30);
-    r.settle(issued, AttemptIssueSettlement::TransportOwned)
-        .unwrap();
-    r.settle(
-        issued,
-        AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-    )
-    .unwrap();
-    assert_eq!(r.f.core.facts().current_activation(), Some(b));
-    assert_eq!(r.f.core.facts().conclusion(), None);
-    assert!(!r.f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if m.activation==b&&matches!(m.body,LogicalToAttemptBody::Abort{..}|LogicalToAttemptBody::Stop{..}))));
-    assert!(!r.f.effects.iter().any(|e|matches!(e.body,LogicalEffectBody::Backend(BackendEffect::PrepareSuccessor{failed,..})if failed==b.execution())));
 }
 
 #[test]

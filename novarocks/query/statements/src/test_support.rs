@@ -424,7 +424,7 @@ impl ResultStreamTestProducer {
 
 /// Build a real QA schedule for a role adapter's exact frozen fixture facts.
 /// This test-support module is absent from production composition.
-pub fn qualification_schedule(
+pub fn control_binding_schedule(
     execution: novarocks_execution_types::QueryExecutionId,
     coordinator: novarocks_cluster_types::CoordinatorProcessId,
     eligible: &[novarocks_cluster_types::WorkerProcessId],

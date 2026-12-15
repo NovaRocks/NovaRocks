@@ -552,7 +552,7 @@ pub struct ConditionalLocalFile {
     target: PathBuf,
     temporary: tempfile::TempPath,
     file: Option<tokio::fs::File>,
-    install_dispatched: bool,
+    install_started: bool,
     device: u64,
     inode: u64,
 }
@@ -584,7 +584,7 @@ impl ConditionalLocalFile {
             target,
             temporary,
             file: Some(tokio::fs::File::from_std(file)),
-            install_dispatched: false,
+            install_started: false,
             device: metadata.dev(),
             inode: metadata.ino(),
         })
@@ -619,7 +619,7 @@ impl ConditionalLocalFile {
         flushed
             .map_err(|error| map_local_install_error("flush conditional temporary file", error))?;
         cancellation.check()?;
-        self.install_dispatched = true;
+        self.install_started = true;
         match tokio::fs::hard_link(&self.temporary, &self.target).await {
             Ok(()) => Ok(ConditionalCreateOutcome::Created),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -629,8 +629,8 @@ impl ConditionalLocalFile {
         }
     }
 
-    pub const fn install_dispatched(&self) -> bool {
-        self.install_dispatched
+    pub const fn install_started(&self) -> bool {
+        self.install_started
     }
 
     pub async fn read_private_file(&self) -> FileResult<tokio::fs::File> {

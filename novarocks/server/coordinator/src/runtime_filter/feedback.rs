@@ -70,7 +70,7 @@ pub(crate) struct RuntimeFilterFeedbackState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RuntimeFilterFeedbackAdmission {
     Applied,
-    IgnoredRetiredAttempt,
+    IgnoredForeignQuery,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -361,7 +361,7 @@ impl RuntimeFilterFeedbackState {
         publisher: Option<TaskIdentity>,
     ) -> Result<RuntimeFilterFeedbackAdmission, String> {
         if feedback.query_id != self.execution_id.query_id() {
-            return Ok(RuntimeFilterFeedbackAdmission::IgnoredRetiredAttempt);
+            return Ok(RuntimeFilterFeedbackAdmission::IgnoredForeignQuery);
         }
         self.admit_terminal(
             &TerminalFeedbackFacts {
@@ -1181,19 +1181,19 @@ mod tests {
             .expect_err("a foreign contract digest is refused");
         assert!(refused.contains("contract digest differs"), "{refused}");
 
-        let retired = QueryExecutionId::new(
+        let foreign = QueryExecutionId::new(
             QueryId::new(99, 99),
             AttemptId::new(3).expect("valid attempt"),
         )
         .expect("valid execution id");
         let foreign_query =
-            TaskRuntimeFilterFeedback::parse(&task_envelope(retired, 7, [9; 32], exact(41)))
+            TaskRuntimeFilterFeedback::parse(&task_envelope(foreign, 7, [9; 32], exact(41)))
                 .expect("a legal envelope");
         assert_eq!(
             state
                 .admit_task_feedback(&foreign_query, process)
-                .expect("a retired attempt is ignored, not an error"),
-            RuntimeFilterFeedbackAdmission::IgnoredRetiredAttempt
+                .expect("ignore feedback for a different query"),
+            RuntimeFilterFeedbackAdmission::IgnoredForeignQuery
         );
     }
 

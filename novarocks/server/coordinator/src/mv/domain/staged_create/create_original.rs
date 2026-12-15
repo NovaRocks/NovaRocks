@@ -660,7 +660,7 @@ impl CreateOriginal {
                     Some(Effect::CommitUnknown)
                 }
                 Some(Ok(_)) => None,
-                _ if observed.dispatched() => Some(Effect::CommitUnknown),
+                _ if observed.provider_call_started() => Some(Effect::CommitUnknown),
                 _ => None,
             };
             effects = Effect::combine(effects, effect);
@@ -685,12 +685,7 @@ impl CreateOriginal {
         ) {
             return Some(StatementExternalEffectDisposition::CommitUnknown);
         }
-        if self
-            .state
-            .publication
-            .observation()
-            .confirmed_not_dispatched()
-        {
+        if self.state.publication.observation().confirmed_not_sent() {
             return Some(StatementExternalEffectDisposition::KnownUncommitted);
         }
         match self.publish_outcome() {
@@ -997,7 +992,7 @@ impl Body {
             .map_err(provider)?;
         self.request = Some(request);
         self.mutation
-            .dispatch(self.operation.to_bytes())
+            .mark_send_possible(self.operation.to_bytes())
             .map_err(invalid)?;
         let result = self
             .staged_session
@@ -1255,7 +1250,7 @@ impl Body {
                 let observation = state.publication.observation();
                 let kind = if observation.applied_receipt().is_some() {
                     MvApplicationErrorKind::KnownCommittedFinalizeFailed
-                } else if observation.confirmed_not_dispatched() {
+                } else if observation.confirmed_not_sent() {
                     MvApplicationErrorKind::Engine
                 } else {
                     MvApplicationErrorKind::CommitUnknown
@@ -1286,13 +1281,13 @@ impl Body {
                 &state.public_view,
             )
             .await;
-        let (outcome, dispatched) = {
+        let (outcome, provider_call_started) = {
             let observation = state.public_view.observation();
             (
                 observation
                     .validated_outcome()
                     .map(|result| result.cloned().map_err(Clone::clone)),
-                observation.dispatched(),
+                observation.provider_call_started(),
             )
         };
         let current = match outcome {
@@ -1367,7 +1362,7 @@ impl Body {
                 }
             }
             _ => {
-                let kind = if dispatched {
+                let kind = if provider_call_started {
                     MvApplicationErrorKind::CommitUnknown
                 } else {
                     if !public.replaces_existing() {
@@ -1616,7 +1611,7 @@ impl Body {
                 ConnectorStagedCreatePublishOutcome::Conflict { .. }
                 | ConnectorStagedCreatePublishOutcome::KnownUncommitted { .. },
             )) => {}
-            Some(Err(_)) if state.publication.observation().confirmed_not_dispatched() => {}
+            Some(Err(_)) if state.publication.observation().confirmed_not_sent() => {}
             None if self.publication.is_none() && self.empty.allows_staged_abort() => {}
             _ => {
                 return Err(
@@ -2084,7 +2079,7 @@ mod original_stage_tests {
                     }),
                     1 => Err(ConnectorError::new(
                         ConnectorErrorKind::Unavailable,
-                        "injected provider dispatch failure",
+                        "injected provider call failure",
                     )),
                     2 => Ok(ConnectorStagedCreatePrepareOutcome::Conflict { failure }),
                     3 => Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure }),

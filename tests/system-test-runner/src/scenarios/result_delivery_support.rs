@@ -31,6 +31,28 @@ fn required_count(value: &Value, key: &str) -> Result<u64> {
         .with_context(|| format!("missing or invalid owner counter {key}"))
 }
 
+fn governance_idle(governance: &Value) -> Result<bool> {
+    // Historical endings stay in the diagnostic sample even after all live
+    // records are gone. An unknown remote state does not prove a Worker stop.
+    required_count(governance, "obligations_settled_with_evidence")?;
+    required_count(governance, "obligations_tracking_ended_remote_unknown")?;
+    let mut idle = true;
+    for key in [
+        "root_responsibilities",
+        "admitted_queries",
+        "preparation",
+        "execution",
+        "unknown_creates",
+        "obligations",
+        "waiting_records",
+        "control_ready",
+        "control_inflight",
+    ] {
+        idle &= required_count(governance, key)? == 0;
+    }
+    Ok(idle)
+}
+
 pub(super) fn metric(rows: &[Value], name: &str, labels: &[(&str, &str)]) -> Result<u64> {
     let mut matched = rows.iter().filter(|row| {
         row["tags"]["metric"] == name
@@ -148,20 +170,7 @@ pub(super) fn idle_snapshot(
     let governance = &workload["governance"];
     let mut idle = required_count(&workload["active"], "statement")? == 0
         && required_count(&workload["active"], "background")? == 0;
-    for key in [
-        "root_responsibilities",
-        "admitted_queries",
-        "preparation",
-        "execution",
-        "old_attempts",
-        "unknown_creates",
-        "obligations",
-        "waiting_records",
-        "control_ready",
-        "control_inflight",
-    ] {
-        idle &= required_count(governance, key)? == 0;
-    }
+    idle &= governance_idle(governance)?;
     let new_windows = governance.get("result_window_positions");
     let old_credits = governance.get("result_credit_held_bytes");
     ensure!(
@@ -460,23 +469,7 @@ pub(super) async fn await_original_root_idle(
             .collect::<Result<Vec<_>>>()?
             .iter()
             .all(|value| *value == 0);
-        for name in [
-            "root_responsibilities",
-            "admitted_queries",
-            "preparation",
-            "execution",
-            "old_attempts",
-            "unknown_creates",
-            "obligations",
-            "waiting_records",
-            "control_ready",
-            "control_inflight",
-        ] {
-            idle &= governance[name]
-                .as_u64()
-                .context("missing public owner dimension")?
-                == 0;
-        }
+        idle &= governance_idle(governance)?;
         for name in ["statement", "background"] {
             idle &= state["workload"]["active"][name]
                 .as_u64()

@@ -1199,6 +1199,8 @@ fn completed_plan_write_targets(plan: &PhysicalPlan) -> Vec<WriteTargetOrdinal> 
     targets
 }
 
+#[cfg(all(test, novarocks_dev_controls))]
+pub(crate) use tests::original_mv_assembly;
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -2478,27 +2480,14 @@ mod tests {
         );
     }
 
-    // Compile the original 1024-column statistics seed through the public
-    // DML writer planner and production package ceilings. The marker handle
-    // is a test-owned write declaration, not an Iceberg execution capability.
-    #[test]
-    fn wide_statistics_insert_plan_freezes_with_production_limits() {
-        use arrow::datatypes::{DataType, Field};
-        use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-            ConnectorWriteInputShape,
-        };
-        use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
-        use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
-        };
-        use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+    fn insert_candidate(
+        columns: &[novarocks_catalog_types::schema::ColumnDef],
+        token: impl Fn(usize) -> novarocks_connector_types::ConnectorWriteFieldToken,
+        handle: novarocks_connector_types::ConnectorEncodedPayload,
+        catalog: &str,
+    ) -> novarocks_query::preparation::CompletedPhysicalPlanCandidate {
+        use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
-        use novarocks_scalar_types::FunctionValueType;
         use novarocks_sql::binding::SqlTableBindingAllocator;
         use novarocks_sql::compiler::{
             RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler, SqlOptimizeRequest,
@@ -2512,15 +2501,15 @@ mod tests {
             DmlWriteTargetField, compile_final_connector_write_plan,
         };
 
-        let projection = (0..1024)
+        let projection = (0..columns.len())
             .map(|index| format!("sequential_number + {}", index * 1_000_000))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!("SELECT {projection} FROM TABLE(sequence(1, 4))");
         let control = SqlCompileControl::unbounded();
         let settings = SessionOptimizerSettings::default();
-        let catalog = PlannerMemoryCatalog::default();
-        let snapshot = SqlPlannerTableSnapshot::new(&catalog);
+        let planner_catalog = PlannerMemoryCatalog::default();
+        let snapshot = SqlPlannerTableSnapshot::new(&planner_catalog);
         let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
             .expect("real builtin SQL catalogue");
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
@@ -2532,7 +2521,7 @@ mod tests {
             },
             SqlSessionContext {
                 sql_semantics: semantics,
-                current_catalog: Some("statistics".into()),
+                current_catalog: Some(catalog.into()),
                 current_database: "statistics_db".into(),
                 optimizer_settings: settings.clone(),
             },
@@ -2547,26 +2536,12 @@ mod tests {
         .unwrap_or_else(|error| panic!("wide INSERT source analysis: {error:#?}"))
         .into_pending()
         .expect("pending DML source");
-        let columns = (0..1024)
-            .map(|index| ColumnDef {
-                name: format!("v{index}"),
-                data_type: DataType::Int64,
-                nullable: true,
-                write_default: None,
-                logical_type: None,
-            })
-            .collect::<Vec<_>>();
-        let token = |index: usize| {
-            let mut bytes = [0u8; 32];
-            bytes[..4].copy_from_slice(&u32::try_from(index + 1).unwrap().to_be_bytes());
-            ConnectorWriteFieldToken::from_bytes(bytes)
-        };
         let mut allocator = SqlTableBindingAllocator::new_unique().expect("binding allocator");
         let sink = DmlWritePlanInput::try_new(
             DmlWriteSinkMode::Data,
             DmlWriteTarget {
                 binding: allocator.allocate().expect("admitted test target"),
-                catalog: "statistics".into(),
+                catalog: catalog.into(),
                 namespace: "statistics_db".into(),
                 table: "statistics_wide_source".into(),
                 fields: columns
@@ -2580,24 +2555,10 @@ mod tests {
                     })
                     .collect(),
             },
-            columns.clone(),
+            columns.to_vec(),
             ConnectorWriteInputBinding::RootOutputByOrdinal,
         )
-        .expect("exact 1024-field write contract");
-        let provider = ConnectorProviderId::parse("statistics_test").unwrap();
-        let instance = ConnectorInstanceId::parse("statistics").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([21; 32]));
-        let binding = ConnectorWriteBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
-            },
-            catalog.clone(),
-        );
-        let handle = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
-            bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
-        );
+        .expect("exact column write contract");
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
         let statistics = DmlStatisticsSnapshot::empty();
         // The original failing seed disables collect-on-write, so there are
@@ -2639,9 +2600,114 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             widths,
-            vec![1024],
-            "the real planner retains one wide writer"
+            vec![columns.len()],
+            "the real planner retains one writer"
         );
+        CompletedPhysicalPlanCandidate::for_sql_program(owner, &control)
+            .and_then(|candidate| {
+                candidate.freeze_root_output(
+                    novarocks_result_types::FrozenRootOutput::InternalFacts(
+                        novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+                    ),
+                )
+            })
+            .unwrap_or_else(|error| panic!("wide INSERT completed candidate: {error:#?}"))
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn original_mv_assembly(
+        session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
+    ) -> crate::query_execution::mv_write::PreparedMvWriteAssembly {
+        use novarocks_connector_types::ConnectorWriteFieldToken;
+        use novarocks_query::preparation::ReadAccessSink;
+        let column = novarocks_catalog_types::schema::ColumnDef {
+            name: "v".into(),
+            data_type: arrow::datatypes::DataType::Int64,
+            nullable: true,
+            write_default: None,
+            logical_type: None,
+        };
+        let target = &session.targets()[0];
+        let handle = session
+            .encode_writer_handle_payload(target.handle())
+            .unwrap();
+        let candidate = insert_candidate(
+            &[column],
+            |_| ConnectorWriteFieldToken::from_bytes([1; 32]),
+            handle,
+            "write_session_unit",
+        );
+        let version = candidate.plan().version();
+        let access = ReadAccessSink::<FrozenProviderRead>::new()
+            .try_into_access()
+            .unwrap_or_else(|(error, _)| panic!("unexpected MV fixture access: {error}"));
+        let encoded = encode_static_packages(
+            candidate,
+            &BTreeMap::new(),
+            &compiled_carrier(),
+            Some(&WriteTargetFacts {
+                session: session.as_ref(),
+            }),
+            &SqlCompileControl::unbounded(),
+            EncodingAuthor::SemanticFixture,
+        )
+        .unwrap();
+        let prepared = encoded.prepare_access(&access).unwrap();
+        crate::query_execution::mv_write::PreparedMvWriteParts::try_new(prepared, version, None)
+            .unwrap()
+            .bind_access(access, session)
+    }
+
+    // Compile the original 1024-column statistics seed through the public
+    // DML writer planner and production package ceilings. The marker handle
+    // is a test-owned write declaration, not an Iceberg execution capability.
+    #[test]
+    fn wide_statistics_insert_plan_freezes_with_production_limits() {
+        use arrow::datatypes::{DataType, Field};
+        use novarocks_catalog_types::schema::ColumnDef;
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
+            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+            ConnectorWriteInputShape,
+        };
+        use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
+        use novarocks_plan_codec::physical_package_v2::{
+            PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, decode_fragment_package,
+        };
+        use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+        use novarocks_scalar_types::FunctionValueType;
+        let control = SqlCompileControl::unbounded();
+        let columns = (0..1024)
+            .map(|index| ColumnDef {
+                name: format!("v{index}"),
+                data_type: DataType::Int64,
+                nullable: true,
+                write_default: None,
+                logical_type: None,
+            })
+            .collect::<Vec<_>>();
+        let token = |index: usize| {
+            let mut bytes = [0u8; 32];
+            bytes[..4].copy_from_slice(&u32::try_from(index + 1).unwrap().to_be_bytes());
+            ConnectorWriteFieldToken::from_bytes(bytes)
+        };
+        let provider = ConnectorProviderId::parse("statistics_test").unwrap();
+        let instance = ConnectorInstanceId::parse("statistics").unwrap();
+        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([21; 32]));
+        let binding = ConnectorWriteBinding::new(
+            ConnectorInstanceDescriptor {
+                provider_id: provider.clone(),
+                instance_id: instance,
+            },
+            catalog.clone(),
+        );
+        let handle = ConnectorEncodedPayload::new(
+            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+            bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
+        );
+        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
+        let candidate = insert_candidate(&columns, token, handle.clone(), "statistics");
         let recipe = ConnectorWriteRecipeDraft::try_new(
             binding,
             handle,
@@ -2661,15 +2727,6 @@ mod tests {
             },
         )
         .unwrap_or_else(|error| panic!("wide INSERT test writer recipe: {error:#?}"));
-        let candidate = CompletedPhysicalPlanCandidate::for_sql_program(owner, &control)
-            .and_then(|candidate| {
-                candidate.freeze_root_output(
-                    novarocks_result_types::FrozenRootOutput::InternalFacts(
-                        novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-                    ),
-                )
-            })
-            .unwrap_or_else(|error| panic!("wide INSERT completed candidate: {error:#?}"));
         let packages = crate::query_execution::package_freeze::extract_checked_packages(
             &candidate,
             &BTreeMap::new(),
@@ -2974,7 +3031,7 @@ mod tests {
     /// attempt of one template - a recovery included - is handed the very
     /// bytes the encoding froze, and making an attempt freezes nothing.
     #[test]
-    fn every_attempt_of_a_template_shares_the_fragments_frozen_at_encoding() {
+    fn task_projections_share_the_fragments_frozen_at_encoding() {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2998,15 +3055,15 @@ mod tests {
 
         let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
         let first = template.instantiate_static_fragment_fixture();
-        let recovery = template.instantiate_static_fragment_fixture();
+        let repeated = template.instantiate_static_fragment_fixture();
         assert_eq!(
             crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread(),
             freezes,
             "making an attempt freezes no static plan"
         );
         assert!(
-            first.shares_fragments_with(&recovery),
-            "a recovery attempt creates its tasks from the first attempt's frozen bytes"
+            first.shares_fragments_with(&repeated),
+            "repeated projections must preserve the same frozen bytes"
         );
     }
 

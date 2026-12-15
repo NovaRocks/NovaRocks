@@ -18,7 +18,8 @@
 //! Statistics consumers; domain algorithms remain with their original authors.
 
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
-use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, RecoveryMode};
+use novarocks_connector_types::ConnectorTableObjectId;
+use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -109,7 +110,7 @@ impl Holder {
         let mut receiving = self.receiving.lock().unwrap_or_else(|e| e.into_inner());
         if !matches!(*receiving, Receiving::Vacant) {
             return Err(domain_error(
-                "NoRecovery domain consumer already owns its original activation",
+                "domain consumer already owns its original activation",
             ));
         }
         *receiving = Receiving::Reserved(binding);
@@ -235,12 +236,11 @@ fn validate_contract(
 ) -> Result<(), QueryExecutionError> {
     if description.finish_boundary() != ExecutionFinishBoundary::ComputationReady
         || description.effect() != ExecutionEffect::None
-        || description.recovery() != RecoveryMode::NoRecovery
         || !description.matches_plan_seal(plan)
         || !matches!(description.row_carrier(), Ok(ResultRowCarrier::Relayed { kind, client_rows: None }) if kind == RootOutputKind::InternalFacts(InternalResultDomain::StatisticsArtifactV1))
     {
         return Err(domain_error(
-            "decoded computation requires its exact NoRecovery internal contract",
+            "decoded computation requires its exact internal contract",
         ));
     }
     Ok(())

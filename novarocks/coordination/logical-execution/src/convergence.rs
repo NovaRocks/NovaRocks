@@ -18,7 +18,7 @@
 //! Attempt cleanup consumes independent remote, relay and actual-exit facts.
 //! Neither Worker closure nor the end of finite tracking proves physical exit.
 
-use crate::{LogicalActionId, StepBudget, input::ObligationKind, stand_down::RemoteProgress};
+use crate::{LogicalActionId, StepBudget, stand_down::RemoteProgress};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceMode, MonotonicInstant, QueryExecutionError,
 };
@@ -32,8 +32,8 @@ pub enum CleanupPath {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CleanupIntent {
-    ResolveObligation(ObligationKind),
-    EndRemoteTracking(ObligationKind),
+    ResolveObligation,
+    EndRemoteTracking,
     FinishResources,
     AbandonResources,
 }
@@ -100,12 +100,6 @@ impl novarocks_execution_types::failure::FailureProjection for ConvergenceError 
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct ObligationPresence {
-    pub running_work: bool,
-    pub retired_attempt: bool,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Completion {
     action: LogicalActionId,
@@ -156,7 +150,6 @@ impl ObligationProgress {
 }
 
 /// Fixed-size state only: the remote rows live in the stand-down ledger.
-/// The two obligation kinds are independent; no kind can satisfy its sibling.
 #[derive(Debug)]
 pub(crate) struct ConvergenceRecord {
     activation: AttemptActivationIdentity,
@@ -166,7 +159,7 @@ pub(crate) struct ConvergenceRecord {
     relay_stopped: bool,
     deliveries_settled: bool,
     attempt_local_exited: bool,
-    obligations: [ObligationProgress; 2],
+    running_work: ObligationProgress,
     resources_present: bool,
     resources: Option<Completion>,
     selected: Option<CleanupPath>,
@@ -174,14 +167,11 @@ pub(crate) struct ConvergenceRecord {
 }
 
 impl ConvergenceRecord {
-    pub(crate) fn running_work_registered(&self) -> bool {
-        self.obligations[index(ObligationKind::RunningWork)].registered
-    }
     pub fn new(
         activation: AttemptActivationIdentity,
         relay_expected: bool,
         resources_present: bool,
-        obligations: ObligationPresence,
+        running_work: bool,
     ) -> Self {
         Self {
             activation,
@@ -191,10 +181,7 @@ impl ConvergenceRecord {
             relay_stopped: false,
             deliveries_settled: false,
             attempt_local_exited: false,
-            obligations: [
-                ObligationProgress::new(obligations.running_work),
-                ObligationProgress::new(obligations.retired_attempt),
-            ],
+            running_work: ObligationProgress::new(running_work),
             resources_present,
             resources: None,
             selected: None,
@@ -237,11 +224,8 @@ impl ConvergenceRecord {
         self.attempt_local_exited = true;
     }
 
-    pub fn observe_obligation_registered(
-        &mut self,
-        kind: ObligationKind,
-    ) -> Result<(), ConvergenceError> {
-        let obligation = &mut self.obligations[index(kind)];
+    pub fn observe_obligation_registered(&mut self) -> Result<(), ConvergenceError> {
+        let obligation = &mut self.running_work;
         if !obligation.expected {
             return Err(ConvergenceError::UnexpectedObligation);
         }
@@ -251,11 +235,8 @@ impl ConvergenceRecord {
 
     /// A failed registration returned no original Obligation. It cannot be
     /// settled later as though a registration had succeeded.
-    pub(crate) fn observe_obligation_not_created(
-        &mut self,
-        kind: ObligationKind,
-    ) -> Result<(), ConvergenceError> {
-        let obligation = &mut self.obligations[index(kind)];
+    pub(crate) fn observe_obligation_not_created(&mut self) -> Result<(), ConvergenceError> {
+        let obligation = &mut self.running_work;
         if !obligation.expected || obligation.registered || obligation.completion.is_some() {
             return Err(ConvergenceError::UnexpectedObligation);
         }
@@ -290,35 +271,22 @@ impl ConvergenceRecord {
             self.selected = Some(path);
         }
         let path = self.selected.unwrap();
-        for kind in [ObligationKind::RunningWork, ObligationKind::RetiredAttempt] {
-            let progress = self.obligations[index(kind)];
-            if !progress.expected {
-                continue;
-            }
-            if !progress.registered || progress.completion.is_some_and(|c| !c.complete()) {
-                continue;
-            }
-            if progress.completion.is_none() {
-                self.check_fresh_action(action)?;
-                if !budget.charge(1) {
-                    return Ok(CleanupPoll::Yielded);
-                }
-                self.obligations[index(kind)].completion = Some(Completion::new(action));
-                let intent = match path {
-                    CleanupPath::ResolveThenFinish => CleanupIntent::ResolveObligation(kind),
-                    CleanupPath::EndTrackingThenAbandon => CleanupIntent::EndRemoteTracking(kind),
-                };
-                return Ok(CleanupPoll::Issued(CleanupAction { action, intent }));
-            }
-        }
-        if self
-            .obligations
-            .iter()
-            .copied()
-            .all(ObligationProgress::complete)
-            && self.resources_present
-            && self.resources.is_none()
+        if self.running_work.expected
+            && self.running_work.registered
+            && self.running_work.completion.is_none()
         {
+            self.check_fresh_action(action)?;
+            if !budget.charge(1) {
+                return Ok(CleanupPoll::Yielded);
+            }
+            self.running_work.completion = Some(Completion::new(action));
+            let intent = match path {
+                CleanupPath::ResolveThenFinish => CleanupIntent::ResolveObligation,
+                CleanupPath::EndTrackingThenAbandon => CleanupIntent::EndRemoteTracking,
+            };
+            return Ok(CleanupPoll::Issued(CleanupAction { action, intent }));
+        }
+        if self.running_work.complete() && self.resources_present && self.resources.is_none() {
             self.check_fresh_action(action)?;
             if !budget.charge(1) {
                 return Ok(CleanupPoll::Yielded);
@@ -336,10 +304,10 @@ impl ConvergenceRecord {
     pub fn observe_governance_result(
         &mut self,
         action: LogicalActionId,
-        kind: ObligationKind,
         result: Result<(), QueryExecutionError>,
     ) -> Result<(), ConvergenceError> {
-        let completion = self.obligations[index(kind)]
+        let completion = self
+            .running_work
             .completion
             .as_mut()
             .ok_or(ConvergenceError::UnknownAction)?;
@@ -377,13 +345,11 @@ impl ConvergenceRecord {
     }
 
     pub fn observe_action_exit(&mut self, action: LogicalActionId) -> Result<(), ConvergenceError> {
-        for obligation in &mut self.obligations {
-            if let Some(completion) = &mut obligation.completion
-                && completion.action == action
-            {
-                completion.exited = true;
-                return Ok(());
-            }
+        if let Some(completion) = &mut self.running_work.completion
+            && completion.action == action
+        {
+            completion.exited = true;
+            return Ok(());
         }
         if let Some(completion) = &mut self.resources
             && completion.action == action
@@ -402,32 +368,21 @@ impl ConvergenceRecord {
             && remote.tracking_complete
             && (!self.relay_expected || (self.relay_stopped && self.deliveries_settled))
             && self.attempt_local_exited
-            && self
-                .obligations
-                .iter()
-                .copied()
-                .all(ObligationProgress::complete)
+            && self.running_work.complete()
             && (!self.resources_present || self.resources.is_some_and(Completion::complete))
     }
 
     fn check_fresh_action(&self, action: LogicalActionId) -> Result<(), ConvergenceError> {
         if self
-            .obligations
-            .iter()
-            .any(|p| p.completion.is_some_and(|c| c.action == action))
+            .running_work
+            .completion
+            .is_some_and(|c| c.action == action)
             || self.resources.is_some_and(|c| c.action == action)
         {
             Err(ConvergenceError::ActionIdentityConflict)
         } else {
             Ok(())
         }
-    }
-}
-
-const fn index(kind: ObligationKind) -> usize {
-    match kind {
-        ObligationKind::RunningWork => 0,
-        ObligationKind::RetiredAttempt => 1,
     }
 }
 

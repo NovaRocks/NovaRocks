@@ -18,7 +18,7 @@
 use novarocks_cluster_types::WorkerProcessId;
 pub use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRequestToken,
-    ExecutionEffect, IdSeed, MonotonicInstant, OperationIds, RecoveryMode,
+    ExecutionEffect, IdSeed, MonotonicInstant, OperationIds,
     logical_port::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody, LogicalToAttemptBody},
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -31,7 +31,7 @@ pub use novarocks_logical_execution::{
     StepBudget, effect::*, input::*, start::*,
 };
 use std::{
-    num::{NonZeroU32, NonZeroU64, NonZeroUsize},
+    num::{NonZeroU64, NonZeroUsize},
     time::Duration,
 };
 pub fn activation(n: u64) -> AttemptActivationIdentity {
@@ -76,7 +76,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         identity: activation(1).execution().query_id(),
         actor_instance: activation(1).actor(),
         policy: LogicalPolicy {
-            recovery: RecoveryMode::NoRecovery,
             effect: ExecutionEffect::None,
             output,
             finish: match output {
@@ -90,8 +89,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
             internal_plan: (output == LogicalOutputMode::InternalResultStream).then_some(PLAN),
         },
         budgets: LogicalBudgets {
-            max_attempts: NonZeroU32::new(3).unwrap(),
-            replacement_reservation_valid_for: None,
             remote_cleanup_timeout: Duration::from_millis(100),
             admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
             establish_per_participation: NonZeroUsize::new(2).unwrap(),
@@ -233,7 +230,6 @@ impl Fixture {
             register.action,
             ActionResult::Governance(GovernanceFact::ObligationRegistered {
                 activation: activation(1),
-                kind: ObligationKind::RunningWork,
             }),
         );
         if let Some(i) = self.effects.iter().position(|e| {

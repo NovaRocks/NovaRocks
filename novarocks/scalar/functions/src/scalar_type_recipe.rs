@@ -28,7 +28,7 @@ use novarocks_scalar_types::{
 #[derive(Clone, Copy)]
 pub(crate) struct ScalarTypeRecipe<'a> {
     spec: &'a TypeSpec,
-    bindings: &'a Bindings,
+    bindings: &'a Bindings<'a>,
     nullable: bool,
 }
 
@@ -41,7 +41,7 @@ enum RealizationRule<'a> {
     Map(&'a TypeSpec, &'a TypeSpec),
 }
 impl<'a> ScalarTypeRecipe<'a> {
-    pub(crate) fn new(spec: &'a TypeSpec, bindings: &'a Bindings, nullable: bool) -> Self {
+    pub(crate) fn new(spec: &'a TypeSpec, bindings: &'a Bindings<'a>, nullable: bool) -> Self {
         Self {
             spec,
             bindings,
@@ -54,6 +54,8 @@ impl<'a> ScalarTypeRecipe<'a> {
     fn rule<E>(self) -> Result<RealizationRule<'a>, Failure<E>> {
         Ok(match self.spec {
             TypeSpec::Any(name)
+            | TypeSpec::Interval(_, name)
+            | TypeSpec::Extrema(name)
             | TypeSpec::Decimal128Of(name)
             | TypeSpec::Decimal256Of(name)
             | TypeSpec::MapWithUninhabitedKey { map: name, .. } => {
@@ -61,6 +63,11 @@ impl<'a> ScalarTypeRecipe<'a> {
                     || Failure::Rule(format!("value type variable {name} is unbound")),
                 )?)
             }
+            TypeSpec::Comparison(_) => RealizationRule::Source(
+                self.bindings
+                    .lookup_value_borrowed("T")
+                    .ok_or_else(|| Failure::Rule("comparison type is unbound".into()))?,
+            ),
             TypeSpec::AnyType | TypeSpec::AnyDecimal128 => {
                 return Err(Failure::Rule(
                     "wildcard has no intrinsic result type".into(),
@@ -72,18 +79,14 @@ impl<'a> ScalarTypeRecipe<'a> {
                     .character_width(*width)
                     .map_err(Failure::Rule)?;
                 match (kind, width) {
-                    (CharacterKind::Varchar, None) => RealizationRule::Scalar(
-                        self.bindings.ordinary_string_layout(),
-                        ValueLogicalType::Physical,
-                    ),
+                    (CharacterKind::Varchar, None) => {
+                        RealizationRule::Scalar(DataType::Utf8View, ValueLogicalType::Physical)
+                    }
                     (CharacterKind::Varchar, Some(width))
                         if width > u64::from(CharacterType::MAX_VARCHAR_LENGTH) =>
                     {
                         // Trino's width ceiling denotes unbounded VARCHAR.
-                        RealizationRule::Scalar(
-                            self.bindings.ordinary_string_layout(),
-                            ValueLogicalType::Physical,
-                        )
+                        RealizationRule::Scalar(DataType::Utf8View, ValueLogicalType::Physical)
                     }
                     (kind, Some(width)) => {
                         let character = u32::try_from(width)
@@ -100,17 +103,32 @@ impl<'a> ScalarTypeRecipe<'a> {
                     }
                 }
             }
-            TypeSpec::Timestamp(name) | TypeSpec::TimestampWithTimeZone(name) => {
-                use novarocks_scalar_types::TemporalType;
-                let precision = self.bindings.timestamp_precision(name).ok_or_else(|| {
-                    Failure::Rule(format!("timestamp precision variable {name} is unbound"))
-                })?;
-                let ty = if matches!(self.spec, TypeSpec::TimestampWithTimeZone(_)) {
-                    TemporalType::TimestampWithTimeZone(precision)
-                } else {
-                    TemporalType::Timestamp(precision)
+            TypeSpec::FixedTemporal(ty) => RealizationRule::Temporal(*ty),
+            TypeSpec::IntervalDifference(name) => {
+                use novarocks_scalar_types::{
+                    IntervalField::{Day, Second},
+                    IntervalQualifier, TemporalPrecision, TemporalType,
                 };
-                RealizationRule::Temporal(ty)
+                let precision = self.bindings.temporal_precision(name).ok_or_else(|| {
+                    Failure::Rule(format!("temporal precision variable {name} is unbound"))
+                })?;
+                let qualifier = IntervalQualifier::new(
+                    Day,
+                    Second,
+                    Day.max_leading_precision(),
+                    precision.max(TemporalPrecision::MICROSECONDS),
+                )
+                .map_err(|error| Failure::Rule(error.to_string()))?;
+                RealizationRule::Temporal(TemporalType::Interval(qualifier))
+            }
+            TypeSpec::Time(name)
+            | TypeSpec::TimeWithTimeZone(name)
+            | TypeSpec::Timestamp(name)
+            | TypeSpec::TimestampWithTimeZone(name) => {
+                let precision = self.bindings.temporal_precision(name).ok_or_else(|| {
+                    Failure::Rule(format!("temporal precision variable {name} is unbound"))
+                })?;
+                RealizationRule::Temporal(self.spec.temporal_at(precision))
             }
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),
@@ -119,6 +137,7 @@ impl<'a> ScalarTypeRecipe<'a> {
                 match spec {
                     TypeSpec::LargeInt => ValueLogicalType::LargeInt,
                     TypeSpec::Bitmap => ValueLogicalType::Bitmap,
+                    TypeSpec::Number => ValueLogicalType::Number,
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,
@@ -144,28 +163,32 @@ impl<'a> ScalarTypeRecipe<'a> {
                 creation.value(carrier, self.nullable, domain)?
             }
             RealizationRule::Temporal(ty) => creation.temporal(ty, self.nullable)?,
-            RealizationRule::Character(character) => creation.character(
-                character,
-                self.bindings.ordinary_string_layout(),
-                self.nullable,
-            )?,
-            RealizationRule::List(item) => crate::signature::declared_list_with_construction(
-                &self
-                    .child(item, true)
-                    .materialize_with_construction(creation)?,
-                self.nullable,
-                creation,
-            )?,
-            RealizationRule::Map(key, value) => crate::signature::declared_map_with_construction(
-                &self
-                    .child(key, false)
-                    .materialize_with_construction(creation)?,
-                &self
-                    .child(value, true)
-                    .materialize_with_construction(creation)?,
-                self.nullable,
-                creation,
-            )?,
+            RealizationRule::Character(character) => {
+                creation.character(character, DataType::Utf8View, self.nullable)?
+            }
+            RealizationRule::List(item) => {
+                crate::signature::declared_list_layout_with_construction(
+                    &self
+                        .child(item, true)
+                        .materialize_with_construction(creation)?,
+                    self.nullable,
+                    self.bindings.is_large_list(self.spec),
+                    creation,
+                )?
+            }
+            RealizationRule::Map(key, value) => {
+                crate::signature::declared_map_layout_with_construction(
+                    &self
+                        .child(key, false)
+                        .materialize_with_construction(creation)?,
+                    &self
+                        .child(value, true)
+                        .materialize_with_construction(creation)?,
+                    self.nullable,
+                    self.bindings.is_sorted_map(self.spec),
+                    creation,
+                )?
+            }
         };
         let result = creation.nullable(&result, self.nullable)?;
         result.validate()?;
@@ -195,10 +218,13 @@ impl<'a> ScalarTypeRecipe<'a> {
                 && actual.data_type() == &ty.carrier()),
             RealizationRule::Character(character) => Ok(actual.value_type().kind()
                 == &ValueKind::BoundedCharacter(character)
-                && actual.data_type() == &self.bindings.ordinary_string_layout()),
+                && actual.data_type() == &DataType::Utf8View),
             RealizationRule::List(item) => {
                 if !matches!(actual.value_type().kind(), ValueKind::List(_))
-                    || !matches!(actual.data_type(), DataType::List(_))
+                    || !matches!(
+                        (actual.data_type(), self.bindings.is_large_list(self.spec)),
+                        (DataType::List(_), false) | (DataType::LargeList(_), true)
+                    )
                 {
                     return Ok(false);
                 }
@@ -209,7 +235,7 @@ impl<'a> ScalarTypeRecipe<'a> {
             }
             RealizationRule::Map(key, value) => {
                 if !matches!(actual.value_type().kind(), ValueKind::Map { .. })
-                    || !matches!(actual.data_type(), DataType::Map(_, false))
+                    || !matches!(actual.data_type(), DataType::Map(_, sorted) if *sorted == self.bindings.is_sorted_map(self.spec))
                 {
                     return Ok(false);
                 }

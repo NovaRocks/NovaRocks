@@ -20,9 +20,7 @@
 
 use super::queue_input::SendKey;
 use crate::{
-    rpc::transport_capacity::{
-        RpcTransportCapacity, TOTAL_BYTES, TransportCapacityError, TransportCapacityLane,
-    },
+    rpc::transport_capacity::{RpcTransportCapacity, TOTAL_BYTES, TransportCapacityError},
     task_execution::host::custody::TransportJoinRegistration,
 };
 use novarocks_cluster_types::WorkerProcessId;
@@ -89,7 +87,6 @@ pub(crate) struct QueueWindow {
     quota: OriginalQuota,
     layout: RpcTransportCapacity,
     backend: WorkerProcessId,
-    lane: TransportCapacityLane,
     items: usize,
     queued_bytes: usize,
 }
@@ -98,17 +95,15 @@ impl QueueWindow {
         original: &mut ReservationObligation,
         layout: RpcTransportCapacity,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         items: usize,
         queued_bytes: usize,
     ) -> Result<Self, CapacityFailure> {
-        let expected = layout.queue_resources(backend, lane, items, queued_bytes)?;
+        let expected = layout.queue_resources(backend, items, queued_bytes)?;
         let quota = OriginalQuota::split(original, &expected)?;
         Ok(Self {
             quota,
             layout,
             backend,
-            lane,
             items,
             queued_bytes,
         })
@@ -118,16 +113,15 @@ impl QueueWindow {
     }
     pub(super) fn matches_batch(&self, batch: &novarocks_attempt::effect::DispatchBatch) -> bool {
         self.backend == batch.backend
-            && (self.lane == TransportCapacityLane::Control) == batch.control_progress
+            && !batch.control_progress
             && self.items == batch.operations.len()
             && self.queued_bytes == batch.queued_bytes
     }
     pub(crate) fn mark_in_flight(&mut self) -> Result<(), CapacityFailure> {
-        self.quota.refund(self.layout.in_flight_release(
-            self.backend,
-            self.lane,
-            self.queued_bytes,
-        )?)
+        self.quota.refund(
+            self.layout
+                .in_flight_release(self.backend, self.queued_bytes)?,
+        )
     }
     /// Moving this object back to its Source grants no refund or exit fact.
     pub(crate) fn into_original(self) -> ReservationObligation {
@@ -139,23 +133,20 @@ pub(crate) struct EncodingWindow {
     quota: OriginalQuota,
     layout: RpcTransportCapacity,
     backend: WorkerProcessId,
-    lane: TransportCapacityLane,
 }
 impl EncodingWindow {
     pub(crate) fn split(
         original: &mut ReservationObligation,
         layout: RpcTransportCapacity,
         backend: WorkerProcessId,
-        lane: TransportCapacityLane,
         quoted_bytes: usize,
     ) -> Result<Self, CapacityFailure> {
-        let expected = layout.encoding_resources(backend, lane, quoted_bytes)?;
+        let expected = layout.encoding_resources(backend, quoted_bytes)?;
         let quota = OriginalQuota::split(original, &expected)?;
         Ok(Self {
             quota,
             layout,
             backend,
-            lane,
         })
     }
     /// Derive the refund from the exact current original partition, never an
@@ -163,12 +154,10 @@ impl EncodingWindow {
     pub(crate) fn shrink_to(&mut self, actual: usize) -> Result<(), CapacityFailure> {
         let reserved = usize::try_from(self.quota.original.resources()?.quota.get(TOTAL_BYTES))
             .map_err(|_| CapacityFailure::WrongOriginalResources)?;
-        self.quota.refund(self.layout.encoding_shrink_release(
-            self.backend,
-            self.lane,
-            reserved,
-            actual,
-        )?)
+        self.quota.refund(
+            self.layout
+                .encoding_shrink_release(self.backend, reserved, actual)?,
+        )
     }
     pub(crate) fn into_original(self) -> ReservationObligation {
         self.quota.original
@@ -310,24 +299,14 @@ mod tests {
         let (mut parent, mut metadata) = scope
             .reserve_next(
                 generation,
-                layout
-                    .queue_resources(backend, TransportCapacityLane::Ordinary, 1, 512)
-                    .unwrap(),
+                layout.queue_resources(backend, 1, 512).unwrap(),
                 WorkKind::Business,
                 WorkAdmission::External,
             )
             .unwrap()
             .bind(WorkKind::Business)
             .unwrap();
-        let mut queue = QueueWindow::split(
-            &mut metadata,
-            layout.clone(),
-            backend,
-            TransportCapacityLane::Ordinary,
-            1,
-            512,
-        )
-        .unwrap();
+        let mut queue = QueueWindow::split(&mut metadata, layout.clone(), backend, 1, 512).unwrap();
         assert!(metadata.resources().unwrap().quota.is_empty());
         assert!(
             metadata
@@ -341,22 +320,14 @@ mod tests {
             .reserve_child_next(
                 generation,
                 queue.parent_reservation(),
-                layout
-                    .encoding_resources(backend, TransportCapacityLane::Ordinary, 512)
-                    .unwrap(),
+                layout.encoding_resources(backend, 512).unwrap(),
                 WorkKind::Business,
             )
             .unwrap()
             .bind(WorkKind::Business)
             .unwrap();
-        let mut encoding = EncodingWindow::split(
-            &mut child_metadata,
-            layout.clone(),
-            backend,
-            TransportCapacityLane::Ordinary,
-            512,
-        )
-        .unwrap();
+        let mut encoding =
+            EncodingWindow::split(&mut child_metadata, layout.clone(), backend, 512).unwrap();
         assert_eq!(ledger.used(TOTAL_BYTES), 1024);
         encoding.shrink_to(128).unwrap();
         assert_eq!(ledger.used(TOTAL_BYTES), 640);

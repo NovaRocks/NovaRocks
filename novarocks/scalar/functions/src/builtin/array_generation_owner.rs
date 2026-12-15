@@ -30,11 +30,11 @@ use novarocks_scalar_types::{
 use super::{
     array_generation::{self, Operation},
     catalogue::{BuiltinScalarResolver, public_signature_error},
-    date_shift_owner::temporal_argument,
 };
 use crate::binding_control;
 use crate::scalar_construction::{ScalarConstruction, pure_value};
 use crate::signature::declared_list_exact_with_construction;
+use crate::temporal_cast::temporal_argument;
 
 use crate::{
     AggregateStateAllocator, CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure,

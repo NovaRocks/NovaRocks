@@ -88,7 +88,7 @@ fn assert_publication_bases(publisher: &ControlledPublisher<'_>, expected: &[i64
             .unwrap()
             .iter()
             .find(|update| update["action"] == "add-snapshot")
-            .expect("OPTIMIZE must dispatch a replacement snapshot");
+            .expect("OPTIMIZE must send a replacement snapshot");
         let snapshot = &added["snapshot"];
         assert_eq!(snapshot["parent-snapshot-id"].as_i64(), Some(id));
         assert_eq!(snapshot["summary"]["operation"], "replace");
@@ -114,7 +114,7 @@ async fn optimize_reloads_the_target_and_reports_contention_when_retries_are_exh
     let publisher = ControlledPublisher::new(
         &fixture,
         first_base,
-        Dispatch::ConflictSequence(vec![second_base, final_winner]),
+        SendScenario::ConflictSequence(vec![second_base, final_winner]),
     );
     let report = run(
         &fixture.operation,
@@ -132,7 +132,7 @@ async fn optimize_reloads_the_target_and_reports_contention_when_retries_are_exh
     )
     .await;
     let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
-        panic!("expected catalog contention after the original dispatch and one retry: {report:?}");
+        panic!("expected catalog contention after the original send and one retry: {report:?}");
     };
     assert_eq!(failure.failure_fact().reason(), COMMIT_TRANSACTION_CONFLICT);
     assert_eq!(
@@ -149,7 +149,7 @@ async fn optimize_reloads_the_target_and_reports_contention_when_retries_are_exh
 }
 
 #[tokio::test]
-async fn optimize_unknown_result_never_loads_or_dispatches_again() {
+async fn optimize_unknown_result_never_loads_or_sends_again() {
     let fixture = Fixture::new();
     let seed = Fixture::new();
     let source = append_state(&seed, seed.metadata(FormatVersion::V2), 5).await;
@@ -158,7 +158,7 @@ async fn optimize_unknown_result_never_loads_or_dispatches_again() {
     let base_id = base.current_snapshot_id().unwrap();
     assert_ne!(intent.start().unwrap().snapshot_id, base_id);
 
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Unknown);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Unknown);
     let report = run(
         &fixture.operation,
         &intent,
@@ -188,7 +188,7 @@ async fn optimize_unknown_result_never_loads_or_dispatches_again() {
     assert_eq!(
         failure.connector_source().unwrap().public_failure_detail(),
         Some(
-            "Failed to commit the transaction during optimize: [CommitUnknown] Lost dispatch response"
+            "Failed to commit the transaction during optimize: [CommitUnknown] Lost send response"
         )
     );
     assert_eq!(report.cleanup, IcebergCleanupReport::NotAttempted);
@@ -225,7 +225,7 @@ async fn optimize_cannot_publish_after_its_output_spec_stops_being_default() {
     let publisher = ControlledPublisher::new(
         &fixture,
         source,
-        Dispatch::UpdateBeforeRequirements(Box::new(evolved)),
+        SendScenario::UpdateBeforeRequirements(Box::new(evolved)),
     );
     let report = run(
         &fixture.operation,
@@ -243,7 +243,7 @@ async fn optimize_cannot_publish_after_its_output_spec_stops_being_default() {
     )
     .await;
     let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
-        panic!("the default spec changed before dispatch: {report:?}");
+        panic!("the default spec changed before send: {report:?}");
     };
     assert_eq!(
         failure.failure_fact().reason(),

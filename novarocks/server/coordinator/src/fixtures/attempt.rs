@@ -385,12 +385,6 @@ fn script_protocol(
                 request,
             }
         }
-        AttemptToLogicalBody::PreReadyReplacementQuery { token, refusal } => {
-            O::PreReadyReplacementQuery {
-                token: *token,
-                refusal: AttemptFailure::Logical(refusal.clone()),
-            }
-        }
         AttemptToLogicalBody::EstablishSettlement {
             token,
             authorization,
@@ -546,7 +540,7 @@ impl AttemptBackend {
                 ReservationResources::new(
                     ResourceVector::default(),
                     OwnedSlotNeed {
-                        inputs: 5 + participations.len(),
+                        inputs: 4 + participations.len(),
                         work_headers: 1,
                         ..Default::default()
                     },
@@ -561,14 +555,14 @@ impl AttemptBackend {
         // observation credit positions are backing storage, not extra Core
         // mailbox roles. Causal replies follow canonical AP Port Lifecycle.
         let mut mailbox = [0; 4];
-        mailbox[InputClass::Lifecycle.index()] = 2 + 3 * CAUSAL_INPUT_POSITIONS;
+        mailbox[InputClass::Lifecycle.index()] = 2 + 2 * CAUSAL_INPUT_POSITIONS;
         mailbox[InputClass::Control.index()] = participations
             .len()
             .checked_add(3)
             .expect("original AP Control inventory");
         mailbox[InputClass::Ordinary.index()] = participations
             .len()
-            .checked_add(2)
+            .checked_add(1)
             .expect("original AP Ordinary inventory");
         mailbox[InputClass::Timer.index()] = 1;
         let config = ActorConfig {
@@ -635,7 +629,6 @@ impl AttemptBackend {
         let mut positions = ConstructionOriginal::new(ControlPositions {
             stop: reserve(InputClass::Control),
             convergence: reserve(InputClass::Control),
-            changed: reserve(InputClass::Ordinary),
         });
         let abort = Arc::new(AttemptAbortIngress::new(
             logical.clone(),
@@ -671,7 +664,7 @@ impl AttemptBackend {
                     ReservationResources::new(
                         ResourceVector::default(),
                         OwnedSlotNeed {
-                            inputs: 3 * CAUSAL_INPUT_POSITIONS,
+                            inputs: 2 * CAUSAL_INPUT_POSITIONS,
                             work_headers: 1,
                             ..Default::default()
                         },
@@ -700,7 +693,7 @@ impl AttemptBackend {
             .map(|(source, roles)| (result_author, source, roles))
             .unwrap()
         };
-        let mut purposes: ConstructionOriginal<[Purpose; 3]> =
+        let mut purposes: ConstructionOriginal<[Purpose; 2]> =
             ConstructionOriginal::new(std::array::from_fn(|_| {
                 Purpose::new(
                     CausalInputObligation::reserve_admitted(
@@ -841,7 +834,7 @@ impl AttemptBackend {
             reader_closed: false,
             abort_closed: false,
             dirty,
-            remaining: 8,
+            remaining: 7,
             rescan: false,
         };
         let exit = host
@@ -1021,7 +1014,7 @@ struct ScriptSource {
     trigger: Option<StandingInputObligation<CoordinatorActor>>,
     trigger_input: Option<InputId>,
     trigger_indexed: bool,
-    purposes: [Purpose; 3],
+    purposes: [Purpose; 2],
     pending: Option<usize>,
     fact_loan: Option<FactPublisher>,
     requests: Arc<AttemptRequests>,
@@ -1050,14 +1043,12 @@ fn role_index(message: &AttemptToLogical) -> usize {
     match role_for(&message.body) {
         FactRole::Lifecycle => 0,
         FactRole::Authorization => 1,
-        FactRole::PreReady => 2,
     }
 }
 fn request_token(message: &AttemptToLogical) -> Option<AttemptRequestToken> {
     match message.body {
         AttemptToLogicalBody::AuthorizationRequest { token, .. }
-        | AttemptToLogicalBody::EstablishSettlement { token, .. }
-        | AttemptToLogicalBody::PreReadyReplacementQuery { token, .. } => Some(token),
+        | AttemptToLogicalBody::EstablishSettlement { token, .. } => Some(token),
         _ => None,
     }
 }
@@ -1373,7 +1364,7 @@ impl EffectSource for ScriptSource {
         }
         if !inputs.is_empty() {
             if self.remaining == 0 {
-                self.remaining = 8;
+                self.remaining = 7;
             } else {
                 self.rescan = true;
             }
@@ -1394,7 +1385,7 @@ impl EffectSource for ScriptSource {
             // without going through AttemptWake. Its real first close owes
             // one finite pass in this already-running Host visit.
             if self.remaining == 0 {
-                self.remaining = 8;
+                self.remaining = 7;
             } else {
                 self.rescan = true;
             }
@@ -1501,7 +1492,7 @@ impl ScriptSource {
         if budget != 0 && (self.dirty.swap(false, Ordering::AcqRel) || header_units != 0) {
             self.reader.begin_pass();
             if self.remaining == 0 {
-                self.remaining = 8;
+                self.remaining = 7;
             } else {
                 self.rescan = true;
             }
@@ -1510,7 +1501,7 @@ impl ScriptSource {
         let units = header_units + row_units;
         for _ in 0..row_units {
             let stage = self.cursor;
-            self.cursor = (self.cursor + 1) % 8;
+            self.cursor = (self.cursor + 1) % 7;
             self.remaining -= 1;
             match stage {
                 0 => {
@@ -1543,10 +1534,10 @@ impl ScriptSource {
                     progressed |= p.progressed;
                     more |= p.more;
                 }
-                4..=6 => {
+                4..=5 => {
                     progressed |= self.retire_purpose(stage - 4);
                 }
-                7 => {
+                6 => {
                     let quiescent = {
                         let state = self.script.0.lock().unwrap();
                         state.queue.is_empty()
@@ -1693,7 +1684,7 @@ impl ScriptSource {
         // partial reader/bank pass, never merely because a source is busy.
         self.rescan |= more || progressed;
         if self.remaining == 0 && self.rescan && !retired {
-            self.remaining = 8;
+            self.remaining = 7;
             self.rescan = false;
         }
         SourceProgress {

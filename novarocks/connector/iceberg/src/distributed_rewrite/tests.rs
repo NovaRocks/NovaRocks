@@ -45,7 +45,7 @@ fn live(paths: &[&str]) -> BTreeSet<EntryIdentity> {
         .collect()
 }
 #[test]
-fn optimize_planning_rejects_a_replaced_captured_object_before_dispatch() {
+fn optimize_planning_rejects_a_replaced_captured_object_before_send() {
     let uuid = uuid::Uuid::from_u128(42);
     let expected =
         novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(uuid.to_string()))

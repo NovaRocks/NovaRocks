@@ -470,7 +470,7 @@ async fn rest_style_metadata_protects_all_snapshot_facts_and_uses_strict_mtime()
 }
 
 #[tokio::test]
-async fn empty_table_never_dispatches() {
+async fn empty_table_never_sends() {
     let fixture = Fixture::new();
     fixture.write("candidate", b"x", EARLY);
     let table = fixture.table(fixture.base(false), "metadata/current.metadata.json");
@@ -560,7 +560,7 @@ async fn second_batch_failure_preserves_first_confirmation() {
 }
 
 #[tokio::test]
-async fn cancellation_waits_for_dispatched_delete_and_records_its_receipt() {
+async fn cancellation_waits_for_sent_delete_and_records_its_receipt() {
     let fixture = Fixture::new();
     let storage = fixture.storage().await;
     let scan = fixture.scan();
@@ -586,7 +586,7 @@ async fn cancellation_waits_for_dispatched_delete_and_records_its_receipt() {
     );
     let error = scan
         .delete(&storage, 1, 2, async {
-            panic!("never dispatch after cancellation")
+            panic!("never send after cancellation")
         })
         .await
         .unwrap_err();

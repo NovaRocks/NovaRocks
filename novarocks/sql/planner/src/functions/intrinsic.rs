@@ -45,9 +45,6 @@ mod tests {
                     .any(|overload| overload.identity == signature.overload())
                     .then_some(definition.canonical_name().to_owned())
             });
-        let modulus = catalog
-            .definition("mod", FunctionKind::Scalar)
-            .expect("the exact arithmetic owner publishes MOD");
         let mut declared = novarocks_functions::builtin::registry::builtin_scalar_declarations()
             .into_iter()
             .map(|(name, _)| name)
@@ -57,10 +54,7 @@ mod tests {
                     .map(|name| (*name).to_owned()),
             )
             .chain(collection_lambdas)
-            .chain(std::iter::once(modulus.canonical_name().to_owned()))
             .collect::<BTreeSet<_>>();
-        // TRC-6d6 moved these existing disposition entries to dedicated
-        // temporal owners outside the generic registry and dynamic resolver.
         for name in [
             "current_date",
             "date",
@@ -84,24 +78,13 @@ mod tests {
             "week",
             "week_of_year",
             "year",
+            "mod",
+            "atan2",
+            "power",
+            "pow",
+            "reverse",
+            "last_day_of_month",
         ] {
-            assert!(declared.insert(name.to_owned()), "{name}");
-            assert!(
-                catalog
-                    .definition(name, FunctionKind::Scalar)
-                    .and_then(|definition| definition.binding_declaration())
-                    .is_some(),
-                "{name}"
-            );
-            assert!(
-                matches!(
-                    builtin_disposition(name),
-                    Some(BuiltinDisposition::InstalledScalar(_))
-                ),
-                "{name}"
-            );
-        }
-        for name in ["atan2", "power", "pow", "reverse", "last_day_of_month"] {
             let definition = catalog.definition(name, FunctionKind::Scalar).unwrap();
             assert!(definition.binding_declaration().is_some(), "{name}");
         }

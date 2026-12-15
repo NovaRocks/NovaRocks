@@ -26,7 +26,6 @@ use super::{
     InternalComputationConsumer,
 };
 use crate::admitted_query_context::QueryResultCapacityBinding;
-use crate::coordination::ReplacementQualificationEffectPort;
 use crate::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
 
 /// A product-independent query operation.
@@ -63,11 +62,9 @@ impl QueryExecutionRequest {
     /// the open ticket minted for that logical execution.
     pub fn bind(
         description: FrozenExecutionDescription,
-        replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
         attempts: impl AttemptPreparationPort,
     ) -> Self {
-        let seed =
-            BackendLogicalExecutionSeed::issue(description.plan_identity(), replacements, attempts);
+        let seed = BackendLogicalExecutionSeed::issue(description.plan_identity(), attempts);
         Self {
             description,
             seed,

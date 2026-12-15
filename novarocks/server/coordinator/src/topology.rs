@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::future::{AbortHandle, Abortable};
@@ -425,7 +425,6 @@ pub(crate) struct ClusterWorkerService {
     heartbeat_wake: Notify,
     catalog_manifest_wake: Notify,
     catalog_manifest_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    topology_wake: Condvar,
     placement_revision: watch::Sender<u64>,
     process_epoch: watch::Sender<u64>,
 }
@@ -521,7 +520,6 @@ impl ClusterWorkerService {
             heartbeat_wake: Notify::new(),
             catalog_manifest_wake: Notify::new(),
             catalog_manifest_task: Mutex::new(None),
-            topology_wake: Condvar::new(),
             placement_revision,
             process_epoch,
         }
@@ -1070,16 +1068,14 @@ impl ClusterWorkerService {
             publish_worker_topology_metrics(metrics_snapshot(&state));
             state.revision
         };
-        if placement_changed
-            && self.placement_revision.send_if_modified(|published| {
+        if placement_changed {
+            self.placement_revision.send_if_modified(|published| {
                 if *published >= revision {
                     return false;
                 }
                 *published = revision;
                 true
-            })
-        {
-            self.topology_wake.notify_all();
+            });
         }
         // An exact replacement is observable before its manifest makes it
         // eligible. In-flight attempts and future placement have separate inputs.
@@ -1286,53 +1282,6 @@ impl WorkerTopologyPort for ClusterWorkerService {
         )
     }
 
-    fn wait_for_eligible_after(
-        &self,
-        revision: u64,
-        deadline: std::time::Instant,
-    ) -> Result<WorkerTopologySnapshot, WorkerTopologyError> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|_| WorkerTopologyError::Unavailable {
-                message: "lock coordinator topology failed".to_string(),
-            })?;
-        loop {
-            let now = Instant::now();
-            if state
-                .registrations
-                .values()
-                .any(|row| now >= row.expires_at())
-            {
-                drop(state);
-                self.with_current_state(|_, _| {});
-                state = self.state.lock().expect("coordinator topology wait lock");
-                continue;
-            }
-            if let Some(message) = &state.terminal_error {
-                return Err(WorkerTopologyError::Unavailable {
-                    message: message.clone(),
-                });
-            }
-            let snapshot = self.snapshot_from_state(&state)?;
-            if snapshot.revision() > revision && !snapshot.targets().is_empty() {
-                return Ok(snapshot);
-            }
-            let now = std::time::Instant::now();
-            if now >= deadline {
-                return Err(WorkerTopologyError::Unavailable {
-                    message: format!(
-                        "timed out waiting for an eligible backend topology revision after {revision}"
-                    ),
-                });
-            }
-            let (next, _) = self
-                .topology_wake
-                .wait_timeout(state, deadline.saturating_duration_since(now))
-                .expect("coordinator topology wait lock");
-            state = next;
-        }
-    }
     fn record_successful_stage(&self, backend_idx: usize, fragment_count: usize) {
         self.with_current_state(|state, _| {
             let endpoint = state

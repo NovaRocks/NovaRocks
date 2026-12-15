@@ -46,7 +46,7 @@ use std::{error::Error, fmt};
 mod calendar;
 
 mod f3_scalar;
-pub(crate) use f3_scalar::{decimal_integral_coefficient, decimal_overflow_error};
+pub(crate) use f3_scalar::decimal_integral_coefficient;
 
 mod f3_array;
 
@@ -55,6 +55,7 @@ mod array_mode;
 mod array_text;
 mod json_input;
 mod json_mode;
+mod layout;
 mod number;
 
 /// Cast the actual typed scalar reached by a SQL/JSON value operation.
@@ -84,6 +85,7 @@ pub(crate) fn json_path_fixed_cast(
 }
 
 pub(crate) mod map_mode;
+mod round_cast_text;
 mod row_mode;
 #[path = "cast/selected.rs"]
 mod selected;
@@ -93,7 +95,7 @@ mod trino_array_leaf;
 mod trino_float_text;
 mod trino_temporal;
 mod variant_mode;
-pub(crate) use trino_array_leaf::{
+pub use trino_array_leaf::{
     FloatWidth as TrinoFloatWidth, decimal_to_float_bits as trino_decimal_to_float_bits,
 };
 
@@ -518,8 +520,8 @@ enum CastBody {
     TemporalCarrier {
         source: Source,
     },
-    TemporalWiden(crate::builtin::LosslessTemporalWiden),
-    TemporalText(crate::builtin::TemporalTextCast),
+    TemporalWiden(crate::value_conversion_temporal::LosslessTemporalWiden),
+    TemporalText(crate::value_conversion_temporal::TemporalTextCast),
     Text {
         source: Source,
     },
@@ -1393,7 +1395,29 @@ impl PreparedCastRecipe {
         }
     }
 
+    fn projects_layout(&self) -> bool {
+        match &self.children {
+            CastChildren::None => matches!(
+                self.body,
+                CastBody::SelectedArray(f3_array::Body::ByteLayout)
+            ),
+            CastChildren::Array(child) => {
+                matches!(
+                    (self.source.data_type(), self.result.data_type()),
+                    (DataType::List(_), DataType::LargeList(_))
+                        | (DataType::LargeList(_), DataType::List(_))
+                ) || child.projects_layout()
+            }
+            CastChildren::Map(children) => children.iter().any(Self::projects_layout),
+            CastChildren::Row(children) => children.iter().any(Self::projects_layout),
+        }
+    }
+
     pub(crate) fn uses_hosted_value_conversion(&self) -> bool {
+        self.requires_hosted_value_conversion() || self.projects_layout()
+    }
+
+    fn requires_hosted_value_conversion(&self) -> bool {
         match &self.children {
             CastChildren::None => {
                 matches!(
@@ -1404,9 +1428,13 @@ impl PreparedCastRecipe {
                         | CastBody::Number(_)
                 )
             }
-            CastChildren::Array(child) => child.uses_hosted_value_conversion(),
-            CastChildren::Map(children) => children.iter().any(Self::uses_hosted_value_conversion),
-            CastChildren::Row(children) => children.iter().any(Self::uses_hosted_value_conversion),
+            CastChildren::Array(child) => child.requires_hosted_value_conversion(),
+            CastChildren::Map(children) => {
+                children.iter().any(Self::requires_hosted_value_conversion)
+            }
+            CastChildren::Row(children) => {
+                children.iter().any(Self::requires_hosted_value_conversion)
+            }
         }
     }
 
@@ -1429,7 +1457,7 @@ impl PreparedCastRecipe {
             CastBody::SelectedArray(f3_array::Body::ArrowScalar) => self.trino_mode.is_none(),
             CastBody::SelectedArray(
                 f3_array::Body::Structure
-                | f3_array::Body::ByteToView
+                | f3_array::Body::ByteLayout
                 | f3_array::Body::TrinoCharBinary(_),
             ) => false,
             CastBody::Trino(trino::Scalar::Render { .. })
@@ -1518,12 +1546,12 @@ impl PreparedCastRecipe {
         argument: EvaluatedArgument<'_>,
         ordinal: usize,
         logical_row: usize,
-        work: &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
+        work: &mut crate::json_sql_selected::RowWork<'_, '_>,
         emit: impl FnOnce(
             &str,
-            &mut crate::builtin::json_sql_selected::RowWork<'_, '_>,
+            &mut crate::json_sql_selected::RowWork<'_, '_>,
         ) -> Result<T, KernelFailure>,
-    ) -> Result<Option<T>, crate::builtin::json_sql_selected::RowFailure> {
+    ) -> Result<Option<T>, crate::json_sql_selected::RowFailure> {
         let CastBody::JsonValue(json_mode::Operation::From(json_mode::Target::Varchar(max))) =
             self.body
         else {
@@ -2355,7 +2383,7 @@ impl PreparedCastRecipe {
                     .value(row);
                 let value = match carrier_target {
                     Target::Signed(width) => {
-                        let parsed = crate::builtin::round_cast_text::parse_i64(text, &mut work)?;
+                        let parsed = round_cast_text::parse_i64(text, &mut work)?;
                         parsed
                             .and_then(|number| match width {
                                 SignedWidth::I8 => i8::try_from(number).ok().map(i64::from),
@@ -2371,9 +2399,8 @@ impl PreparedCastRecipe {
                             work.step()?;
                         }
                         let trimmed = text.trim();
-                        let integer =
-                            crate::builtin::round_cast_text::parse_i64(trimmed, &mut work)?
-                                .and_then(|value| i32::try_from(value).ok());
+                        let integer = round_cast_text::parse_i64(trimmed, &mut work)?
+                            .and_then(|value| i32::try_from(value).ok());
                         integer
                             .map(|value| value != 0)
                             .or_else(|| {

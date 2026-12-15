@@ -135,6 +135,7 @@ SQL client
 8. **执行与句柄词汇**
    进程间调用采用 RPC，逻辑执行与 BE 交互的事实和效果采用 Backend，见
    [ADR-0297](docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)。
+   语句分派、操作排队、Provider 调用、可能写入与请求发送分别命名，阶段不能证明调用次数，见 [ADR-0331](docs/adr/ADR-0331-name-sends-by-observed-facts.md)。
    遵循 [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md)：
    Participation 指协议参与，QueryContext 只指查询资源上下文；Task 只指协议 task，
    plan fragment 与 commit fragment 保留。execution、worker、control-runtime 中的 driver
@@ -171,12 +172,12 @@ SQL client
 
 - `novarocks/server/coordinator/src/**`
   FE application composition、SQL admission、catalog projection、RPC adapter 与领域 publication。
-  `novarocks/coordination/logical-execution/src/**` 拥有纯逻辑执行政策：授权、恢复、可见性、
+  `novarocks/coordination/logical-execution/src/**` 拥有纯逻辑执行政策：单次启动授权、失败裁决、可见性、
   计算就绪与结论；`novarocks/coordination/attempt/src/**` 拥有纯 attempt 协议决定。
   `novarocks/query/statements/src/coordination/executor/**` 执行已决定的动作并回报原事实，
   `runtime_registry.rs` 保原注册、health 与实际退出；supervisor 只在原准备后安装，不保留安装后驱动循环。
   FA 的 `control_runtime/logical/**` 与 `task_execution/host/**` 保同原预付端口、I/O、回执、
-  工作报告与受控析构，不能代做恢复或领域完整性决定。两个核心按显式时间、种子和被动输入运行，
+  工作报告与受控析构，不能代做失败裁决或领域完整性决定。两个核心按显式时间、种子和被动输入运行，
   不持 Session 或资源 owner。见 [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
@@ -201,7 +202,7 @@ SQL client
 
 - `novarocks/coordination/types/src/**`
   仅共享 FE owner 之间的准确身份、时间、最终端口消息与被动失败事实；无 Tokio、领域载荷、
-  Session、closure、资源 owner 或恢复算法。唯一逻辑恢复政策在 `logical-execution`，
+  Session、closure、资源 owner 或恢复算法。单次启动与原轮失败裁决在 `logical-execution`，
   Query Application 负责原身份/准备与监督执行器，FA 的宿主持原载体和真实退出；writer/统计
   完成证明仍属 Frontend 领域。共用 `control-runtime` 只核来源、原 Work/票据、失败保管与退休，
   不识别 FE 负面业务内容；失败清理时刻由宿主一次冻结，已有远端期限只缩短。
@@ -280,7 +281,12 @@ SQL client
   `novarocks/query/statements/src/cpu/bounded_worker.rs`、
   `novarocks/server/coordinator/src/rpc/transport_capacity.rs`
   分别拥有结果数据预算、实际 worker/队列和 FE 控制账本的传输 bytes/items 布局。
-  传输按进程和准确 BackendProcessId 计量，WC 继续提供原联合准入及载荷保管。scope、完整 D 与
+  普通发送按进程和准确 BackendProcessId 计量，WC 负责联合准入及载荷保管。
+  FE 控制及观察发送免于逐次预付。按 `attempt/effect.rs::requires_control_progress` 判定操作，
+  只有非空且全为关闭目的地的 Update 才走控制。普通本地拒绝交给原查询，按参与历史中止。
+  `rpc/data_runtime.rs` 与 `rpc/transport/dispatch.rs` 按目标和代次拨号，长订阅与短读分用物理连接。
+  保留 BE 入口、Worker 预付和原期限，见 [ADR-0328](docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)。
+  scope、完整 D 与
   factory 身份不能自行授予资源；普通 Full 沿原队列可取消等待，不当作资源失败。
   出队归还队列位置，已开始工作及结果析构仍按实际退出归还原运行资源。
   Client 复用原结果窗口，Internal 计算位置与保留数据分开，不与 worker 数绑定。
@@ -311,7 +317,7 @@ SQL client
   只沿等价整理追溯 P 与标准记录，按原 B 解释历史。点名读取、改写、刷新和 EXPLAIN 共用资格。
   `novarocks/server/coordinator/src/mv/domain/refresh/{strategy.rs,decision.rs}` 负责选型与本句撤回核验。
   规划估算不改变执行限额。Iceberg 的 `commit/write_stack/control.rs` 在准入时分类固定头冲突，
-  `commit/mv_dispatch.rs` 保留原派发和完整覆盖的阶段证据。
+  `commit/mv_send.rs` 保留原派发和完整覆盖的阶段证据。
 
 - `novarocks/maintenance/mv/src/aggregate_refresh.rs`、
   `novarocks/server/coordinator/src/query/mv_action/step/aggregate.rs` 与
@@ -395,6 +401,19 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Server 继续封存实际受检安装。共享值语义和族实现的归属见
   [ADR-0322](docs/adr/ADR-0322-author-scalar-functions-through-one-registration.md)。
 
+- `novarocks/scalar/functions/src/authoring/exact.rs` 用 `ExactPattern` 登记语法和转换用途。
+  `temporal-functions` 提供时钟、AT 与日历重载，`conversion-functions` 贡献隐藏转换，
+  `json-functions` 贡献 JSON 标量与构造器。共用时间、类型关系和 JSON 值操作在 Functions。
+  语句环境按选定重载冻结。DATE 结果越界和转无时区时间戳的午夜溢出走数值行错。
+  见 [ADR-0332](docs/adr/ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md)。
+
+- `novarocks/scalar/string-functions/src/**` 登记普通文本、二进制、URL、隐藏谓词与拼接。
+  `functions/src/authoring/row/{runtime,values,bytes}.rs` 按选中实参绑定读器，
+  先筛严格 NULL，再按成功载荷写出，实际展开字典时重验布局。数组拼接仍由
+  `functions/src/builtin/array_concat_owner.rs` 贡献同名整批重载。正则保持源值、
+  模式和后项的求值顺序。见 [ADR-0331](docs/adr/ADR-0331-separate-byte-layout-admission-row-demand-and-materialization.md)。
+  跨族选择和冻结重验见 `novarocks/scalar/builtin-functions/tests/it/mixed_catalogue.rs`。
+
 - `novarocks/scalar/expression/src/typing.rs` 拥有节点级定型、转换和原重载定稿。
   `novarocks/sql/parser/src/syntax_call.rs` 投影特殊语法的原实参，SQL 使用原语句准入并发射已定型转换。
   `rebind_unpublished_nullability` 沿实际端口保留来源、控制与同一重载。开发文本入口在
@@ -402,8 +421,10 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0245](docs/adr/ADR-0245-scalar-typing-finalizes-the-original-overload.md)。
   CAST/TRY_CAST 的转换语境和 TRY 的错误作用域见 [ADR-0252](docs/adr/ADR-0252-trino-casts-and-row-error-scopes.md)。
 
-- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，Functions 保管隐藏定义、
-  准确重载效应与整批 kernel。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
+- `novarocks/scalar/types/src/operator_function.rs` 冻结已迁入运算符的函数身份，数值与时间算术按此身份共同选型。
+  `numeric-functions` 与 `temporal-functions` 顺序贡献重载，`value-functions` 提供比较和极值。
+  数据量解析越界按行报告，TRY 可捕获。内部 LARGEINT 不参与二元算术。见
+  [ADR-0328](docs/adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)。SQL 的 `common/negation.rs` 按身份读实参并保持渲染边界。
   取负沿普通调用参与折叠，错误行保留原式。迁移规则见 [ADR-0244](docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)，
   遗留面见 [表达式层遗留面](docs/guides/development/expression-layer-legacy.md)。
 
@@ -753,8 +774,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 5.3 Distributed Task Execution Path
 
+每段逻辑执行最多启动原轮。原身份的协议重放、订阅重连和结果页重取继续有效。
+即使结果还不可见，也不得替换失败轮次或在同一语句内用新身份重算失败步骤。
+多段语句保留先前效果。MV 刷新遇到短缺失败后，显式新提交仍须核验原 Pending。
+见 [ADR-0329](docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)。
+
 1. Query Application 的 `coordination/supervisor.rs` 保留原 query 身份来源与安装前准备；
-   `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与恢复，FA installer
+   `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与原轮结论，FA installer
    从同一 reservation 续接原凭据。`query_execution/backend_execution_adapter.rs` 从准确 backend
    snapshot 冻结 Task graph；`novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
    ({QueryExecutionId, StageId, TaskId, BackendProcessId}) per placement and a
@@ -766,7 +792,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    独立决定 source、各 writer route 和 finish 的实例集合；driver DOP 使用同一 query options
    冻结的域。manifest 从同一准确 placement 分别冻结 writer 与按种类的 summary-source Task 集合；
    各集合均属于原 Task graph，同一 Task 可承担多个种类，完成义务不能互相替代或跨 attempt 拼接。
-2. 纯逻辑核心决定恢复、结果可见性与计算就绪，纯 attempt 核心推进 Task/Participation 协议；
+2. 纯逻辑核心决定原轮失败、结果可见性与计算就绪，纯 attempt 核心推进 Task/Participation 协议；
    Query Application 的监督执行器和注册表保同原 Backend/Relay/Consumer/Governance 与退出。
    Frontend Action 仍编排 prepare、领域 publication 和必要 finalize，FA 宿主只绑定原端口、
    工作、回执与实际析构。稳定 Source 在启动前接过同 Root 责任和访问能力，借用取消不丢原件；
@@ -1422,7 +1448,7 @@ the guide differ.
   `commit/model/protocol.rs` 声明按操作的校验与条件，`commit/filter_delete.rs` 为 main TRUNCATE 和元数据 DELETE 准备按过滤删除。
   核对通过后在实际提交基准上定位移除条目。确定的 Catalog 竞争按原 operation 预算重试并沿用新增产物。见
   [ADR-0251](docs/adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
-  单次派发结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_dispatch.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
+  单次发送结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_send.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
   `commit/attempt/observation.rs`。REST CTAS 和普通 CREATE TABLE 由 `catalog/rest.rs` 选择最终位置。
   `catalog_control/staged_create/publication.rs` 在一次 assert-create 中发布 CTAS 初始化与追加。
   零行 CTAS 发布空 append，零行 INSERT 跳过提交。普通 INSERT 的 writer 条件只核对默认分区规范。
@@ -1459,7 +1485,7 @@ the guide differ.
   cumulative effect, necessary finalization and physical retirement retain separate facts.
   MV query rewrite is an optimizer concern under `novarocks/sql/planner/src/optimizer/**`.
 - **Distributed task execution**: 先读
-  `novarocks/coordination/logical-execution/src/**` 的逻辑授权/恢复政策、
+  `novarocks/coordination/logical-execution/src/**` 的单次授权和失败裁决、
   `novarocks/coordination/attempt/src/**` 的单次协议与 `novarocks/coordination/types/src/**` 的被动消息；
   QA 的 `novarocks/query/statements/src/coordination/{supervisor,runtime_registry}.rs` 与
   `coordination/executor/**` 只准备、安装、监督执行并保原注册/退出。FA 的

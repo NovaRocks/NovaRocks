@@ -253,20 +253,16 @@ impl AckPhase {
     }
 }
 
-#[cfg(test)]
-pub(crate) use tests::{admission_intent, dispatch_admission, emit_quiesce, queue_establish};
-
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) use admission_fixture::{admission_intent, dispatch_admission};
+#[cfg(any(test, feature = "test-support"))]
+mod admission_fixture {
     use super::*;
     use crate::{
-        authorization::observations::ObservedDispatch,
         effect::OperationIntent,
         input::{
             AckPayload, OperationReply, OperationReplyResult, QueuedInputGrantRef, SendGeneration,
         },
-        participation_owner::ParticipationEstablishFacts,
-        start::PayloadRef,
     };
     use novarocks_coordination_types::AttemptActionId;
     use novarocks_execution_types::{
@@ -274,7 +270,6 @@ mod tests {
         operation::OperationResult,
     };
     use std::num::NonZeroU64;
-
     fn id(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
     }
@@ -294,16 +289,6 @@ mod tests {
             panic!("expected original admission intent");
         };
         request
-    }
-
-    fn emit_admission(
-        execution: &mut QueryTaskExecution,
-        participation: ParticipationRef,
-        sequence: u64,
-        outcome: OperationOutcome,
-    ) -> OperationObservation {
-        let request = admission_intent(execution, participation);
-        dispatch_admission(execution, request, sequence, outcome)
     }
 
     pub(crate) fn dispatch_admission(
@@ -350,6 +335,41 @@ mod tests {
                 }),
             },
         }
+    }
+}
+#[cfg(test)]
+pub(crate) use tests::{emit_quiesce, queue_establish};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        authorization::observations::ObservedDispatch,
+        effect::OperationIntent,
+        input::{
+            AckPayload, OperationReply, OperationReplyResult, QueuedInputGrantRef, SendGeneration,
+        },
+        participation_owner::ParticipationEstablishFacts,
+        start::PayloadRef,
+    };
+    use novarocks_coordination_types::AttemptActionId;
+    use novarocks_execution_types::{
+        OperationOutcome, ParticipationRef, operation::OperationResult,
+    };
+    use std::num::NonZeroU64;
+
+    fn id(value: u64) -> NonZeroU64 {
+        NonZeroU64::new(value).unwrap()
+    }
+
+    fn emit_admission(
+        execution: &mut QueryTaskExecution,
+        participation: ParticipationRef,
+        sequence: u64,
+        outcome: OperationOutcome,
+    ) -> OperationObservation {
+        let request = admission_intent(execution, participation);
+        dispatch_admission(execution, request, sequence, outcome)
     }
 
     pub(crate) fn queue_establish(

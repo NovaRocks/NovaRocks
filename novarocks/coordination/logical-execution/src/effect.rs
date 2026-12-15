@@ -17,17 +17,12 @@
 
 //! Ordered decisions. Lane and work kind derive from the body, never caller defaults.
 
-use crate::{
-    LogicalActionId, LogicalRequestToken, LogicalSourceId,
-    input::{ObligationKind, QualificationIdentity, SuccessorTopology},
-};
+use crate::{LogicalActionId, LogicalRequestToken, LogicalSourceId};
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptComputationCut, AttemptInheritedAdmission,
-    ExecutionFailureInput, MonotonicInstant, QueryExecutionError, RuntimeFilterDiagnostic,
-    logical_port::LogicalToAttempt,
+    AttemptActivationIdentity, AttemptComputationCut, ExecutionFailureInput, MonotonicInstant,
+    QueryExecutionError, RuntimeFilterDiagnostic, logical_port::LogicalToAttempt,
 };
-use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{ParticipationRef, TaskOperationId};
+
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,36 +46,10 @@ pub enum LogicalLane {
 pub enum BackendEffect {
     ActivateAttempt {
         activation: AttemptActivationIdentity,
-        inherited_admissions: Vec<AttemptInheritedAdmission>,
     },
     /// One original installed attempt run, supervised separately from activation.
     RunAttempt {
         activation: AttemptActivationIdentity,
-    },
-    PrepareSuccessor {
-        failed: QueryExecutionId,
-        replacement: QueryExecutionId,
-        topology: SuccessorTopology,
-        deadline: MonotonicInstant,
-    },
-    DispatchQualification {
-        identity: QualificationIdentity,
-        operation_id: TaskOperationId,
-        failed_participations: Arc<[ParticipationRef]>,
-        replacement_participations: Arc<[ParticipationRef]>,
-        issued_at: MonotonicInstant,
-        expires_at: MonotonicInstant,
-    },
-    ActivateReservation {
-        identity: QualificationIdentity,
-        operation_id: TaskOperationId,
-    },
-    CancelQualification {
-        identity: QualificationIdentity,
-        operation_id: TaskOperationId,
-    },
-    AbandonReservation {
-        identity: QualificationIdentity,
     },
     /// Mechanical local admission close authorized by the original Core facts.
     /// This is neither a Worker close nor an ACK/consumer/Source exit receipt.
@@ -93,10 +62,6 @@ pub enum BackendEffect {
     },
     AbandonResources {
         activation: AttemptActivationIdentity,
-    },
-    ConvergeDormant {
-        execution: QueryExecutionId,
-        remote_deadline: MonotonicInstant,
     },
     RecordTerminalCut {
         activation: AttemptActivationIdentity,
@@ -161,8 +126,7 @@ pub enum ConsumerEffect {
     PublishFailure(QueryExecutionError),
     /// Completion-only success, after the original Task completion boundary.
     PublishCompletion,
-    /// The original attempt-local stream keeps its accepted failure across a
-    /// successor. This is separate from the logical execution's final result.
+    /// Signal the stream independently of the final logical outcome.
     PublishAttemptFailure {
         activation: AttemptActivationIdentity,
         error: QueryExecutionError,
@@ -194,15 +158,12 @@ pub enum ConsumerEffect {
 pub enum GovernanceEffect {
     RegisterObligation {
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     },
     ResolveObligation {
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     },
     EndRemoteTracking {
         activation: AttemptActivationIdentity,
-        kind: ObligationKind,
     },
     ReleaseExecutionStage,
     RequestShutdownCancellation,
@@ -271,11 +232,7 @@ impl LogicalEffect {
     pub fn work_kind(&self) -> LogicalWorkKind {
         match &self.body {
             LogicalEffectBody::Backend(
-                BackendEffect::ActivateAttempt { .. }
-                | BackendEffect::RunAttempt { .. }
-                | BackendEffect::PrepareSuccessor { .. }
-                | BackendEffect::DispatchQualification { .. }
-                | BackendEffect::ActivateReservation { .. },
+                BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. },
             )
             | LogicalEffectBody::Relay(RelayEffect::Start { .. })
             | LogicalEffectBody::Consumer(
@@ -289,12 +246,9 @@ impl LogicalEffect {
             }
             LogicalEffectBody::AttemptPort(_)
             | LogicalEffectBody::Backend(
-                BackendEffect::CancelQualification { .. }
-                | BackendEffect::AbandonReservation { .. }
-                | BackendEffect::SealRootRead { .. }
+                BackendEffect::SealRootRead { .. }
                 | BackendEffect::FinishResources { .. }
                 | BackendEffect::AbandonResources { .. }
-                | BackendEffect::ConvergeDormant { .. }
                 | BackendEffect::RecordTerminalCut { .. }
                 | BackendEffect::RecordStreamingSuccess { .. }
                 | BackendEffect::RecordComputationReady { .. }

@@ -476,7 +476,7 @@ impl novarocks_scalar_types::PureCompileControl for RecordingAuthorControl {
 
 #[test]
 fn call_author_preserves_first_control_and_actual_wide_edge_order() {
-    use arrow::array::{BooleanArray, StringArray};
+    use arrow::array::{BooleanArray, StringViewArray};
     use novarocks_expression::CallAuthorError;
     use novarocks_scalar_types::{
         CompileControlError, ExpressionEffects, MAX_UNOBSERVED_COMPILE_WORK,
@@ -488,8 +488,8 @@ fn call_author_preserves_first_control_and_actual_wide_edge_order() {
         let args: Vec<_> = (0..width)
             .map(|ordinal| {
                 fixture.constant(
-                    Arc::new(StringArray::from(vec![Some(ordinal.to_string())])),
-                    utf8(),
+                    Arc::new(StringViewArray::from(vec![Some(ordinal.to_string())])),
+                    FunctionValueType::new(DataType::Utf8View, true),
                 )
             })
             .collect();
@@ -848,7 +848,7 @@ fn absent_installed_overload_retains_the_typed_author_refusal_and_text() {
     let root = fixture.call("upper", &[text], DecimalOverflowPolicy::ReportError);
     fixture.root(root, EvaluationDemand::Value);
     let sealed = fixture.seal();
-    fixture.functions = Arc::new(novarocks_functions::testkit::rng_subset());
+    fixture.functions = Arc::new(novarocks_builtin_functions::testkit::rng_subset());
     let Err(error @ CallAuthorError::Capability(CapabilityRefusal::Effects(_))) =
         fixture.author(&sealed, &SemanticParameters::default(), &HarnessControl)
     else {

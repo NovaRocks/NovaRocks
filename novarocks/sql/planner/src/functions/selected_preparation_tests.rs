@@ -269,8 +269,8 @@ fn sealed_snapshot_uses_one_execution_entry_with_or_without_metadata_attachment(
         assert_eq!(fresh.effects(), direct.effects());
     }
 
-    let absent =
-        original.snapshot_with_execution(Arc::new(novarocks_functions::testkit::rng_subset()));
+    let absent = original
+        .snapshot_with_execution(Arc::new(novarocks_builtin_functions::testkit::rng_subset()));
     let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
         functions: Some(absent.as_ref()),
         control: &control,

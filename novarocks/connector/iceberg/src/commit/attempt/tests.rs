@@ -33,7 +33,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-enum Dispatch {
+enum SendScenario {
     Commit,
     ConflictThen(Box<TableMetadata>),
     UpdateBeforeRequirements(Box<TableMetadata>),
@@ -45,7 +45,7 @@ enum Dispatch {
 struct ControlledPublisher<'a> {
     fixture: &'a Fixture,
     metadata: Mutex<TableMetadata>,
-    dispatch: Dispatch,
+    send: SendScenario,
     missing_target: bool,
     cancel_after_load: bool,
     load_delay: Duration,
@@ -58,11 +58,11 @@ struct ControlledPublisher<'a> {
     artifact_requests: Mutex<Vec<Vec<ObjectIdentity>>>,
 }
 impl<'a> ControlledPublisher<'a> {
-    fn new(fixture: &'a Fixture, metadata: TableMetadata, dispatch: Dispatch) -> Self {
+    fn new(fixture: &'a Fixture, metadata: TableMetadata, send: SendScenario) -> Self {
         Self {
             fixture,
             metadata: Mutex::new(metadata),
-            dispatch,
+            send,
             missing_target: false,
             cancel_after_load: false,
             load_delay: Duration::ZERO,
@@ -140,8 +140,8 @@ impl Publisher for ControlledPublisher<'_> {
         Ok(())
     }
 
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-        crate::fs_io::note_test_storage_request("dispatch", "db.t");
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+        crate::fs_io::note_test_storage_request("send", "db.t");
         self.artifact_requests
             .lock()
             .unwrap()
@@ -151,7 +151,7 @@ impl Publisher for ControlledPublisher<'_> {
             requests.push(request.to_rest_json().unwrap());
             requests.len()
         };
-        if let Dispatch::ConflictThen(metadata) = &self.dispatch
+        if let SendScenario::ConflictThen(metadata) = &self.send
             && call == 1
         {
             *self.metadata.lock().unwrap() = metadata.as_ref().clone();
@@ -160,7 +160,7 @@ impl Publisher for ControlledPublisher<'_> {
                 "Injected concurrent catalog commit",
             );
         }
-        if let Dispatch::ConflictSequence(bases) = &self.dispatch
+        if let SendScenario::ConflictSequence(bases) = &self.send
             && let Some(base) = bases.get(call - 1)
         {
             *self.metadata.lock().unwrap() = base.clone();
@@ -169,14 +169,14 @@ impl Publisher for ControlledPublisher<'_> {
                 "Injected concurrent catalog commit",
             );
         }
-        match self.dispatch {
-            Dispatch::Unknown => {
+        match self.send {
+            SendScenario::Unknown => {
                 return CatalogOutcome::unknown(
-                    "Lost dispatch response",
+                    "Lost send response",
                     CatalogCommitEvidence::for_target("db.t"),
                 );
             }
-            Dispatch::AlwaysConflict => {
+            SendScenario::AlwaysConflict => {
                 self.fixture.cancel();
                 return CatalogOutcome::uncommitted(
                     ConnectorMutationFailureKind::Conflict,
@@ -187,7 +187,7 @@ impl Publisher for ControlledPublisher<'_> {
         }
         let metadata = {
             let mut metadata = self.metadata.lock().unwrap();
-            if let Dispatch::UpdateBeforeRequirements(update) = &self.dispatch
+            if let SendScenario::UpdateBeforeRequirements(update) = &self.send
                 && call == 1
             {
                 *metadata = update.as_ref().clone();
@@ -209,7 +209,7 @@ impl Publisher for ControlledPublisher<'_> {
         let after = builder.build().unwrap().metadata;
         let id = request.ref_snapshot_after(request.target_ref());
         *self.metadata.lock().unwrap() = after;
-        if matches!(self.dispatch, Dispatch::CancelAfterCommit) {
+        if matches!(self.send, SendScenario::CancelAfterCommit) {
             self.fixture.cancel();
         }
         CatalogOutcome::committed(
@@ -440,7 +440,7 @@ async fn mor_frozen_before_another_branch_commit_inherits_actual_publication_seq
     assert_eq!(after_branch.current_snapshot_id(), Some(source_id));
     assert!(after_branch.last_sequence_number() > source_sequence);
     let expected = after_branch.next_sequence_number();
-    let publisher = ControlledPublisher::new(&fixture, after_branch, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, after_branch, SendScenario::Commit);
     let report = run(
         &fixture.operation,
         &intent,
@@ -515,7 +515,7 @@ async fn pure_append_reprepares_after_conflict_from_new_sequence_and_row_range()
     let publisher = ControlledPublisher::new(
         &fixture,
         metadata,
-        Dispatch::ConflictThen(Box::new(raced.clone())),
+        SendScenario::ConflictThen(Box::new(raced.clone())),
     );
     let report = invoke(&fixture, &intent, &publisher).await;
     assert!(matches!(
@@ -568,11 +568,11 @@ async fn pure_append_reprepares_after_conflict_from_new_sequence_and_row_range()
 }
 
 #[tokio::test]
-async fn a_second_commit_loop_is_an_internal_error_without_another_dispatch() {
+async fn a_second_commit_loop_is_an_internal_error_without_another_send() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V2);
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     let first = invoke(&fixture, &intent, &publisher).await;
     assert!(matches!(
         first.publication,
@@ -600,8 +600,11 @@ async fn each_stage_keeps_its_distinct_snapshot_id_across_conflict_retries() {
     let raced = append_state(&competitor, metadata.clone(), 4).await;
     let fixture = Fixture::new();
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-    let publisher =
-        ControlledPublisher::new(&fixture, metadata, Dispatch::ConflictThen(Box::new(raced)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        metadata,
+        SendScenario::ConflictThen(Box::new(raced)),
+    );
     let report = run(
         &fixture.operation,
         &intent,
@@ -635,7 +638,7 @@ async fn each_stage_keeps_its_distinct_snapshot_id_across_conflict_retries() {
 }
 
 #[tokio::test]
-async fn stage_id_in_refreshed_base_refuses_dispatch_and_withholds_cleanup() {
+async fn stage_id_in_refreshed_base_refuses_send_and_withholds_cleanup() {
     use crate::commit::model::ArtifactWriter;
     use crate::iceberg::spec::{Operation, Snapshot, Summary};
     let fixture = Fixture::new();
@@ -670,7 +673,7 @@ async fn stage_id_in_refreshed_base_refuses_dispatch_and_withholds_cleanup() {
         .unwrap()
         .metadata;
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     let before = fixture.operation.artifacts().unwrap();
     let report = invoke(&fixture, &intent, &publisher).await;
     let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
@@ -707,7 +710,7 @@ async fn append_freezes_authored_references_without_reading_any_manifest() {
     let fixture = Fixture::new();
     let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
     let data = receive_append_data(&fixture, &intent);
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), invoke(&fixture, &intent, &publisher))
@@ -763,7 +766,7 @@ async fn append_freezes_authored_references_without_reading_any_manifest() {
 }
 
 #[tokio::test]
-async fn uncovered_received_object_is_an_internal_predispatch_failure() {
+async fn uncovered_received_object_is_an_internal_presend_failure() {
     let fixture = Fixture::new();
     let base = fixture.metadata(FormatVersion::V2);
     let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
@@ -777,7 +780,7 @@ async fn uncovered_received_object_is_an_internal_predispatch_failure() {
         .operation
         .adopt_session_data(missing.clone())
         .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), invoke(&fixture, &intent, &publisher))
@@ -804,7 +807,7 @@ async fn uncovered_received_object_is_an_internal_predispatch_failure() {
 }
 
 #[tokio::test]
-async fn conflict_keeps_objects_until_terminal_cleanup_without_delete_between_dispatches() {
+async fn conflict_keeps_objects_until_terminal_cleanup_without_delete_between_sends() {
     let baseline = Fixture::new();
     let base = append_state(&baseline, baseline.metadata(FormatVersion::V3), 2).await;
     let competitor = Fixture::new();
@@ -813,7 +816,7 @@ async fn conflict_keeps_objects_until_terminal_cleanup_without_delete_between_di
     let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
     receive_append_data(&fixture, &intent);
     let publisher =
-        ControlledPublisher::new(&fixture, base, Dispatch::ConflictThen(Box::new(raced)));
+        ControlledPublisher::new(&fixture, base, SendScenario::ConflictThen(Box::new(raced)));
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), invoke(&fixture, &intent, &publisher))
@@ -823,13 +826,13 @@ async fn conflict_keeps_objects_until_terminal_cleanup_without_delete_between_di
         "{report:?}"
     );
     let events = trace.lock().unwrap();
-    let dispatches = events
+    let sends = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| event.operation == "dispatch")
+        .filter(|(_, event)| event.operation == "send")
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    assert_eq!(dispatches.len(), 2);
+    assert_eq!(sends.len(), 2);
     let deletes = events
         .iter()
         .enumerate()
@@ -840,7 +843,7 @@ async fn conflict_keeps_objects_until_terminal_cleanup_without_delete_between_di
         "terminal DELETE must be observed before using the zero-DELETE oracle"
     );
     assert!(
-        deletes.iter().all(|(index, _)| *index > dispatches[1]),
+        deletes.iter().all(|(index, _)| *index > sends[1]),
         "{events:?}"
     );
 }
@@ -860,7 +863,7 @@ async fn committed_merge_deletes_only_the_replaced_produced_manifest() {
     let fixture = Fixture::new();
     let intent = append_intent(&fixture, &base, vec![Dependency::NoRead]);
     let data = receive_append_data(&fixture, &intent);
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
         .scope(trace.clone(), invoke(&fixture, &intent, &publisher))
@@ -932,16 +935,12 @@ async fn document_expiry_uses_only_pinned_full_base_and_never_retries_conflict()
             token: fixture.operation.token(),
         })
         .unwrap();
-        let dispatch = if conflict {
-            Dispatch::ConflictThen(Box::new(metadata.clone()))
+        let send = if conflict {
+            SendScenario::ConflictThen(Box::new(metadata.clone()))
         } else {
-            Dispatch::Commit
+            SendScenario::Commit
         };
-        let inner = Arc::new(ControlledPublisher::new(
-            &fixture,
-            metadata.clone(),
-            dispatch,
-        ));
+        let inner = Arc::new(ControlledPublisher::new(&fixture, metadata.clone(), send));
         let pinned = PinnedExpiryPublisher {
             inner: inner.clone(),
             base: StagingBase::Existing {
@@ -973,7 +972,7 @@ async fn document_expiry_uses_only_pinned_full_base_and_never_retries_conflict()
 }
 
 #[tokio::test]
-async fn document_expiry_without_a_full_base_is_rejected_without_load_or_dispatch() {
+async fn document_expiry_without_a_full_base_is_rejected_without_load_or_send() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V2);
     let intent = OperationIntent::new(OperationIntentParts {
@@ -994,7 +993,7 @@ async fn document_expiry_without_a_full_base_is_rejected_without_load_or_dispatc
         token: fixture.operation.token(),
     })
     .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     let report = run(
         &fixture.operation,
         &intent,
@@ -1013,15 +1012,18 @@ async fn document_expiry_without_a_full_base_is_rejected_without_load_or_dispatc
 }
 
 #[tokio::test]
-async fn read_dependency_conflict_stops_before_a_second_dispatch() {
+async fn read_dependency_conflict_stops_before_a_second_send() {
     let baseline = Fixture::new();
     let metadata = append_state(&baseline, baseline.metadata(FormatVersion::V3), 2).await;
     let competitor = Fixture::new();
     let raced = append_state(&competitor, metadata.clone(), 4).await;
     let fixture = Fixture::new();
     let intent = append_intent(&fixture, &metadata, vec![Dependency::RefUnchanged]);
-    let publisher =
-        ControlledPublisher::new(&fixture, metadata, Dispatch::ConflictThen(Box::new(raced)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        metadata,
+        SendScenario::ConflictThen(Box::new(raced)),
+    );
     let prepares = CountingPreparer {
         inner: &FastAppendPreparer,
         calls: AtomicUsize::new(0),
@@ -1076,14 +1078,14 @@ async fn ref_conflict_diagnostic_is_best_effort_and_never_reprepares() {
         let raced = append_state(&competitor, metadata.clone(), 4).await;
         let fixture = Fixture::new();
         let intent = append_intent(&fixture, &metadata, vec![Dependency::RefUnchanged]);
-        let dispatch = if mode == "cancel-before-observation" {
-            Dispatch::AlwaysConflict
+        let send = if mode == "cancel-before-observation" {
+            SendScenario::AlwaysConflict
         } else if mode == "same-ref" {
-            Dispatch::ConflictThen(Box::new(metadata.clone()))
+            SendScenario::ConflictThen(Box::new(metadata.clone()))
         } else {
-            Dispatch::ConflictThen(Box::new(raced))
+            SendScenario::ConflictThen(Box::new(raced))
         };
-        let mut publisher = ControlledPublisher::new(&fixture, metadata, dispatch);
+        let mut publisher = ControlledPublisher::new(&fixture, metadata, send);
         publisher.diagnostic_refused = mode == "load-error";
         publisher.cancel_after_diagnostic = mode == "cancel-during-observation";
         let prepares = CountingPreparer {
@@ -1140,7 +1142,7 @@ async fn ref_conflict_diagnostic_is_best_effort_and_never_reprepares() {
 }
 
 #[tokio::test]
-async fn unknown_dispatch_retains_every_owned_object_without_retry_or_cleanup() {
+async fn unknown_send_retains_every_owned_object_without_retry_or_cleanup() {
     for dependency in [Dependency::NoRead, Dependency::RefUnchanged] {
         let fixture = Fixture::new();
         let metadata = fixture.metadata(FormatVersion::V3);
@@ -1151,7 +1153,7 @@ async fn unknown_dispatch_retains_every_owned_object_without_retry_or_cleanup() 
             .operation
             .adopt_session_data(ObjectIdentity::new(file).unwrap())
             .unwrap();
-        let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Unknown);
+        let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Unknown);
         let report = invoke(&fixture, &intent, &publisher).await;
         let PublicationOutcome::Unknown { operation, .. } = report.publication else {
             panic!("unknown")
@@ -1176,12 +1178,13 @@ async fn unknown_dispatch_retains_every_owned_object_without_retry_or_cleanup() 
 }
 
 #[tokio::test]
-async fn cancellation_after_load_or_conflict_cannot_start_another_prepare_or_dispatch() {
+async fn cancellation_after_load_or_conflict_cannot_start_another_prepare_or_send() {
     for after_load in [true, false] {
         let fixture = Fixture::new();
         let metadata = fixture.metadata(FormatVersion::V3);
         let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-        let mut publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::AlwaysConflict);
+        let mut publisher =
+            ControlledPublisher::new(&fixture, metadata, SendScenario::AlwaysConflict);
         publisher.cancel_after_load = after_load;
         let report = invoke(&fixture, &intent, &publisher).await;
         let PublicationOutcome::KnownUncommitted(failure) = report.publication else {
@@ -1198,11 +1201,11 @@ async fn cancellation_after_load_or_conflict_cannot_start_another_prepare_or_dis
 }
 
 #[tokio::test]
-async fn cancellation_after_dispatch_does_not_reclassify_known_commit_or_delete_its_artifacts() {
+async fn cancellation_after_send_does_not_reclassify_known_commit_or_delete_its_artifacts() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::CancelAfterCommit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::CancelAfterCommit);
     let report = invoke(&fixture, &intent, &publisher).await;
     assert!(matches!(
         report.publication,
@@ -1237,7 +1240,7 @@ async fn committed_frontier_retains_the_actual_operation_until_cleanup_is_driven
         .write(bytes::Bytes::from_static(b"unselected manifest"))
         .await
         .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     let report = run_to_committed_frontier(
         &fixture.operation,
         &intent,
@@ -1338,7 +1341,7 @@ async fn pure_append_accepts_expired_start_and_rolled_back_ref_without_history()
                 .snapshot_by_id(intent.start().unwrap().snapshot_id)
                 .is_none()
         );
-        let publisher = ControlledPublisher::new(&fixture, current, Dispatch::Commit);
+        let publisher = ControlledPublisher::new(&fixture, current, SendScenario::Commit);
         let report = invoke(&fixture, &intent, &publisher).await;
         assert!(matches!(
             report.publication,
@@ -1365,7 +1368,10 @@ impl Preparer for CancelAfterPreparation<'_> {
             CatalogActivityPhase as P, CatalogActivityReader,
         };
         let snapshot = self.1.snapshot();
-        assert_eq!(snapshot.phases[P::PreDispatch as usize].inflight, 1);
+        assert_eq!(
+            snapshot.phases[P::PublicationPreparation as usize].inflight,
+            1
+        );
         assert_eq!(snapshot.phases[P::Evidence as usize].started, 0);
         self.0.cancel();
         Ok(change)
@@ -1373,7 +1379,7 @@ impl Preparer for CancelAfterPreparation<'_> {
 }
 
 #[tokio::test]
-async fn cancellation_after_artifact_exit_prevents_dispatch_and_cleans_preparation() {
+async fn cancellation_after_artifact_exit_prevents_send_and_cleans_preparation() {
     use novarocks_connector_api::connector::{
         CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
     };
@@ -1386,7 +1392,7 @@ async fn cancellation_after_artifact_exit_prevents_dispatch_and_cleans_preparati
     let fixture = Fixture::new_observed(root.generation());
     let metadata = fixture.metadata(FormatVersion::V3);
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     let report = run(
         &fixture.operation,
         &intent,
@@ -1407,17 +1413,23 @@ async fn cancellation_after_artifact_exit_prevents_dispatch_and_cleans_preparati
     assert!(publisher.requests.lock().unwrap().is_empty());
     assert!(fixture.operation.artifacts().unwrap().is_empty());
     let snapshot = root.snapshot();
-    assert_eq!(snapshot.phases[P::PreDispatch as usize].inflight, 0);
-    assert_eq!(snapshot.phases[P::PreDispatch as usize].exited, 1);
-    assert_eq!(snapshot.events.pre_dispatch_cancelled, 1);
+    assert_eq!(
+        snapshot.phases[P::PublicationPreparation as usize].inflight,
+        0
+    );
+    assert_eq!(
+        snapshot.phases[P::PublicationPreparation as usize].exited,
+        1
+    );
+    assert_eq!(snapshot.events.publication_preparation_cancelled, 1);
 }
 
 #[tokio::test]
-async fn elapsed_retry_budget_after_load_prevents_preparation_and_dispatch() {
+async fn elapsed_retry_budget_after_load_prevents_preparation_and_send() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
-    let mut publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let mut publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     publisher.load_delay = Duration::from_millis(10);
     let policy = RetryPolicy {
         total_timeout: Duration::from_millis(1),
@@ -1444,7 +1456,7 @@ async fn elapsed_retry_budget_after_load_prevents_preparation_and_dispatch() {
 }
 
 #[tokio::test]
-async fn recovery_preflight_refusal_is_undispatched_and_cleans_all_owned_artifacts() {
+async fn recovery_preflight_refusal_is_unsent_and_cleans_all_owned_artifacts() {
     let fixture = Fixture::new();
     let metadata = fixture.metadata(FormatVersion::V3);
     let intent = append_intent(&fixture, &metadata, vec![Dependency::NoRead]);
@@ -1454,7 +1466,7 @@ async fn recovery_preflight_refusal_is_undispatched_and_cleans_all_owned_artifac
         .operation
         .adopt_session_data(ObjectIdentity::new(file).unwrap())
         .unwrap();
-    let mut publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let mut publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     publisher.recovery_refused = true;
     let report = run(
         &fixture.operation,
@@ -1518,7 +1530,7 @@ async fn earlier_published_snapshot_retains_owned_data_after_a_later_stage_remov
         .operation
         .adopt_session_data(ObjectIdentity::new(file).unwrap())
         .unwrap();
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Commit);
     let report = run(
         &fixture.operation,
         &intent,
@@ -1837,7 +1849,7 @@ async fn unknown_reused_manifest_request_retains_all_possible_operation_outputs(
     let (metadata, selected, unused) = operation_manifest_fixture(&fixture).await;
     let selected_path = selected.manifest_path.clone();
     let intent = fixture.intent(&metadata, "main", vec![]);
-    let publisher = ControlledPublisher::new(&fixture, metadata, Dispatch::Unknown);
+    let publisher = ControlledPublisher::new(&fixture, metadata, SendScenario::Unknown);
     let report = run(
         &fixture.operation,
         &intent,
@@ -1928,7 +1940,7 @@ async fn slot_conflict_reprepares_without_deleting_source() {
     let publisher = ControlledPublisher::new(
         &fixture,
         metadata.clone(),
-        Dispatch::ConflictThen(Box::new(raced)),
+        SendScenario::ConflictThen(Box::new(raced)),
     );
     let counted = CountingPreparer {
         inner: &preparer,
@@ -2029,7 +2041,7 @@ impl Publisher for ReuseObservingPublisher<'_> {
     ) -> Result<()> {
         self.inner.preflight_recovery(request, operation)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
         let rest = request.to_rest_json().unwrap();
         let snapshot = &rest["updates"]
             .as_array()
@@ -2049,7 +2061,7 @@ impl Publisher for ReuseObservingPublisher<'_> {
                 live: independent_manifest(&descriptor.manifest_path),
             })
             .collect();
-        // The second dispatch is also a direct physical-existence observation:
+        // The second send is also a direct physical-existence observation:
         // terminal cleanup has not removed any object of the rejected round.
         for refs in self.inner.artifact_requests.lock().unwrap().iter() {
             for object in refs {
@@ -2057,7 +2069,7 @@ impl Publisher for ReuseObservingPublisher<'_> {
             }
         }
         self.snapshots.lock().unwrap().push(observed);
-        self.inner.dispatch_once(request).await
+        self.inner.send_once(request).await
     }
 }
 fn observed_publisher<'a>(
@@ -2066,7 +2078,7 @@ fn observed_publisher<'a>(
     raced: TableMetadata,
 ) -> ReuseObservingPublisher<'a> {
     ReuseObservingPublisher {
-        inner: ControlledPublisher::new(fixture, base, Dispatch::ConflictThen(Box::new(raced))),
+        inner: ControlledPublisher::new(fixture, base, SendScenario::ConflictThen(Box::new(raced))),
         snapshots: Mutex::new(Vec::new()),
     }
 }
@@ -2129,7 +2141,7 @@ async fn seed_group(
         .await
         .0
 }
-fn dispatch_intervals(
+fn send_intervals(
     events: &[crate::fs_io::TestStorageRequest],
 ) -> (
     &[crate::fs_io::TestStorageRequest],
@@ -2139,7 +2151,7 @@ fn dispatch_intervals(
     let cuts = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| event.operation == "dispatch")
+        .filter(|(_, event)| event.operation == "send")
         .map(|(i, _)| i)
         .collect::<Vec<_>>();
     assert_eq!(cuts.len(), 2, "{events:?}");
@@ -2230,7 +2242,7 @@ async fn append_retry_reuses_added_manifest_and_only_writes_the_new_list() {
     let lists = request_list_paths(&publisher);
     assert_ne!(lists[0], lists[1]);
     let events = trace.lock().unwrap();
-    let (before, after, last_dispatch) = dispatch_intervals(&events);
+    let (before, after, last_send) = send_intervals(&events);
     assert!(event_paths(before, "write").contains(&first));
     assert_eq!(
         event_paths(after, "write"),
@@ -2238,7 +2250,7 @@ async fn append_retry_reuses_added_manifest_and_only_writes_the_new_list() {
     );
     assert!(!after.iter().any(|event| event.operation == "delete"));
     assert!(
-        events[last_dispatch + 1..]
+        events[last_send + 1..]
             .iter()
             .any(|event| event.operation == "delete" && event.path == lists[0])
     );
@@ -2385,7 +2397,7 @@ async fn filter_retry_skips_unchanged_source_reads_and_output_writes() {
     assert_eq!(first, filtered(&rounds[1]));
     let lists = request_list_paths(&publisher);
     let events = trace.lock().unwrap();
-    let (before, after, _) = dispatch_intervals(&events);
+    let (before, after, _) = send_intervals(&events);
     assert!(event_paths(before, "read").contains(&source_path));
     assert!(event_paths(before, "write").contains(&first));
     assert!(!event_paths(after, "read").contains(&source_path));
@@ -2623,7 +2635,7 @@ async fn check_real_bin_retry(mutation: ReuseMutation) {
     );
     let lists = request_list_paths(&publisher);
     let events = trace.lock().unwrap();
-    let (before, after, last_dispatch) = dispatch_intervals(&events);
+    let (before, after, last_send) = send_intervals(&events);
     let reads1 = event_paths(before, "read");
     let reads2 = event_paths(after, "read");
     for source in &original[2..] {
@@ -2661,7 +2673,7 @@ async fn check_real_bin_retry(mutation: ReuseMutation) {
     assert_eq!(writes2, expected_writes, "{mutation:?}: {events:?}");
     assert!(!after.iter().any(|event| event.operation == "delete"));
     assert!(
-        events[last_dispatch + 1..]
+        events[last_send + 1..]
             .iter()
             .any(|event| event.operation == "delete" && event.path == lists[0])
     );
@@ -2673,7 +2685,7 @@ async fn check_real_bin_retry(mutation: ReuseMutation) {
     .flatten()
     {
         assert!(
-            events[last_dispatch + 1..]
+            events[last_send + 1..]
                 .iter()
                 .any(|event| event.operation == "delete"
                     && event.path == unused.descriptor.manifest_path)
@@ -2781,7 +2793,7 @@ async fn rewrite_policy_reuses_its_previous_group_before_considering_concurrent_
         );
         let lists = request_list_paths(&publisher);
         let events = trace.lock().unwrap();
-        let (before, after, last_dispatch) = dispatch_intervals(&events);
+        let (before, after, last_send) = send_intervals(&events);
         for source in &original {
             assert!(event_paths(before, "read").contains(&source.manifest_path));
         }
@@ -2792,7 +2804,7 @@ async fn rewrite_policy_reuses_its_previous_group_before_considering_concurrent_
                 assert!(event_paths(after, "read").contains(&source.manifest_path));
             }
             assert!(
-                events[last_dispatch + 1..]
+                events[last_send + 1..]
                     .iter()
                     .any(|event| event.operation == "delete"
                         && event.path == first.descriptor.manifest_path)
@@ -2879,7 +2891,7 @@ async fn mv_full_refresh_retries_both_stages_with_round_main_and_original_writer
         let publisher = ControlledPublisher::new(
             &fixture,
             base.clone(),
-            Dispatch::ConflictThen(Box::new(raced.clone())),
+            SendScenario::ConflictThen(Box::new(raced.clone())),
         );
         let delete = crate::commit::filter_delete::FilterDeletePreparer::for_full_refresh();
         let append = crate::commit::fast_append::FullRefreshAppendFixture(None);
@@ -2975,18 +2987,18 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
         MvRefreshMode::PartitionReplace,
         MvRefreshMode::Repartition,
     ] {
-        for (metadata, dispatch, loads, requests, advanced) in [
-            (&raced, Dispatch::Commit, 1, 0, true),
+        for (metadata, send, loads, requests, advanced) in [
+            (&raced, SendScenario::Commit, 1, 0, true),
             (
                 &base,
-                Dispatch::UpdateBeforeRequirements(Box::new(raced.clone())),
+                SendScenario::UpdateBeforeRequirements(Box::new(raced.clone())),
                 2,
                 1,
                 true,
             ),
             (
                 &base,
-                Dispatch::ConflictThen(Box::new(base.clone())),
+                SendScenario::ConflictThen(Box::new(base.clone())),
                 2,
                 1,
                 false,
@@ -2994,7 +3006,7 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
         ] {
             let fixture = Fixture::new();
             let intent = mv_refresh_intent(&fixture, &base, mode, Default::default());
-            let publisher = ControlledPublisher::new(&fixture, metadata.clone(), dispatch);
+            let publisher = ControlledPublisher::new(&fixture, metadata.clone(), send);
             let PublicationOutcome::KnownUncommitted(failure) =
                 invoke(&fixture, &intent, &publisher).await.publication
             else {
@@ -3023,7 +3035,7 @@ async fn mv_fixed_main_diagnoses_only_a_definite_same_object_advance() {
         MvRefreshMode::Incremental,
         Default::default(),
     );
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Unknown);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Unknown);
     assert!(matches!(
         invoke(&fixture, &intent, &publisher).await.publication,
         PublicationOutcome::Unknown { .. }
@@ -3070,7 +3082,7 @@ async fn mv_full_refresh_rejects_same_value_configuration_from_another_writer() 
             )]),
         },
     );
-    let publisher = ControlledPublisher::new(&fixture, base, Dispatch::Commit);
+    let publisher = ControlledPublisher::new(&fixture, base, SendScenario::Commit);
     let PublicationOutcome::KnownUncommitted(failure) =
         invoke(&fixture, &intent, &publisher).await.publication
     else {

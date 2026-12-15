@@ -27,7 +27,6 @@ use novarocks_sql_parser::printer::print_object_name;
 
 use crate::analysis::*;
 use crate::analyze_error::{AnalyzeError, AnalyzeErrorKind};
-use novarocks_scalar_types::{ArithmeticOperator, arithmetic_result_value_type_with_op};
 
 use super::functions::*;
 use super::helpers::{eval_const_i64, expr_display_name};
@@ -381,9 +380,10 @@ impl<'a> super::AnalyzerContext<'a> {
                     })?;
                 let left = self.cast_to_value_type(left, left_type, node.left.span())?;
                 let right = self.cast_to_value_type(right, right_type, node.right.span())?;
-                let difference = self.analyze_temporal_operator(
-                    novarocks_scalar_types::OperatorFunction::TemporalSubtract,
-                    vec![left, right],
+                let difference = self.analyze_binary_operator(
+                    novarocks_scalar_types::OperatorFunction::Subtract,
+                    left,
+                    right,
                     node.span,
                 )?;
                 self.cast_to_value_type(difference, target, node.span)
@@ -444,7 +444,7 @@ impl<'a> super::AnalyzerContext<'a> {
             // Unary minus
             ast::Expr::Unary(unary) if matches!(unary.operator, ast::UnaryOperator::Minus) => {
                 let operand = self.analyze_expr(&unary.expression, scope)?;
-                let operator = novarocks_expression::typing::negation_operator(&operand.value_type);
+                let operator = novarocks_scalar_types::OperatorFunction::Negation;
                 let mut bound = self.type_scalar_call(
                     NodeShape::Operator(operator),
                     vec![operand],
@@ -1135,9 +1135,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 "simple CASE equality changed its value arity",
             ));
         };
-        if binding.function_id != OperatorFunction::Equal.function_id()
-            || Some(binding.selected.overload.as_str())
-                != OperatorFunction::Equal.comparison_overload_text()
+        if binding.selected_comparison() != Some(OperatorFunction::Equal)
             || left != &operand.value_type
             || right != &label.value_type
             || !matches!(&binding.selected.result_type, FunctionResultType::Scalar(result)
@@ -1661,62 +1659,12 @@ impl<'a> super::AnalyzerContext<'a> {
         let left_typed = self.analyze_expr(left, scope)?;
         let right_typed = self.analyze_expr(right, scope)?;
 
-        if let Some(operator) = novarocks_expression::typing::temporal_binary_operator(
-            arithmetic_operator_of(op),
-            &left_typed.value_type,
-            &right_typed.value_type,
-        )
-        .map_err(|error| super::expression_typing::analyze_typing_error(error, binary.span))?
-        {
-            return self.analyze_temporal_operator(
-                operator,
-                vec![left_typed, right_typed],
-                binary.span,
-            );
-        }
-        let has_internal_largeint = [&left_typed, &right_typed].into_iter().any(|operand| {
-            operand.value_type.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt
-        });
-        let (left, right) = if has_internal_largeint {
-            self.cast_operands_to_numbers(
-                cast_boolean_operand_to_number(left_typed),
-                cast_boolean_operand_to_number(right_typed),
-                arithmetic_operator_of(op),
-                binary.left_operand_span,
-            )?
-        } else {
-            (left_typed, right_typed)
-        };
         self.analyze_binary_operator(
             novarocks_expression::typing::syntax_arithmetic(*op),
-            left,
-            right,
+            left_typed,
+            right_typed,
             binary.left_operand_span,
         )
-    }
-
-    fn analyze_temporal_operator(
-        &self,
-        operator: novarocks_scalar_types::OperatorFunction,
-        args: Vec<TypedExpr>,
-        span: Span,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        let bound = self.type_scalar_call(NodeShape::Operator(operator), args, span)?;
-        let novarocks_functions::FunctionResultType::Scalar(result) =
-            &bound.binding.selected.result_type
-        else {
-            unreachable!("temporal operators have scalar results");
-        };
-        Ok(TypedExpr {
-            value_type: result.clone(),
-            kind: ExprKind::FunctionCall {
-                name: operator.catalog_name().to_owned(),
-                args: bound.args.into(),
-                distinct: false,
-                volatility: bound.binding.semantics.volatility,
-                binding: bound.binding,
-            },
-        })
     }
 
     fn analyze_exists(
@@ -3222,98 +3170,11 @@ fn is_non_groupable_map_constructor(expr: &TypedExpr) -> bool {
     }
 }
 
-/// The frozen numeric rule an operator answers by, or `None` when the
-/// operator's result does not come from those rules at all.
-const fn arithmetic_operator_of(op: &ast::BinaryOperator) -> ArithmeticOperator {
-    match op {
-        ast::BinaryOperator::Add => ArithmeticOperator::Add,
-        ast::BinaryOperator::Subtract => ArithmeticOperator::Subtract,
-        ast::BinaryOperator::Multiply => ArithmeticOperator::Multiply,
-        ast::BinaryOperator::Divide => ArithmeticOperator::Divide,
-        ast::BinaryOperator::Modulo => ArithmeticOperator::Modulo,
-    }
-}
-
 /// Strict unary operators retain NULL's own domain and still evaluate its child.
 fn is_strict_null_value_type(value: &novarocks_scalar_types::FunctionValueType) -> bool {
     value.logical_type() == novarocks_scalar_types::ValueLogicalType::Physical
         && *value.data_type() == DataType::Null
         && value.nullable()
-}
-
-/// A boolean operand of an arithmetic operator becomes the integer it stands
-/// for, at the width a boolean is stored at.
-fn cast_boolean_operand_to_number(expr: TypedExpr) -> TypedExpr {
-    if *expr.value_type.data_type() == DataType::Boolean {
-        return cast_null_preserving_target_type(
-            expr,
-            &DataType::Int8,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-    }
-    expr
-}
-
-impl super::AnalyzerContext<'_> {
-    /// An untyped NULL borrows the other operand's admitted numeric domain.
-    /// Nonliteral NULL expressions retain their evaluation through the exact
-    /// conversion owner; only literal NULL can become a direct declaration.
-    fn cast_operands_to_numbers(
-        &self,
-        left: TypedExpr,
-        right: TypedExpr,
-        operator: ArithmeticOperator,
-        span: Span,
-    ) -> Result<(TypedExpr, TypedExpr), AnalyzeError> {
-        let decided = match (&left.value_type.data_type(), &right.value_type.data_type()) {
-            (DataType::Null, DataType::Null) => {
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true)
-            }
-            (DataType::Null, _) => right.value_type.clone(),
-            (_, DataType::Null) => left.value_type.clone(),
-            _ => return Ok((left, right)),
-        };
-        if arithmetic_result_value_type_with_op(&decided, &decided, operator).is_none() {
-            return Ok((left, right));
-        }
-        let lift = |expr: TypedExpr| {
-            if *expr.value_type.data_type() == DataType::Null {
-                self.cast_to_value_type(
-                    expr,
-                    super::helpers::with_nullability(decided.clone(), true),
-                    span,
-                )
-            } else {
-                Ok(expr)
-            }
-        };
-        Ok((lift(left)?, lift(right)?))
-    }
-}
-
-// Literal classification chooses a type; actual parsing remains an ordinary CAST.
-pub(super) fn cast_null_preserving_target_type(
-    expr: TypedExpr,
-    target: &DataType,
-    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
-) -> TypedExpr {
-    if *expr.value_type.data_type() == *target {
-        return expr;
-    }
-    let nullable = expr.value_type.nullable()
-        || novarocks_functions::signed_integer_cast_can_produce_null(
-            expr.value_type.data_type(),
-            target,
-        );
-    TypedExpr {
-        kind: ExprKind::Cast {
-            cast_mode: None,
-            expr: novarocks_sql_parser::ast::AstBox::new(expr),
-            target: target.clone(),
-            decimal_overflow_policy,
-        },
-        value_type: novarocks_scalar_types::FunctionValueType::new(target.clone(), nullable),
-    }
 }
 
 pub(super) struct BoundScalarCall {
@@ -3596,6 +3457,21 @@ fn coerce_selected_function_argument(
     let control = finalizer.control;
     let decimal_overflow_policy = finalizer.decimal_overflow_policy;
     if expr.value_type.same_value_domain(target) {
+        // Window and aggregate arguments also consume the exact selected
+        // array layout. Retain the source beneath a checked ARRAY conversion.
+        if matches!(
+            target.data_type(),
+            DataType::List(_) | DataType::LargeList(_)
+        ) && expr.value_type.data_type() != target.data_type()
+        {
+            return super::value_conversion::coerce_array_common_argument(
+                finalizer,
+                expr,
+                target,
+                constant_policy,
+                span,
+            );
+        }
         let mut coerced =
             coerce_function_argument(expr, target.data_type(), decimal_overflow_policy)
                 .map_err(AnalyzeError::internal)?;
@@ -4313,6 +4189,20 @@ mod tests {
         }
     }
 
+    fn unavailable_message(name: &str, arguments: &[novarocks_scalar_types::ValueKind]) -> String {
+        use novarocks_functions::{
+            FunctionBindingError,
+            authoring::{ScalarCallDiagnostic, diagnose_unmatched_scalar},
+        };
+        let Some(ScalarCallDiagnostic::Binding(
+            error @ FunctionBindingError::UnavailableImplementation(_),
+        )) = diagnose_unmatched_scalar(name, arguments.iter())
+        else {
+            panic!("expected unavailable declaration for {name}");
+        };
+        error.to_string()
+    }
+
     #[test]
     fn dedicated_trim_profiles_keep_original_binding_and_name_unavailable_overloads() {
         let control = crate::compiler::SqlCompileControl::unbounded();
@@ -4355,10 +4245,10 @@ mod tests {
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::UnavailableImplementation
             );
-            assert!(
-                error
-                    .message()
-                    .contains(&format!("/{name}/trino-varchar-codepoints-v1"))
+            use novarocks_scalar_types::ValueKind;
+            assert_eq!(
+                error.message(),
+                unavailable_message(name, &[ValueKind::String, ValueKind::String])
             );
         }
         let leaf = ast::Expr::CurrentTimestamp(ast::CurrentTimestamp {
@@ -5454,6 +5344,20 @@ mod tests {
     }
 
     #[test]
+    fn concat_argument_limit_applies_to_sql_calls() {
+        let query = |n| format!("SELECT concat({})", vec!["'x'"; n].join(","));
+        analyze_projection_expr(&query(127)).unwrap();
+        let query = novarocks_sql_parser::parser::parse_query(&query(128)).unwrap();
+        let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Too many arguments for function call concat()"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn derived_char_concat_width_preserves_type_resolution_failure() {
         use crate::analyze_error::AnalyzeErrorKind;
         use novarocks_scalar_types::{CharacterKind, ValueTypeError};
@@ -5494,33 +5398,59 @@ mod tests {
     #[test]
     fn recognized_unsupported_string_profiles_report_named_capability() {
         use crate::analyze_error::AnalyzeErrorKind;
-        for (expression, overload) in [
-            ("format('%s', 7)", "/format/trino-variadic-v1"),
+        use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+        let text = ValueKind::String;
+        let number = ValueKind::Scalar(DataType::Int64);
+        let character =
+            ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 4).unwrap());
+        for (expression, name, arguments) in [
+            (
+                "format('%s', 7)",
+                "format",
+                vec![text.clone(), number.clone()],
+            ),
             (
                 "overlay('abcd' PLACING 'xy' FROM 2)",
-                "/$overlay/trino-varchar-three-v1",
+                "$overlay",
+                vec![text.clone(), text.clone(), number.clone()],
             ),
             (
                 "overlay('abcd' PLACING 'xy' FROM 2 FOR 1)",
-                "/$overlay/trino-varchar-four-v1",
+                "$overlay",
+                vec![text.clone(), text.clone(), number.clone(), number],
             ),
-            ("ltrim('abcd', 'a')", "/ltrim/trino-varchar-codepoints-v1"),
+            (
+                "ltrim('abcd', 'a')",
+                "ltrim",
+                vec![text.clone(), text.clone()],
+            ),
             (
                 "TRIM(TRAILING 'd' FROM CAST('abcd' AS CHAR(4)))",
-                "/rtrim/trino-char-codepoints-v1",
+                "rtrim",
+                vec![character, text],
             ),
         ] {
             let query =
                 novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).unwrap();
             let error = analyze(&query, &EmptyCatalog, "default").unwrap_err();
             assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-            assert!(error.message().contains(overload), "{error}");
+            assert_eq!(
+                error.message(),
+                unavailable_message(name, &arguments),
+                "{expression}"
+            );
+        }
+        for expression in ["format()", "format('abc')"] {
+            assert!(
+                novarocks_sql_parser::parser::parse_query(&format!("SELECT {expression}")).is_err()
+            );
         }
         for expression in [
             "overlay('abcd' PLACING 'xy' FROM 'not a number')",
             "overlay('abcd' PLACING 7 FROM 1)",
             "\"$overlay\"('abcd', 'xy', 2)",
             "ltrim('abcd', 7)",
+            "rtrim('abcd', 'x', 'y')",
             "trim(7 FROM 'abcd')",
             "translate('x', 'y')",
             "lower(7)",
@@ -5546,6 +5476,11 @@ mod tests {
                 error.kind(),
                 AnalyzeErrorKind::TypeMismatch,
                 "{expression}: {error}"
+            );
+            assert!(
+                error
+                    .message()
+                    .contains("Type of first argument to format() must be VARCHAR")
             );
         }
     }
@@ -6348,126 +6283,20 @@ mod tests {
     }
 
     #[test]
-    fn arithmetic_preserves_authored_largeint_and_nullable_null_lifts() {
-        use novarocks_scalar_types::{FunctionValueType, OperatorFunction, ValueLogicalType};
-        let catalog = UnaryInputCatalog {
-            key_type: DataType::FixedSizeBinary(16),
-            nullable: false,
-            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
-        };
-        let expected = FunctionValueType::try_with_logical_type(
-            DataType::FixedSizeBinary(16),
-            true,
-            ValueLogicalType::LargeInt,
-        )
-        .unwrap();
-        for sql in [
-            "select k+1 from unary_input",
-            "select k+NULL from unary_input",
-            "select NULL+k from unary_input",
-            "select k + CASE WHEN TRUE THEN NULL ELSE k END from unary_input",
-        ] {
-            let expression = analyze_projection_expr_with_catalog(
-                sql,
-                &catalog,
-                crate::functions::builtin_sql_function_catalog(),
-            )
-            .unwrap();
-            assert_eq!(expression.value_type, expected, "{sql}");
-            let Some((OperatorFunction::Add, [left, right])) =
-                crate::common::binary_operator::typed_operands(&expression)
-            else {
-                panic!("expected exact selected arithmetic");
-            };
-            let operand = if matches!(left.kind, ExprKind::ColumnRef { .. }) {
-                left
-            } else {
-                right
-            };
-            assert!(matches!(operand.kind, ExprKind::ColumnRef { .. }), "{sql}");
-            assert_eq!(
-                operand.value_type.logical_type(),
-                ValueLogicalType::LargeInt
-            );
-            assert!(!operand.value_type.nullable());
-        }
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let query = novarocks_sql_parser::parser::parse_query("select k+NULL").unwrap();
-        let ast::SetExpr::Select(select) = query.body.as_ref() else {
-            panic!("select");
-        };
-        let ast::SelectItem::SingleColumn(column) = &select.projection[0] else {
-            panic!("arithmetic projection");
-        };
-        let ast::Expr::Binary(binary) = &column.expression else {
-            panic!("arithmetic source");
-        };
-        let null = checked_largeint_null(&control);
-        let mut materialized =
-            crate::compiler::materialized_values::MaterializedSourceBorrow::empty(&query);
-        materialized
-            .insert_context_constant(binary.right.as_ref(), null.clone(), &control)
-            .unwrap();
-        let mut context = logical_context(&control);
-        context.materialized_values = Some(materialized.view());
-        let mut scope = context.new_scope();
-        let required_largeint = expected.clone().with_nullable(false).unwrap();
-        scope.add_column(None, "k", required_largeint.clone());
-        let typed = context.analyze_expr(&column.expression, &scope).unwrap();
-        assert_eq!(typed.value_type, expected);
-        let Some((OperatorFunction::Add, [left, right])) =
-            crate::common::binary_operator::typed_operands(&typed)
-        else {
-            panic!("expected exact selected addition");
-        };
-        assert!(matches!(left.kind, ExprKind::ColumnRef { .. }));
-        assert_eq!(left.value_type, required_largeint);
-        assert_eq!(right.value_type, expected);
-        let ExprKind::Constant(witness) = &right.kind else {
-            panic!("expected original typed NULL");
-        };
-        assert_eq!(witness.ordinal(), null.ordinal());
-        assert_eq!(
-            witness.pool().backing_identity(),
-            null.pool().backing_identity()
-        );
-
-        let expression = analyze_projection_expr_with_catalog(
-            "select element_at([],1)+k from unary_input",
-            &catalog,
-            crate::functions::builtin_sql_function_catalog(),
-        )
-        .unwrap();
-        assert_eq!(expression.value_type, expected);
-        let Some((OperatorFunction::Add, [left, right])) =
-            crate::common::binary_operator::typed_operands(&expression)
-        else {
-            panic!("expected exact selected arithmetic");
-        };
-        assert!(matches!(right.kind, ExprKind::ColumnRef { .. }));
-        let ExprKind::FunctionCall { binding, args, .. } = &left.kind else {
-            panic!("nonliteral NULL must invoke its exact lift owner");
-        };
-        assert_eq!(
-            binding.function_id.as_str(),
-            "builtin.scalar/value_domain_conversion/v1"
-        );
-        assert_eq!(left.value_type, expected);
-        assert_eq!(args.len(), 1);
-        assert_eq!(
-            args[0].value_type,
-            FunctionValueType::new(DataType::Null, true)
-        );
-        assert!(matches!(args[0].kind, ExprKind::FunctionCall { .. }));
+    fn unknown_arguments_keep_operator_specific_ambiguity_and_width() {
         let error = analyze_projection_expr("select NULL+NULL").unwrap_err();
-        assert_eq!(
-            error,
-            "Could not choose a best candidate for arguments (unknown, unknown). Add explicit type casts"
+        assert!(
+            error.contains(
+                "arguments (unknown, unknown). Add explicit type casts. Candidates are: "
+            ),
+            "{error}"
         );
+        assert!(error.contains("(tinyint, tinyint) -> tinyint"), "{error}");
+        assert!(error.contains("interval day"), "{error}");
         let result = analyze_projection_expr("select NULL%NULL").unwrap();
         assert_eq!(
             result.value_type,
-            FunctionValueType::new(DataType::Int8, true)
+            novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true)
         );
     }
 
@@ -6806,11 +6635,11 @@ mod tests {
                 error.kind(),
                 crate::analyze_error::AnalyzeErrorKind::AmbiguousFunctionCall
             );
-            assert_eq!(
-                error.message(),
-                "Could not choose a best candidate for arguments (unknown). Add explicit type casts",
-                "{sql}: {error}"
-            );
+            let message = error.message();
+            assert!(message.starts_with("Could not choose a best candidate for arguments (unknown). Add explicit type casts. Candidates are: "), "{sql}: {error}");
+            assert!(message.contains("(tinyint) -> tinyint"), "{sql}: {error}");
+            assert!(message.contains("interval day"), "{sql}: {error}");
+            assert!(!message.contains("largeint"), "{sql}: {error}");
         }
 
         let expected = novarocks_scalar_types::FunctionValueType::new(DataType::Int16, true);
@@ -7335,7 +7164,7 @@ mod tests {
             };
             assert_eq!(
                 binding.function_id.as_str(),
-                "builtin.scalar/value_domain_conversion/v1"
+                "builtin.scalar/__value_domain_conversion/v1"
             );
             assert!(
                 matches!(&args[0].kind, ExprKind::Literal(LiteralValue::String(text)) if text == &value.to_string())
@@ -7753,7 +7582,7 @@ mod tests {
 
     #[test]
     fn statement_clock_syntax_keeps_the_original_statement_parameters() {
-        use novarocks_functions::builtin::temporal_context::TemporalSyntax;
+        use novarocks_functions::authoring::TemporalSyntax;
         use novarocks_scalar_types::{
             SemanticParameterValue, StatementStartUtc, StatementTimeEnvironment, TimeZoneKey,
         };
@@ -7791,8 +7620,10 @@ mod tests {
             };
             assert!(args.is_empty(), "{spelling}");
             assert_eq!(
-                binding.selected.overload.as_str(),
-                syntax.identity(),
+                binding.selected.overload,
+                novarocks_functions::authoring::ExactPattern::Syntax(syntax)
+                    .identity()
+                    .unwrap(),
                 "{spelling}"
             );
             assert_eq!(
@@ -8300,7 +8131,9 @@ mod tests {
         ] {
             let error = analyze_projection_expr(sql).unwrap_err();
             assert!(
-                error.contains("No matching temporal arithmetic overload"),
+                error.contains("does not accept")
+                    && error.contains("date")
+                    && error.contains("integer"),
                 "{sql}: {error}"
             );
         }
@@ -8964,64 +8797,17 @@ mod tests {
     }
 
     #[test]
-    fn decimal_largeint_add_sub_seal_exact_result_without_operand_retagging() {
-        use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-
-        let largeint = DataType::FixedSizeBinary(16);
+    fn internal_integer_columns_have_no_binary_arithmetic_overload() {
         let catalog = UnaryInputCatalog {
-            key_type: largeint.clone(),
+            key_type: DataType::FixedSizeBinary(16),
             nullable: false,
             logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
         };
-        let expected_largeint =
-            FunctionValueType::try_with_logical_type(largeint, false, ValueLogicalType::LargeInt)
-                .unwrap();
-        let analyze = |sql: &str| {
-            analyze_projection_expr_with_catalog(
-                sql,
-                &catalog,
-                crate::functions::builtin_sql_function_catalog(),
-            )
-        };
-        for op in ["+", "-"] {
-            for reverse in [false, true] {
-                let decimal = "CAST(1.25 AS DECIMAL(38,15))";
-                let (left, right) = if reverse {
-                    ("k", decimal)
-                } else {
-                    (decimal, "k")
-                };
-                let sql = format!("select {left} {op} {right} from unary_input");
-                let expr = analyze(&sql).unwrap();
-                assert_eq!(expr.value_type.data_type(), &DataType::Decimal256(55, 15));
-                let Some((operator, [left, right])) =
-                    crate::common::binary_operator::typed_operands(&expr)
-                else {
-                    panic!("expected selected arithmetic");
-                };
-                assert_eq!(operator.sql(), op);
-                let (source, decimal) = if reverse {
-                    (left, right)
-                } else {
-                    (right, left)
-                };
-                assert!(matches!(source.kind, ExprKind::ColumnRef { .. }));
-                assert_eq!(source.value_type, expected_largeint);
-                assert_eq!(
-                    decimal.value_type.data_type(),
-                    &DataType::Decimal128(38, 15)
-                );
-                assert!(matches!(decimal.kind, ExprKind::Cast { .. }));
-            }
-        }
-        assert_eq!(
-            analyze("select cast(0.000000000000000000000000000000000001 as decimal(38,36)) + k from unary_input")
-                .unwrap()
-                .value_type
-                .data_type(),
-            &DataType::Decimal256(76, 36)
-        );
         for sql in [
+            "select k + 1 from unary_input",
+            "select k - k from unary_input",
+            "select cast(1 as decimal(38,15)) + k from unary_input",
+            "select k - cast(1 as decimal(38,15)) from unary_input",
             "select cast(0 as decimal(38,37)) + k from unary_input",
             "select cast(1 as decimal(38,15)) * k from unary_input",
             "select cast(1 as decimal(38,15)) / k from unary_input",
@@ -9037,7 +8823,7 @@ mod tests {
             assert!(
                 error.message().starts_with("operator ")
                     && error.message().contains("does not accept")
-                    && error.message().contains("FixedSizeBinary(16)"),
+                    && error.message().to_ascii_lowercase().contains("largeint"),
                 "{sql}: {error}"
             );
         }

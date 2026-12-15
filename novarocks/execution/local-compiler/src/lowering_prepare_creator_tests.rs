@@ -20,7 +20,7 @@ use super::*;
 use arrow_array::Array;
 use novarocks_functions::{
     CheckedCallPreparationFailure, CheckedOwnerFailure, FunctionBindingCreationFailure,
-    FunctionBindingError, FunctionSpecializationFailure,
+    FunctionBindingError, FunctionSpecializationFailure, PureKernelAbi,
 };
 use novarocks_local_program::LocalProgram;
 use novarocks_scalar_types::{
@@ -339,10 +339,17 @@ fn preparation(
 fn assert_rand(prepared: &novarocks_functions::PureCallSpecialization) {
     assert_eq!(prepared.source(), PurePreparationSource::Frozen);
     assert_eq!(prepared.implementation().abi, PureKernelAbi::ScalarV1);
-    assert_eq!(
-        prepared.implementation().implementation.as_str(),
-        "builtin.scalar/rand/selected-v1"
-    );
+    let expected = rng_subset();
+    let contract = prepared.call_contract();
+    let installed = expected
+        .installed_overload_observed(
+            contract.function_id(),
+            FunctionKind::Scalar,
+            &contract.selected().overload,
+            &FixtureControl,
+        )
+        .unwrap();
+    assert_eq!(prepared.implementation(), installed.implementation());
     let novarocks_functions::PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
         panic!("actual RAND scalar")
     };

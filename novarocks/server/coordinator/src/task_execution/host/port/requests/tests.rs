@@ -315,8 +315,8 @@ async fn failed_original_owner_replies_to_same_job_without_ordinary_source_ticke
     assert!(
         matches!(seen.as_slice(), [CoordinatorInput::Attempt(message)] if matches!(message.as_ref(),
         novarocks_attempt::input::AttemptInput::Port(message)
-        if matches!(&message.body, novarocks_coordination_types::LogicalToAttemptBody::PreReadyReplacementOwnerFailed {
-            token: actual, failure: actual_failure
+        if matches!(&message.body, novarocks_coordination_types::LogicalToAttemptBody::AuthorizationReply {
+            token: actual, decision: Err(novarocks_coordination_types::logical_port::AttemptAuthorizationFailure::Rejected(actual_failure))
         } if *actual == token(17) && actual_failure == &cause)))
     );
     drop(seen);

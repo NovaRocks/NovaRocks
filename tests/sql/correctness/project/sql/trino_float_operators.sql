@@ -185,3 +185,103 @@ SELECT -NULL;
 -- Reference: untyped_null_positive
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 SELECT +NULL;
+
+-- query 38
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT NULL * CAST(1 AS BIGINT);
+
+-- query 39
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT NULL / CAST(1 AS DOUBLE);
+
+-- query 40
+SELECT NULL * CAST(1 AS INTEGER),
+       typeof(NULL * CAST(1 AS INTEGER));
+
+-- query 41
+SELECT CAST(1 AS DOUBLE) / NULL,
+       typeof(CAST(1 AS DOUBLE) / NULL);
+
+-- query 42
+SELECT INTERVAL '1' DAY / NULL,
+       typeof(INTERVAL '1' DAY / NULL);
+
+-- query 43
+SELECT DATE '2025-01-01' + NULL,
+       typeof(DATE '2025-01-01' + NULL);
+
+-- query 44
+SELECT INTERVAL '1' DAY / CAST(NULL AS INTEGER),
+       typeof(INTERVAL '1' DAY / CAST(NULL AS INTEGER));
+
+-- query 45
+SELECT INTERVAL '1' DAY * DECIMAL '2.5',
+       typeof(INTERVAL '1' DAY * DECIMAL '2.5');
+
+-- query 46
+SELECT DECIMAL '2.5' * INTERVAL '1' DAY,
+       typeof(DECIMAL '2.5' * INTERVAL '1' DAY);
+
+-- query 47
+SELECT INTERVAL '1' DAY * CAST(NULL AS DOUBLE),
+       typeof(INTERVAL '1' DAY * CAST(NULL AS DOUBLE));
+
+-- query 48
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT INTERVAL '1' DAY % 2;
+
+-- query 49
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT DATE '2025-01-01' + 1;
+
+-- query 50
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT DATE '2024-01-31' + INTERVAL '1' HOUR;
+
+-- query 51
+SELECT DATE '2024-01-31' + CAST(NULL AS INTERVAL DAY TO SECOND),
+       typeof(DATE '2024-01-31' + CAST(NULL AS INTERVAL DAY TO SECOND));
+
+-- query 52
+SELECT NULL + INTERVAL '1' DAY,
+       typeof(NULL + INTERVAL '1' DAY);
+
+-- query 53
+SELECT INTERVAL '1' DAY + NULL,
+       typeof(INTERVAL '1' DAY + NULL);
+
+-- query 54
+SELECT NULL + INTERVAL '1' YEAR,
+       typeof(NULL + INTERVAL '1' YEAR);
+
+-- query 55
+SELECT INTERVAL '1' YEAR + NULL,
+       typeof(INTERVAL '1' YEAR + NULL);
+
+-- query 56
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT NULL + INTERVAL '1 00:00:00' DAY TO SECOND;
+
+-- query 57
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT INTERVAL '1 00:00:00' DAY TO SECOND + NULL;
+
+-- query 58
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT NULL + INTERVAL '1-0' YEAR TO MONTH;
+
+-- query 59
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT INTERVAL '1-0' YEAR TO MONTH + NULL;
+
+-- query 60
+SELECT INTERVAL '1' DAY / DECIMAL '2.5',
+       typeof(INTERVAL '1' DAY / DECIMAL '2.5');
+
+-- query 61
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT DECIMAL '2.5' / INTERVAL '1' DAY;
+
+-- query 62
+SELECT CAST(2 AS INTEGER) + DECIMAL '1.25',
+       typeof(CAST(2 AS INTEGER) + DECIMAL '1.25');

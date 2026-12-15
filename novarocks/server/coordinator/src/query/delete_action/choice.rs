@@ -277,7 +277,7 @@ impl GovernedStatementAction for DeleteChoice {
         let attempt = attempt.lock().unwrap_or_else(|poison| poison.into_inner());
         attempt.terminal().map_or_else(
             || {
-                (attempt.phase() == DmlPublicationPhase::DispatchPossible)
+                (attempt.phase() == DmlPublicationPhase::PublicationPossible)
                     .then_some(StatementExternalEffectDisposition::CommitUnknown)
             },
             |terminal| Some(external_effect_from_lake(terminal.disposition())),

@@ -17,7 +17,7 @@
 
 use arrow::datatypes::DataType;
 use novarocks_expression::typing::NodeShape;
-use novarocks_functions::builtin::json_sql::{JsonEncoding, JsonFunction, is_json, is_text};
+use novarocks_functions::json_sql::{JsonEncoding, JsonFunction, is_json, is_text};
 use novarocks_scalar_types::{FunctionValueType, TrinoCastMode, ValueKind};
 use novarocks_sql_parser::ast;
 

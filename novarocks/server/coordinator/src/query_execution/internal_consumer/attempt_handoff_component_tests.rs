@@ -38,8 +38,8 @@ async fn actual_staged_bundle_waits_for_drive_then_claims_once_and_reaches_real_
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn claimed_old_bundle_survives_replacement_and_a_stale_source_cannot_take_the_new_offer() {
-    actual_fixture::claimed_original_bundle_across_new_source().await;
+async fn original_claim_keeps_storage_through_read_and_refuses_another_reservation() {
+    actual_fixture::claimed_original_bundle().await;
 }
 
 // Child tests reuse this original private fixture instead of cloning a driver.

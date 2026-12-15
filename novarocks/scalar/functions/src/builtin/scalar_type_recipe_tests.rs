@@ -639,56 +639,6 @@ fn dynamic_created_validation_first_refusal_and_control_have_no_tail() {
     }
 }
 #[test]
-fn round_created_validation_preserves_declared_scale_and_real_wrapper_loan() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
-    let args = [
-        FunctionArgument::Value {
-            value_type: FunctionValueType::new(DataType::Decimal128(18, 6), false),
-            constant: None,
-        },
-        FunctionArgument::Value {
-            value_type: FunctionValueType::new(DataType::Int32, false),
-            constant: Some(constant_binding_tests::i32(2, false)),
-        },
-    ];
-    for (name, precision) in [("round", 19), ("truncate", 18)] {
-        let bound = catalog
-            .resolve_bound_user(name, FunctionKind::Scalar, request(&args), &Control)
-            .unwrap();
-        let (facts, mut scope) = RequestScope::new(None);
-        created_map_validation(&catalog, &bound, &args, &mut scope, &Control).unwrap();
-        let FunctionResultType::Scalar(result) = &bound.selected.result_type else {
-            panic!("scalar result")
-        };
-        assert_eq!(result.data_type(), &DataType::Decimal128(precision, 6));
-        assert!(!result.nullable());
-        let mut stale = bound.clone();
-        stale.selected.result_type = FunctionResultType::Scalar(FunctionValueType::new(
-            DataType::Decimal128(precision, 2),
-            false,
-        ));
-        assert!(matches!(
-            created_map_validation(&catalog, &stale, &args, &mut scope, &Control),
-            Err(crate::FunctionBindingCreationFailure::Binding(
-                FunctionBindingError::InvalidBinding(_)
-            ))
-        ));
-        drop(scope);
-        assert_eq!(facts.held.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let (facts, mut scope) = RequestScope::new(Some(1));
-        let control = Trace::default();
-        assert!(matches!(
-            created_map_validation(&catalog, &bound, &args, &mut scope, &control),
-            Err(crate::FunctionBindingCreationFailure::Creator(
-                CreatedRefusal::FirstCause
-            ))
-        ));
-        assert_eq!(facts.requests.lock().unwrap().len(), 1);
-        drop(scope);
-        assert_eq!(facts.held.load(std::sync::atomic::Ordering::SeqCst), 0);
-    }
-}
-#[test]
 fn dynamic_created_empty_array_keeps_independent_unknown_declaration_and_real_creator() {
     let catalog = build_builtin_engine_function_catalog().unwrap();
     let item = FunctionValueType::try_with_logical_type(
@@ -815,80 +765,6 @@ fn borrowed_aggregate_created_validation_uses_original_recipe_without_expected_b
         assert_eq!(facts.held.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 }
-#[test]
-fn borrowed_conversion_created_validation_keeps_exact_domains_and_original_control() {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
-    let source = FunctionValueType::try_with_logical_type(
-        DataType::LargeBinary,
-        false,
-        ValueLogicalType::Variant,
-    )
-    .unwrap();
-    let target = FunctionValueType::new(DataType::LargeBinary, false);
-    let args = arguments(&source);
-    let req = FunctionBindingRequest {
-        expected_result_type: Some(&target),
-        ..request(&args)
-    };
-    let bound = catalog
-        .resolve_bound_trusted(
-            super::super::value_conversion::VALUE_CONVERSION_NAME,
-            FunctionKind::Scalar,
-            req,
-            &Control,
-        )
-        .unwrap();
-    let (facts, mut scope) = RequestScope::new(Some(1));
-    let trace = Trace::default();
-    catalog
-        .validate_frozen_selection_with_creator_in(
-            &bound.function_id,
-            bound.kind,
-            &bound.selected,
-            req,
-            &mut scope,
-            &trace,
-        )
-        .unwrap();
-    let calls = trace.calls.lock().unwrap().clone();
-    assert!(!calls.is_empty());
-    assert!(facts.requests.lock().unwrap().is_empty());
-    let mut wrong = bound.selected.clone();
-    wrong.result_type = FunctionResultType::Scalar(source.clone());
-    assert!(matches!(
-        catalog.validate_frozen_selection_with_creator_in(
-            &bound.function_id,
-            bound.kind,
-            &wrong,
-            req,
-            &mut scope,
-            &Control,
-        ),
-        Err(crate::FunctionBindingCreationFailure::Binding(
-            FunctionBindingError::InvalidBinding(_)
-        ))
-    ));
-    for cause in [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ] {
-        for at in [1, calls.len() / 2, calls.len()] {
-            let control = Trace {
-                calls: Mutex::new(Vec::new()),
-                stop: Some((at, cause.clone())),
-            };
-            assert!(matches!(catalog.validate_frozen_selection_with_creator_in(
-                &bound.function_id, bound.kind, &bound.selected, req, &mut scope, &control,
-            ), Err(crate::FunctionBindingCreationFailure::Binding(FunctionBindingError::Control(actual))) if actual == cause));
-            assert_eq!(*control.calls.lock().unwrap(), calls[..at]);
-            assert!(facts.requests.lock().unwrap().is_empty());
-        }
-    }
-    drop(scope);
-    assert_eq!(facts.held.load(std::sync::atomic::Ordering::SeqCst), 0);
-}
-
 #[test]
 fn factory_validation_keeps_original_headers_before_scope_and_primary_refusal_without_tail() {
     use novarocks_scalar_types::{ValueSchemaCreationFactory, ValueSchemaScopeBeginFailure};

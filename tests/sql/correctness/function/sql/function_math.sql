@@ -181,11 +181,10 @@ SELECT parse_data_size('100000000000000000000000000000000000000B');
 SELECT parse_presto_data_size('170141183460469231731687303715884105727B');
 
 -- query 28
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT parse_data_size('170141183460469231731687303715884105728B');
 
 -- query 29
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
 SELECT TRY(parse_presto_data_size('170141183460469231731687303715884105728B'));
 
 -- query 30
@@ -195,3 +194,114 @@ SELECT id,
        pow(CAST(id AS DOUBLE), CAST(bits % 3 AS DOUBLE)) AS alias_powered
 FROM ${case_db}.numeric_text_inputs
 ORDER BY id;
+
+-- query 31
+-- @skip_result_check=true
+INSERT INTO ${case_db}.numeric_text_inputs VALUES
+    (5, NULL, NULL, NULL, NULL, '170141183460469231731687303715884105728B', NULL),
+    (6, NULL, NULL, NULL, NULL, '100000000000000000000000000000000000000B', NULL);
+
+-- query 32
+SELECT id, TRY(parse_data_size(size_text)) AS bytes
+FROM ${case_db}.numeric_text_inputs ORDER BY id;
+
+-- query 33
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT parse_data_size(size_text)
+FROM ${case_db}.numeric_text_inputs WHERE id = 5;
+
+-- query 34
+SELECT id,
+       IF(id = 5,
+          TRY(parse_data_size('170141183460469231731687303715884105728B')),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
+
+-- query 35
+SELECT id,
+       IF(id = 5,
+          parse_data_size('170141183460469231731687303715884105728B'),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
+
+-- query 36
+SELECT id,
+       IF(id = 5,
+          TRY(parse_data_size('170141183460469231731687303715884105728B')),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
+
+-- query 37
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT id,
+       IF(id = 5,
+          parse_data_size('170141183460469231731687303715884105728B'),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
+
+-- query 38
+SELECT id, TRY(parse_presto_data_size(size_text)) AS bytes
+FROM ${case_db}.numeric_text_inputs ORDER BY id;
+
+-- query 39
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT parse_presto_data_size(size_text)
+FROM ${case_db}.numeric_text_inputs WHERE id = 5;
+
+-- query 40
+SELECT id,
+       IF(id = 5,
+          TRY(parse_presto_data_size('170141183460469231731687303715884105728B')),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
+
+-- query 41
+SELECT id,
+       IF(id = 5,
+          parse_presto_data_size('170141183460469231731687303715884105728B'),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id < 5 ORDER BY id;
+
+-- query 42
+SELECT id,
+       IF(id = 5,
+          TRY(parse_presto_data_size('170141183460469231731687303715884105728B')),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
+
+-- query 43
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT id,
+       IF(id = 5,
+          parse_presto_data_size('170141183460469231731687303715884105728B'),
+          DECIMAL '0') AS bytes
+FROM ${case_db}.numeric_text_inputs WHERE id <= 5 ORDER BY id;
+
+-- query 44
+SELECT id, r >= 0 AND r < 99 AS in_range
+FROM (SELECT id, rand(n) AS r FROM ${case_db}.numeric_text_inputs) t
+WHERE id = 3;
+
+-- query 45
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, r >= 0 AND r < 99 AS in_range
+FROM (SELECT id, rand(n) AS r FROM ${case_db}.numeric_text_inputs) t
+WHERE id = 2;
+
+-- query 46
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, greatest(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 2;
+
+-- query 47
+SELECT id, greatest(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 3;
+
+-- query 48
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, least(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 2;
+
+-- query 49
+SELECT id, least(CAST(NULL AS BIGINT), rand(n)) AS result
+FROM ${case_db}.numeric_text_inputs WHERE id = 3;

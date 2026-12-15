@@ -117,7 +117,6 @@ impl Fixture {
             scope,
             parent,
             links: LogicalAttemptLinks::new(
-                2,
                 wake,
                 Arc::new(|original| std::panic::resume_unwind(original)),
             ),
@@ -521,7 +520,7 @@ fn child_removal_and_loan_return_still_wait_for_the_same_original_header_pin() {
 }
 
 /// A real observer callback may inspect the inventory immediately. This also
-/// checks that notifications never execute while either custody lock is held.
+/// checks that notifications never execute while the custody lock is held.
 struct InventoryWake {
     links: std::sync::Weak<LogicalAttemptLinks>,
     count: AtomicUsize,
@@ -532,7 +531,6 @@ impl Wake for InventoryWake {
     }
     fn wake_by_ref(self: &Arc<Self>) {
         let links = self.links.upgrade().expect("live original inventory");
-        assert!(links.routes.try_lock().is_ok(), "routing lock released");
         for slot in &links.slots {
             assert!(slot.state.try_lock().is_ok(), "custody lock released");
         }

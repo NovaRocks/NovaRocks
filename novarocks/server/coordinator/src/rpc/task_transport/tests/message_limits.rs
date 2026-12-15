@@ -117,7 +117,6 @@ fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([0x72; 16]).unwrap(),
             fragment,
-
             pruning,
             constants: p::ConstantPools::empty(),
             cuts: p::FragmentCuts::default(),
@@ -168,9 +167,7 @@ fn minimum_windows(limits: TransportMessageLimits) -> TransportBudget {
         initial.max_query_backend_queued_operations(),
         windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes,
         initial.max_backend_queued_operations(),
-        windows.ordinary_queued_max_bytes
-            + windows.ordinary_request_max_bytes
-            + windows.control_reserved_bytes,
+        windows.ordinary_queued_max_bytes + windows.ordinary_request_max_bytes,
         initial.coordinator_queue_residence(),
     )
     .unwrap()
@@ -329,8 +326,8 @@ async fn exact_message_limit_with_larger_queued_carrier_fits_minimum_windows() {
     let transport = minimum_windows(limits);
     let windows = RequestWindows::for_transport(transport).unwrap();
     assert_eq!(
-        windows.control_reserved_bytes,
-        windows.control_queued_max_bytes + exact
+        windows.empty_queue_capacity(),
+        windows.ordinary_queued_max_bytes
     );
     let fixture = sink_fixture_with_budget(Loopback::start().await, backend, transport);
     fixture
@@ -394,7 +391,7 @@ async fn an_impossible_queued_carrier_is_rejected_without_reserving_the_original
     let transport = TransportBudget::DEFAULT;
     let capacity = RequestWindows::for_transport(transport)
         .unwrap()
-        .empty_queue_capacity(false);
+        .empty_queue_capacity();
     let fixture = sink_fixture(Loopback::start().await, backend);
     let request = crate::task_execution::intent::TaskOperationQueueRequest::create_task(
         backend,

@@ -757,7 +757,7 @@ impl novarocks_connector_api::connector::StatisticsBindingCpuSource for IcebergM
                     &body.as_ref().expect("original binding source").body,
                     CpuBody::MetadataBinding { .. }
                 ),
-                "foreground binding source cannot dispatch another Statistics phase"
+                "foreground binding source cannot send another Statistics phase"
             );
         }
         self.run();
@@ -845,7 +845,7 @@ impl novarocks_connector_api::connector::StatisticsReadCpuSource for IcebergMeta
             let body = self.state.lock().unwrap_or_else(|p| p.into_inner());
             assert!(
                 matches!(&body.as_ref().expect("original read CPU source").body,CpuBody::Read(read) if matches!(read.phase,2|3)),
-                "Statistics Read input cannot dispatch another metadata/product phase"
+                "Statistics Read input cannot send another metadata/product phase"
             );
         }
         self.run();
@@ -891,7 +891,7 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuSource for IcebergMe
                         | CpuBody::RetainedPartitionSpecs(_)
                 ) || matches!(&body.as_ref().unwrap().body,CpuBody::Read(read) if read.phase<=1
                 ),
-                "metadata source cannot dispatch a Statistics product phase"
+                "metadata source cannot send a Statistics product phase"
             );
         }
         self.run();

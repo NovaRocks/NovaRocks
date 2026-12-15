@@ -1728,7 +1728,7 @@ pub trait ConnectorWriteControl: Send + Sync {
     /// the matching activation and all later `plan_write` calls remain free of
     /// staging, object, catalog, publication, and other external effects until
     /// ControlReady. Providers that cannot prove this must keep the default
-    /// rejection; Coordinator then reports `TopologyRetryUnsupported` for DML.
+    /// rejection. This proof alone does not authorize another attempt.
     fn certify_pre_ready_write_planning(
         &self,
         _request: ConnectorPreReadyWritePlanningRequest,

@@ -34,9 +34,8 @@ use novarocks_expression_types::{
     BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
 };
 use novarocks_functions::{
-    ConstantValidation, ConstantValue, EngineFunctionCatalogBuilder, FunctionArgument, FunctionId,
-    FunctionKind, FunctionOverloadId, InstalledPureKernel, KernelEvaluationControl, KernelFailure,
-    PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
+    ConstantValidation, ConstantValue, FunctionArgument, KernelEvaluationControl, KernelFailure,
+    PureEngineFunctionCatalog,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
@@ -60,55 +59,7 @@ impl KernelEvaluationControl for Control {
 }
 
 fn catalogue() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    for name in ["round", "rand"] {
-        builder
-            .register(
-                actual
-                    .definition(name, FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-    }
-    // This is an explicitly sealed two-family test subset, not Server coverage.
-    let mut manifest = vec![];
-    for (name, overloads) in [
-        ("round", vec!["builtin.scalar/round/dynamic-v1"]),
-        (
-            "rand",
-            vec![
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ],
-        ),
-    ] {
-        let implementation = if name == "round" {
-            "selected-v2"
-        } else {
-            "selected-v1"
-        };
-        for overload in overloads {
-            manifest.push(InstalledPureKernel {
-                function: FunctionId::try_new(format!("builtin.scalar/{name}/v1")).unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: PureImplementationId::try_new(format!(
-                        "builtin.scalar/{name}/{implementation}"
-                    ))
-                    .unwrap(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder.seal_pure(manifest).unwrap()
+    novarocks_builtin_functions::testkit::scalar_subset(&["round", "rand"])
 }
 
 fn author(

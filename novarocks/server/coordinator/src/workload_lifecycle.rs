@@ -119,10 +119,6 @@ pub struct CoordinatorWorkloadGovernanceSnapshot {
     pub admitted_queries: usize,
     pub preparation: usize,
     pub execution: usize,
-    /// Retired attempt observations that still consume their dedicated
-    /// governance allowance. This is observation only; it is never a claim
-    /// about a remote Worker's physical state.
-    pub old_attempts: usize,
     /// Unknown create observations that still consume their dedicated
     /// governance allowance.
     pub unknown_creates: usize,
@@ -285,7 +281,6 @@ fn coordinator_workload_snapshot(
             admitted_queries: workload.admitted_queries,
             preparation: workload.preparation,
             execution: workload.execution,
-            old_attempts: workload.old_attempts,
             unknown_creates: workload.unknown_creates,
             obligations: workload.obligations,
             obligations_settled_with_evidence: workload.obligation_endings.settled_with_evidence,

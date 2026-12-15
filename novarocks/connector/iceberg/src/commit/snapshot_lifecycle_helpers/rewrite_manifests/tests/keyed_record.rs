@@ -300,7 +300,7 @@ async fn staged_rewrite_carries_record_closure_with_base_cas_and_reuses_operatio
     .unwrap();
     let mut sources = Vec::new();
     // Real Avro files feed the production preparer; this is staging evidence,
-    // not a catalog dispatch or backend-runtime publication claim.
+    // not a catalog send or backend-runtime publication claim.
     for index in 0..2 {
         let mut writer = ManifestWriterBuilder::new(
             artifacts

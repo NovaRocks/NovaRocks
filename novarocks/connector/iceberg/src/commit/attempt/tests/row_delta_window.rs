@@ -77,7 +77,7 @@ fn row_delta_intent(
 }
 
 #[tokio::test]
-async fn serializable_window_checks_the_new_base_before_a_second_dispatch() {
+async fn serializable_window_checks_the_new_base_before_a_second_send() {
     let seed = Fixture::new();
     let base = append_state(&seed, seed.metadata(FormatVersion::V3), 2).await;
     let winner = Fixture::new();
@@ -85,8 +85,11 @@ async fn serializable_window_checks_the_new_base_before_a_second_dispatch() {
     let fixture = Fixture::new();
     install_appends(&fixture, &base, 1);
     let intent = row_delta_intent(&fixture, &base, IsolationLevel::Serializable);
-    let publisher =
-        ControlledPublisher::new(&fixture, base, Dispatch::ConflictThen(Box::new(advanced)));
+    let publisher = ControlledPublisher::new(
+        &fixture,
+        base,
+        SendScenario::ConflictThen(Box::new(advanced)),
+    );
     let report = run(
         &fixture.operation,
         &intent,
@@ -130,7 +133,7 @@ async fn snapshot_retry_keeps_its_start_and_reuses_one_new_manifest() {
     let publisher = ControlledPublisher::new(
         &fixture,
         base.clone(),
-        Dispatch::ConflictSequence(vec![advanced, second]),
+        SendScenario::ConflictSequence(vec![advanced, second]),
     );
     let trace = Arc::new(Mutex::new(Vec::new()));
     let report = crate::fs_io::TEST_STORAGE_REQUESTS
@@ -194,12 +197,12 @@ async fn known_catalog_exhaustion_and_unknown_outcomes_keep_distinct_facts() {
         let retained = fixture.directory.path().join("data/compact-0000.parquet");
         std::fs::create_dir_all(retained.parent().unwrap()).unwrap();
         std::fs::write(&retained, b"received staged rows").unwrap();
-        let dispatch = if expect_unknown {
-            Dispatch::Unknown
+        let send = if expect_unknown {
+            SendScenario::Unknown
         } else {
-            Dispatch::ConflictSequence(vec![source.clone()])
+            SendScenario::ConflictSequence(vec![source.clone()])
         };
-        let publisher = ControlledPublisher::new(&fixture, source, dispatch);
+        let publisher = ControlledPublisher::new(&fixture, source, send);
         let report = run(
             &fixture.operation,
             &intent,
@@ -255,7 +258,7 @@ impl Preparer for FormatGuard {
 }
 
 #[tokio::test]
-async fn window_and_format_failures_dispatch_nothing_and_clean_owned_objects() {
+async fn window_and_format_failures_send_nothing_and_clean_owned_objects() {
     for isolation in [IsolationLevel::Serializable, IsolationLevel::Snapshot] {
         let seed = Fixture::new();
         let base = append_state(&seed, seed.metadata(FormatVersion::V2), 2).await;
@@ -279,7 +282,7 @@ async fn window_and_format_failures_dispatch_nothing_and_clean_owned_objects() {
             )
             .unwrap();
         let intent = row_delta_intent(&fixture, &base, isolation);
-        let publisher = ControlledPublisher::new(&fixture, advanced, Dispatch::Commit);
+        let publisher = ControlledPublisher::new(&fixture, advanced, SendScenario::Commit);
         let guard = FormatGuard {
             calls: AtomicUsize::new(0),
             source: FormatVersion::V2,

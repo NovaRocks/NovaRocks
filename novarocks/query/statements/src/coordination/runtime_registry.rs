@@ -614,7 +614,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
         })
     }
 
-    /// Preserve the same NoRecovery consumer in its exact original record.
+    /// Preserve the same consumer in its exact original record.
     /// All receiver inputs are borrowed until the empty stable field is known.
     #[cfg(test)]
     pub(crate) fn retain_internal_consumer_health(

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original attempt terminal priorities. Source ownership, QA recovery policy,
+//! Original attempt terminal priorities. Source ownership,
 //! actual gate settlement and work/capture exit remain with their authors.
 
 use crate::port_output::AttemptTerminal;
@@ -29,64 +29,21 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptRequestToken, AttemptStopReason, MonotonicInstant, SelectedTaskTermination,
 };
-use novarocks_execution_types::{
-    OperationKind, OperationOutcome, ParticipationRef, TaskOperationId,
-};
 use std::time::Duration;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PreReadyObservation {
-    Unknown(WorkerProcessId),
-    RejectedIdentity {
-        task: Option<novarocks_execution_types::TaskIdentity>,
-        participation: ParticipationRef,
-        operation: TaskOperationId,
-        kind: OperationKind,
-    },
-}
-impl PreReadyObservation {
-    pub(crate) fn backend(self) -> WorkerProcessId {
-        match self {
-            Self::Unknown(backend) => backend,
-            Self::RejectedIdentity { participation, .. } => participation.worker_process_id(),
-        }
-    }
-    fn unknown(self) -> bool {
-        matches!(self, Self::Unknown(_))
-    }
-}
 /// Current SAME original owner/operation window. The Core constructs this
 /// directly from its protocol owner, never from a later ACK/renewed duration.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OriginalHorizon {
-    observation: PreReadyObservation,
+    observation: WorkerProcessId,
     remaining: Option<Duration>,
 }
 impl OriginalHorizon {
     pub(crate) fn from_execution(
         execution: &QueryTaskExecution,
-        observation: PreReadyObservation,
+        observation: WorkerProcessId,
     ) -> Self {
-        let remaining = match observation {
-            PreReadyObservation::Unknown(backend) => {
-                execution.pre_ready_observation_remaining(backend)
-            }
-            PreReadyObservation::RejectedIdentity {
-                participation,
-                operation,
-                kind: OperationKind::UpdateParticipation,
-                ..
-            } => execution.rejected_establish_observation_remaining(participation, operation),
-            PreReadyObservation::RejectedIdentity {
-                task: Some(identity),
-                participation,
-                operation,
-                kind: OperationKind::CreateTask,
-            } => {
-                execution.rejected_create_observation_remaining(identity, participation, operation)
-            }
-            PreReadyObservation::RejectedIdentity { .. } => None,
-        };
+        let remaining = execution.pre_ready_observation_remaining(observation);
         Self {
             observation,
             remaining,
@@ -123,14 +80,14 @@ pub(crate) struct TerminalFacts<'a> {
     pub(crate) wake: TerminalWake,
 }
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the terminal turn moves the selected failure directly into the original port effect without a heap allocation"
+)]
 pub(crate) enum TerminalDirective {
     /// An intra-Core action. P09's gate owner performs the pure close and
     /// drives original settlement/withdrawal effects; not a host policy call.
     PrepareConvergence,
-    QueryPermission {
-        request: AttemptRequestToken,
-        refusal: AttemptFailure,
-    },
     ObserveProcess {
         request: AttemptRequestToken,
         original: WorkerProcessId,
@@ -146,7 +103,6 @@ pub(crate) enum ReplyDisposition {
 }
 #[derive(Clone, Copy, Debug)]
 enum ObservationPhase {
-    Permission,
     Process,
     Waiting { expires_at: MonotonicInstant },
     Dormant,
@@ -155,12 +111,12 @@ enum ObservationPhase {
 struct Flight {
     request: AttemptRequestToken,
     issued_at: MonotonicInstant,
-    observation: PreReadyObservation,
+    observation: WorkerProcessId,
 }
 #[derive(Clone, Debug)]
 struct Pending {
     failure: AttemptFailure,
-    observation: Option<PreReadyObservation>,
+    observation: Option<WorkerProcessId>,
     allows_task: bool,
 }
 #[derive(Clone, Debug)]
@@ -179,13 +135,8 @@ pub(crate) struct TerminalController {
     stop: Option<Stop>,
     logical_failed: bool,
     phase: ObservationPhase,
-    // An original MR turn cannot receive a later primary input while its QA
-    // await or exact process read is unresolved. This is a short turn barrier,
-    // never an ever-failed gate on later legal receive turns.
-    decision_turn: Option<PreReadyObservation>,
-    permission: Option<Flight>,
-    permission_watch: Option<Flight>,
-    qualification_changed: bool,
+    // Only a pending process observation blocks the next protocol turn.
+    decision_turn: Option<WorkerProcessId>,
     sample: Option<Flight>,
 }
 impl TerminalController {
@@ -199,18 +150,11 @@ impl TerminalController {
             logical_failed: false,
             phase: ObservationPhase::Dormant,
             decision_turn: None,
-            permission: None,
-            permission_watch: None,
-            qualification_changed: false,
             sample: None,
         }
     }
     pub(crate) fn has_pending_decision(&self) -> bool {
         self.pending.is_some() || self.stop.is_some() || self.preparing_terminal.is_some()
-    }
-
-    pub(crate) fn waiting_for_permission(&self) -> bool {
-        self.permission.is_some()
     }
 
     pub(crate) fn waiting_for_process(&self) -> bool {
@@ -221,7 +165,7 @@ impl TerminalController {
     pub(crate) fn permits_protocol_turn(&self) -> bool {
         self.decision_turn.is_none() && self.preparing_terminal.is_none() && self.selected.is_none()
     }
-    pub(crate) fn observation(&self) -> Option<PreReadyObservation> {
+    pub(crate) fn observation(&self) -> Option<WorkerProcessId> {
         self.pending
             .as_ref()
             .and_then(|pending| pending.observation)
@@ -247,62 +191,9 @@ impl TerminalController {
     }
     /// Only the first pending failure wins, except exact pre-ready Unknown
     /// may refine to a definite original failure. No string/class inference.
-    pub(crate) fn record_execution_failure(
-        &mut self,
-        error: TaskExecutionError,
-        execution: &QueryTaskExecution,
-    ) -> Result<bool, TaskExecutionError> {
-        let window = Self::refusal(&error)
-            .map(|observation| OriginalHorizon::from_execution(execution, observation));
-        self.record(AttemptFailure::TaskProtocol(Box::new(error)), window)
-    }
     pub(crate) fn record_original_failure(
         &mut self,
         failure: AttemptFailure,
-    ) -> Result<bool, TaskExecutionError> {
-        self.record(failure, None)
-    }
-    fn refusal(error: &TaskExecutionError) -> Option<PreReadyObservation> {
-        use novarocks_execution_types::operation::OperationResult;
-        match error {
-            TaskExecutionError::PreReadyEstablishRejected {
-                participation,
-                operation_id,
-                rejection:
-                    OperationResult::Verdict {
-                        outcome: OperationOutcome::IdentityMismatch,
-                        ..
-                    },
-            } => Some(PreReadyObservation::RejectedIdentity {
-                task: None,
-                participation: *participation,
-                operation: *operation_id,
-                kind: OperationKind::UpdateParticipation,
-            }),
-            TaskExecutionError::OperationFailed {
-                task: Some(identity),
-                participation,
-                operation_id,
-                kind: OperationKind::CreateTask,
-                rejection:
-                    OperationResult::Verdict {
-                        outcome: OperationOutcome::IdentityMismatch,
-                        ..
-                    },
-                ..
-            } => Some(PreReadyObservation::RejectedIdentity {
-                task: Some(*identity),
-                participation: *participation,
-                operation: *operation_id,
-                kind: OperationKind::CreateTask,
-            }),
-            _ => None,
-        }
-    }
-    fn record(
-        &mut self,
-        failure: AttemptFailure,
-        window: Option<OriginalHorizon>,
     ) -> Result<bool, TaskExecutionError> {
         if self.selected.is_some() || self.preparing_terminal.is_some() {
             return Ok(false);
@@ -311,13 +202,9 @@ impl TerminalController {
             AttemptFailure::TaskProtocol(error) => {
                 let observation = match error.as_ref() {
                     TaskExecutionError::PreReadyEstablishTransportUnknown { backend } => {
-                        Some(PreReadyObservation::Unknown(*backend))
+                        Some(*backend)
                     }
-                    error => Self::refusal(error).filter(|observation| {
-                        window.is_some_and(|window| {
-                            window.observation == *observation && window.open()
-                        })
-                    }),
+                    _ => None,
                 };
                 (
                     observation,
@@ -339,29 +226,20 @@ impl TerminalController {
                 // The typed exhausted-budget reply and this gate's original
                 // late transport history author the observation. The complete
                 // passive original failure remains retained without a host ref.
-                (
-                    Some(PreReadyObservation::Unknown(
-                        participation.worker_process_id(),
-                    )),
-                    false,
-                )
+                (Some(participation.worker_process_id()), false)
             }
             _ => (None, false),
         };
-        let replace = self.pending.is_none()
-            || (self.observation().is_some_and(PreReadyObservation::unknown)
-                && !observation.is_some_and(PreReadyObservation::unknown));
+        let replace =
+            self.pending.is_none() || (self.observation().is_some() && observation.is_none());
         if !replace {
             return Ok(false);
         }
         self.phase = match observation {
-            Some(PreReadyObservation::Unknown(_)) => ObservationPhase::Process,
-            Some(PreReadyObservation::RejectedIdentity { .. }) => ObservationPhase::Permission,
+            Some(_) => ObservationPhase::Process,
             None => ObservationPhase::Dormant,
         };
         self.decision_turn = None;
-        self.permission_watch = None;
-        self.qualification_changed = false;
         self.pending = Some(Pending {
             failure,
             observation,
@@ -388,8 +266,6 @@ impl TerminalController {
             pending.observation = None;
         }
         self.phase = ObservationPhase::Dormant;
-        self.permission_watch = None;
-        self.qualification_changed = false;
     }
     fn publish(&mut self, terminal: AttemptTerminal<AttemptFailure>) -> TerminalDirective {
         self.selected = Some(terminal.clone());
@@ -440,11 +316,8 @@ impl TerminalController {
         let original_decision_turn = self.decision_turn.is_some();
         if let Some(observation) = self.decision_turn {
             if self
-                .permission
+                .sample
                 .is_some_and(|flight| flight.observation == observation)
-                || self
-                    .sample
-                    .is_some_and(|flight| flight.observation == observation)
             {
                 return Ok(TerminalDirective::Wait);
             }
@@ -456,29 +329,9 @@ impl TerminalController {
                 ));
             }
             if matches!(self.phase, ObservationPhase::Waiting { .. }) {
-                // Preserve the old post-read cancellation check. Gate-ready
-                // late cancellation uses its original cause; otherwise the
-                // immediately-ready waiter retains a definitive rejection.
                 if self.stop.is_some() {
-                    match facts.gate {
-                        GatePreparation::Open => return Ok(TerminalDirective::PrepareConvergence),
-                        GatePreparation::Applying => return Ok(TerminalDirective::Wait),
-                        GatePreparation::Applied { ready: true } => {
-                            self.decision_turn = None;
-                            return Ok(self.finish(self.stop_terminal(), facts.gate, false));
-                        }
-                        GatePreparation::Applied { ready: false } => {
-                            self.decision_turn = None;
-                            let terminal = if observation.unknown() {
-                                self.stop_terminal()
-                            } else {
-                                AttemptTerminal::Failed(
-                                    self.pending.as_ref().unwrap().failure.clone(),
-                                )
-                            };
-                            return Ok(self.finish(terminal, facts.gate, true));
-                        }
-                    }
+                    self.decision_turn = None;
+                    return Ok(self.finish(self.stop_terminal(), facts.gate, true));
                 }
                 self.decision_turn = None;
                 return Ok(TerminalDirective::Wait);
@@ -502,28 +355,24 @@ impl TerminalController {
             && (self.observation().is_some()
                 || matches!(facts.gate, GatePreparation::Applied { ready: true }))
         {
-            let terminal = if matches!(
-                self.observation(),
-                Some(PreReadyObservation::RejectedIdentity { .. })
-            ) {
-                AttemptTerminal::Failed(self.pending.as_ref().unwrap().failure.clone())
-            } else {
-                self.stop_terminal()
-            };
-            return Ok(self.finish(terminal, facts.gate, self.observation().is_some()));
+            return Ok(self.finish(
+                self.stop_terminal(),
+                facts.gate,
+                self.observation().is_some(),
+            ));
         }
         let may_select_task = self
             .pending
             .as_ref()
             .is_none_or(|pending| pending.allows_task)
-            || self.observation().is_some_and(PreReadyObservation::unknown);
+            || self.observation().is_some();
         if !original_decision_turn
             && may_select_task
             && let Some(task) = facts
                 .selected_task
                 .filter(|selected| !selected.detail().is_derived())
         {
-            let force = self.observation().is_some_and(PreReadyObservation::unknown)
+            let force = self.observation().is_some()
                 || self
                     .pending
                     .as_ref()
@@ -537,96 +386,38 @@ impl TerminalController {
                 return Ok(result);
             }
         }
-        if let (Some(observation), ObservationPhase::Waiting { expires_at }) =
-            (self.observation(), self.phase)
-        {
+        if let ObservationPhase::Waiting { expires_at } = self.phase {
             let window = horizon.expect("checked original horizon");
             if facts.wake != TerminalWake::Round
                 && !now.has_reached(expires_at)
-                && !self.qualification_changed
                 && window.open()
                 && self.stop.is_none()
             {
                 return Ok(TerminalDirective::Wait);
             }
-            self.qualification_changed = false;
-            self.phase = if observation.unknown() {
-                ObservationPhase::Process
-            } else {
-                ObservationPhase::Permission
-            };
-        }
-        // In a receive turn QA precedes early cancellation and horizon checks.
-        if let Some(observation @ PreReadyObservation::RejectedIdentity { .. }) = self.observation()
-            && matches!(self.phase, ObservationPhase::Permission)
-            && self.permission.is_none()
-        {
-            self.decision_turn = Some(observation);
-            let Some(request) = request else {
-                return Ok(TerminalDirective::NeedRequestCredit);
-            };
-            self.permission = Some(Flight {
-                request,
-                issued_at: now,
-                observation,
-            });
-            self.permission_watch = self.permission;
-            return Ok(TerminalDirective::QueryPermission {
-                request,
-                refusal: self.pending.as_ref().unwrap().failure.clone(),
-            });
-        }
-        if self.observation().is_some() && self.stop.is_some() {
-            let terminal = if matches!(
-                self.observation(),
-                Some(PreReadyObservation::RejectedIdentity { .. })
-            ) {
-                AttemptTerminal::Failed(self.pending.as_ref().unwrap().failure.clone())
-            } else {
-                self.stop_terminal()
-            };
-            return Ok(self.finish(terminal, facts.gate, true));
+            self.phase = ObservationPhase::Process;
         }
         if let Some(observation) = self.observation() {
-            let window = horizon.expect("checked original horizon");
-            if matches!(observation, PreReadyObservation::RejectedIdentity { .. }) && !window.open()
-            {
-                self.close_observation();
-            } else {
-                match self.phase {
-                    ObservationPhase::Permission if self.permission.is_none() => {
-                        self.decision_turn = Some(observation);
-                        let Some(request) = request else {
-                            return Ok(TerminalDirective::NeedRequestCredit);
-                        };
-                        self.permission = Some(Flight {
-                            request,
-                            issued_at: now,
-                            observation,
-                        });
-                        self.permission_watch = self.permission;
-                        return Ok(TerminalDirective::QueryPermission {
-                            request,
-                            refusal: self.pending.as_ref().unwrap().failure.clone(),
-                        });
-                    }
-                    ObservationPhase::Process if self.sample.is_none() => {
-                        self.decision_turn = Some(observation);
-                        let Some(request) = request else {
-                            return Ok(TerminalDirective::NeedRequestCredit);
-                        };
-                        self.sample = Some(Flight {
-                            request,
-                            issued_at: now,
-                            observation,
-                        });
-                        return Ok(TerminalDirective::ObserveProcess {
-                            request,
-                            original: observation.backend(),
-                        });
-                    }
-                    _ => return Ok(TerminalDirective::Wait),
+            if self.stop.is_some() {
+                return Ok(self.finish(self.stop_terminal(), facts.gate, true));
+            }
+            match self.phase {
+                ObservationPhase::Process if self.sample.is_none() => {
+                    self.decision_turn = Some(observation);
+                    let Some(request) = request else {
+                        return Ok(TerminalDirective::NeedRequestCredit);
+                    };
+                    self.sample = Some(Flight {
+                        request,
+                        issued_at: now,
+                        observation,
+                    });
+                    return Ok(TerminalDirective::ObserveProcess {
+                        request,
+                        original: observation,
+                    });
                 }
+                _ => return Ok(TerminalDirective::Wait),
             }
         }
         if let Some(pending) = self.pending.as_ref() {
@@ -640,43 +431,6 @@ impl TerminalController {
             return Ok(self.finish(self.stop_terminal(), facts.gate, false));
         }
         Ok(TerminalDirective::Wait)
-    }
-    pub(crate) fn permission_changed(&mut self, request: AttemptRequestToken) -> ReplyDisposition {
-        if self.selected.is_some()
-            || self.preparing_terminal.is_some()
-            || !self.permission_watch.is_some_and(|flight| {
-                flight.request == request && self.observation() == Some(flight.observation)
-            })
-        {
-            return ReplyDisposition::Stale;
-        }
-        self.qualification_changed = true;
-        ReplyDisposition::Applied
-    }
-    pub(crate) fn permission_reply(
-        &mut self,
-        request: AttemptRequestToken,
-        allowed: bool,
-    ) -> ReplyDisposition {
-        let Some(flight) = self.permission else {
-            return ReplyDisposition::Stale;
-        };
-        if flight.request != request {
-            return ReplyDisposition::Stale;
-        }
-        self.permission = None;
-        if self.selected.is_some()
-            || self.preparing_terminal.is_some()
-            || self.observation() != Some(flight.observation)
-        {
-            return ReplyDisposition::Stale;
-        }
-        if allowed {
-            self.phase = ObservationPhase::Process;
-        } else {
-            self.close_observation();
-        }
-        ReplyDisposition::Applied
     }
     pub(crate) fn process_reply(
         &mut self,
@@ -693,7 +447,7 @@ impl TerminalController {
         if flight.request != request {
             return Ok(ReplyDisposition::Stale);
         }
-        if flight.observation.backend() != original
+        if flight.observation != original
             || sampled_at < flight.issued_at
             || sampled_at > now
             || window.observation != flight.observation
@@ -715,48 +469,18 @@ impl TerminalController {
             }
             _ => None,
         };
-        match flight.observation {
-            PreReadyObservation::Unknown(_) => {
-                if let Some(replacement) = replacement {
-                    self.pending.as_mut().unwrap().failure = AttemptFailure::BackendReplaced {
-                        original,
-                        replacement,
-                    };
-                    self.close_observation();
-                } else if !window.open() {
-                    self.close_observation();
-                } else {
-                    self.phase = ObservationPhase::Waiting {
-                        expires_at: now
-                            .saturating_add(window.remaining.expect("open original horizon")),
-                    };
-                }
-            }
-            PreReadyObservation::RejectedIdentity {
-                participation,
-                operation,
-                kind,
-                ..
-            } => {
-                if !window.open() {
-                    self.close_observation();
-                } else if let Some(replacement) = replacement {
-                    let pending = self.pending.as_mut().unwrap();
-                    pending.failure = AttemptFailure::PreReadyReplacement {
-                        refusal: Box::new(pending.failure.clone()),
-                        participation,
-                        operation_id: operation,
-                        kind,
-                        replacement,
-                    };
-                    self.close_observation();
-                } else {
-                    self.phase = ObservationPhase::Waiting {
-                        expires_at: now
-                            .saturating_add(window.remaining.expect("open original horizon")),
-                    };
-                }
-            }
+        if let Some(replacement) = replacement {
+            self.pending.as_mut().unwrap().failure = AttemptFailure::BackendReplaced {
+                original,
+                replacement,
+            };
+            self.close_observation();
+        } else if !window.open() {
+            self.close_observation();
+        } else {
+            self.phase = ObservationPhase::Waiting {
+                expires_at: now.saturating_add(window.remaining.expect("open original horizon")),
+            };
         }
         Ok(ReplyDisposition::Applied)
     }
@@ -780,6 +504,9 @@ mod tests {
     };
     use novarocks_coordination_types::AttemptFailureClass;
     use novarocks_execution_types::{AbortCause, TerminationDetail, operation::OperationResult};
+    use novarocks_execution_types::{
+        OperationKind, OperationOutcome, ParticipationRef, TaskOperationId,
+    };
     use std::num::NonZeroU64;
     fn now(ms: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_millis(ms))
@@ -844,7 +571,7 @@ mod tests {
             }
         }))
     }
-    fn window(observation: PreReadyObservation, remaining: Option<u64>) -> OriginalHorizon {
+    fn window(observation: WorkerProcessId, remaining: Option<u64>) -> OriginalHorizon {
         OriginalHorizon {
             observation,
             remaining: remaining.map(Duration::from_millis),
@@ -886,23 +613,6 @@ mod tests {
     ) -> TerminalDirective {
         let facts = facts(controller, success, selected, gate, remaining, wake);
         controller.poll(now(at), facts, request.map(token)).unwrap()
-    }
-    fn record_refusal(
-        controller: &mut TerminalController,
-        create: bool,
-        remaining: u64,
-    ) -> AttemptFailure {
-        let failure = refusal(create);
-        let AttemptFailure::TaskProtocol(error) = &failure else {
-            unreachable!()
-        };
-        let observation = TerminalController::refusal(error).unwrap();
-        assert!(
-            controller
-                .record(failure.clone(), Some(window(observation, Some(remaining))))
-                .unwrap()
-        );
-        failure
     }
     fn selected_failure(directive: TerminalDirective) -> AttemptFailure {
         match directive {
@@ -1168,10 +878,7 @@ mod tests {
         let mut controller = TerminalController::new();
         controller.record_original_failure(unknown(1)).unwrap();
         assert!(!controller.record_original_failure(unknown(2)).unwrap());
-        assert_eq!(
-            controller.observation(),
-            Some(PreReadyObservation::Unknown(backend(1)))
-        );
+        assert_eq!(controller.observation(), Some(backend(1)));
         assert!(controller.record_original_failure(host(3)).unwrap());
         assert!(!controller.record_original_failure(host(4)).unwrap());
         assert!(!controller.record_original_failure(unknown(1)).unwrap());
@@ -1263,477 +970,30 @@ mod tests {
             );
         }
     }
+    // Private controller directives distinguish immediate failure from a process read.
     #[test]
-    fn exact_rejection_requires_qa_before_any_correlated_process_sample() {
-        for create in [false, true] {
+    fn identity_refusal_never_waits_for_a_successor_process() {
+        for create in [true, false] {
             let mut controller = TerminalController::new();
-            let original = record_refusal(&mut controller, create, 100);
-            assert!(
-                matches!(poll(&mut controller,0,false,None,GatePreparation::Open,Some(100),TerminalWake::Round,Some(1)),TerminalDirective::QueryPermission {request,refusal} if request==token(1) && refusal==original)
-            );
-            assert!(controller.sample.is_none());
-            assert_eq!(
-                controller.permission_reply(token(99), true),
-                ReplyDisposition::Stale
-            );
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    1,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(99),
-                    TerminalWake::Continuation,
-                    Some(2)
-                ),
-                TerminalDirective::Wait
-            ));
-            assert_eq!(
-                controller.permission_reply(token(1), true),
-                ReplyDisposition::Applied
-            );
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    2,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(98),
-                    TerminalWake::Continuation,
-                    None
-                ),
-                TerminalDirective::NeedRequestCredit
-            ));
-            assert!(
-                matches!(poll(&mut controller,2,false,None,NOT_READY,Some(98),TerminalWake::Continuation,Some(2)),TerminalDirective::ObserveProcess {request,..} if request==token(2))
-            );
+            let original = refusal(create);
             controller
-                .process_reply(
-                    now(3),
-                    token(2),
-                    backend(1),
-                    now(2),
-                    MembershipObservation::ExactReplacement(backend(2)),
-                    current_window(&controller, Some(97)).unwrap(),
-                )
+                .record_original_failure(original.clone())
                 .unwrap();
-            let failure = selected_failure(poll(
-                &mut controller,
-                3,
-                false,
-                None,
-                NOT_READY,
-                None,
-                TerminalWake::Continuation,
-                None,
-            ));
-            assert!(
-                matches!(failure,AttemptFailure::PreReadyReplacement {refusal,participation,operation_id,kind,replacement} if *refusal==original && participation==part() && operation_id==operation(10) && kind==if create {OperationKind::CreateTask}else{OperationKind::UpdateParticipation} && replacement==backend(2))
+            assert_eq!(controller.observation(), None);
+            assert_eq!(
+                selected_failure(poll(
+                    &mut controller,
+                    0,
+                    false,
+                    None,
+                    NOT_READY,
+                    None,
+                    TerminalWake::Round,
+                    None
+                )),
+                original
             );
-        }
-    }
-    #[test]
-    fn denied_qa_preserves_definitive_failure_and_does_not_open_process_observation() {
-        let mut controller = TerminalController::new();
-        let original = record_refusal(&mut controller, true, 100);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        assert_eq!(
-            controller.permission_reply(token(1), false),
-            ReplyDisposition::Applied
-        );
-        assert!(controller.sample.is_none());
-        assert_eq!(
-            selected_failure(poll(
-                &mut controller,
-                1,
-                false,
-                None,
-                NOT_READY,
-                None,
-                TerminalWake::Continuation,
-                None
-            )),
-            original
-        );
-    }
-    #[test]
-    fn original_rejection_horizon_is_checked_before_and_after_process_sample() {
-        let mut before = TerminalController::new();
-        let original = record_refusal(&mut before, true, 100);
-        poll(
-            &mut before,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        before.permission_reply(token(1), true);
-        assert_eq!(
-            selected_failure(poll(
-                &mut before,
-                100,
-                false,
-                None,
-                NOT_READY,
-                Some(0),
-                TerminalWake::Continuation,
-                None
-            )),
-            original
-        );
-        assert!(before.sample.is_none());
-        let mut after = TerminalController::new();
-        let original = record_refusal(&mut after, true, 100);
-        poll(
-            &mut after,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        after.permission_reply(token(1), true);
-        poll(
-            &mut after,
-            99,
-            false,
-            None,
-            NOT_READY,
-            Some(1),
-            TerminalWake::Continuation,
-            Some(2),
-        );
-        after
-            .process_reply(
-                now(100),
-                token(2),
-                backend(1),
-                now(99),
-                MembershipObservation::ExactReplacement(backend(2)),
-                current_window(&after, Some(0)).unwrap(),
-            )
-            .unwrap();
-        assert_eq!(
-            selected_failure(poll(
-                &mut after,
-                100,
-                false,
-                None,
-                NOT_READY,
-                None,
-                TerminalWake::Continuation,
-                None
-            )),
-            original
-        );
-    }
-    #[test]
-    fn rejection_waits_for_real_change_or_original_horizon_without_periodic_qa_or_process_polling()
-    {
-        let mut controller = TerminalController::new();
-        record_refusal(&mut controller, true, 100);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        assert_eq!(controller.next_deadline(), None);
-        controller.permission_reply(token(1), true);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Continuation,
-            Some(2),
-        );
-        assert_eq!(controller.next_deadline(), None);
-        controller
-            .process_reply(
-                now(1),
-                token(2),
-                backend(1),
-                now(1),
-                MembershipObservation::ExactOriginal,
-                current_window(&controller, Some(99)).unwrap(),
-            )
-            .unwrap();
-        assert_eq!(controller.next_deadline(), Some(now(100)));
-        assert!(matches!(
-            poll(
-                &mut controller,
-                2,
-                false,
-                None,
-                NOT_READY,
-                Some(98),
-                TerminalWake::Continuation,
-                Some(3)
-            ),
-            TerminalDirective::Wait
-        ));
-        for at in [6, 11, 31, 99] {
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    at,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(100 - at),
-                    TerminalWake::Continuation,
-                    Some(3)
-                ),
-                TerminalDirective::Wait
-            ));
-            assert_eq!(controller.next_deadline(), Some(now(100)));
-        }
-        assert!(
-            matches!(poll(&mut controller,99,false,None,NOT_READY,Some(1),TerminalWake::Round,Some(3)),TerminalDirective::QueryPermission {request,..} if request==token(3))
-        );
-        assert_eq!(controller.next_deadline(), None);
-    }
-    #[test]
-    fn real_qa_change_hint_reasks_original_policy_without_granting_permission_or_periodic_wakeup() {
-        let mut controller = TerminalController::new();
-        let original = record_refusal(&mut controller, true, 100);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        controller.permission_reply(token(1), true);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Continuation,
-            Some(2),
-        );
-        controller
-            .process_reply(
-                now(1),
-                token(2),
-                backend(1),
-                now(1),
-                MembershipObservation::ExactOriginal,
-                current_window(&controller, Some(99)).unwrap(),
-            )
-            .unwrap();
-        poll(
-            &mut controller,
-            1,
-            false,
-            None,
-            NOT_READY,
-            Some(99),
-            TerminalWake::Continuation,
-            None,
-        );
-        assert_eq!(
-            controller.permission_changed(token(99)),
-            ReplyDisposition::Stale
-        );
-        assert!(matches!(
-            poll(
-                &mut controller,
-                6,
-                false,
-                None,
-                NOT_READY,
-                Some(94),
-                TerminalWake::Continuation,
-                None
-            ),
-            TerminalDirective::Wait
-        ));
-        assert_eq!(
-            controller.permission_changed(token(1)),
-            ReplyDisposition::Applied
-        );
-        assert!(
-            matches!(poll(&mut controller,6,false,None,NOT_READY,Some(94),TerminalWake::Continuation,Some(3)),TerminalDirective::QueryPermission { request,.. } if request==token(3))
-        );
-        // The hint is not a permission decision, process read or terminal.
-        assert!(controller.sample.is_none());
-        assert!(controller.terminal().is_none());
-        assert_eq!(controller.next_deadline(), None);
-        assert_eq!(
-            controller.permission_changed(token(1)),
-            ReplyDisposition::Stale
-        );
-        assert_eq!(
-            controller.permission_reply(token(3), false),
-            ReplyDisposition::Applied
-        );
-        assert_eq!(
-            selected_failure(poll(
-                &mut controller,
-                7,
-                false,
-                None,
-                NOT_READY,
-                None,
-                TerminalWake::Continuation,
-                None
-            )),
-            original
-        );
-        assert_eq!(
-            controller.permission_changed(token(3)),
-            ReplyDisposition::Stale
-        );
-    }
-    #[test]
-    fn original_qa_change_before_boolean_reply_is_retained_after_current_process_turn_without_self_polling()
-     {
-        let mut controller = TerminalController::new();
-        record_refusal(&mut controller, true, 100);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        assert_eq!(
-            controller.permission_changed(token(1)),
-            ReplyDisposition::Applied
-        );
-        assert!(matches!(
-            poll(
-                &mut controller,
-                1,
-                false,
-                None,
-                NOT_READY,
-                Some(99),
-                TerminalWake::Continuation,
-                Some(2)
-            ),
-            TerminalDirective::Wait
-        ));
-        controller.permission_reply(token(1), true);
-        assert!(matches!(
-            poll(
-                &mut controller,
-                1,
-                false,
-                None,
-                NOT_READY,
-                Some(99),
-                TerminalWake::Continuation,
-                Some(2)
-            ),
-            TerminalDirective::ObserveProcess { .. }
-        ));
-        controller
-            .process_reply(
-                now(2),
-                token(2),
-                backend(1),
-                now(2),
-                MembershipObservation::ExactOriginal,
-                current_window(&controller, Some(98)).unwrap(),
-            )
-            .unwrap();
-        assert!(matches!(
-            poll(
-                &mut controller,
-                2,
-                false,
-                None,
-                NOT_READY,
-                Some(98),
-                TerminalWake::Continuation,
-                None
-            ),
-            TerminalDirective::Wait
-        ));
-        assert!(controller.permits_protocol_turn());
-        assert!(
-            matches!(poll(&mut controller,2,false,None,NOT_READY,Some(98),TerminalWake::Continuation,Some(3)),TerminalDirective::QueryPermission { request,.. } if request==token(3))
-        );
-        controller.permission_reply(token(3), true);
-        poll(
-            &mut controller,
-            2,
-            false,
-            None,
-            NOT_READY,
-            Some(98),
-            TerminalWake::Continuation,
-            Some(4),
-        );
-        controller
-            .process_reply(
-                now(3),
-                token(4),
-                backend(1),
-                now(3),
-                MembershipObservation::ExactOriginal,
-                current_window(&controller, Some(97)).unwrap(),
-            )
-            .unwrap();
-        poll(
-            &mut controller,
-            3,
-            false,
-            None,
-            NOT_READY,
-            Some(97),
-            TerminalWake::Continuation,
-            None,
-        );
-        for at in [4, 8, 40, 99] {
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    at,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(100 - at),
-                    TerminalWake::Continuation,
-                    Some(5)
-                ),
-                TerminalDirective::Wait
-            ));
-            assert_eq!(controller.next_deadline(), Some(now(100)));
+            assert_eq!(controller.next_deadline(), None);
         }
     }
     #[test]
@@ -1798,43 +1058,28 @@ mod tests {
     }
     #[test]
     fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later_seal() {
-        for rejected in [false, true] {
-            let mut controller = TerminalController::new();
-            let original = if rejected {
-                record_refusal(&mut controller, true, 100)
-            } else {
-                controller.record_original_failure(unknown(1)).unwrap();
-                unknown(1)
-            };
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    0,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(100),
-                    TerminalWake::Round,
-                    None
-                ),
-                TerminalDirective::NeedRequestCredit
-            ));
-            assert!(!controller.permits_protocol_turn());
-            assert_eq!(controller.next_deadline(), None);
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    1,
-                    true,
-                    None,
-                    READY,
-                    Some(99),
-                    TerminalWake::Continuation,
-                    None
-                ),
-                TerminalDirective::NeedRequestCredit
-            ));
-            let directive = poll(
+        let mut controller = TerminalController::new();
+        let original = unknown(1);
+        controller
+            .record_original_failure(original.clone())
+            .unwrap();
+        assert!(matches!(
+            poll(
+                &mut controller,
+                0,
+                false,
+                None,
+                NOT_READY,
+                Some(100),
+                TerminalWake::Round,
+                None
+            ),
+            TerminalDirective::NeedRequestCredit
+        ));
+        assert!(!controller.permits_protocol_turn());
+        assert_eq!(controller.next_deadline(), None);
+        assert!(matches!(
+            poll(
                 &mut controller,
                 1,
                 true,
@@ -1842,177 +1087,47 @@ mod tests {
                 READY,
                 Some(99),
                 TerminalWake::Continuation,
-                Some(1),
-            );
-            if rejected {
-                assert!(matches!(
-                    directive,
-                    TerminalDirective::QueryPermission { .. }
-                ));
-                controller.permission_reply(token(1), false);
-            } else {
-                assert!(matches!(
-                    directive,
-                    TerminalDirective::ObserveProcess { .. }
-                ));
-                controller
-                    .process_reply(
-                        now(100),
-                        token(1),
-                        backend(1),
-                        now(100),
-                        MembershipObservation::ExactOriginal,
-                        current_window(&controller, Some(0)).unwrap(),
-                    )
-                    .unwrap();
-            }
-            assert_eq!(
-                selected_failure(poll(
-                    &mut controller,
-                    100,
-                    true,
-                    None,
-                    NOT_READY,
-                    None,
-                    TerminalWake::Continuation,
-                    None
-                )),
-                original
-            );
-        }
-    }
-    #[test]
-    fn original_qa_turn_blocks_later_seal_and_cancel_until_its_original_reply() {
-        for allowed in [false, true] {
-            let mut controller = TerminalController::new();
-            let original = record_refusal(&mut controller, true, 100);
-            controller.observe_stop(AttemptStopReason::Client, host(9));
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    0,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(100),
-                    TerminalWake::Round,
-                    Some(1)
-                ),
-                TerminalDirective::QueryPermission { .. }
-            ));
-            assert!(!controller.permits_protocol_turn());
-            // A caller must not accept later Root/Seal facts across the await.
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    1,
-                    true,
-                    None,
-                    READY,
-                    Some(99),
-                    TerminalWake::Cancellation,
-                    None
-                ),
-                TerminalDirective::Wait
-            ));
-            assert_eq!(
-                controller.permission_reply(token(1), allowed),
-                ReplyDisposition::Applied
-            );
-            assert_eq!(
-                selected_failure(poll(
-                    &mut controller,
-                    1,
-                    true,
-                    None,
-                    NOT_READY,
-                    Some(99),
-                    TerminalWake::Continuation,
-                    None
-                )),
-                original
-            );
-            assert!(controller.sample.is_none());
-        }
-    }
-    #[test]
-    fn process_turn_keeps_positive_cut_before_late_cancel_but_no_positive_runs_original_post_read_check()
-     {
-        for positive in [false, true] {
-            for ready in [false, true] {
-                let mut controller = TerminalController::new();
-                let original = record_refusal(&mut controller, true, 100);
-                poll(
-                    &mut controller,
-                    0,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(100),
-                    TerminalWake::Round,
-                    Some(1),
-                );
-                controller.permission_reply(token(1), true);
-                assert!(matches!(
-                    poll(
-                        &mut controller,
-                        0,
-                        false,
-                        None,
-                        NOT_READY,
-                        Some(100),
-                        TerminalWake::Continuation,
-                        Some(2)
-                    ),
-                    TerminalDirective::ObserveProcess { .. }
-                ));
-                controller.observe_stop(AttemptStopReason::Client, host(9));
-                assert!(matches!(
-                    poll(
-                        &mut controller,
-                        1,
-                        true,
-                        None,
-                        READY,
-                        Some(99),
-                        TerminalWake::Cancellation,
-                        None
-                    ),
-                    TerminalDirective::Wait
-                ));
-                controller
-                    .process_reply(
-                        now(1),
-                        token(2),
-                        backend(1),
-                        now(1),
-                        if positive {
-                            MembershipObservation::ExactReplacement(backend(2))
-                        } else {
-                            MembershipObservation::ExactOriginal
-                        },
-                        current_window(&controller, Some(99)).unwrap(),
-                    )
-                    .unwrap();
-                let selected = selected_failure(poll(
-                    &mut controller,
-                    1,
-                    true,
-                    None,
-                    GatePreparation::Applied { ready },
-                    Some(99),
-                    TerminalWake::Continuation,
-                    None,
-                ));
-                if positive {
-                    assert!(
-                        matches!(selected,AttemptFailure::PreReadyReplacement { refusal, replacement,.. } if *refusal==original && replacement==backend(2))
-                    );
-                } else {
-                    assert_eq!(selected, if ready { host(9) } else { original });
-                }
-            }
-        }
+                None
+            ),
+            TerminalDirective::NeedRequestCredit
+        ));
+        let directive = poll(
+            &mut controller,
+            1,
+            true,
+            None,
+            READY,
+            Some(99),
+            TerminalWake::Continuation,
+            Some(1),
+        );
+        assert!(matches!(
+            directive,
+            TerminalDirective::ObserveProcess { .. }
+        ));
+        controller
+            .process_reply(
+                now(100),
+                token(1),
+                backend(1),
+                now(100),
+                MembershipObservation::ExactOriginal,
+                current_window(&controller, Some(0)).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            selected_failure(poll(
+                &mut controller,
+                100,
+                true,
+                None,
+                NOT_READY,
+                None,
+                TerminalWake::Continuation,
+                None
+            )),
+            original
+        );
     }
     #[test]
     fn no_positive_process_turn_releases_short_barrier_for_later_legal_success() {
@@ -2103,149 +1218,96 @@ mod tests {
     }
     #[test]
     fn original_horizon_wakes_waiting_without_expired_timer_spin() {
-        for rejected in [false, true] {
-            let mut controller = TerminalController::new();
-            let original = if rejected {
-                record_refusal(&mut controller, true, 2)
-            } else {
-                controller.record_original_failure(unknown(1)).unwrap();
-                unknown(1)
-            };
-            let request = if rejected {
-                assert!(matches!(
-                    poll(
-                        &mut controller,
-                        0,
-                        false,
-                        None,
-                        NOT_READY,
-                        Some(2),
-                        TerminalWake::Round,
-                        Some(1)
-                    ),
-                    TerminalDirective::QueryPermission { .. }
-                ));
-                controller.permission_reply(token(1), true);
-                2
-            } else {
-                1
-            };
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    0,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(2),
-                    TerminalWake::Continuation,
-                    Some(request)
-                ),
-                TerminalDirective::ObserveProcess { .. }
-            ));
-            controller
-                .process_reply(
-                    now(1),
-                    token(request),
-                    backend(1),
-                    now(1),
-                    MembershipObservation::ExactOriginal,
-                    current_window(&controller, Some(1)).unwrap(),
-                )
-                .unwrap();
-            assert_eq!(controller.next_deadline(), Some(now(2)));
-            assert!(!controller.permits_protocol_turn());
-            assert!(matches!(
-                poll(
-                    &mut controller,
-                    1,
-                    false,
-                    None,
-                    NOT_READY,
-                    Some(1),
-                    TerminalWake::Continuation,
-                    None
-                ),
-                TerminalDirective::Wait
-            ));
-            assert!(controller.permits_protocol_turn());
-            let directive = poll(
+        let mut controller = TerminalController::new();
+        let original = unknown(1);
+        controller
+            .record_original_failure(original.clone())
+            .unwrap();
+        let request = 1;
+        assert!(matches!(
+            poll(
+                &mut controller,
+                0,
+                false,
+                None,
+                NOT_READY,
+                Some(2),
+                TerminalWake::Continuation,
+                Some(request)
+            ),
+            TerminalDirective::ObserveProcess { .. }
+        ));
+        controller
+            .process_reply(
+                now(1),
+                token(request),
+                backend(1),
+                now(1),
+                MembershipObservation::ExactOriginal,
+                current_window(&controller, Some(1)).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(controller.next_deadline(), Some(now(2)));
+        assert!(!controller.permits_protocol_turn());
+        assert!(matches!(
+            poll(
+                &mut controller,
+                1,
+                false,
+                None,
+                NOT_READY,
+                Some(1),
+                TerminalWake::Continuation,
+                None
+            ),
+            TerminalDirective::Wait
+        ));
+        assert!(controller.permits_protocol_turn());
+        let directive = poll(
+            &mut controller,
+            2,
+            false,
+            None,
+            NOT_READY,
+            Some(0),
+            TerminalWake::Continuation,
+            Some(3),
+        );
+        // Unknown performs its last actual positive read before the
+        // original expired horizon can select the retained failure.
+        assert!(
+            matches!(directive,TerminalDirective::ObserveProcess { request,.. } if request==token(3))
+        );
+        assert_eq!(controller.next_deadline(), None);
+        controller
+            .process_reply(
+                now(2),
+                token(3),
+                backend(1),
+                now(2),
+                MembershipObservation::ExactOriginal,
+                current_window(&controller, Some(0)).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            selected_failure(poll(
                 &mut controller,
                 2,
                 false,
                 None,
                 NOT_READY,
-                Some(0),
+                None,
                 TerminalWake::Continuation,
-                Some(3),
-            );
-            if rejected {
-                assert!(
-                    matches!(directive,TerminalDirective::QueryPermission { request,.. } if request==token(3))
-                );
-                controller.permission_reply(token(3), true);
-                assert_eq!(
-                    selected_failure(poll(
-                        &mut controller,
-                        2,
-                        false,
-                        None,
-                        NOT_READY,
-                        Some(0),
-                        TerminalWake::Continuation,
-                        None
-                    )),
-                    original
-                );
-            } else {
-                // Unknown performs its last actual positive read before the
-                // original expired horizon can select the retained failure.
-                assert!(
-                    matches!(directive,TerminalDirective::ObserveProcess { request,.. } if request==token(3))
-                );
-                assert_eq!(controller.next_deadline(), None);
-                controller
-                    .process_reply(
-                        now(2),
-                        token(3),
-                        backend(1),
-                        now(2),
-                        MembershipObservation::ExactOriginal,
-                        current_window(&controller, Some(0)).unwrap(),
-                    )
-                    .unwrap();
-                assert_eq!(
-                    selected_failure(poll(
-                        &mut controller,
-                        2,
-                        false,
-                        None,
-                        NOT_READY,
-                        None,
-                        TerminalWake::Continuation,
-                        None
-                    )),
-                    original
-                );
-            }
-            assert_eq!(controller.next_deadline(), None);
-        }
+                None
+            )),
+            original
+        );
+        assert_eq!(controller.next_deadline(), None);
     }
     #[test]
     fn sample_predating_its_actual_request_cannot_reuse_cached_positive_replacement() {
         let mut controller = TerminalController::new();
-        record_refusal(&mut controller, true, 100);
-        poll(
-            &mut controller,
-            10,
-            false,
-            None,
-            NOT_READY,
-            Some(90),
-            TerminalWake::Round,
-            Some(1),
-        );
-        controller.permission_reply(token(1), true);
+        controller.record_original_failure(unknown(1)).unwrap();
         poll(
             &mut controller,
             20,
@@ -2291,7 +1353,8 @@ mod tests {
         for rejected in [false, true] {
             let mut controller = TerminalController::new();
             let original = if rejected {
-                record_refusal(&mut controller, true, 100)
+                controller.record_original_failure(refusal(true)).unwrap();
+                refusal(true)
             } else {
                 controller.record_original_failure(unknown(1)).unwrap();
                 unknown(1)
@@ -2317,7 +1380,7 @@ mod tests {
         let original = HostProjectedFailure {
             original: HostFailureRef(NonZeroU64::new(25).unwrap()),
             kind: HostFailureKind::EstablishAuthorization,
-            class: AttemptFailureClass::RecoverableInfrastructure,
+            class: AttemptFailureClass::ExecutionFailure,
             site: AttemptFailureSite::Attempt,
         };
         controller
@@ -2345,10 +1408,7 @@ mod tests {
                 operation_id: operation(1),
             })
             .unwrap();
-        assert_eq!(
-            tagged.observation(),
-            Some(PreReadyObservation::Unknown(backend(1)))
-        );
+        assert_eq!(tagged.observation(), Some(backend(1)));
         let AttemptFailure::EstablishReplayExhausted {
             original: retained, ..
         } = &tagged.pending.as_ref().unwrap().failure
@@ -2359,108 +1419,6 @@ mod tests {
             retained,
             &crate::test_support::logical_failure("original budget refusal")
         ); // Preserve the full original cause without inventing an Operation site.
-    }
-    #[test]
-    fn unqualified_identity_refusal_does_not_invent_an_original_window() {
-        let execution = crate::test_support::execution_with_strict_input();
-        let mut controller = TerminalController::new();
-        let AttemptFailure::TaskProtocol(error) = refusal(true) else {
-            unreachable!()
-        };
-        controller
-            .record_execution_failure(*error, &execution)
-            .unwrap();
-        assert_eq!(controller.observation(), None);
-        assert_eq!(
-            selected_failure(poll(
-                &mut controller,
-                0,
-                false,
-                None,
-                NOT_READY,
-                None,
-                TerminalWake::Round,
-                None
-            )),
-            refusal(true)
-        );
-    }
-    #[test]
-    fn stale_foreign_or_future_samples_do_not_supply_replacement_to_another_refusal() {
-        let mut controller = TerminalController::new();
-        record_refusal(&mut controller, true, 100);
-        let window = current_window(&controller, Some(100)).unwrap();
-        assert_eq!(
-            controller
-                .process_reply(
-                    now(0),
-                    token(9),
-                    backend(1),
-                    now(0),
-                    MembershipObservation::ExactReplacement(backend(2)),
-                    window
-                )
-                .unwrap(),
-            ReplyDisposition::Stale
-        );
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Round,
-            Some(1),
-        );
-        controller.permission_reply(token(1), true);
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            NOT_READY,
-            Some(100),
-            TerminalWake::Continuation,
-            Some(2),
-        );
-        assert!(
-            controller
-                .process_reply(
-                    now(1),
-                    token(2),
-                    backend(3),
-                    now(1),
-                    MembershipObservation::ExactReplacement(backend(2)),
-                    window
-                )
-                .is_err()
-        );
-        assert!(
-            controller
-                .process_reply(
-                    now(1),
-                    token(2),
-                    backend(1),
-                    now(2),
-                    MembershipObservation::ExactReplacement(backend(2)),
-                    window
-                )
-                .is_err()
-        );
-        assert!(controller.sample.is_some());
-        controller
-            .process_reply(
-                now(1),
-                token(2),
-                backend(1),
-                now(1),
-                MembershipObservation::ExactReplacement(backend(1)),
-                window,
-            )
-            .unwrap();
-        assert!(controller.observation().is_some());
-        assert!(matches!(controller.phase, ObservationPhase::Waiting { .. }));
     }
     #[test]
     fn old_unknown_sample_after_definite_refinement_cannot_attach_to_new_refusal_or_resurrect_terminal()
@@ -2477,8 +1435,8 @@ mod tests {
             TerminalWake::Round,
             Some(1),
         );
-        let old = window(PreReadyObservation::Unknown(backend(1)), Some(100));
-        record_refusal(&mut controller, true, 100);
+        let old = window(backend(1), Some(100));
+        controller.record_original_failure(refusal(true)).unwrap();
         assert_eq!(
             controller
                 .process_reply(
@@ -2492,38 +1450,7 @@ mod tests {
                 .unwrap(),
             ReplyDisposition::Stale
         );
-        assert!(matches!(
-            poll(
-                &mut controller,
-                1,
-                false,
-                None,
-                NOT_READY,
-                Some(99),
-                TerminalWake::Round,
-                Some(2)
-            ),
-            TerminalDirective::QueryPermission { .. }
-        ));
         assert!(controller.sample.is_none());
-        controller.observe_stop(AttemptStopReason::Client, host(30));
-        assert!(matches!(
-            poll(
-                &mut controller,
-                1,
-                false,
-                None,
-                NOT_READY,
-                Some(99),
-                TerminalWake::Cancellation,
-                None
-            ),
-            TerminalDirective::Wait
-        ));
-        assert_eq!(
-            controller.permission_reply(token(2), true),
-            ReplyDisposition::Applied
-        );
         let selected = selected_failure(poll(
             &mut controller,
             1,
@@ -2535,10 +1462,6 @@ mod tests {
             None,
         ));
         assert_eq!(selected, refusal(true));
-        assert_eq!(
-            controller.permission_reply(token(2), true),
-            ReplyDisposition::Stale
-        );
         assert_eq!(
             controller.terminal(),
             Some(&AttemptTerminal::Failed(refusal(true)))

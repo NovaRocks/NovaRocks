@@ -85,7 +85,7 @@ impl InstalledPureOwner for CountedOwner {
             .prepare(input, selected, frozen, options, control)?;
         if matches!(defect, Some(FrozenDefect::Evaluation)) {
             let PreparedPureKernel::Scalar(original) = &draft.prepared else {
-                panic!("expected the original ABS scalar kernel");
+                panic!("expected the original identity scalar kernel");
             };
             draft.prepared = PreparedPureKernel::Scalar(Arc::new(WrongFrozenKernel(Arc::clone(
                 original.contract(),
@@ -150,26 +150,26 @@ impl Fixture {
     }
 
     fn with_frozen_defect(frozen_defect: Option<FrozenDefect>) -> Self {
-        let original = crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
+        let original = crate::testkit::catalog_with_text_identity();
         let calls = Arc::new(AtomicUsize::new(0));
         let mut builder = EngineFunctionCatalogBuilder::new();
-        for original in original.definitions() {
-            let mut definition = original.clone();
-            if definition.canonical_name() == "abs" {
-                let attachment = definition.binding.as_mut().unwrap().pure.as_mut().unwrap();
-                attachment.owner = Arc::new(CountedOwner {
-                    original: Arc::clone(&attachment.owner),
-                    calls: Arc::clone(&calls),
-                    frozen_defect,
-                });
-            }
-            builder.register(definition).unwrap();
-        }
+        let mut definition = crate::testkit::identity_scalar(
+            "test_checked_identity",
+            crate::FunctionVisibility::Public,
+            false,
+        );
+        let attachment = definition.binding.as_mut().unwrap().pure.as_mut().unwrap();
+        attachment.owner = Arc::new(CountedOwner {
+            original: Arc::clone(&attachment.owner),
+            calls: Arc::clone(&calls),
+            frozen_defect,
+        });
+        builder.register(definition).unwrap();
         // Keep the negative fixture independent of builtin migration progress:
         // its exact existing Utf8 binder stays real, while missing effect and
         // CPU attachments are explicit test inputs rather than claimed installs.
         let mut metadata_only = original
-            .definition("title_case", FunctionKind::Scalar)
+            .definition("test_text_identity", FunctionKind::Scalar)
             .unwrap()
             .clone();
         metadata_only.canonical_name = METADATA_ONLY.into();
@@ -193,7 +193,7 @@ impl Fixture {
         );
         binding.pure = None;
         builder.register(metadata_only).unwrap();
-        // Actual builtins and one explicit metadata-only negative fixture.
+        // One identity author and one explicit metadata-only negative fixture.
         // No complete pure seal or invented installation inventory.
         let catalog = builder.seal_bound().unwrap();
         let arguments = vec![FunctionArgument::Value {
@@ -202,7 +202,7 @@ impl Fixture {
         }];
         let resolved = catalog
             .resolve_bound_user(
-                "abs",
+                "test_checked_identity",
                 FunctionKind::Scalar,
                 FunctionBindingRequest {
                     arguments: &arguments,
@@ -222,14 +222,14 @@ impl Fixture {
             calls,
         }
     }
-    fn seal_abs(&self) -> PureEngineFunctionCatalog {
+    fn seal_identity(&self) -> PureEngineFunctionCatalog {
         let definition = self
             .catalog
-            .definition("abs", FunctionKind::Scalar)
+            .definition("test_checked_identity", FunctionKind::Scalar)
             .unwrap()
             .clone();
         let binding = definition.binding.as_ref().unwrap();
-        // This local inventory comes from the original installed ABS attachment;
+        // This local inventory comes from the original installed identity attachment;
         // it makes no claim of an independently closed Server manifest.
         let installed = binding
             .pure
@@ -294,7 +294,7 @@ impl Fixture {
 }
 
 #[test]
-fn ordinary_selected_fresh_uses_the_actual_abs_attachment_once_without_a_catalogue_seal() {
+fn ordinary_selected_fresh_uses_the_actual_identity_attachment_once_without_a_catalogue_seal() {
     let fixture = Fixture::new();
     assert!(
         fixture
@@ -313,7 +313,7 @@ fn ordinary_selected_fresh_uses_the_actual_abs_attachment_once_without_a_catalog
     assert_eq!(prepared.implementation().abi, PureKernelAbi::ScalarV1);
     assert_eq!(
         prepared.implementation().implementation.as_str(),
-        "builtin.scalar/abs/selected-v1"
+        "test/identity/v1"
     );
     assert!(Arc::ptr_eq(
         prepared.call_contract().selected_owner(),
@@ -334,7 +334,7 @@ fn ordinary_selected_fresh_uses_the_actual_abs_attachment_once_without_a_catalog
     );
     assert_eq!(
         prepared.call_contract().effects().own_row_error,
-        novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise
+        novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
     );
     assert!(prepared.call_contract().effects().environment.is_empty());
 
@@ -345,7 +345,7 @@ fn ordinary_selected_fresh_uses_the_actual_abs_attachment_once_without_a_catalog
         .register(
             fixture
                 .catalog
-                .definition("abs", FunctionKind::Scalar)
+                .definition("test_checked_identity", FunctionKind::Scalar)
                 .unwrap()
                 .clone(),
         )
@@ -650,7 +650,7 @@ fn selected_fresh_original_controls_cover_success_and_pre_failure_prefixes() {
 #[test]
 fn sealed_frozen_route_keeps_frozen_facts_mandatory_and_never_retries_fresh() {
     let fixture = Fixture::new();
-    let sealed = fixture.seal_abs();
+    let sealed = fixture.seal_identity();
     let fresh = sealed
         .prepare_fresh(
             fixture.input(),
@@ -793,7 +793,7 @@ fn selected_fresh_wrong_abi_and_unknown_identity_keep_real_semantic_failure_with
 fn scalar_testkit_reports_frozen_only_preparation_refusal() {
     use crate::testkit::scalar::{CheckFailure, CheckIssue, CheckOperation};
 
-    let failure = check_frozen_abs("frozen preparation failure", FrozenDefect::Preparation);
+    let failure = check_frozen_identity("frozen preparation failure", FrozenDefect::Preparation);
     let CheckFailure::Check { context, issue } = failure else {
         panic!("expected a frozen preparation failure, got {failure:?}");
     };
@@ -815,7 +815,7 @@ fn scalar_testkit_reports_frozen_only_preparation_refusal() {
 fn scalar_testkit_detects_frozen_only_value_drift_with_an_equal_contract() {
     use crate::testkit::scalar::{CheckFailure, CheckIssue, CheckOperation, RowLocation};
 
-    let failure = check_frozen_abs("frozen evaluation drift", FrozenDefect::Evaluation);
+    let failure = check_frozen_identity("frozen evaluation drift", FrozenDefect::Evaluation);
     let CheckFailure::Check { context, issue } = failure else {
         panic!("expected a comparison failure, got {failure:?}");
     };
@@ -836,16 +836,21 @@ fn scalar_testkit_detects_frozen_only_value_drift_with_an_equal_contract() {
     assert!(detail.contains("99"), "{detail}");
 }
 
-fn check_frozen_abs(name: &str, defect: FrozenDefect) -> crate::testkit::scalar::CheckFailure {
+fn check_frozen_identity(name: &str, defect: FrozenDefect) -> crate::testkit::scalar::CheckFailure {
     use crate::testkit::scalar::{ExpectedRow, ScalarCase, check_scalar};
     use crate::testkit::{CallBinding, CallCase};
     use arrow_array::ArrayRef;
 
     let fixture = Fixture::with_frozen_defect(Some(defect));
-    let catalog = fixture.seal_abs();
-    let call = CallCase::scalar(name, &catalog, CallBinding::User("abs"), &fixture.arguments);
+    let catalog = fixture.seal_identity();
+    let call = CallCase::scalar(
+        name,
+        &catalog,
+        CallBinding::User("test_checked_identity"),
+        &fixture.arguments,
+    );
     let input: ArrayRef = Arc::new(Int32Array::from(vec![-2, -3, 7, 11]));
-    let expected: ArrayRef = Arc::new(Int32Array::from(vec![2, 3, 7, 11]));
+    let expected: ArrayRef = Arc::new(Int32Array::from(vec![-2, -3, 7, 11]));
     let evaluations = [EvaluatedArgument::Column(&input)];
     let ty = FunctionValueType::new(DataType::Int32, false);
     let rows = [const { ExpectedRow::Value }; 4];

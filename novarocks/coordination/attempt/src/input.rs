@@ -259,6 +259,7 @@ impl SendGeneration {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct QueuedInputGrantRef {
     record: NonZeroU64,
+    funded: bool,
     generation: SendGeneration,
     encoded_bytes: usize,
 }
@@ -266,9 +267,22 @@ impl QueuedInputGrantRef {
     pub const fn new(record: NonZeroU64, generation: SendGeneration, encoded_bytes: usize) -> Self {
         Self {
             record,
+            funded: true,
             generation,
             encoded_bytes,
         }
+    }
+    /// A control input names the original measurement, never a WC grant.
+    pub fn control(generation: SendGeneration, encoded_bytes: usize) -> Self {
+        Self {
+            record: NonZeroU64::new(generation.admission_effect().get()).expect("nonzero action"),
+            funded: false,
+            generation,
+            encoded_bytes,
+        }
+    }
+    pub const fn funded(self) -> bool {
+        self.funded
     }
     /// Exact one-item method length authored by the original host codec.
     pub const fn encoded_bytes(self) -> usize {

@@ -19,16 +19,11 @@
 
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionEffect, IdSeed, LogicalExecutionActorId, MonotonicInstant,
-    RecoveryMode,
 };
 use novarocks_execution_types::ParticipationRef;
 use novarocks_execution_types::QueryId;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind};
-use std::{
-    collections::BTreeSet,
-    num::{NonZeroU32, NonZeroUsize},
-    time::Duration,
-};
+use std::{collections::BTreeSet, num::NonZeroUsize, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalConclusion {
@@ -73,7 +68,6 @@ impl RootCarrier {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalPolicy {
-    pub recovery: RecoveryMode,
     pub effect: ExecutionEffect,
     pub output: LogicalOutputMode,
     pub finish: LogicalFinishBoundary,
@@ -90,8 +84,6 @@ pub struct ObservationBudgets {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalBudgets {
-    pub max_attempts: NonZeroU32,
-    pub replacement_reservation_valid_for: Option<Duration>,
     pub remote_cleanup_timeout: Duration,
     /// Admission replay and Establish authorization have independent owners' limits.
     pub admission_issues_per_participation: NonZeroUsize,
@@ -123,12 +115,10 @@ pub enum StartRefusal {
     ForeignActivation,
     ForeignParticipation,
     DuplicateParticipation,
-    ExternalRecovery,
     InvalidLifecyclePolicy,
     InvalidCarrier,
     MissingCarrier,
     MissingPlan,
-    MissingRecoveryWindow,
     EmptyObservationBudget,
 }
 
@@ -148,11 +138,6 @@ impl LogicalStart {
             if !seen.insert(*participation) {
                 return Err(StartRefusal::DuplicateParticipation);
             }
-        }
-        if self.policy.effect == ExecutionEffect::External
-            && self.policy.recovery != RecoveryMode::NoRecovery
-        {
-            return Err(StartRefusal::ExternalRecovery);
         }
         if let Some(carrier) = self.policy.root_carrier {
             carrier.validate()?;
@@ -174,14 +159,6 @@ impl LogicalStart {
             }
             (LogicalOutputMode::CompletionOnly, LogicalFinishBoundary::TaskCompletion) => {}
             _ => return Err(StartRefusal::InvalidLifecyclePolicy),
-        }
-        if self.policy.recovery == RecoveryMode::RestartAttemptBeforeVisibility
-            && self
-                .budgets
-                .replacement_reservation_valid_for
-                .is_none_or(|v| v.is_zero())
-        {
-            return Err(StartRefusal::MissingRecoveryWindow);
         }
         if self.budgets.observation.diagnostics.is_zero()
             || self.budgets.observation.convergence.is_zero()

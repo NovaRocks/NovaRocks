@@ -56,7 +56,6 @@ pub(crate) struct LogicalAttemptBindingCell {
         novarocks_control_runtime_core::identity::ScopedWorkRef,
     )>,
     bound: OnceLock<Arc<BoundLogicalPorts>>,
-    closed: crate::task_execution::host::port::abort::ClosedParticipations,
     retain_profile: bool,
     lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
 }
@@ -69,8 +68,7 @@ pub(crate) struct BoundLogicalPorts {
     pub(crate) registration: ActorRegistration,
     pub(crate) inputs: Arc<LogicalInputBank>,
     pub(crate) links: Arc<LogicalAttemptLinks>,
-    pub(crate) closed: crate::task_execution::host::port::abort::ClosedParticipations,
-    rows: Vec<Mutex<Option<Arc<OriginalAttemptObservation>>>>,
+    observation: Mutex<Option<Arc<OriginalAttemptObservation>>>,
     retain_profile: bool,
     lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
 }
@@ -166,7 +164,6 @@ impl LogicalAttemptBindingCell {
             original_failure_probe: OnceLock::new(),
             #[cfg(test)]
             original_failure_trigger: OnceLock::new(),
-            closed: crate::task_execution::host::port::abort::ClosedParticipations::new(),
             retain_profile,
             lifecycle,
         })
@@ -217,11 +214,6 @@ impl LogicalAttemptBindingCell {
             original.local_resources_exited,
         )))
     }
-    pub(crate) fn closed_participations(
-        &self,
-    ) -> crate::task_execution::host::port::abort::ClosedParticipations {
-        self.closed.clone()
-    }
     pub(crate) fn bound(&self) -> Result<Arc<BoundLogicalPorts>, QueryExecutionError> {
         self.bound
             .get()
@@ -252,10 +244,7 @@ impl LogicalPortInstaller for LogicalAttemptBindingCell {
             registration: original.registration().clone(),
             inputs: original.inputs(),
             links: original.links(),
-            closed: self.closed.clone(),
-            rows: (0..original.start().budgets.max_attempts.get())
-                .map(|_| Mutex::new(None))
-                .collect(),
+            observation: Mutex::new(None),
             retain_profile: self.retain_profile,
             lifecycle: self.lifecycle.clone(),
         });
@@ -292,7 +281,7 @@ impl BoundLogicalPorts {
         );
         // The original loan supplies the fixed position; a numeric activation
         // never creates a row or acquires another Work/Scope.
-        let slot = &self.rows[original.index()];
+        let slot = &self.observation;
         let mut target = slot.lock().unwrap_or_else(|e| e.into_inner());
         assert!(
             target.is_none(),
@@ -307,15 +296,12 @@ impl BoundLogicalPorts {
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<Arc<OriginalAttemptObservation>, QueryExecutionError> {
-        self.rows
-            .iter()
-            .find_map(|slot| {
-                slot.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_ref()
-                    .filter(|row| row.activation == activation)
-                    .cloned()
-            })
+        self.observation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .filter(|row| row.activation == activation)
+            .cloned()
             .ok_or_else(|| binding_error("original activation has no installed observation row"))
     }
 }

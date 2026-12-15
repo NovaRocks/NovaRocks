@@ -1224,7 +1224,7 @@ impl MvKeyedReadinessExecution {
 #[path = "readiness_tests.rs"]
 mod readiness_tests;
 
-// Only dispatch differs; both paths retain the repository's one algorithm.
+// Only send differs; both paths retain the repository's one algorithm.
 impl ReadinessRepository {
     async fn find_keyed_by_target(
         &self,

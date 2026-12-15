@@ -20,12 +20,10 @@
 //! primitive neither allocates output arrays nor grants their memory ownership.
 
 use arrow_array::{Array, Int8Array, Int16Array, Int32Array, Int64Array};
-use arrow_buffer::i256;
 use arrow_schema::DataType;
 mod decimal;
 mod float;
-mod largeint;
-pub(crate) mod trino_decimal;
+pub mod trino_decimal;
 use novarocks_scalar_types::{
     ArithmeticOperator, CompileCheckpoints, CompileControlError, CompilePhase,
     DecimalOverflowPolicy, ExpressionEffectContext, ExpressionEffects, FunctionValueType,
@@ -157,7 +155,7 @@ impl Error for ArithmeticPrepareError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum SignedWidth {
+pub enum SignedWidth {
     I8,
     I16,
     I32,
@@ -230,9 +228,7 @@ pub enum ArithmeticRowResult {
     Null,
     Signed(i64),
     Float(f64),
-    LargeInt(i128),
     Decimal128(i128),
-    Decimal256(i256),
     RowError(RowDataError),
 }
 
@@ -244,7 +240,6 @@ enum ArithmeticAlgorithm {
         result: SignedWidth,
     },
     Decimal(decimal::DecimalArithmetic),
-    LargeInt(largeint::LargeIntArithmetic),
     Float(float::FloatArithmetic),
 }
 impl ArithmeticAlgorithm {
@@ -262,13 +257,6 @@ impl ArithmeticAlgorithm {
                 }
             }
             Self::Decimal(recipe) => {
-                if left {
-                    recipe.validate_left(array)
-                } else {
-                    recipe.validate_right(array)
-                }
-            }
-            Self::LargeInt(recipe) => {
                 if left {
                     recipe.validate_left(array)
                 } else {
@@ -393,10 +381,6 @@ impl PreparedArithmeticRecipe {
                 &mut work,
             )? {
                 ArithmeticAlgorithm::Decimal(recipe)
-            } else if let Some(recipe) =
-                largeint::LargeIntArithmetic::prepare(operator, left, right, &mut work)?
-            {
-                ArithmeticAlgorithm::LargeInt(recipe)
             } else {
                 return Err(ArithmeticPrepareError::Unsupported.into());
             };
@@ -461,7 +445,6 @@ impl PreparedArithmeticRecipe {
                 ..ExpressionEffects::PURE_VALUE
             },
             ArithmeticAlgorithm::Decimal(recipe) => recipe.own_effects(),
-            ArithmeticAlgorithm::LargeInt(recipe) => recipe.own_effects(),
             ArithmeticAlgorithm::Float(_) => ExpressionEffects::PURE_VALUE,
         }
     }
@@ -535,14 +518,6 @@ impl PreparedArithmeticRecipe {
                     left_ordinal,
                     &mut work,
                 )?,
-                ArithmeticAlgorithm::LargeInt(recipe) => recipe.evaluate_non_null(
-                    left.array().as_ref(),
-                    l,
-                    right.array().as_ref(),
-                    r,
-                    left_ordinal,
-                    &mut work,
-                )?,
                 ArithmeticAlgorithm::Float(_) => {
                     unreachable!("floating arithmetic uses its original CAST scalar entry")
                 }
@@ -563,31 +538,47 @@ pub(crate) fn signed_arithmetic_row(
     r: i64,
     ordinal: usize,
 ) -> ArithmeticRowResult {
-    use ArithmeticOperator::*;
-    match operator {
-        Divide | Modulo if r == 0 => ArithmeticRowResult::RowError(RowDataError::with_reason(
-            ordinal,
-            crate::DataFailureReason::DivisionByZero,
-            "Division by zero",
-        )),
-        Modulo => ArithmeticRowResult::Signed(l.wrapping_rem(r)),
-        Add | Subtract | Multiply | Divide => {
-            let (value, symbol) = match operator {
-                Add => (l.checked_add(r), '+'),
-                Subtract => (l.checked_sub(r), '-'),
-                Multiply => (l.checked_mul(r), '*'),
-                Divide => (l.checked_div(r), '/'),
-                _ => unreachable!("checked signed arithmetic operation"),
-            };
-            match value.filter(|value| width.contains(*value)) {
-                Some(value) => ArithmeticRowResult::Signed(value),
-                None => ArithmeticRowResult::RowError(signed_overflow(l, r, symbol, ordinal)),
+    match width.evaluate(operator, l, r) {
+        Ok(value) => ArithmeticRowResult::Signed(value),
+        Err(error) => ArithmeticRowResult::RowError(error.into_selected_ordinal(ordinal)),
+    }
+}
+
+impl SignedWidth {
+    /// Operands already have the selected signed width. The row driver assigns
+    /// the selected ordinal to any error returned by this value operation.
+    pub fn evaluate(
+        self,
+        operator: ArithmeticOperator,
+        l: i64,
+        r: i64,
+    ) -> Result<i64, RowDataError> {
+        use ArithmeticOperator::*;
+        match operator {
+            Divide | Modulo if r == 0 => Err(RowDataError::with_reason(
+                0,
+                crate::DataFailureReason::DivisionByZero,
+                "Division by zero",
+            )),
+            Modulo => Ok(l.wrapping_rem(r)),
+            Add | Subtract | Multiply | Divide => {
+                let (value, symbol) = match operator {
+                    Add => (l.checked_add(r), '+'),
+                    Subtract => (l.checked_sub(r), '-'),
+                    Multiply => (l.checked_mul(r), '*'),
+                    Divide => (l.checked_div(r), '/'),
+                    _ => unreachable!("checked signed arithmetic operation"),
+                };
+                match value.filter(|value| self.contains(*value)) {
+                    Some(value) => Ok(value),
+                    None => Err(signed_overflow(l, r, symbol)),
+                }
             }
         }
     }
 }
 
-fn signed_overflow(l: i64, r: i64, symbol: char, ordinal: usize) -> RowDataError {
+fn signed_overflow(l: i64, r: i64, symbol: char) -> RowDataError {
     use std::io::Write as _;
 
     // The static prefix, spaces and operator plus two signed i64
@@ -602,11 +593,7 @@ fn signed_overflow(l: i64, r: i64, symbol: char, ordinal: usize) -> RowDataError
     let len = cursor.position() as usize;
     let message =
         std::str::from_utf8(&bytes[..len]).expect("signed arithmetic diagnostic is ASCII");
-    RowDataError::with_reason(
-        ordinal,
-        crate::DataFailureReason::NumericOutOfRange,
-        message,
-    )
+    RowDataError::with_reason(0, crate::DataFailureReason::NumericOutOfRange, message)
 }
 
 pub(crate) fn checked_row(

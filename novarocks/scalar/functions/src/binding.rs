@@ -673,6 +673,24 @@ pub struct ResolvedFunctionBinding {
     pub selected: FunctionBindingSelection,
 }
 
+impl ResolvedFunctionBinding {
+    pub fn selected_comparison(&self) -> Option<novarocks_scalar_types::OperatorFunction> {
+        let FunctionResultType::Scalar(result) = &self.selected.result_type else {
+            return None;
+        };
+        if self.logical_argument_count != 2 || self.selected.aggregate.is_some() {
+            return None;
+        }
+        novarocks_scalar_types::OperatorFunction::selected_comparison(
+            &self.function_id,
+            self.kind,
+            &self.selected.overload,
+            &self.selected.argument_types,
+            result,
+        )
+    }
+}
+
 /// The actual immutable binding author retained by one installed definition.
 /// Pure and scoped operations use this same carrier; the original-dynamic arm
 /// is an explicit staging boundary and grants no scoped-validation capability.
@@ -690,14 +708,7 @@ enum BindingResolverOwnerKind {
     BorrowedMvSignedExtremum(Arc<crate::builtin::mv_extremum_signed_owner::SignedExtremumOwner>),
     BorrowedMvSketch(Arc<crate::builtin::mv_sketch_owner::MvSketchOwner>),
     BorrowedApproximate(Arc<crate::builtin::approximate_owner::ApproximateBinding>),
-    BorrowedConversion(Arc<crate::builtin::value_conversion::ValueConversionResolver>),
-    BorrowedTemporalArithmetic(
-        Arc<crate::builtin::temporal_arithmetic_owner::TemporalArithmeticResolver>,
-    ),
-    BorrowedDateShift(Arc<crate::builtin::date_shift_owner::DateShiftResolver>),
     BorrowedArraySequence(Arc<crate::builtin::array_generation_owner::SequenceResolver>),
-    BorrowedTemporalContext(Arc<crate::builtin::temporal_context::TemporalContextResolver>),
-    BorrowedBinaryOperator(Arc<crate::builtin::binary_operator_owner::BinaryOperatorOwner>),
     BorrowedMembership(Arc<crate::builtin::in_list_owner::InListOwner>),
     CollectionLambda(Arc<crate::builtin::collection_lambda::CollectionLambdaOwner>),
     ArrayOrder(Arc<crate::builtin::array_order_owner::ArrayOrderOwner>),
@@ -761,35 +772,10 @@ impl FunctionBindingResolverOwner {
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedApproximate(owner))
     }
-    pub(crate) fn borrowed_conversion(
-        owner: Arc<crate::builtin::value_conversion::ValueConversionResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedConversion(owner))
-    }
-    pub(crate) fn borrowed_temporal_arithmetic(
-        owner: Arc<crate::builtin::temporal_arithmetic_owner::TemporalArithmeticResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedTemporalArithmetic(owner))
-    }
-    pub(crate) fn borrowed_date_shift(
-        owner: Arc<crate::builtin::date_shift_owner::DateShiftResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedDateShift(owner))
-    }
     pub(crate) fn borrowed_array_sequence(
         owner: Arc<crate::builtin::array_generation_owner::SequenceResolver>,
     ) -> Self {
         Self(BindingResolverOwnerKind::BorrowedArraySequence(owner))
-    }
-    pub(crate) fn borrowed_temporal_context(
-        owner: Arc<crate::builtin::temporal_context::TemporalContextResolver>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedTemporalContext(owner))
-    }
-    pub(crate) fn borrowed_binary_operator(
-        owner: Arc<crate::builtin::binary_operator_owner::BinaryOperatorOwner>,
-    ) -> Self {
-        Self(BindingResolverOwnerKind::BorrowedBinaryOperator(owner))
     }
     pub(crate) fn borrowed_membership(
         owner: Arc<crate::builtin::in_list_owner::InListOwner>,
@@ -809,16 +795,6 @@ impl FunctionBindingResolverOwner {
     ) -> Self {
         Self(BindingResolverOwnerKind::ArrayOrder(owner))
     }
-    #[cfg(any(test, novarocks_dev_controls))]
-    pub(crate) fn fixed_scalar_author(
-        &self,
-    ) -> Option<Arc<crate::builtin::catalogue::BuiltinScalarResolver>> {
-        match &self.0 {
-            BindingResolverOwnerKind::FixedScalar(owner) => Some(owner.clone()),
-            _ => None,
-        }
-    }
-
     /// Fresh FE authoring has no allocation creator. The MV state owners
     /// nevertheless require a loan from the sealed exact binding for it.
     pub(crate) fn requires_checked_preparation(&self) -> bool {
@@ -880,22 +856,7 @@ impl FunctionBindingResolverOwner {
                     BindingResolverOwnerKind::BorrowedApproximate(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedConversion(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedTemporalArithmetic(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedDateShift(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedArraySequence(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedTemporalContext(owner) => owner
-                        .validate_selected(selected, request, control)
-                        .map_err(Into::into),
-                    BindingResolverOwnerKind::BorrowedBinaryOperator(owner) => owner
                         .validate_selected(selected, request, control)
                         .map_err(Into::into),
                     BindingResolverOwnerKind::BorrowedMembership(owner) => owner
@@ -927,12 +888,7 @@ impl FunctionBindingResolverOwner {
             BindingResolverOwnerKind::BorrowedMvExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvSignedExtremum(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMvSketch(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedConversion(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedTemporalArithmetic(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedDateShift(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedArraySequence(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedTemporalContext(owner) => owner.as_ref(),
-            BindingResolverOwnerKind::BorrowedBinaryOperator(owner) => owner.as_ref(),
             BindingResolverOwnerKind::BorrowedMembership(owner) => owner.as_ref(),
             BindingResolverOwnerKind::CollectionLambda(owner) => owner.as_ref(),
             BindingResolverOwnerKind::ArrayOrder(owner) => owner.as_ref(),

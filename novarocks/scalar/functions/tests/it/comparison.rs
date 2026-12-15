@@ -1567,7 +1567,7 @@ fn composite_array_comparison_distinguishes_ieee_equality_identity_and_member_nu
     );
 }
 
-fn composite_map(keys: [[Option<i64>; 1]; 2], values: [i64; 2]) -> ArrayRef {
+pub(super) fn composite_map(keys: [[Option<i64>; 1]; 2], values: [i64; 2]) -> ArrayRef {
     use arrow_buffer::OffsetBuffer;
     use arrow_schema::Field;
     let keys: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(
@@ -1629,6 +1629,27 @@ fn composite_map_comparison_separates_row_error_from_null_and_retires_scratch() 
     let ordinary = composite_recipe(Equal, &left, &reordered);
     assert!(!ordinary.nullable_result());
     assert!(ordinary.may_raise_row_error());
+    let control = CompileControl::default();
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &control,
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    assert!(
+        PreparedCompositeComparisonRecipe::equal_may_raise_row_error_observed(
+            ordinary.left_type(),
+            &mut work
+        )
+        .unwrap()
+    );
+    assert!(
+        !PreparedCompositeComparisonRecipe::equal_may_raise_row_error_observed(
+            &ty(DataType::Int64, true),
+            &mut work
+        )
+        .unwrap()
+    );
+    work.finish().unwrap();
     assert!(ordinary.requires_allocator());
 
     let host = Arc::new(ComparisonTestHost::default());
@@ -1670,4 +1691,56 @@ fn composite_map_comparison_separates_row_error_from_null_and_retires_scratch() 
     );
     drop(allocator);
     assert_eq!(host.live_blocks.load(Relaxed), 0);
+}
+
+#[test]
+fn operator_candidate_nullability_matches_the_selected_predicate_without_preparing_keys() {
+    use novarocks_scalar_types::{CompileCheckpoints, OperatorFunction as Op};
+    let required = ty(DataType::Int64, false);
+    let unknown = ty(DataType::Null, false);
+    let optional = ty(DataType::Int64, true);
+    let list = |t, nullable| {
+        ty(
+            DataType::List(Arc::new(arrow_schema::Field::new("item", t, nullable))),
+            false,
+        )
+    };
+    let small = list(DataType::Int8, false);
+    let large = list(DataType::Int64, true);
+    let floating = ty(DataType::Float64, true);
+    let row = ty(
+        DataType::Struct(vec![arrow_schema::Field::new("field", DataType::Int64, true)].into()),
+        false,
+    );
+    let control = CompileControl::default();
+    for (op, pair, expected) in [
+        (Op::Equal, [&required, &required], false),
+        (Op::Equal, [&unknown, &unknown], true),
+        (Op::NotEqual, [&required, &optional], true),
+        (Op::GreaterThan, [&optional, &required], true),
+        (Op::Equal, [&small, &large], true),
+        (Op::NotEqual, [&small, &small], false),
+        (Op::Equal, [&row, &row], true),
+        (Op::Identical, [&row, &row], false),
+        (Op::Distinct, [&floating, &floating], false),
+        (Op::SubqueryFloatEqual, [&floating, &floating], true),
+    ] {
+        let mut work =
+            CompileCheckpoints::try_new(&control, CompilePhase::FunctionSpecialization).unwrap();
+        assert_eq!(
+            PreparedOperatorComparison::result_nullable_observed(op, pair, &mut work).unwrap(),
+            expected
+        );
+        work.finish().unwrap();
+        assert_eq!(
+            PreparedOperatorComparison::try_new(op, pair, &control)
+                .unwrap()
+                .nullable_result(),
+            expected
+        );
+    }
+    assert!(matches!(
+        PreparedOperatorComparison::try_new(Op::LessThan, [&row, &row], &control),
+        Err(FunctionBindingError::NoMatchingOverload)
+    ));
 }

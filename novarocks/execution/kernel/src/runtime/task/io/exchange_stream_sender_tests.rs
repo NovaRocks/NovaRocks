@@ -16,7 +16,7 @@
 // under the License.
 
 #[cfg(novarocks_dev_controls)]
-use super::super::exchange::ExchangeDispatchTestHold;
+use super::super::exchange::ExchangeSendTestHold;
 use super::*;
 use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDeliveryCallback, ExchangeDemandCallback, ExchangeGrantWake,
@@ -69,9 +69,9 @@ struct Scripted {
     normal_closes: Mutex<Vec<ExchangeNormalCloseAccepted>>,
     normal_close_reentry: Mutex<Option<Weak<ExchangeStreamSender>>>,
     #[cfg(novarocks_dev_controls)]
-    hold_dispatch: AtomicBool,
+    hold_send: AtomicBool,
     #[cfg(novarocks_dev_controls)]
-    release_dispatch: Arc<Mutex<Option<Retry>>>,
+    release_send: Arc<Mutex<Option<Retry>>>,
     #[cfg(novarocks_dev_controls)]
     sealed_backlogs: Mutex<Vec<(ExchangeStreamIdentity, usize, usize)>>,
 }
@@ -131,26 +131,23 @@ impl ExchangeFrameTransmitter for Scripted {
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_hold(
+    fn test_send_hold(
         &self,
         _: ExchangeStreamIdentity,
-        phase: ExchangeDispatchTestPhase,
-    ) -> Result<Option<Box<dyn ExchangeDispatchTestHold>>, FailureFact> {
-        Ok((phase == ExchangeDispatchTestPhase::BeforeDemand
-            && self.hold_dispatch.load(Ordering::Acquire))
-        .then(|| {
-            Box::new(ScriptedDispatchHold(self.release_dispatch.clone()))
-                as Box<dyn ExchangeDispatchTestHold>
-        }))
+        phase: ExchangeSendTestPhase,
+    ) -> Result<Option<Box<dyn ExchangeSendTestHold>>, FailureFact> {
+        Ok(
+            (phase == ExchangeSendTestPhase::BeforeDemand
+                && self.hold_send.load(Ordering::Acquire))
+            .then(|| {
+                Box::new(ScriptedSendHold(self.release_send.clone()))
+                    as Box<dyn ExchangeSendTestHold>
+            }),
+        )
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn test_dispatch_backlog_sealed(
-        &self,
-        stream: ExchangeStreamIdentity,
-        units: usize,
-        bytes: usize,
-    ) {
+    fn test_send_backlog_sealed(&self, stream: ExchangeStreamIdentity, units: usize, bytes: usize) {
         self.sealed_backlogs
             .lock()
             .unwrap()
@@ -289,10 +286,10 @@ impl ExchangeFrameTransmitter for Scripted {
 }
 
 #[cfg(novarocks_dev_controls)]
-struct ScriptedDispatchHold(Arc<Mutex<Option<Retry>>>);
+struct ScriptedSendHold(Arc<Mutex<Option<Retry>>>);
 
 #[cfg(novarocks_dev_controls)]
-impl ExchangeDispatchTestHold for ScriptedDispatchHold {
+impl ExchangeSendTestHold for ScriptedSendHold {
     fn run(
         self: Box<Self>,
         _: CancellationToken,
@@ -823,7 +820,7 @@ fn saturated_data_message_falls_back_to_registering_the_same_end() {
             if end.sequence.get() == 2 && end.end_offset == 3)
     }));
     assert_eq!(scheduler.snapshot().calls, 1);
-    assert_eq!(scheduler.snapshot().dispatch.standalone_ends, 1);
+    assert_eq!(scheduler.snapshot().counters.standalone_ends, 1);
     assert_eq!(sender.snapshot().retention.consumed_through, 0);
     call.complete(2);
     assert_eq!(
@@ -979,6 +976,17 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
     let transport = Arc::new(Scripted::default());
     transport.max_data_message.store(8, Ordering::Relaxed);
     let scheduler = scheduler(1);
+    // Observe the cumulative counters before each call returns a verdict.
+    let send_totals = || {
+        let counters = scheduler.snapshot().counters;
+        (
+            counters.data_rpcs,
+            counters.data_units,
+            counters.replay_units,
+            counters.data_wire_bytes,
+            counters.replay_wire_bytes,
+        )
+    };
     let sender = sender(
         transport.clone(),
         scheduler.clone(),
@@ -996,6 +1004,7 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
         }),
     );
     let first = transport.take();
+    assert_eq!(send_totals(), (1, 2, 0, 6, 0));
     assert_eq!(first.frame.receiver.units.len(), 2);
     assert_eq!(first.frame.receiver.units[0].range.start_offset, 0);
     assert_eq!(first.frame.receiver.units[1].range.start_offset, 3);
@@ -1013,10 +1022,12 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
     assert_eq!(sender.snapshot().retention.payload_bytes, 6);
     transport.retry();
     let last = transport.take();
+    assert_eq!(send_totals(), (2, 3, 0, 9, 0));
     assert_eq!(last.frame.receiver.units[0].range.sequence.get(), 3);
     assert_eq!(last.frame.receiver.terminal_end.unwrap().sequence.get(), 4);
     last.complete(1);
     let replay = transport.take();
+    assert_eq!(send_totals(), (3, 4, 1, 12, 3));
     assert_eq!(replay.frame.receiver.units[0].range.sequence.get(), 2);
     assert_eq!(replay.frame.receiver.units[0].payload.as_ptr(), unreleased);
     replay.complete(4);
@@ -1031,7 +1042,7 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
 #[test]
 fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
     let transport = Scripted::granting();
-    transport.hold_dispatch.store(true, Ordering::Release);
+    transport.hold_send.store(true, Ordering::Release);
     let sender = sender(
         transport.clone(),
         scheduler(16),
@@ -1050,7 +1061,7 @@ fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
         &[(sender.config.stream, 2, 6)]
     );
     assert!(transport.demands.lock().unwrap().is_empty());
-    let release = transport.release_dispatch.lock().unwrap().take().unwrap();
+    let release = transport.release_send.lock().unwrap().take().unwrap();
     release();
     let call = transport.take();
     assert_eq!(call.frame.receiver.units.len(), 2);
@@ -1351,7 +1362,7 @@ fn a_many_stream_query_does_not_take_the_single_stream_querys_turn() {
 }
 
 #[test]
-fn shared_scheduler_dispatches_the_next_query_under_its_own_observation() {
+fn shared_scheduler_sends_for_the_next_query_under_its_own_observation() {
     use novarocks_memory::attribution::AttributingAllocator;
     use novarocks_memory::lane::RecordRef;
     use std::alloc::{GlobalAlloc, Layout, System};

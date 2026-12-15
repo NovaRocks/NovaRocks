@@ -112,6 +112,10 @@ impl MvPhase {
         self.delete_verification
     }
 
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(super) const fn assembly_installed(&self) -> bool {
+        self.assembly_installed
+    }
     pub(super) fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.health
             .clone()

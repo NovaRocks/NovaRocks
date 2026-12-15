@@ -1988,7 +1988,7 @@ mod lifecycle_tests {
     #[cfg(unix)]
     impl TrinoSetupPeer {
         fn start() -> Self {
-            Self::start_with_management("200 OK", 5, Some(SETUP_PROCESS_ID))
+            Self::start_with_management("200 OK", 6, Some(SETUP_PROCESS_ID))
         }
 
         fn start_with_management(
@@ -2401,12 +2401,12 @@ mod lifecycle_tests {
         for (status, version, process_id, diagnostic) in [
             (
                 "403 Forbidden",
-                5,
+                6,
                 Some(SETUP_PROCESS_ID),
                 "returned HTTP 403",
             ),
-            ("200 OK", 4, Some(SETUP_PROCESS_ID), "schema"),
-            ("200 OK", 5, None, "omitted coordinator process_id"),
+            ("200 OK", 5, Some(SETUP_PROCESS_ID), "schema"),
+            ("200 OK", 6, None, "omitted coordinator process_id"),
         ] {
             let peer = TrinoSetupPeer::start_with_management(status, version, process_id);
             let proof = load(peer.port, SETUP_PROCESS_ID);

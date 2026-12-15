@@ -18,123 +18,27 @@
 //! Original hidden value conversion bindings through the checked unit compiler.
 
 use super::{
-    Fixture, Shape, argument, catalogue, compile_project_unit, fixture_constant_policy,
-    project_port, unit_draft,
+    Fixture, argument, compile_project_unit, fixture_constant_policy, project_port, unit_draft,
 };
 use crate::testkit::{ClaimAuthor, HarnessControl, add_call};
 use arrow::datatypes::DataType;
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, RootScope, ValueId};
 use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingRequest, FunctionId,
-    FunctionKind, FunctionOverloadId, FunctionResultType, InstalledPureKernel,
-    PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-    builtin::value_conversion::{
-        ARRAY_COMMON_COERCION, VALUE_CONVERSION_NAME, resolve_array_common_coercion_binding,
-        value_conversion_definition,
-    },
+    FunctionBindingError, FunctionBindingRequest, FunctionKind, FunctionResultType,
+    PureEngineFunctionCatalog,
+    value_conversion::{VALUE_CONVERSION_NAME, resolve_array_common_coercion_binding},
 };
 use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType, ValueLogicalType};
 use std::collections::BTreeMap;
 
 fn conversion_catalogue() -> PureEngineFunctionCatalog {
-    let actual = catalogue(Shape::Decimal);
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut manifest = Vec::new();
-    for (name, overloads, abi) in [
-        (
-            "if",
-            &["(bool,any<T>,any<T>)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        (
-            "coalesce",
-            &["(any<T>...)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        ("round", &["dynamic-v1"][..], PureKernelAbi::ScalarV1),
-    ] {
-        builder
-            .register(
-                actual
-                    .metadata()
-                    .definition(name, FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-        let implementation = if name == "round" {
-            "selected-v2"
-        } else {
-            "selected-v1"
-        };
-        for overload in overloads {
-            manifest.push(InstalledPureKernel {
-                function: FunctionId::try_new(format!("builtin.scalar/{name}/v1")).unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(format!(
-                        "builtin.scalar/{name}/{overload}"
-                    ))
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new(format!(
-                        "builtin.scalar/{name}/{implementation}"
-                    ))
-                    .unwrap(),
-                    abi,
-                },
-                aggregate_state_format: None,
-            });
-        }
-    }
-    builder
-        .register(value_conversion_definition().unwrap())
-        .unwrap();
-    // This independent installed manifest covers every implementation
-    // of the original hidden definition, without claiming a Server catalogue.
-    for stem in [
-        "array_common_coercion",
-        "operator_decimal_float_coercion",
-        "opaque_to_binary_same_structure",
-        "signed_to_largeint",
-        "boolean_to_largeint",
-        "decimal128_to_largeint",
-        "decimal256_to_largeint",
-        "float32_to_largeint_null_invalid",
-        "float64_to_largeint_null_invalid",
-        "largeint_to_signed_null_overflow",
-        "largeint_to_decimal_exact",
-        "largeint_to_float_round",
-        "largeint_to_utf8_text",
-        "utf8_to_largeint_null_invalid",
-        "null_to_typed_nullable",
-        "temporal",
-        "temporal_widen",
-        "temporal_zone",
-        "temporal_clock",
-        "try_temporal",
-        "try_temporal_zone",
-        "try_temporal_clock",
-        "nested_temporal_write_assignment",
-    ] {
-        manifest.push(InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/value_domain_conversion/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(format!(
-                    "builtin.scalar/value_domain_conversion/{stem}/v1"
-                ))
-                .unwrap(),
-                implementation: PureImplementationId::try_new(format!(
-                    "builtin.scalar/value_domain_conversion/{stem}/selected-v1"
-                ))
-                .unwrap(),
-                abi: PureKernelAbi::ScalarV1,
-            },
-            aggregate_state_format: None,
-        });
-    }
-    builder.seal_pure(manifest).unwrap()
+    novarocks_builtin_functions::testkit::scalar_subset(&[
+        "if",
+        "coalesce",
+        "round",
+        VALUE_CONVERSION_NAME,
+    ])
 }
 
 pub fn nominal(carrier: DataType, domain: ValueLogicalType) -> FunctionValueType {
@@ -262,7 +166,14 @@ pub fn array_common_coerced(
     let bound =
         resolve_array_common_coercion_binding(metadata, &arguments[0], &target, &HarnessControl)
             .unwrap();
-    assert_eq!(bound.selected.overload.as_str(), ARRAY_COMMON_COERCION);
+    assert_eq!(
+        bound.selected.overload,
+        novarocks_functions::authoring::ExactPattern::Conversion(
+            novarocks_functions::value_conversion::Conversion::ArrayCommon
+        )
+        .identity()
+        .unwrap()
+    );
     assert_eq!(
         bound.selected.result_type,
         FunctionResultType::Scalar(target.clone())

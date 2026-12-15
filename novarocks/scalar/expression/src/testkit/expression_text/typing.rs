@@ -36,6 +36,8 @@ use novarocks_sql_parser::{Span, ast, canonical_call};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct TextTyping<'a> {
+    #[cfg(test)]
+    pub(super) bigint: Option<(&'static str, i64)>,
     columns: &'a [TextColumn],
     by_name: BTreeMap<String, usize>,
     used: BTreeSet<usize>,
@@ -66,6 +68,8 @@ impl<'a> TextTyping<'a> {
         }
         let functions = context.functions.metadata();
         Ok(Self {
+            #[cfg(test)]
+            bigint: None,
             columns,
             by_name,
             used: BTreeSet::new(),
@@ -162,6 +166,22 @@ impl<'a> TextTyping<'a> {
                         }
                     }
                 }
+                #[cfg(test)]
+                if let Some((name, value)) = self.bigint
+                    && identifier.value.eq_ignore_ascii_case(name)
+                {
+                    let value_type = FunctionValueType::new(DataType::Int64, false);
+                    let constant = crate::testkit::checked_constants::i64(
+                        &value_type,
+                        value,
+                        self.context.constant_policy,
+                    );
+                    return Ok(TextNode::literal(TypedLiteral {
+                        value: LiteralValue::Int(value),
+                        value_type,
+                        constant,
+                    }));
+                }
                 let Some(&ordinal) = self.by_name.get(&identifier.value.to_ascii_lowercase())
                 else {
                     return Err(TextError::UnknownColumn {
@@ -210,7 +230,7 @@ impl<'a> TextTyping<'a> {
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Minus => {
                 let child = self.lower(&unary.expression, work, next)?;
                 let form = negated_integer_form(&child.typing);
-                let operator = crate::typing::negation_operator(&child.typing.value_type);
+                let operator = OperatorFunction::Negation;
                 let mut node =
                     self.type_call(NodeShape::Operator(operator), vec![child], span, work)?;
                 node.typing.form = form;
@@ -234,21 +254,7 @@ impl<'a> TextTyping<'a> {
             ast::Expr::Binary(binary) => {
                 let left = self.lower(&binary.left, work, next)?;
                 let right = self.lower(&binary.right, work, next)?;
-                use novarocks_scalar_types::ArithmeticOperator as A;
-                let operation = match binary.operator {
-                    ast::BinaryOperator::Add => A::Add,
-                    ast::BinaryOperator::Subtract => A::Subtract,
-                    ast::BinaryOperator::Multiply => A::Multiply,
-                    ast::BinaryOperator::Divide => A::Divide,
-                    ast::BinaryOperator::Modulo => A::Modulo,
-                };
-                let operator = crate::typing::temporal_binary_operator(
-                    operation,
-                    &left.typing.value_type,
-                    &right.typing.value_type,
-                )
-                .map_err(|cause| typing_error(cause, span))?
-                .unwrap_or_else(|| syntax_arithmetic(binary.operator));
+                let operator = syntax_arithmetic(binary.operator);
                 self.type_call(NodeShape::Operator(operator), vec![left, right], span, work)
             }
             ast::Expr::AtLocal(node) => {
@@ -272,7 +278,7 @@ impl<'a> TextTyping<'a> {
                 let left = self.qualified_cast(left, left_type, node.left.span(), work)?;
                 let right = self.qualified_cast(right, right_type, node.right.span(), work)?;
                 let difference = self.type_call(
-                    NodeShape::Operator(OperatorFunction::TemporalSubtract),
+                    NodeShape::Operator(OperatorFunction::Subtract),
                     vec![left, right],
                     span,
                     work,
@@ -764,7 +770,7 @@ impl<'a> TextTyping<'a> {
         self.type_call(NodeShape::RowField, vec![base, index], span, work)
     }
 
-    fn type_call(
+    pub(super) fn type_call(
         &self,
         shape: NodeShape<'_>,
         mut children: Vec<TextNode>,
@@ -1148,27 +1154,42 @@ impl TextNode {
                 }
                 let widened_target;
                 let expected_result = if changed && row_constructor {
-                    let original = expected_result.as_ref().ok_or_else(|| typing_error(
-                        TypingError::InvalidShape("ROW constructor lost its original declaration"),
-                        novarocks_sql_parser::SYNTHETIC,
-                    ))?;
-                    widened_target = Some(crate::typing::rebind_row_constructor_result(
-                        original, &request_args, work,
-                    ).map_err(|cause| typing_error(cause, novarocks_sql_parser::SYNTHETIC))?);
+                    let original = expected_result.as_ref().ok_or_else(|| {
+                        typing_error(
+                            TypingError::InvalidShape(
+                                "ROW constructor lost its original declaration",
+                            ),
+                            novarocks_sql_parser::SYNTHETIC,
+                        )
+                    })?;
+                    widened_target = Some(
+                        crate::typing::rebind_row_constructor_result(original, &request_args, work)
+                            .map_err(|cause| {
+                                typing_error(cause, novarocks_sql_parser::SYNTHETIC)
+                            })?,
+                    );
                     widened_target.as_ref()
                 } else if changed
-                    && binding.selected.overload.as_str()
-                        == novarocks_functions::builtin::value_conversion::OPERATOR_DECIMAL_FLOAT_COERCION
+                    && binding.selected.overload
+                        == novarocks_functions::authoring::ExactPattern::Conversion(
+                            novarocks_functions::value_conversion::Conversion::OperatorDecimalFloat,
+                        )
+                        .identity()
+                        .expect("valid builtin operator conversion")
                 {
                     let [FunctionArgument::Value { value_type, .. }] = &request_args[..] else {
                         return Err(typing_error(
-                            TypingError::InvalidShape("operator coercion requires its original operand"),
+                            TypingError::InvalidShape(
+                                "operator coercion requires its original operand",
+                            ),
                             novarocks_sql_parser::SYNTHETIC,
                         ));
                     };
                     widened_target = expected_result
                         .as_ref()
-                        .map(|target| target.with_nullable(target.nullable() || value_type.nullable()))
+                        .map(|target| {
+                            target.with_nullable(target.nullable() || value_type.nullable())
+                        })
                         .transpose()
                         .map_err(TextError::ValueType)?;
                     widened_target.as_ref()

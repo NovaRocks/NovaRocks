@@ -36,7 +36,7 @@ use crate::task_execution::{
     completion::WriteVerdict,
     protocol_facts::{AttemptProtocolFactsReceiver, WriteProtocolTracker},
 };
-use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, RecoveryMode};
+use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     api::{
@@ -157,7 +157,7 @@ impl Holder {
         let mut slot = self.receiving.lock().unwrap_or_else(|e| e.into_inner());
         if !matches!(*slot, Receiving::Vacant) {
             return Err(domain_error(
-                "NoRecovery write computation already owns its original source",
+                "write computation already owns its original source",
             ));
         }
         *slot = Receiving::Reserved(binding);
@@ -254,7 +254,6 @@ pub(crate) fn write_computation_consumer(
 > {
     if description.finish_boundary() != ExecutionFinishBoundary::ComputationReady
         || description.effect() != ExecutionEffect::External
-        || description.recovery() != RecoveryMode::NoRecovery
         || !description.matches_plan_seal(plan)
         || !matches!(
             description.row_carrier(),
@@ -265,7 +264,7 @@ pub(crate) fn write_computation_consumer(
         )
     {
         return Err(domain_error(
-            "write computation requires its exact frozen External NoRecovery carrier",
+            "write computation requires its exact frozen External carrier",
         ));
     }
     let mut decoder = RootWriteResultDecoder::new_with_capacity(seed.contract, &runtime.binding)

@@ -416,7 +416,7 @@ async fn asynchronous_guard_provider_cause_survives_cleanup_product_and_service(
                 )
                 .await
                 .unwrap_err();
-            assert_eq!(terminal.state, MaintenanceJobState::PreDispatchFailed);
+            assert_eq!(terminal.state, MaintenanceJobState::PreEffectFailed);
             assert_eq!(
                 terminal.effect,
                 Some(novarocks_coordination_types::ExecutionEffect::None)

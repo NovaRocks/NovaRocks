@@ -664,6 +664,7 @@ impl<A: Actor> SubscriptionGeneration<A> {
             let mut opening = io.open(request);
             let mut published_phase = None;
             let stream = tokio::select! {
+                biased;
                 _ = stopped(&mut receiver) => { ingress.job_closed(key).map_err(SubscriptionRunError::Ingress)?; return Ok(SubscriptionEnd::CoreClosed); }
                 opened = std::future::poll_fn(|cx| {
                     let polled = match ingress.poll_open(key, &mut credit, opening.as_mut(), cx) {

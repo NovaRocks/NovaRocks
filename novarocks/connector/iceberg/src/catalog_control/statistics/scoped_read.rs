@@ -102,7 +102,7 @@ impl ReadBody {
         let result = match self.phase {
             1 => self.prepare_request(&capture),
             3 => self.project(&capture),
-            _ => Err(invalid("statistics read CPU phase was dispatched twice")),
+            _ => Err(invalid("statistics read CPU phase was sent twice")),
         };
         if let Err(error) = result {
             tracing::debug!(phase = self.phase, "statistics read CPU phase refused");

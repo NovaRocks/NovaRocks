@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    evidence::{DispatchGuard, SqliteCommitEvidence},
+    evidence::{CommitLivenessGuard, SqliteCommitEvidence},
     txn::{self, SqliteTxnState},
 };
 use novarocks_state_store::{
@@ -71,7 +71,7 @@ struct TxnBody {
     command: Option<Command>,
     output: Option<(Request, Result<Output, Failure>)>,
     commit: Option<CommitOutcome>,
-    dispatch: Option<DispatchGuard>,
+    commit_liveness: Option<CommitLivenessGuard>,
     marked: bool,
     withdrawn_commit: bool,
     settled: bool,
@@ -218,10 +218,10 @@ impl TxnOriginal {
                 if exit != Exit::ActualExited || !b.closed_connection {
                     return Err(invalid("SQLite connection close has not actually returned"));
                 }
-                drop(b.dispatch.take());
+                drop(b.commit_liveness.take());
                 if let Some(attempt) = b.attempt.as_ref() {
                     if !b.marked {
-                        attempt.cancel_before_dispatch().map_err(failure)?;
+                        attempt.cancel_before_write().map_err(failure)?;
                         b.settled = true;
                         b.commit_ready = true;
                     } else if b.withdrawn_commit
@@ -341,7 +341,10 @@ impl TxnOriginal {
             }
             Phase::Commit => {
                 drop(b.command.take());
-                let _dispatch = b.dispatch.take().expect("same registered commit call");
+                let _commit_liveness = b
+                    .commit_liveness
+                    .take()
+                    .expect("same registered commit call");
                 #[cfg(test)]
                 {
                     b.input.hooks.pause_commit_before_apply();
@@ -546,17 +549,17 @@ impl Original for TxnOriginal {
         if request.phase == Phase::Commit {
             let mut loan = BodyLoan::take(&self.core.body)?;
             let b = loan.value.as_mut().unwrap();
-            b.dispatch = Some(
+            b.commit_liveness = Some(
                 b.evidence
                     .as_ref()
                     .unwrap()
-                    .register_original_dispatch(b.attempt.as_ref().unwrap().id())
+                    .register_original_commit_liveness(b.attempt.as_ref().unwrap().id())
                     .map_err(failure)?,
             );
             b.attempt
                 .as_ref()
                 .unwrap()
-                .mark_dispatched()
+                .mark_write_possible()
                 .map_err(failure)?;
             b.marked = true;
         }
@@ -808,7 +811,7 @@ fn form(
                 command: None,
                 output: None,
                 commit: None,
-                dispatch: None,
+                commit_liveness: None,
                 marked: false,
                 withdrawn_commit: false,
                 settled: false,

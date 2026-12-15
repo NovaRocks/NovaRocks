@@ -328,7 +328,9 @@ struct HoldingExecutor {
 }
 impl EffectExecutor for HoldingExecutor {
     fn handoff(&self, job: PreparedEffectJob) -> Result<(), PreparedEffectJob> {
-        if self.refusing.load(Ordering::Acquire) {
+        if self.refusing.load(Ordering::Acquire)
+            && !matches!(&job.effect,CoordinatorEffect::Attempt(effect) if effect.independent_transport())
+        {
             return Err(job);
         }
         self.values.lock().unwrap().push(value(&job.effect));
@@ -512,7 +514,6 @@ impl Fixture {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -618,7 +619,7 @@ impl Fixture {
         let mut machine = entry.machine.lock().unwrap().take().unwrap();
         let mut jobs = std::mem::take(&mut *self.executor.jobs.lock().unwrap());
         jobs.append(&mut self.bank.lock().unwrap().retained_jobs);
-        if let Some(pending) = machine.pending.take() {
+        while let Some(pending) = machine.pending.pop_front() {
             self.runtime
                 .effect_completed(pending.ticket)
                 .unwrap_or_else(|_| panic!("complete same claimed cleanup metadata"));
@@ -1614,7 +1615,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             positions: ControlPositions {
                 stop: standing(InputClass::Control),
                 convergence: standing(InputClass::Control),
-                changed: standing(InputClass::Ordinary),
             },
             storage: ReportedWork::try_new(storage_work, storage_payer, storage_report).unwrap(),
             observer: control_observer,
@@ -1866,7 +1866,6 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: ordered,
         })
@@ -2197,6 +2196,73 @@ pub(in crate::control_runtime) fn stopped_admission_fixture(
 }
 
 #[test]
+fn control_passes_a_held_ordinary_handoff_and_the_same_original_resumes() {
+    use crate::control_runtime::transport_withdrawal::AttemptEffectEnvelope;
+    use novarocks_attempt::{
+        capacity::ReservationToken,
+        config::DispatchLane,
+        effect::{AttemptEffect, DispatchBatch, EffectBody, EffectClass},
+    };
+    use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
+    use std::num::NonZeroU64;
+    let backend = novarocks_cluster_types::testkit::worker_process_id();
+    for held_credit in [false, true] {
+        let held = if held_credit { &[1][..] } else { &[][..] };
+        let f = Fixture::with_effects(
+            vec![vec![(1, 1, vec![])], vec![(2, 2, vec![])]],
+            held,
+            |value| {
+                let control = value == 2;
+                CoordinatorEffect::Attempt(AttemptEffectEnvelope::new(AttemptEffect {
+                    id: AttemptActionId::new(NonZeroU64::new(value).unwrap()),
+                    class: if control {
+                        EffectClass::Settlement
+                    } else {
+                        EffectClass::Business
+                    },
+                    body: EffectBody::SendBatch {
+                        batch: DispatchBatch {
+                            backend,
+                            lane: if control {
+                                DispatchLane::Control
+                            } else {
+                                DispatchLane::Create
+                            },
+                            control_progress: control,
+                            operations: Box::new([]),
+                            queued_bytes: 0,
+                            queued_at: MonotonicInstant::ORIGIN,
+                            queued_inputs: Box::new([]),
+                        },
+                        reservation: (!control).then_some(ReservationToken(NonZeroU64::MIN)),
+                    },
+                }))
+            },
+        );
+        f.executor.refusing.store(!held_credit, Ordering::Release);
+        f.send(0);
+        let (_, parked) = f.to_idle();
+        f.send(1);
+        let (_, bypass) = f.to_idle();
+        let (observed, first) = f.captured();
+        if held_credit {
+            f.release_credit(1);
+        } else {
+            f.executor.refusing.store(false, Ordering::Release);
+            f.runtime.notify_host_actor(&f.registration).unwrap();
+        }
+        let (_, resumed) = f.to_idle();
+        let (_, both) = f.captured();
+        let (dropped, empty) = f.finish(false);
+        assert!(parked && bypass && resumed && empty);
+        assert_eq!(dropped, 2);
+        assert_eq!(first, [2]);
+        assert_eq!(both, [2, 1]);
+        assert!(observed.origins.iter().all(|original| *original));
+    }
+}
+
+#[test]
 fn committed_withdrawal_reaches_a_full_send_before_it_can_bind() {
     assert_withdrawal_reaches_the_original_send(false);
 }
@@ -2231,7 +2297,7 @@ fn assert_withdrawal_reaches_the_original_send(executor_refuses: bool) {
                 queued_at: MonotonicInstant::from_origin(Duration::ZERO),
                 queued_inputs: Box::new([]),
             },
-            reservation: ReservationToken(NonZeroU64::MIN),
+            reservation: Some(ReservationToken(NonZeroU64::MIN)),
         },
     });
     let withdraw = AttemptEffectEnvelope::new(AttemptEffect {

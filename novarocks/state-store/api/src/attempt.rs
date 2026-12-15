@@ -157,7 +157,7 @@ impl AttemptOutcome {
 /// has to mean.
 #[async_trait::async_trait]
 pub trait InDoubtAdjudicator: Send + Sync {
-    /// Decides one dispatched attempt.
+    /// Decides one attempt whose write may have taken effect.
     ///
     /// Returning [`AttemptOutcome::NotCommitted`] asserts all of: the attempt
     /// can no longer commit, the physical worker or connection has finished
@@ -271,12 +271,12 @@ impl EvidenceMode for OriginalEvidence<'_> {
 enum SlotState {
     /// Capacity is charged; nothing has touched storage.
     Reserved,
-    /// A commit was dispatched. The outcome is unknown until settled.
-    Dispatched,
+    /// A write may leave a durable trace. The outcome is unknown until settled.
+    WritePossible,
     /// Terminal, published.
     Settled(AttemptOutcome),
-    /// Never dispatched, so provably without write effect.
-    CancelledBeforeDispatch,
+    /// Cancelled while reserved, so provably without write effect.
+    CancelledBeforeWrite,
 }
 
 struct Slot {
@@ -305,14 +305,12 @@ impl Drop for Slot {
             // upgrade loses to this Drop is the sole remaining refund owner.
             return;
         }
-        // The last handle for this attempt is gone. A settled or never
-        // dispatched attempt owes nothing more and frees its slot. A dispatched
-        // attempt nobody settled is a real debt: it may still be committing, so
-        // the slot stays charged and the supervisor keeps it for cleanup rather
-        // than silently reclaiming capacity.
+        // The last handle for this attempt is gone. Only unsettled
+        // attempts marked WritePossible may still be committing. Keep them
+        // charged until the supervisor can release their evidence.
         let state = self.state.get_mut().map(|state| state.clone());
         match state {
-            Ok(SlotState::Settled(_)) | Ok(SlotState::CancelledBeforeDispatch) => {
+            Ok(SlotState::Settled(_)) | Ok(SlotState::CancelledBeforeWrite) => {
                 self.supervisor.release_slot();
             }
             Ok(SlotState::Reserved) => {
@@ -320,7 +318,7 @@ impl Drop for Slot {
                 // no storage was touched, so the capacity is free.
                 self.supervisor.release_slot();
             }
-            Ok(SlotState::Dispatched) => {
+            Ok(SlotState::WritePossible) => {
                 self.supervisor.record_debt(CleanupDebt::abandoned(self.id))
             }
             Err(_) => self.supervisor.record_debt(CleanupDebt::abandoned(self.id)),
@@ -334,7 +332,7 @@ struct SupervisorInner {
     next_sequence: AtomicU64,
     outstanding: Mutex<usize>,
     /// Attempts whose evidence still has to be released, or that were dropped
-    /// while dispatched. They stay charged against capacity until drained.
+    /// while a write was possible. They stay charged against capacity until drained.
     debt: Mutex<VecDeque<CleanupDebt>>,
     adjudicator: Arc<dyn InDoubtAdjudicator>,
 }
@@ -533,7 +531,7 @@ impl AttemptSupervisor {
         ))
     }
 
-    /// Releases evidence for attempts that were dispatched and then abandoned.
+    /// Releases evidence for attempts abandoned after a possible write.
     ///
     /// This is **not** the normal path. A provider that settles an attempt is
     /// already inside an async context and must release that attempt's evidence
@@ -543,7 +541,7 @@ impl AttemptSupervisor {
     ///
     /// This also owns a failed or cancelled supervisor-adjudicated release.
     /// Otherwise it is the case with nobody left to do it: every handle for a
-    /// dispatched attempt was dropped before anything settled. The slot stays
+    /// possible write was dropped before anything settled. The slot stays
     /// charged until the release succeeds, because reclaiming it early would let
     /// new work evict evidence a possibly-committed attempt still needs.
     ///
@@ -662,7 +660,7 @@ impl WriteAttempt {
     ///
     /// From here on, dropping without settling is an abandoned attempt rather
     /// than a free slot.
-    pub fn mark_dispatched(&self) -> Result<(), StateStoreError> {
+    pub fn mark_write_possible(&self) -> Result<(), StateStoreError> {
         let mut state = self
             .slot
             .state
@@ -670,16 +668,14 @@ impl WriteAttempt {
             .map_err(|_| internal("state store attempt slot lock is poisoned"))?;
         match *state {
             SlotState::Reserved => {
-                *state = SlotState::Dispatched;
+                *state = SlotState::WritePossible;
                 Ok(())
             }
-            SlotState::Dispatched => Ok(()),
-            SlotState::Settled(_) | SlotState::CancelledBeforeDispatch => {
-                Err(StateStoreError::new(
-                    StateStoreErrorKind::InvalidRequest,
-                    "write attempt has already reached a terminal state",
-                ))
-            }
+            SlotState::WritePossible => Ok(()),
+            SlotState::Settled(_) | SlotState::CancelledBeforeWrite => Err(StateStoreError::new(
+                StateStoreErrorKind::InvalidRequest,
+                "write attempt has already reached a terminal state",
+            )),
         }
     }
 
@@ -700,7 +696,7 @@ impl WriteAttempt {
             .lock()
             .map_err(|_| internal("state store attempt slot lock is poisoned"))?;
         match &*state {
-            SlotState::Reserved | SlotState::Dispatched => {
+            SlotState::Reserved | SlotState::WritePossible => {
                 *state = SlotState::Settled(outcome);
                 Ok(())
             }
@@ -709,16 +705,16 @@ impl WriteAttempt {
                 StateStoreErrorKind::Internal,
                 "write attempt outcome cannot be replaced once it is terminal",
             )),
-            SlotState::CancelledBeforeDispatch => Err(StateStoreError::new(
+            SlotState::CancelledBeforeWrite => Err(StateStoreError::new(
                 StateStoreErrorKind::Internal,
-                "a write attempt cancelled before dispatch cannot settle",
+                "a write attempt cancelled while reserved cannot settle",
             )),
         }
     }
 
-    /// Records that nothing was dispatched, so the attempt provably had no
+    /// Records that no write was possible, so the attempt provably had no
     /// write effect.
-    pub fn cancel_before_dispatch(&self) -> Result<(), StateStoreError> {
+    pub fn cancel_before_write(&self) -> Result<(), StateStoreError> {
         let mut state = self
             .slot
             .state
@@ -726,18 +722,18 @@ impl WriteAttempt {
             .map_err(|_| internal("state store attempt slot lock is poisoned"))?;
         match &*state {
             SlotState::Reserved => {
-                *state = SlotState::CancelledBeforeDispatch;
+                *state = SlotState::CancelledBeforeWrite;
                 Ok(())
             }
-            SlotState::CancelledBeforeDispatch => Ok(()),
+            SlotState::CancelledBeforeWrite => Ok(()),
             // The observer got here first and recorded the same fact. Agreeing
             // with a published `NotCommitted` is not a contract break, the same
             // way re-settling an identical outcome is not: both statements say
             // the attempt had no effect.
             SlotState::Settled(AttemptOutcome::NotCommitted) => Ok(()),
-            SlotState::Dispatched | SlotState::Settled(_) => Err(StateStoreError::new(
+            SlotState::WritePossible | SlotState::Settled(_) => Err(StateStoreError::new(
                 StateStoreErrorKind::Internal,
-                "a dispatched write attempt cannot be cancelled as having no effect",
+                "cannot cancel an attempt as effect-free once a write is possible",
             )),
         }
     }
@@ -764,23 +760,24 @@ pub struct CommitObservation {
 }
 
 /// A read-only snapshot of the issued attempt's own publication state.
-/// NotDispatched is an instantaneous fact, never a terminal absence proof.
+/// NotYetWritten is an instantaneous fact, never a terminal absence proof.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CommitObservationState {
-    NotDispatched,
-    Dispatched,
+    NotYetWritten,
+    /// The provider marked a write possible. A native commit may not have begun.
+    WritePossible,
     Terminal(AttemptOutcome),
 }
 
 impl CommitObservation {
     /// Reads the original slot without I/O, adjudication or settlement.
-    /// A later provider dispatch may follow NotDispatched; this grants no right
+    /// The provider may still write after NotYetWritten. This grants no right
     /// to retire the owner or declare its operation uncommitted.
     pub fn publication_state(&self) -> Result<CommitObservationState, StateStoreError> {
         Ok(match self.slot.read()? {
-            SlotState::Reserved => CommitObservationState::NotDispatched,
-            SlotState::Dispatched => CommitObservationState::Dispatched,
-            SlotState::CancelledBeforeDispatch => {
+            SlotState::Reserved => CommitObservationState::NotYetWritten,
+            SlotState::WritePossible => CommitObservationState::WritePossible,
+            SlotState::CancelledBeforeWrite => {
                 CommitObservationState::Terminal(AttemptOutcome::NotCommitted)
             }
             SlotState::Settled(outcome) => CommitObservationState::Terminal(outcome),
@@ -792,8 +789,8 @@ impl CommitObservation {
 
     /// Reads an already published terminal outcome without any I/O.
     ///
-    /// Returns `None` while the attempt is reserved, dispatched but unsettled,
-    /// or cancelled before dispatch.
+    /// Returns `None` while reserved, while a write remains possible,
+    /// or after cancellation while reserved.
     pub fn peek(&self) -> Result<Option<AttemptOutcome>, StateStoreError> {
         match self.slot.read()? {
             SlotState::Settled(outcome) => Ok(Some(outcome)),
@@ -801,8 +798,8 @@ impl CommitObservation {
         }
     }
 
-    /// Resolves the attempt, adjudicating with the provider if the outcome was
-    /// dispatched but never witnessed.
+    /// Resolves the attempt, adjudicating with the provider if a write was
+    /// possible but its outcome was never witnessed.
     ///
     /// A published terminal outcome is returned as-is and is never
     /// re-adjudicated, so a decision cannot be revisited after the evidence it
@@ -824,11 +821,11 @@ impl CommitObservation {
     async fn outcome_with<M: EvidenceMode>(&self, mode: &M) -> Result<AttemptOutcome, M::Error> {
         // Reading `Reserved` and answering from it has to be one step. A
         // provider whose commit runs on a task the caller does not own can mark
-        // the attempt dispatched at any moment, so a lock taken only to read
+        // a write possible at any moment, so a lock taken only to read
         // would let this answer `NotCommitted` and the attempt reach storage
         // immediately afterwards -- the terminal would then flip to
         // `Unresolved` on the next question. Settling here instead makes the
-        // answer decisive: the later `mark_dispatched` fails, and every
+        // answer decisive: the later `mark_write_possible` fails, and every
         // provider already turns that failure into a definite failure rather
         // than writing.
         {
@@ -837,16 +834,16 @@ impl CommitObservation {
             })?;
             match &*state {
                 SlotState::Settled(outcome) => return Ok(outcome.clone()),
-                SlotState::CancelledBeforeDispatch => return Ok(AttemptOutcome::NotCommitted),
+                SlotState::CancelledBeforeWrite => return Ok(AttemptOutcome::NotCommitted),
                 SlotState::Reserved => {
                     // Nothing reached storage: the ordering rule on
-                    // `WriteAttempt::mark_dispatched` says a provider marks
+                    // `WriteAttempt::mark_write_possible` says a provider marks
                     // before the first operation that could leave a trace, and
                     // this claims the slot before it can.
                     *state = SlotState::Settled(AttemptOutcome::NotCommitted);
                     return Ok(AttemptOutcome::NotCommitted);
                 }
-                SlotState::Dispatched => {}
+                SlotState::WritePossible => {}
             }
         }
 
@@ -985,14 +982,14 @@ mod tests {
         let (attempt, observation) = supervisor.reserve().unwrap();
         assert_eq!(
             observation.publication_state().unwrap(),
-            CommitObservationState::NotDispatched
+            CommitObservationState::NotYetWritten
         );
         assert!(observation.peek().unwrap().is_none());
-        // Reading NotDispatched did not consume the owner's dispatch right.
-        attempt.mark_dispatched().unwrap();
+        // Reading NotYetWritten did not consume the owner's right to write.
+        attempt.mark_write_possible().unwrap();
         assert_eq!(
             observation.publication_state().unwrap(),
-            CommitObservationState::Dispatched
+            CommitObservationState::WritePossible
         );
         assert!(observation.peek().unwrap().is_none());
         let actual = receipt(attempt.id());
@@ -1004,7 +1001,7 @@ mod tests {
             CommitObservationState::Terminal(AttemptOutcome::Committed(actual))
         );
         let (withdrawn, observed) = supervisor.reserve().unwrap();
-        withdrawn.cancel_before_dispatch().unwrap();
+        withdrawn.cancel_before_write().unwrap();
         assert_eq!(
             observed.publication_state().unwrap(),
             CommitObservationState::Terminal(AttemptOutcome::NotCommitted)
@@ -1094,7 +1091,7 @@ mod tests {
     fn a_settled_attempt_frees_its_slot_once_every_handle_is_gone() {
         let (supervisor, _) = supervisor(1);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         attempt
             .settle(AttemptOutcome::Committed(receipt(attempt.id())))
             .expect("settle");
@@ -1108,10 +1105,10 @@ mod tests {
     }
 
     #[test]
-    fn a_dispatched_attempt_dropped_unsettled_keeps_its_slot_charged() {
+    fn dropping_an_unsettled_possible_write_keeps_its_slot_charged() {
         let (supervisor, _) = supervisor(1);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         drop(attempt);
         drop(observation);
 
@@ -1133,7 +1130,7 @@ mod tests {
     async fn a_release_that_is_not_yet_possible_is_not_reported_as_a_fault() {
         let (supervisor, adjudicator) = supervisor(1);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         drop(attempt);
         drop(observation);
 
@@ -1162,7 +1159,7 @@ mod tests {
     async fn a_release_failure_with_no_progress_surfaces() {
         let (supervisor, adjudicator) = supervisor(2);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         drop(attempt);
         drop(observation);
 
@@ -1182,7 +1179,7 @@ mod tests {
         let (supervisor, adjudicator) = supervisor(4);
         for _ in 0..3 {
             let (attempt, observation) = supervisor.reserve().expect("reserve");
-            attempt.mark_dispatched().expect("dispatch");
+            attempt.mark_write_possible().expect("mark write possible");
             drop(attempt);
             drop(observation);
         }
@@ -1226,13 +1223,13 @@ mod tests {
     fn state_progression_is_one_way() {
         let (supervisor, _) = supervisor(4);
         let (attempt, _observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
 
-        // A dispatched attempt cannot claim it had no effect.
+        // An attempt marked WritePossible cannot claim it had no effect.
         assert_eq!(
             attempt
-                .cancel_before_dispatch()
-                .expect_err("dispatched work is not effect-free")
+                .cancel_before_write()
+                .expect_err("a possible write cannot be ruled out")
                 .kind(),
             StateStoreErrorKind::Internal
         );
@@ -1242,7 +1239,7 @@ mod tests {
             .expect("settle");
         assert_eq!(
             attempt
-                .mark_dispatched()
+                .mark_write_possible()
                 .expect_err("terminal attempts do not reopen")
                 .kind(),
             StateStoreErrorKind::InvalidRequest
@@ -1253,7 +1250,7 @@ mod tests {
     fn a_terminal_outcome_never_flips() {
         let (supervisor, _) = supervisor(4);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         attempt
             .settle(AttemptOutcome::NotCommitted)
             .expect("settle");
@@ -1279,7 +1276,7 @@ mod tests {
     fn only_a_terminal_verdict_may_settle() {
         let (supervisor, _) = supervisor(4);
         let (attempt, _observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         assert_eq!(
             attempt
                 .settle(AttemptOutcome::Unresolved)
@@ -1293,7 +1290,7 @@ mod tests {
     async fn a_published_outcome_is_never_re_adjudicated() {
         let (supervisor, adjudicator) = supervisor(4);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         let committed = AttemptOutcome::Committed(receipt(attempt.id()));
         attempt.settle(committed.clone()).expect("settle");
 
@@ -1307,11 +1304,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unwitnessed_dispatch_is_adjudicated_once_and_then_cached() {
+    async fn an_unwitnessed_possible_write_is_adjudicated_once_and_then_cached() {
         let (supervisor, adjudicator) = supervisor(4);
         *adjudicator.verdict.lock().expect("verdict") = AttemptOutcome::NotCommitted;
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
 
         assert_eq!(
             observation.outcome().await.expect("outcome"),
@@ -1333,7 +1330,7 @@ mod tests {
         let (supervisor, adjudicator) = supervisor(4);
         *adjudicator.verdict.lock().expect("verdict") = AttemptOutcome::NotCommitted;
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
 
         assert_eq!(
             observation.outcome().await.expect("outcome"),
@@ -1363,7 +1360,7 @@ mod tests {
         *adjudicator.verdict.lock().expect("verdict") = AttemptOutcome::NotCommitted;
         *adjudicator.release_failure.lock().expect("flag") = Some(StateStoreErrorKind::Transient);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
 
         assert_eq!(
             observation
@@ -1383,7 +1380,7 @@ mod tests {
     async fn an_undecidable_attempt_stays_unresolved_and_is_asked_again() {
         let (supervisor, adjudicator) = supervisor(4);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
 
         assert_eq!(
             observation.outcome().await.expect("outcome"),
@@ -1408,7 +1405,7 @@ mod tests {
             observation.outcome().await.expect("outcome"),
             AttemptOutcome::NotCommitted
         );
-        attempt.cancel_before_dispatch().expect("cancel");
+        attempt.cancel_before_write().expect("cancel");
         assert_eq!(
             observation.outcome().await.expect("outcome"),
             AttemptOutcome::NotCommitted
@@ -1416,18 +1413,18 @@ mod tests {
         assert_eq!(
             adjudicator.adjudicated.load(Ordering::Relaxed),
             0,
-            "nothing was dispatched, so there is nothing to ask the provider"
+            "no write was possible, so there is nothing to ask the provider"
         );
     }
 
     /// A provider whose commit runs on a task the caller does not own can mark
-    /// an attempt dispatched at any moment. If observing a reserved slot only
+    /// a write possible at any moment. If observing a reserved slot only
     /// read it, the observer could answer `NotCommitted` and the very next
     /// instant the attempt could reach storage -- so the next question would
     /// answer `Unresolved`, flipping a terminal. Two providers here work that
     /// way, so this is the real shape, not a contrived interleaving.
     #[tokio::test]
-    async fn observing_a_reserved_attempt_shuts_the_door_on_a_later_dispatch() {
+    async fn observing_a_reserved_attempt_shuts_the_door_on_a_later_write() {
         let (supervisor, adjudicator) = supervisor(4);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
 
@@ -1440,8 +1437,8 @@ mod tests {
         // because the alternative is a durable write behind a published
         // "nothing happened".
         let refused = attempt
-            .mark_dispatched()
-            .expect_err("a dispatch after the attempt was answered must be refused");
+            .mark_write_possible()
+            .expect_err("a write after the attempt was answered must be refused");
         assert_eq!(refused.kind(), StateStoreErrorKind::InvalidRequest);
 
         // And the answer stands, without asking the provider anything.
@@ -1465,7 +1462,7 @@ mod tests {
     async fn observation_and_cleanup_still_progress_at_capacity() {
         let (supervisor, _) = supervisor(1);
         let (attempt, observation) = supervisor.reserve().expect("reserve");
-        attempt.mark_dispatched().expect("dispatch");
+        attempt.mark_write_possible().expect("mark write possible");
         attempt
             .settle(AttemptOutcome::NotCommitted)
             .expect("settle");
@@ -1511,7 +1508,9 @@ mod tests {
         fn reserve(&self, supervisor: &AttemptSupervisor) -> (WriteAttempt, CommitObservation) {
             let (attempt, observation) = supervisor.reserve().expect("original reservation");
             assert!(self.evidence.lock().unwrap().insert(attempt.id()));
-            attempt.mark_dispatched().expect("original dispatch");
+            attempt
+                .mark_write_possible()
+                .expect("mark original write possible");
             (attempt, observation)
         }
     }
@@ -1802,7 +1801,7 @@ mod tests {
         let (_port, execution) = original_context();
         let (supervisor, legacy) = supervisor(1);
         let (attempt, observation) = supervisor.reserve().unwrap();
-        attempt.mark_dispatched().unwrap();
+        attempt.mark_write_possible().unwrap();
         let refusal = observation.outcome_in(&execution).await.unwrap_err();
         assert!(
             refusal
@@ -1833,7 +1832,7 @@ mod tests {
             AttemptOutcome::NotCommitted
         );
         assert_eq!(
-            attempt.mark_dispatched().unwrap_err().kind(),
+            attempt.mark_write_possible().unwrap_err().kind(),
             StateStoreErrorKind::InvalidRequest
         );
         assert_eq!(legacy.adjudicated.load(Ordering::Relaxed), 0);

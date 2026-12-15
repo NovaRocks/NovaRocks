@@ -50,12 +50,12 @@ impl PureCompileControl for Control {
     }
 }
 fn catalog() -> EngineFunctionCatalog {
-    builtin::catalogue::build_builtin_engine_function_catalog().unwrap()
+    crate::testkit::catalog_with_text_identity()
 }
 fn text_constant(text: &str) -> ConstantValue {
-    let ty = FunctionValueType::new(DataType::Utf8, false);
+    let ty = FunctionValueType::new(DataType::Utf8View, false);
     ConstantValue::from_utf8(
-        Arc::new(Field::new("ordered_constant", DataType::Utf8, false)),
+        Arc::new(Field::new("ordered_constant", DataType::Utf8View, false)),
         ty,
         text,
         ConstantPolicy {
@@ -91,7 +91,7 @@ fn request(arguments: &[FunctionArgument]) -> FunctionBindingRequest<'_> {
 fn original(catalog: &EngineFunctionCatalog) -> ResolvedFunctionBinding {
     catalog
         .resolve_bound_user(
-            "lower",
+            "test_text_identity",
             FunctionKind::Scalar,
             request(&[value(false)]),
             &Control::default(),
@@ -148,7 +148,7 @@ fn prefixes(call: impl Fn(&Control) -> Result<(), FunctionBindingError>, success
 }
 
 #[test]
-fn exact_overload_lower_reselects_late_nullable_types_without_changing_identity() {
+fn exact_overload_text_reselects_late_nullable_types_without_changing_identity() {
     let catalog = catalog();
     let bound = original(&catalog);
     assert_eq!(
@@ -160,7 +160,7 @@ fn exact_overload_lower_reselects_late_nullable_types_without_changing_identity(
     );
     assert_eq!(
         bound.selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, false))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
     );
     let late = [value(true)];
     assert!(
@@ -185,7 +185,7 @@ fn exact_overload_lower_reselects_late_nullable_types_without_changing_identity(
     );
     assert_eq!(
         selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, true))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
     );
     assert!(selected.aggregate.is_none());
     catalog
@@ -363,13 +363,13 @@ fn exact_overload_default_resolver_refuses_without_name_resolution_fallback() {
     let actual = catalog();
     let bound = original(&actual);
     let declaration = actual
-        .definition("lower", FunctionKind::Scalar)
+        .definition("test_text_identity", FunctionKind::Scalar)
         .unwrap()
         .binding_declaration()
         .unwrap()
         .clone();
     let definition = FunctionDefinition::try_new_bound(
-        "lower",
+        "test_text_identity",
         FunctionVisibility::Public,
         declaration,
         Arc::new(DeclarationOnlyResolver),
@@ -404,8 +404,8 @@ fn exact_overload_each_small_callback_keeps_first_control_cause_and_ordinary_foo
         true,
     );
     for (expected, success) in [
-        (FunctionValueType::new(DataType::Utf8, true), true),
-        (FunctionValueType::new(DataType::Utf8, false), false),
+        (FunctionValueType::new(DataType::Utf8View, true), true),
+        (FunctionValueType::new(DataType::Utf8View, false), false),
     ] {
         prefixes(
             |control| {
@@ -457,7 +457,7 @@ fn exact_overload_each_small_callback_keeps_first_control_cause_and_ordinary_foo
 }
 
 #[test]
-fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_lower_profile() {
+fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_text_profile() {
     let catalog = catalog();
     let bound = original(&catalog);
     let fields = (0..320)
@@ -502,6 +502,10 @@ fn exact_overload_wide_invalid_result_observes_real_type_walk_without_new_lower_
 #[test]
 fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate_channels() {
     let catalog = catalog();
+    let value = |nullable| FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Utf8View, nullable),
+        constant: None,
+    };
     let initial = [value(false), value(false), value(false)];
     let bound = catalog
         .resolve_bound_user(
@@ -513,7 +517,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
         .unwrap();
     assert_eq!(
         bound.selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, false))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
     );
     let late = [value(true), value(true), value(true)];
     assert!(
@@ -527,7 +531,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
             )
             .is_err()
     );
-    let expected = FunctionValueType::new(DataType::Utf8, true);
+    let expected = FunctionValueType::new(DataType::Utf8View, true);
     let late_request = FunctionBindingRequest {
         expected_result_type: Some(&expected),
         ..request(&late)
@@ -541,9 +545,9 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
     assert_eq!(
         selected.argument_types.as_ref(),
         &[
-            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8, true)),
-            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8, true)),
-            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8, true)),
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8View, true)),
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8View, true)),
+            FunctionArgumentType::Value(FunctionValueType::new(DataType::Utf8View, true)),
         ]
     );
     catalog
@@ -601,7 +605,7 @@ fn exact_overload_installed_coalesce_preserves_control_abi_and_ordered_duplicate
     assert_eq!(selected.argument_types.len(), 4);
     assert_eq!(
         selected.result_type,
-        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8, false))
+        FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
     );
     catalog
         .validate_frozen_selection(
@@ -743,7 +747,8 @@ fn exact_trusted_resolution_uses_original_metadata_without_auto_fallback() {
         true,
     );
     let absent =
-        FunctionOverloadId::try_new("builtin.scalar/lower/absent-common-coercion/v1").unwrap();
+        FunctionOverloadId::try_new("builtin.scalar/test_text_identity/absent-common-coercion/v1")
+            .unwrap();
     prefixes(
         |control| {
             catalog

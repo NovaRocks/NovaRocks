@@ -330,7 +330,7 @@ impl MysqlProviderTestHarness {
     }
 }
 #[cfg(feature = "state-store-test-hooks")]
-pub struct MysqlPostDispatchTestControl {
+pub struct MysqlCommitTestControl {
     inner: super::commit::CommitHookControl,
 }
 #[cfg(feature = "state-store-test-hooks")]
@@ -481,25 +481,25 @@ impl MysqlCommitTestApi {
         super::commit::auxiliary_error_rolls_back_for_test(runtime.mysql_test_pool(database)?).await
     }
 
-    pub fn arm_shared_post_dispatch(response_loss: bool) -> MysqlPostDispatchTestControl {
+    pub fn arm_shared_in_flight_commit(response_loss: bool) -> MysqlCommitTestControl {
         let mode = if response_loss {
             super::commit::CommitHookMode::SharedResponseLoss
         } else {
             super::commit::CommitHookMode::SharedCancelWaiter
         };
-        MysqlPostDispatchTestControl {
+        MysqlCommitTestControl {
             inner: super::commit::arm_commit_hook(mode),
         }
     }
 
-    pub fn arm_terminalization() -> MysqlPostDispatchTestControl {
-        MysqlPostDispatchTestControl {
+    pub fn arm_terminalization() -> MysqlCommitTestControl {
+        MysqlCommitTestControl {
             inner: super::commit::arm_cleanup_hook(),
         }
     }
 
-    pub fn arm_terminalization_query() -> MysqlPostDispatchTestControl {
-        MysqlPostDispatchTestControl {
+    pub fn arm_terminalization_query() -> MysqlCommitTestControl {
+        MysqlCommitTestControl {
             inner: super::commit::arm_terminalize_query_hook(),
         }
     }
@@ -562,7 +562,7 @@ impl MysqlCommitTestApi {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
         match scenario {
             "reservation_absent" => {
-                let probe = LedgerProbe::dispatched(&store)?;
+                let probe = LedgerProbe::write_possible(&store)?;
                 if super::commit::reserve_commit(Arc::clone(&pool), &codec, probe.id, deadline)
                     .await?
                     != super::commit::ReservationDecision::Reserved
@@ -578,7 +578,7 @@ impl MysqlCommitTestApi {
             // authorises one transaction body, so there is no foreign occupant
             // to tell it apart from and nothing to fence.
             "reservation_repeat_is_idempotent" => {
-                let probe = LedgerProbe::dispatched(&store)?;
+                let probe = LedgerProbe::write_possible(&store)?;
                 for _ in 0..2 {
                     if super::commit::reserve_commit(Arc::clone(&pool), &codec, probe.id, deadline)
                         .await?
@@ -593,7 +593,7 @@ impl MysqlCommitTestApi {
                 Ok(())
             }
             "reservation_committed" => {
-                let probe = LedgerProbe::dispatched(&store)?;
+                let probe = LedgerProbe::write_possible(&store)?;
                 insert_ledger_row(
                     Arc::clone(&pool),
                     probe.id,
@@ -613,7 +613,7 @@ impl MysqlCommitTestApi {
                 }
             }
             "reservation_not_committed" => {
-                let probe = LedgerProbe::dispatched(&store)?;
+                let probe = LedgerProbe::write_possible(&store)?;
                 insert_ledger_row(
                     Arc::clone(&pool),
                     probe.id,
@@ -631,7 +631,7 @@ impl MysqlCommitTestApi {
                 Ok(())
             }
             "reservation_reload" => {
-                let probe = LedgerProbe::dispatched(&store)?;
+                let probe = LedgerProbe::write_possible(&store)?;
                 super::commit::lose_next_auxiliary_commit_response();
                 if super::commit::reserve_commit(Arc::clone(&pool), &codec, probe.id, deadline)
                     .await?
@@ -648,7 +648,7 @@ impl MysqlCommitTestApi {
             // fetched, so the attempt stays unresolved rather than being
             // reported as not committed.
             "ledger_corruption" => {
-                let malformed = LedgerProbe::dispatched(&store)?;
+                let malformed = LedgerProbe::write_possible(&store)?;
                 insert_ledger_row(
                     Arc::clone(&pool),
                     malformed.id,
@@ -660,7 +660,7 @@ impl MysqlCommitTestApi {
                 if malformed.observation.outcome().await? != AttemptOutcome::Unresolved {
                     return Err(scenario_error());
                 }
-                let terminal = LedgerProbe::dispatched(&store)?;
+                let terminal = LedgerProbe::write_possible(&store)?;
                 insert_ledger_row(
                     Arc::clone(&pool),
                     terminal.id,
@@ -669,7 +669,7 @@ impl MysqlCommitTestApi {
                     deadline,
                 )
                 .await?;
-                super::commit::terminalize_undispatched(
+                super::commit::terminalize_before_data_commit(
                     Arc::clone(&pool),
                     &codec,
                     terminal.id,
@@ -894,23 +894,23 @@ impl MysqlCommitTestApi {
                 }
                 Ok(())
             }
-            // Closing an undispatched attempt writes a tombstone only where a
+            // Closing before the data COMMIT call writes a tombstone only where a
             // reservation actually exists. An absent row already proves the
             // attempt left no trace, and inventing a row to say so would grow
             // the ledger for nobody.
             "cleanup_own" => {
-                let absent = LedgerProbe::dispatched(&store)?;
-                super::commit::terminalize_undispatched(
+                let absent = LedgerProbe::write_possible(&store)?;
+                super::commit::terminalize_before_data_commit(
                     Arc::clone(&pool),
                     &codec,
                     absent.id,
                     deadline,
                 )
                 .await?;
-                let pending = LedgerProbe::dispatched(&store)?;
+                let pending = LedgerProbe::write_possible(&store)?;
                 insert_ledger_row(Arc::clone(&pool), pending.id, PENDING_STATE, None, deadline)
                     .await?;
-                super::commit::terminalize_undispatched(
+                super::commit::terminalize_before_data_commit(
                     Arc::clone(&pool),
                     &codec,
                     pending.id,
@@ -930,8 +930,8 @@ impl MysqlCommitTestApi {
             // A terminal never flips, not even under a cleanup that expected to
             // find a live reservation.
             "cleanup_preserves_terminals" => {
-                let committed_probe = LedgerProbe::dispatched(&store)?;
-                let not_committed = LedgerProbe::dispatched(&store)?;
+                let committed_probe = LedgerProbe::write_possible(&store)?;
+                let not_committed = LedgerProbe::write_possible(&store)?;
                 insert_ledger_row(
                     Arc::clone(&pool),
                     committed_probe.id,
@@ -949,7 +949,7 @@ impl MysqlCommitTestApi {
                 )
                 .await?;
                 for attempt in [committed_probe.id, not_committed.id] {
-                    super::commit::terminalize_undispatched(
+                    super::commit::terminalize_before_data_commit(
                         Arc::clone(&pool),
                         &codec,
                         attempt,
@@ -1060,11 +1060,11 @@ impl MysqlCommitTestApi {
     }
 }
 
-/// A reserved, dispatched attempt used to address the ledger directly.
+/// An attempt marked WritePossible used to address the ledger directly.
 ///
 /// Scenarios below drive the commit primitives rather than a whole
 /// transaction, but they still need an identity only the store can issue --
-/// and they must mark it dispatched before writing anything, because that is
+/// and they must mark a write possible before writing anything, because that is
 /// the ordering the contract rests on.
 #[cfg(feature = "state-store-test-hooks")]
 struct LedgerProbe {
@@ -1075,9 +1075,9 @@ struct LedgerProbe {
 
 #[cfg(feature = "state-store-test-hooks")]
 impl LedgerProbe {
-    fn dispatched(store: &Arc<dyn StateStore>) -> Result<Self, StateStoreError> {
+    fn write_possible(store: &Arc<dyn StateStore>) -> Result<Self, StateStoreError> {
         let (attempt, observation) = store.attempts().reserve()?;
-        attempt.mark_dispatched()?;
+        attempt.mark_write_possible()?;
         Ok(Self {
             id: attempt.id(),
             observation,
@@ -1087,8 +1087,8 @@ impl LedgerProbe {
 }
 
 #[cfg(feature = "state-store-test-hooks")]
-impl MysqlPostDispatchTestControl {
-    pub async fn wait_dispatched(&self) {
+impl MysqlCommitTestControl {
+    pub async fn wait_reached(&self) {
         self.inner.wait_reached().await;
     }
 

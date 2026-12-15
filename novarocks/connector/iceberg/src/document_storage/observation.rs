@@ -620,7 +620,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     ) -> Result<novarocks_connector_api::connector::UnknownCommitEvidence, ConnectorError> {
         use crate::reconcile_payload::{IcebergMutationEvidenceTarget, decode_mutation_evidence};
         use novarocks_connector_api::connector::{
-            KeyedDispatchRecord, KeyedSnapshotDispatch, MV_RESULT_DOCUMENT_OWNER,
+            KeyedSendRecord, KeyedSnapshotSend, MV_RESULT_DOCUMENT_OWNER,
             MV_STORAGE_RESET_RECORD_NAME, UnknownCommitEvidence, UnknownCommitIdentity,
         };
         request.validate()?;
@@ -673,11 +673,11 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         Ok(UnknownCommitEvidence {
             asserted_parent,
             preselected_snapshot,
-            identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(KeyedSnapshotDispatch {
+            identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
                 target: request.object_id,
                 operation_id: evidence.operation_id(),
                 delete_stage: None,
-                records: vec![KeyedDispatchRecord {
+                records: vec![KeyedSendRecord {
                     owner: record.owner,
                     name: record.name,
                     envelope: Bytes::from(record_envelope),

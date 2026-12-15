@@ -755,7 +755,7 @@ async fn original_current_source_borrows_the_same_pending_capture_and_exact_admi
         assert!(borrowed.as_mut().poll(&mut cx).is_pending());
     }
     assert_eq!(*fixture.caps.events.lock().unwrap(), vec!["async-capture"]);
-    // No registration was dispatched, but its original capture child is
+    // No registration was issued, but its original capture child is
     // still live. The combined receiving must now remain Pending as well.
     assert!(registration.poll_capture_closed(&mut cx).is_pending());
     assert!(original.as_mut().poll(&mut cx).is_pending());

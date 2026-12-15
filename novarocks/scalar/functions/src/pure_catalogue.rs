@@ -232,9 +232,6 @@ pub struct PureImplementationDeclaration {
 pub struct StaticScalarCallEffects {
     pub own_effects: ExpressionEffects,
     pub argument_control: ArgumentControl,
-    /// The owner allows invocation over only the rows still needed by an
-    /// ordinary filter. This does not allow reordering on surviving rows.
-    pub permits_filter_row_elimination: bool,
 }
 
 /// Borrowed base metadata from one actually installed pure overload.
@@ -354,8 +351,6 @@ impl PureOverloadDeclaration<'_> {
                 observable_effects: base.observable_effects,
             },
             argument_control,
-            permits_filter_row_elimination: !may_raise_invocation_data
-                && self.profile().permits_filter_row_elimination(),
         })
     }
 
@@ -531,12 +526,6 @@ pub trait PureFunctionMetadataOwner:
             self.static_scalar_row_error_observed(selected, control)?,
             false,
         ))
-    }
-
-    /// Owners opt in when an invocation may process only the rows on which
-    /// an ordinary filter still needs its result.
-    fn permits_filter_row_elimination(&self) -> bool {
-        false
     }
 
     /// Loan the SAME immutable binding author to its single carrier. Concrete
@@ -1540,7 +1529,10 @@ where
 }
 struct WindowOwner<O>(Arc<RegisteredOwner<O>>);
 struct TableOwner<O>(Arc<RegisteredOwner<O>>);
-struct ControlOwner<O>(Arc<RegisteredOwner<O>>);
+struct ControlOwner<O>(
+    Arc<RegisteredOwner<O>>,
+    Option<crate::ordered_regexp::RegexpProfile>,
+);
 
 fn wrong_options() -> FunctionSpecializationFailure {
     FunctionSpecializationFailure::InvalidInput(
@@ -2304,7 +2296,7 @@ impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
         control
             .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(FunctionSpecializationFailure::Control)?;
-        prepared_control_draft(call, effects, control)
+        prepared_control_draft(call, self.1.as_ref(), effects, control)
     }
 
     fn prepare_checked(
@@ -2335,16 +2327,28 @@ impl<O: PureFunctionMetadataOwner> InstalledPureOwner for ControlOwner<O> {
         control
             .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(FunctionSpecializationFailure::Control)?;
-        Ok(prepared_control_draft(call, effects, control)?)
+        Ok(prepared_control_draft(
+            call,
+            self.1.as_ref(),
+            effects,
+            control,
+        )?)
     }
 }
 
 fn prepared_control_call(
     call: Arc<FunctionCallContract>,
+    regexp: Option<&crate::ordered_regexp::RegexpProfile>,
     control: &dyn PureCompileControl,
 ) -> Result<PreparedPureKernel, FunctionSpecializationFailure> {
+    if let Some(profile) = regexp {
+        return crate::PreparedRegexp::from_call(profile, call)
+            .map(PreparedPureKernel::OrderedRegexp);
+    }
     if call.effects().argument_control == ArgumentControl::OrderedRegexp {
-        return crate::PreparedRegexp::from_call(call).map(PreparedPureKernel::OrderedRegexp);
+        return Err(FunctionSpecializationFailure::InvalidInput(
+            "missing ordered regexp owner profile",
+        ));
     }
     if call.effects().argument_control == ArgumentControl::NullIf {
         return crate::builtin::nullif::PreparedNullIf::from_call(call, control)
@@ -2359,10 +2363,11 @@ fn prepared_control_call(
 
 fn prepared_control_draft(
     call: Arc<FunctionCallContract>,
+    regexp: Option<&crate::ordered_regexp::RegexpProfile>,
     mut effects: ScopedExpressionEffects,
     control: &dyn PureCompileControl,
 ) -> Result<PreparedPureCallDraft, FunctionSpecializationFailure> {
-    let prepared = prepared_control_call(call, control)?;
+    let prepared = prepared_control_call(call, regexp, control)?;
     if matches!(&prepared, PreparedPureKernel::Membership(membership)
         if membership.comparison_effects().may_raise_invocation_data)
     {
@@ -2614,6 +2619,14 @@ impl FunctionDefinition {
         visibility: FunctionVisibility,
         owner: Arc<O>,
     ) -> Result<Self, PureCatalogError> {
+        Self::try_new_control_with_regexp(name, visibility, owner, None)
+    }
+    pub(crate) fn try_new_control_with_regexp<O: PureFunctionMetadataOwner + 'static>(
+        name: impl AsRef<str>,
+        visibility: FunctionVisibility,
+        owner: Arc<O>,
+        regexp: Option<crate::ordered_regexp::RegexpProfile>,
+    ) -> Result<Self, PureCatalogError> {
         let (registered, implementations) =
             register_owner(owner, &[PureKernelAbi::ControlIntrinsicV1])?;
         attach_definition(
@@ -2621,7 +2634,7 @@ impl FunctionDefinition {
             visibility,
             registered.clone(),
             implementations,
-            Arc::new(ControlOwner(registered)),
+            Arc::new(ControlOwner(registered, regexp)),
             None,
             &[],
         )
@@ -3411,5 +3424,5 @@ mod selected_fresh_tests;
 mod pure_overload_declaration_tests;
 
 #[cfg(test)]
-#[path = "pure_catalogue/abs_checked_selection_tests.rs"]
-mod abs_checked_selection_tests;
+#[path = "pure_catalogue/checked_selection_tests.rs"]
+mod checked_selection_tests;

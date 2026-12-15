@@ -237,7 +237,7 @@ pub(crate) fn reject_reserved_property(key: &str) -> Result<(), ConnectorError> 
 }
 
 /// Refusal diagnostics may read history; successful ordinary refresh never does.
-/// Classification remains the original known-undispatched error even if the
+/// Classification remains the original known-unsent error even if the
 /// separate diagnostic observation is unavailable.
 pub(crate) fn refusal_with_retained_bytes(
     runtime: &crate::metadata_context::IcebergMetadataContext,

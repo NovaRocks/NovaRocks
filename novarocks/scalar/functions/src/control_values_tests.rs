@@ -194,7 +194,7 @@ fn control_values_indexed_rejects_dedicated_carriers_without_fallback() {
                         Arc::new(Field::new("key", DataType::Utf8, false)),
                         Arc::new(Field::new(
                             "value",
-                            DataType::LargeList(Arc::new(Field::new(
+                            DataType::LargeListView(Arc::new(Field::new(
                                 "item",
                                 DataType::Int64,
                                 true,

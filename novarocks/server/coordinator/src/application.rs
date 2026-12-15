@@ -16,8 +16,6 @@
 // under the License.
 
 use std::fmt;
-#[cfg(test)]
-use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -99,11 +97,6 @@ const STATE_STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_COORDINATOR_CPU_WORKER_COUNT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 #[cfg(test)]
 const DEFAULT_RESULT_DELIVERY_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
-#[cfg(test)]
-const DEFAULT_LOGICAL_EXECUTION_MAX_ATTEMPTS: NonZeroU32 = NonZeroU32::new(3).unwrap();
-#[cfg(test)]
-const DEFAULT_REPLACEMENT_RESERVATION_VALID_FOR: Duration = Duration::from_secs(30);
-#[cfg(test)]
 #[cfg(test)]
 const DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY: NonZeroUsize =
     NonZeroUsize::new(16).unwrap();
@@ -881,11 +874,7 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
             LogicalExecutionSupervisorConfig::new(
                 DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY,
                 DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY,
-                LogicalExecutionRowsConfig::new(
-                    DEFAULT_RESULT_DELIVERY_CAPACITY,
-                    DEFAULT_LOGICAL_EXECUTION_MAX_ATTEMPTS,
-                    DEFAULT_REPLACEMENT_RESERVATION_VALID_FOR,
-                ),
+                LogicalExecutionRowsConfig::new(DEFAULT_RESULT_DELIVERY_CAPACITY),
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::try_new(
@@ -2140,6 +2129,7 @@ impl CoordinatorApplicationHost {
                 session.observation.clone(),
                 session.statement.as_ref().map(Arc::downgrade),
                 session.split_open.clone(),
+                session.control_rpc.clone(),
             ),
             None => backend_runtime,
         };
@@ -2566,7 +2556,7 @@ mod mv_host_tests;
 
 #[cfg(test)]
 mod tests {
-    use std::num::{NonZeroU32, NonZeroUsize};
+    use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
 
     use crate::state_store::testing::{
@@ -2660,11 +2650,7 @@ mod tests {
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroU32::new(1).unwrap(),
-                    Duration::from_secs(1),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::for_test(),
@@ -2705,11 +2691,7 @@ mod tests {
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroU32::new(1).unwrap(),
-                    Duration::from_secs(1),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::for_test(),
@@ -2761,11 +2743,7 @@ mod tests {
             LogicalExecutionSupervisorConfig::new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
-                LogicalExecutionRowsConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroU32::new(1).unwrap(),
-                    Duration::from_secs(1),
-                ),
+                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
             ),
             crate::workload::original_owner_test_workload(),
             CoordinatorResultCapacityProfile::for_test(),

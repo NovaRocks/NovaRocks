@@ -26,28 +26,14 @@ pub mod resolver;
 mod array_invocation_diagnostic_probe_owner;
 pub mod catalogue;
 
-mod date_field;
-mod date_pattern;
-mod date_shift;
-pub(crate) mod date_shift_owner;
-pub(crate) mod temporal_arithmetic_owner;
-#[doc(hidden)]
-pub mod temporal_context;
-pub(crate) mod temporal_output;
-pub mod value_conversion;
-mod value_conversion_kernel;
-mod value_conversion_owner;
-mod value_conversion_temporal;
-pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCast};
+use crate::date_shift;
+use crate::temporal_output;
+use crate::value_conversion;
+use crate::value_conversion_temporal;
 
 #[cfg(test)]
 mod binding_control_tests;
 
-mod abs;
-pub mod abs_core;
-mod abs_owner;
-#[cfg(any(test, novarocks_dev_controls))]
-pub(crate) use abs_owner::definition_with_restricted_i32;
 mod aggregate_any_value;
 pub mod aggregate_any_value_core;
 mod aggregate_any_value_owner;
@@ -99,11 +85,6 @@ pub use approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixe
 mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
-pub(crate) mod binary_operator_owner;
-mod bit_shift;
-mod bit_shift_owner;
-mod bitwise;
-mod bitwise_owner;
 mod calendar_input;
 pub mod collection_arrow;
 mod collection_cardinality;
@@ -113,9 +94,6 @@ pub(crate) mod in_list_owner;
 mod json_canonical_owner;
 mod json_canonical_selected;
 mod json_path_owner;
-pub mod json_sql;
-pub(crate) mod json_sql_selected;
-mod like_escape_owner;
 mod map_concat;
 mod map_concat_owner;
 pub mod map_entries_core;
@@ -124,69 +102,16 @@ mod map_entries_selected;
 pub mod map_projection_core;
 mod map_projection_owner;
 mod map_projection_selected;
-mod negation;
-mod negation_owner;
 pub mod nullif;
 mod nullif_owner;
-pub mod numeric_elementary;
-mod numeric_elementary_owner;
-mod numeric_text;
-pub mod numeric_unary;
-mod numeric_unary_owner;
-mod operator_arithmetic;
-mod operator_kernel;
-mod parse_json_owner;
-mod radix_conversion;
-mod rand;
-mod rand_owner;
-mod round;
-pub(crate) mod round_cast_text;
-mod round_owner;
-mod rounding_binding;
 mod row_owner;
 mod row_value;
 mod sleep_owner;
-mod string_binary;
-pub mod string_case;
-mod string_case_owner;
-mod string_concat;
-mod string_concat_owner;
-mod string_concat_ws;
-mod string_concat_ws_owner;
-mod string_initcap;
-mod string_initcap_owner;
-mod string_locate;
-mod string_locate_owner;
-pub mod string_measure;
-mod string_measure_owner;
-mod string_pad;
-mod string_pad_owner;
-mod string_replace;
-mod string_replace_owner;
-pub mod string_split;
-mod string_split_owner;
-mod string_split_part;
-mod string_split_part_owner;
-mod string_substring;
-mod string_substring_owner;
-mod string_translate;
-mod string_translate_owner;
-mod string_trim;
-pub mod string_trim_core;
-mod string_trim_owner;
-mod string_url_decode;
-pub use string_url_decode::evaluate_required as evaluate_required_url_decode;
-mod string_url_encode;
-pub use string_url_encode::evaluate_required as evaluate_required_url_encode;
-mod string_url_encode_owner;
 mod table_unnest;
 mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
 #[cfg(test)]
 mod table_unnest_tests;
-mod truncate;
-mod truncate_owner;
-mod typeof_owner;
 mod window_default;
 mod window_ntile;
 mod window_ntile_owner;
@@ -201,9 +126,6 @@ mod window_value_owner;
 mod window_value_tests;
 
 mod string_failure;
-
-pub mod scalar_extrema;
-mod scalar_extrema_owner;
 
 pub mod calendar_time_text_shared;
 #[cfg(test)]
@@ -222,6 +144,8 @@ mod array_access_selected;
 mod array_element_at_owner;
 
 mod array_concat;
+mod array_concat_owner;
+mod array_concat_ws;
 mod array_generation;
 pub(crate) mod array_generation_owner;
 mod array_join;
@@ -238,19 +162,12 @@ mod array_structure_owner;
 
 pub mod regexp_count;
 
-mod string_parse_url;
-mod string_parse_url_owner;
-pub mod string_parse_url_shared;
-
 pub mod collection_cardinality_core;
 pub mod collection_offset_count;
 
 mod assert_true_owner;
 mod scalar_rows_owner;
 mod split_to_map;
-mod synopse_owner;
-mod uuid_owner;
-mod vector_distance_owner;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

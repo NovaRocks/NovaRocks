@@ -29,10 +29,7 @@ use std::sync::Arc;
 use crate::query_execution::artifact::FragmentId;
 use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 
-/// Complete payload for one completed-plan encoding: every fragment's
-/// static plan, frozen once. The attempt template retains it, and every
-/// placement and every recovery attempt shares these same bytes; no attempt
-/// encodes a static plan of its own.
+/// Static plans frozen once during encoding and shared by every placement.
 #[derive(Clone, Debug)]
 pub struct FragmentAttachment {
     by_fragment: BTreeMap<FragmentId, Arc<FragmentArtifact>>,

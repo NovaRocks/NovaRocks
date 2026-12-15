@@ -17,10 +17,8 @@
 
 use super::*;
 use crate::opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge};
-use crate::{
-    AggregateStateAllocator, FunctionValueType, KernelDiagnostic, KernelEvaluationControl,
-};
-use arrow_schema::DataType;
+use crate::{AggregateStateAllocator, KernelDiagnostic, KernelEvaluationControl};
+
 use std::{
     alloc::Layout,
     ptr::NonNull,
@@ -152,12 +150,7 @@ fn causes() -> [KernelFailure; 7] {
 fn contract() -> Arc<ScalarCallContract> {
     // The actual installed SIGN author supplies immutable scalar identity for
     // carrier-only tests. These are not ARRAY producer/ABI acceptance probes.
-    let prepared = super::super::numeric_unary_owner::prepared_for_test(
-        "sign",
-        FunctionValueType::new(DataType::Int64, true),
-    )
-    .unwrap();
-    Arc::clone(prepared.contract())
+    crate::testkit::identity_contract()
 }
 fn reserve(host: &Arc<Host>, bytes: usize) -> OpaqueReservation {
     OpaqueRetainedCharge::try_new(host.clone())

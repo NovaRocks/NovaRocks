@@ -257,9 +257,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
     fn freeze_create_publication(
         &self,
         request: super::catalog_request::CatalogCreatePublicationRequest,
-    ) -> super::publication_dispatch::PreparationResult<
-        super::catalog_request::FrozenCatalogPublication,
-    > {
+    ) -> super::publication_send::PreparationResult<super::catalog_request::FrozenCatalogPublication>
+    {
         let target = CatalogTableName::new(
             Arc::clone(&request.namespace.namespace),
             request.creation.name.clone(),
@@ -269,7 +268,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             &target.into(),
         )
         .map_err(|reason| {
-            super::publication_dispatch::PreparationFailure(
+            super::publication_send::PreparationFailure(
                 novarocks_connector_api::connector::ConnectorMutationFailure::new(
                     novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     reason.message(),
@@ -294,9 +293,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: super::catalog_request::CatalogResponseDocument,
         _read_binding: crate::access_binding::IcebergReadBinding,
-    ) -> super::publication_dispatch::PreparationResult<
-        super::publication_dispatch::PreparedPublication,
-    > {
+    ) -> super::publication_send::PreparationResult<super::publication_send::PreparedPublication>
+    {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         preparation.check_active()?;
         self.endpoints.publication_generation.require(generation)?;
@@ -304,7 +302,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         let (route, expectation) = request.rest_protocol();
         self.admit_operation(&request.operation, &request.target)
             .map_err(|reason| {
-                super::publication_dispatch::PreparationFailure(
+                super::publication_send::PreparationFailure(
                     novarocks_connector_api::connector::ConnectorMutationFailure::new(
                         novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                         reason.message(),
@@ -327,7 +325,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 .run(&preparation, self.namespace_exists(namespace.clone()))
                 .await?;
             if request.namespace_no_op(exists)? {
-                return Ok(super::publication_dispatch::PreparedPublication::NoOp);
+                return Ok(super::publication_send::PreparedPublication::NoOp);
             }
         }
         if request.stage_create {
@@ -354,7 +352,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         if request.operation == CatalogOperation::CreateTable(CatalogCreateIntent::EmptyTable)
             && self.access_delegation == RestAccessDelegationMode::Vended
         {
-            return Err(super::publication_dispatch::PreparationFailure(
+            return Err(super::publication_send::PreparationFailure(
                 novarocks_connector_api::connector::ConnectorMutationFailure::new(
                     novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     "REST ordinary create cannot hand off vended storage credentials; use staged create",
@@ -386,7 +384,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                 &self.endpoints.route_admission(),
             )
             .map_err(|error| {
-                super::publication_dispatch::PreparationFailure(
+                super::publication_send::PreparationFailure(
                     novarocks_connector_api::connector::ConnectorMutationFailure::new(
                         novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                         error.message(),
@@ -395,9 +393,9 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             })?;
         }
         preparation.check_active()?;
-        Ok(super::publication_dispatch::PreparedPublication::Mutation {
+        Ok(super::publication_send::PreparedPublication::Mutation {
             binding: Some(prepared.binding().clone()),
-            dispatch: Box::new(PreparedRestCatalogPublication { prepared, document }),
+            send: Box::new(PreparedRestCatalogPublication { prepared, document }),
         })
     }
 
@@ -416,9 +414,8 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> super::publication_dispatch::PreparationResult<
-        super::publication_dispatch::PreparedPublication,
-    > {
+    ) -> super::publication_send::PreparationResult<super::publication_send::PreparedPublication>
+    {
         novarocks_connector_api::connector::ConnectorOperationControl::check_active(&preparation)?;
         self.endpoints.publication_generation.require(generation)?;
         descriptor.validate_frozen(&request)?;
@@ -427,7 +424,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             &CatalogTableName::from_identifier(request.identifier()).into(),
         )
         .map_err(|error| {
-            super::publication_dispatch::PreparationFailure(
+            super::publication_send::PreparationFailure(
                 novarocks_connector_api::connector::ConnectorMutationFailure::new(
                     novarocks_connector_api::connector::ConnectorMutationFailureKind::Unsupported,
                     error.message(),
@@ -448,7 +445,7 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
                     .into());
                 }
                 if !request.has_updates() {
-                    return Ok(super::publication_dispatch::PreparedPublication::NoOp);
+                    return Ok(super::publication_send::PreparedPublication::NoOp);
                 }
                 if request.shape() == crate::commit::model::RequestShape::RefRetention {
                     AttributionExpectation::ref_retention(*uuid, request.updates())
@@ -560,9 +557,9 @@ impl NovaRocksCatalog for NovaRocksRestCatalog {
             None,
         )
         .await?;
-        Ok(super::publication_dispatch::PreparedPublication::Mutation {
+        Ok(super::publication_send::PreparedPublication::Mutation {
             binding: Some(prepared.binding().clone()),
-            dispatch: Box::new(PreparedRestTablePublication(prepared)),
+            send: Box::new(PreparedRestTablePublication(prepared)),
         })
     }
 
@@ -1999,7 +1996,7 @@ mod tests {
 #[cfg(test)]
 mod evidence_tests {
     //! The REST owner on D13 evidence (L12, L18, L19, L24, L32): the typed
-    //! commit dispatch (a vended success is applied without any FileIO), the
+    //! commit send (a vended success is applied without any FileIO), the
     //! delegate's DDL through the transitional adapter, view owner methods and
     //! both CTAS steps. Each test owns a loopback scripted server.
     use std::collections::HashMap;
@@ -2130,7 +2127,7 @@ mod evidence_tests {
     }
 
     #[tokio::test]
-    async fn the_owner_commit_dispatch_follows_d13_and_applies_a_vended_success() {
+    async fn the_owner_commit_send_follows_d13_and_applies_a_vended_success() {
         let cases: Vec<(Reply, &str)> = vec![
             (Reply::json(200, &commit_response(&[10, 20])), "applied"),
             (Reply::status(401), "unauthenticated"),
@@ -2700,16 +2697,16 @@ struct PreparedRestCatalogPublication {
     document: super::catalog_request::CatalogResponseDocument,
 }
 #[async_trait]
-impl super::publication_dispatch::PreparedCatalogDispatch for PreparedRestCatalogPublication {
-    async fn dispatch_once(
+impl super::publication_send::PreparedCatalogSend for PreparedRestCatalogPublication {
+    async fn send_once(
         self: Box<Self>,
         evidence: super::publication::EvidenceContext,
-    ) -> super::publication_dispatch::DispatchCompletion {
-        let result = match self.prepared.dispatch(evidence).await {
+    ) -> super::publication_send::CatalogSendCompletion {
+        let result = match self.prepared.send(evidence).await {
             Ok(result) => result,
             Err(original) => {
-                return super::publication_dispatch::DispatchCompletion::evidence(
-                    crate::commit::attempt::observation::DispatchEvidence::NotDispatched {
+                return super::publication_send::CatalogSendCompletion::evidence(
+                    crate::commit::attempt::observation::CatalogSendEvidence::NotSent {
                         failure: novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
                             original,
                         ),
@@ -2717,28 +2714,28 @@ impl super::publication_dispatch::PreparedCatalogDispatch for PreparedRestCatalo
                 );
             }
         };
-        let evidence = result.dispatch_evidence();
+        let evidence = result.send_evidence();
         // Moving already-read response data is infallible and performs no
         // materialization. Only the journal will record the conclusion.
         self.document.retain(result.document);
-        super::publication_dispatch::DispatchCompletion::evidence(evidence)
+        super::publication_send::CatalogSendCompletion::evidence(evidence)
     }
 }
 #[async_trait]
-impl super::publication_dispatch::PreparedCatalogDispatch for PreparedRestTablePublication {
-    async fn dispatch_once(
+impl super::publication_send::PreparedCatalogSend for PreparedRestTablePublication {
+    async fn send_once(
         self: Box<Self>,
         evidence: super::publication::EvidenceContext,
-    ) -> super::publication_dispatch::DispatchCompletion {
-        let result = match self.0.dispatch(evidence).await {
-            Ok(result) => result.dispatch_evidence(),
-            Err(original) => crate::commit::attempt::observation::DispatchEvidence::NotDispatched {
+    ) -> super::publication_send::CatalogSendCompletion {
+        let result = match self.0.send(evidence).await {
+            Ok(result) => result.send_evidence(),
+            Err(original) => crate::commit::attempt::observation::CatalogSendEvidence::NotSent {
                 failure:
                     novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
                         original,
                     ),
             },
         };
-        super::publication_dispatch::DispatchCompletion::evidence(result)
+        super::publication_send::CatalogSendCompletion::evidence(result)
     }
 }

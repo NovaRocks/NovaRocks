@@ -34,7 +34,6 @@ pub struct FrozenTransportLimits {
     pub ordinary_request_max_bytes: usize,
     pub control_request_max_bytes: usize,
     pub ordinary_queued_max_bytes: usize,
-    pub control_queued_max_bytes: usize,
     pub max_query_backend_queued_operations: usize,
     pub max_query_backend_queued_bytes: usize,
     pub max_backend_queued_operations: usize,
@@ -54,13 +53,6 @@ impl FrozenTransportLimits {
             self.control_request_max_bytes
         } else {
             self.ordinary_request_max_bytes
-        }
-    }
-    pub const fn queued_max_bytes(self, control: bool) -> usize {
-        if control {
-            self.control_queued_max_bytes
-        } else {
-            self.ordinary_queued_max_bytes
         }
     }
     pub const fn max_query_backend_queued_operations(self) -> usize {

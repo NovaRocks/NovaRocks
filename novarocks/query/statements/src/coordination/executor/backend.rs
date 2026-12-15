@@ -19,9 +19,8 @@
 //! The FE carrier supplies work credentials and observes actual work joins.
 
 use crate::api::{
-    AttemptPreparationError, AttemptStartupOutcome, AttemptTopologyRequirement,
-    BackendRowsAttemptRuntime, BoundedRootReadPort, LogicalFuture, QueryExecutionError,
-    QueryExecutionErrorKind,
+    AttemptStartupOutcome, BackendRowsAttemptRuntime, BoundedRootReadPort, LogicalFuture,
+    QueryExecutionError, QueryExecutionErrorKind,
 };
 #[cfg(test)]
 use crate::coordination::schedule::build_attempt_schedule;
@@ -29,32 +28,18 @@ use crate::coordination::{
     AttemptSchedule, LogicalExecutionRegistration, LogicalExecutionRuntimeRegistryHandle,
     backend_active_custody::BackendActivationReturnObligation,
     original_exit::{OriginalBackendPreparation, OriginalLogicalExit},
-    replacement::{
-        ActiveReplacementResources, QualifiedReplacementReservation,
-        ReplacementQualificationEffectAdmission, ReplacementQualificationEffectPort,
-        ReplacementQualificationEffectSubmission, ReplacementQualificationFailure,
-        ReplacementQualificationIdentity, ReplacementQualificationRequest,
-        ReplacementQualificationSettlement, receipt_channel,
-    },
-    schedule::build_attempt_schedule_with_catalogs,
 };
-use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicClock,
     MonotonicInstant, QueryFailureReason,
 };
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{
-    SafeDetail, TaskIdentity, TaskOperationId, failure::FailureProjection,
-};
+use novarocks_execution_types::{SafeDetail, TaskIdentity, failure::FailureProjection};
 use novarocks_logical_execution::{
     effect::BackendEffect,
-    input::{
-        BackendFact, FailureReport, QualificationIdentity, QualificationSettlement,
-        QualifiedAdmission, QualifiedReplacementFacts, SuccessorTopology,
-    },
+    input::{BackendFact, FailureReport},
 };
-use novarocks_workload_control::{CancellationReason, CancellationView};
+use novarocks_workload_control::CancellationView;
 use std::{
     any::Any,
     collections::{BTreeMap, VecDeque},
@@ -65,12 +50,12 @@ use std::{
     task::{Context, Poll, Waker},
     time::Instant,
 };
-use tokio::sync::{Mutex as AsyncMutex, watch};
+use tokio::sync::Mutex as AsyncMutex;
 
 mod cleanup;
 pub use cleanup::{
     BackendCleanupActive, BackendCleanupInventory, BackendCleanupPreparation,
-    BackendCleanupPreparationPhase, BackendCleanupQualification, LogicalOwnerFailureObserver,
+    LogicalOwnerFailureObserver,
 };
 
 type ActivationKey = (u64, QueryExecutionId, u64);
@@ -158,8 +143,6 @@ impl Error for CleanupFailure {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum WaitFailure {
     Panicked,
-    Cancelled(CancellationReason),
-    Deadline,
 }
 
 /// Ready values reach their original destination before the borrowed F is dropped.
@@ -167,53 +150,22 @@ enum WaitFailure {
 async fn poll_original<T>(
     mut future: LogicalFuture<'_, T>,
     causes: &FutureCauses,
-    cancellation: Option<&CancellationView>,
-    deadline: Option<tokio::time::Instant>,
     mut receive: impl FnMut(T),
 ) -> Result<(), WaitFailure> {
-    let result = if let Some(reason) = cancellation.and_then(CancellationView::reason) {
-        Err(WaitFailure::Cancelled(reason))
-    } else if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
-        // Tokio's timer wheel may round an already-expired instant to its next
-        // tick. Do not grant one more original Backend poll during that gap.
-        Err(WaitFailure::Deadline)
-    } else {
-        let output = std::future::poll_fn(|cx| {
-            match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
-                Ok(Poll::Ready(value)) => {
-                    receive(value);
-                    Poll::Ready(Ok(()))
-                }
-                Ok(Poll::Pending) => Poll::Pending,
-                Err(payload) => {
-                    causes.retain(payload, false);
-                    Poll::Ready(Err(WaitFailure::Panicked))
-                }
+    let result = std::future::poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(Poll::Ready(value)) => {
+                receive(value);
+                Poll::Ready(Ok(()))
             }
-        });
-        tokio::pin!(output);
-        let cancelled = async {
-            match cancellation {
-                Some(view) => {
-                    let reason = view.cancelled().await;
-                    view.reason().unwrap_or(reason)
-                }
-                None => std::future::pending().await,
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(payload) => {
+                causes.retain(payload, false);
+                Poll::Ready(Err(WaitFailure::Panicked))
             }
-        };
-        let expired = async {
-            match deadline {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            biased;
-            reason = cancelled => Err(WaitFailure::Cancelled(reason)),
-            () = expired => Err(WaitFailure::Deadline),
-            result = &mut output => result,
         }
-    };
+    })
+    .await;
     if let Err(payload) = catch_unwind(AssertUnwindSafe(move || drop(future))) {
         causes.retain(payload, true);
     }
@@ -222,8 +174,6 @@ async fn poll_original<T>(
 
 struct PreparedAttempt {
     schedule: Arc<AttemptSchedule>,
-    preparation_deadline: Option<MonotonicInstant>,
-    binding_complete: bool,
     activation_started: Option<AttemptActivationIdentity>,
     terminal_cut: Option<(
         AttemptActivationIdentity,
@@ -264,8 +214,7 @@ impl Drop for OriginalReadCloseProgress<'_> {
         let waiter = {
             let mut storage = self.backend.lock();
             let original = storage
-                .active
-                .get_mut(&activation_key(self.activation))
+                .active_mut(self.activation)
                 .and_then(|active| active.read.as_mut())
                 .expect("same original in-flight read close");
             original.closing = false;
@@ -289,43 +238,11 @@ struct ActiveOriginal {
     dormant_retired_for_cleanup: bool,
     cleanup_failure: Arc<CleanupFailure>,
 }
-type QualificationClose = (
-    Option<QualifiedReplacementReservation>,
-    Option<ActiveReplacementResources>,
-    watch::Sender<bool>,
-);
-struct QualificationOriginal {
-    identity: QualificationIdentity,
-    operation: Option<TaskOperationId>,
-    // Claims the original local action once; not evidence of transport handoff.
-    dispatch_started: bool,
-    // The custody decision precedes the original watch's lock-free wake tail.
-    cancellation_issued: bool,
-    // Empty slots do not prove exit after an opaque operation panics.
-    activation_in_flight: bool,
-    resources_retiring: bool,
-    dispatch_settled: bool,
-    cancellation: watch::Sender<bool>,
-    qualified: Option<QualifiedReplacementReservation>,
-    active: Option<ActiveReplacementResources>,
-    activation: Option<AttemptActivationIdentity>,
-    abandoned: bool,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PreparationPhase {
-    Pending,
-    Failed,
-    Prepared,
-}
-
-#[derive(Default)]
 struct Storage {
-    prepared: BTreeMap<QueryExecutionId, PreparedAttempt>,
-    preparations: BTreeMap<QueryExecutionId, PreparationPhase>,
+    prepared: PreparedAttempt,
     dormant_execution: Option<QueryExecutionId>,
     cleaned_dormant_execution: Option<QueryExecutionId>,
-    active: BTreeMap<ActivationKey, ActiveOriginal>,
-    qualifications: BTreeMap<QueryExecutionId, QualificationOriginal>,
+    active: Option<ActiveOriginal>,
     causes: BTreeMap<(QueryExecutionId, u8), Arc<FutureCauses>>,
     tails: BTreeMap<(ActivationKey, OriginalTailKind), Arc<OriginalTailSlot>>,
     ready_tails: VecDeque<(ActivationKey, OriginalTailKind)>,
@@ -339,24 +256,12 @@ impl Storage {
         cut: MonotonicInstant,
         deadline: MonotonicInstant,
     ) -> Result<(), QueryExecutionError> {
-        let exact = activation == initial
-            || self
-                .qualifications
-                .get(&activation.execution())
-                .is_some_and(|original| {
-                    original.identity.actor == activation.actor()
-                        && original.identity.replacement == activation.execution()
-                        && original.identity.generation == activation.generation()
-                });
-        if !exact {
+        if activation != initial {
             return Err(protocol(
                 "terminal cut has another original activation identity",
             ));
         }
-        let prepared = self
-            .prepared
-            .get_mut(&activation.execution())
-            .ok_or_else(|| protocol("terminal cut has no original prepared owner"))?;
+        let prepared = &mut self.prepared;
         let original = prepared
             .terminal_cut
             .get_or_insert((activation, cut, deadline));
@@ -366,143 +271,42 @@ impl Storage {
             ));
         }
         original.2 = original.2.min(deadline);
-        if let Some(active) = self.active.get_mut(&activation_key(activation)) {
+        if let Some(active) = self.active.as_mut() {
             let current = active.terminal_cut.get_or_insert((original.1, original.2));
             current.1 = current.1.min(original.2);
         }
         Ok(())
     }
-    fn ensure_qualification(
-        &mut self,
-        initial: AttemptActivationIdentity,
-        identity: QualificationIdentity,
-        operation: Option<TaskOperationId>,
-    ) -> Result<&mut QualificationOriginal, QueryExecutionError> {
-        if !self.qualifications.contains_key(&identity.replacement) {
-            let known = identity.actor == initial.actor()
-                && identity.failed.query_id() == initial.execution().query_id()
-                && identity.replacement.query_id() == initial.execution().query_id()
-                && identity.failed.attempt_id() < identity.replacement.attempt_id()
-                && self
-                    .prepared
-                    .get(&identity.failed)
-                    .is_some_and(|p| p.schedule.execution() == identity.failed)
-                && self.prepared.get(&identity.replacement).is_some_and(|p| {
-                    p.schedule.execution() == identity.replacement && p.binding_complete
-                });
-            if !known {
-                return Err(protocol(
-                    "qualification cleanup has no exact original prepared identity",
-                ));
-            }
-            let (cancellation, _) = watch::channel(false);
-            self.qualifications.insert(
-                identity.replacement,
-                QualificationOriginal {
-                    identity,
-                    operation,
-                    dispatch_started: false,
-                    cancellation_issued: false,
-                    activation_in_flight: false,
-                    resources_retiring: false,
-                    dispatch_settled: false,
-                    cancellation,
-                    qualified: None,
-                    active: None,
-                    activation: None,
-                    abandoned: false,
-                },
-            );
-        }
-        let original = self
-            .qualifications
-            .get_mut(&identity.replacement)
-            .expect("checked original qualification slot");
-        if original.identity != identity
-            || operation.is_some_and(|op| original.operation.is_some_and(|old| old != op))
-        {
-            return Err(qualification_error(
-                ReplacementQualificationFailure::MismatchedReceipt,
-            ));
-        }
-        if original.operation.is_none() {
-            original.operation = operation;
-        }
-        Ok(original)
+    fn active(&self, activation: AttemptActivationIdentity) -> Option<&ActiveOriginal> {
+        self.active
+            .as_ref()
+            .filter(|_| self.prepared.activation_started == Some(activation))
     }
-    fn close_qualification(
-        &mut self,
-        initial: AttemptActivationIdentity,
-        identity: QualificationIdentity,
-        operation: Option<TaskOperationId>,
-        abandon: bool,
-    ) -> Result<QualificationClose, QueryExecutionError> {
-        let original = self.ensure_qualification(initial, identity, operation)?;
-        original.cancellation_issued = true;
-        let cancellation = original.cancellation.clone();
-        if abandon {
-            if original.activation_in_flight || original.resources_retiring {
-                return Err(panic_error(
-                    "original qualification resource operation remains unproven",
-                ));
-            }
-            original.abandoned = true;
-            original.resources_retiring = original.qualified.is_some() || original.active.is_some();
-            Ok((
-                original.qualified.take(),
-                original.active.take(),
-                cancellation,
-            ))
-        } else {
-            Ok((None, None, cancellation))
-        }
+    fn active_mut(&mut self, activation: AttemptActivationIdentity) -> Option<&mut ActiveOriginal> {
+        self.active
+            .as_mut()
+            .filter(|_| self.prepared.activation_started == Some(activation))
     }
-    fn begin_qualification_dispatch(
-        &mut self,
-        initial: AttemptActivationIdentity,
-        identity: QualificationIdentity,
-        operation: TaskOperationId,
-    ) -> Result<watch::Receiver<bool>, QueryExecutionError> {
-        let original = self.ensure_qualification(initial, identity, Some(operation))?;
-        if original.abandoned || original.cancellation_issued || *original.cancellation.borrow() {
-            return Err(qualification_error(
-                ReplacementQualificationFailure::Rejected,
-            ));
-        }
-        if original.dispatch_started {
-            return Err(qualification_error(
-                ReplacementQualificationFailure::InvalidReservation,
-            ));
-        }
-        original.dispatch_started = true;
-        // No submitted receipt exists yet. This remains an exact unissued
-        // disposition until the original submit boundary below.
-        original.dispatch_settled = true;
-        Ok(original.cancellation.subscribe())
-    }
-    fn inherited_terminal_cut(
+    fn original_terminal_cut(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Option<(MonotonicInstant, MonotonicInstant)> {
         self.prepared
-            .get(&activation.execution())
-            .and_then(|prepared| prepared.terminal_cut)
+            .terminal_cut
             .filter(|(identity, _, _)| *identity == activation)
             .map(|(_, cut, deadline)| (cut, deadline))
     }
 }
 
-/// Owns application originals only. It never creates an identity or recovery decision.
+/// Owns application originals only. It never creates an execution identity.
 /// Construction consumes references to the originals already established before install.
 pub struct BackendExecutor {
-    replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
     installed: Arc<dyn crate::api::BackendInstalledAttemptPort>,
     body: Arc<AsyncMutex<OriginalBackendPreparation>>,
     original_exit: Weak<OriginalLogicalExit>,
     registry: LogicalExecutionRuntimeRegistryHandle,
     registration: Arc<LogicalExecutionRegistration>,
     initial_activation: AttemptActivationIdentity,
-    coordinator_process: CoordinatorProcessId,
     clock: Arc<dyn MonotonicClock>,
     cancellation: CancellationView,
     storage: Mutex<Storage>,
@@ -528,12 +332,12 @@ impl BackendExecutor {
                 let storage = self.lock();
                 let activation = storage
                     .prepared
-                    .get(&execution)
-                    .and_then(|original| original.activation_started)
+                    .activation_started
+                    .filter(|a| a.execution() == execution)
                     .ok_or_else(|| {
                         protocol("staged cleanup has no original Activate action identity")
                     })?;
-                if storage.active.contains_key(&activation_key(activation)) {
+                if storage.active(activation).is_some() {
                     return Err(protocol(
                         "staged cleanup already has an active original owner",
                     ));
@@ -553,29 +357,26 @@ impl BackendExecutor {
                 )
                 .map_err(super::super::PendingBackendCleanupRefusal::query_error)?;
             let mut storage = self.lock();
-            let terminal_cut = storage.inherited_terminal_cut(activation);
-            if storage.active.contains_key(&activation_key(activation)) {
+            let terminal_cut = storage.original_terminal_cut(activation);
+            if storage.active(activation).is_some() {
                 // The unique original body loan excludes a second transfer.
                 // A carrier invariant must not replace/drop an existing owner.
                 std::mem::forget((owner, rows));
                 std::process::abort();
             }
-            storage.active.insert(
-                activation_key(activation),
-                ActiveOriginal {
-                    owner: Arc::new(AsyncMutex::new(owner)),
-                    read: rows.as_ref().map(OriginalRootRead::from_rows),
-                    rows,
-                    terminal_cut,
-                    streamed_success: false,
-                    computation_ready: None,
-                    run_started: false,
-                    resources_exited: false,
-                    cleanup_adopted: true,
-                    dormant_retired_for_cleanup: false,
-                    cleanup_failure: Arc::new(CleanupFailure::default()),
-                },
-            );
+            storage.active = Some(ActiveOriginal {
+                owner: Arc::new(AsyncMutex::new(owner)),
+                read: rows.as_ref().map(OriginalRootRead::from_rows),
+                rows,
+                terminal_cut,
+                streamed_success: false,
+                computation_ready: None,
+                run_started: false,
+                resources_exited: false,
+                cleanup_adopted: true,
+                dormant_retired_for_cleanup: false,
+                cleanup_failure: Arc::new(CleanupFailure::default()),
+            });
             // No AttemptActivated, registry activation, dormant-converged or
             // local/remote exit fact is emitted by this cleanup-only transfer.
             Ok(Some(activation))
@@ -593,8 +394,7 @@ impl BackendExecutor {
             {
                 let storage = self.lock();
                 let original = storage
-                    .active
-                    .get(&activation_key(activation))
+                    .active(activation)
                     .filter(|original| original.cleanup_adopted)
                     .ok_or_else(|| {
                         protocol("dormant cleanup has no exact adopted original owner")
@@ -613,8 +413,7 @@ impl BackendExecutor {
                 Ok(Ok(())) => {
                     let mut storage = self.lock();
                     storage
-                        .active
-                        .get_mut(&activation_key(activation))
+                        .active_mut(activation)
                         .expect("same original adopted owner")
                         .dormant_retired_for_cleanup = true;
                     storage.dormant_execution = None;
@@ -640,7 +439,6 @@ impl BackendExecutor {
         reason = "the constructor receives distinct original owners"
     )]
     pub(in crate::coordination) fn new(
-        replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
         installed: Arc<dyn crate::api::BackendInstalledAttemptPort>,
         body: Arc<AsyncMutex<OriginalBackendPreparation>>,
         original_exit: Weak<OriginalLogicalExit>,
@@ -648,36 +446,29 @@ impl BackendExecutor {
         registration: Arc<LogicalExecutionRegistration>,
         initial_activation: AttemptActivationIdentity,
         initial_schedule: Arc<AttemptSchedule>,
-        coordinator_process: CoordinatorProcessId,
         clock: Arc<dyn MonotonicClock>,
         cancellation: CancellationView,
     ) -> Self {
-        let mut storage = Storage {
+        let storage = Storage {
             dormant_execution: Some(initial_schedule.execution()),
-            ..Storage::default()
-        };
-        storage
-            .preparations
-            .insert(initial_schedule.execution(), PreparationPhase::Prepared);
-        storage.prepared.insert(
-            initial_schedule.execution(),
-            PreparedAttempt {
+            active: None,
+            cleaned_dormant_execution: None,
+            causes: BTreeMap::new(),
+            tails: BTreeMap::new(),
+            ready_tails: VecDeque::new(),
+            prepared: PreparedAttempt {
                 schedule: initial_schedule,
-                preparation_deadline: None,
                 terminal_cut: None,
-                binding_complete: true,
                 activation_started: None,
             },
-        );
+        };
         Self {
-            replacements,
             installed,
             body,
             original_exit,
             registry,
             registration,
             initial_activation,
-            coordinator_process,
             clock,
             cancellation,
             storage: Mutex::new(storage),
@@ -694,8 +485,7 @@ impl BackendExecutor {
     ) -> Result<Option<crate::api::ComputationReadyToken>, QueryExecutionError> {
         let original = self
             .lock()
-            .active
-            .get(&activation_key(activation))
+            .active(activation)
             .and_then(|row| row.computation_ready);
         if original.is_some_and(|cut| cut.activation() != activation) {
             return Err(protocol(
@@ -710,23 +500,12 @@ impl BackendExecutor {
     fn absolute(&self, deadline: MonotonicInstant) -> Instant {
         absolute_deadline(self.clock.as_ref(), deadline)
     }
-    fn schedule(
-        &self,
-        execution: QueryExecutionId,
-    ) -> Result<Arc<AttemptSchedule>, QueryExecutionError> {
-        self.lock()
-            .prepared
-            .get(&execution)
-            .map(|p| Arc::clone(&p.schedule))
-            .ok_or_else(|| protocol("Action has no original prepared schedule"))
-    }
     pub(crate) fn take_rows(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<Option<BackendRowsAttemptRuntime>, QueryExecutionError> {
         self.lock()
-            .active
-            .get_mut(&activation_key(activation))
+            .active_mut(activation)
             .map(|active| active.rows.take())
             .ok_or_else(|| protocol("backend rows belong to another activation"))
     }
@@ -739,7 +518,7 @@ impl BackendExecutor {
     pub fn has_unhandled_failure(&self) -> bool {
         let storage = self.lock();
         storage.causes.values().any(|cause| cause.failed())
-            || storage.active.values().any(|active| {
+            || storage.active.iter().any(|active| {
                 active
                     .cleanup_failure
                     .reported
@@ -758,7 +537,7 @@ impl BackendExecutor {
                 return Some(Arc::clone(causes) as Arc<dyn Error + Send + Sync>);
             }
         }
-        for active in storage.active.values() {
+        for active in storage.active.iter() {
             if active
                 .cleanup_failure
                 .reported
@@ -782,21 +561,9 @@ impl BackendExecutor {
                 (activation.execution(), 10, false)
             }
             BackendEffect::RunAttempt { activation } => (activation.execution(), 11, true),
-            BackendEffect::PrepareSuccessor { replacement, .. } => (*replacement, 12, false),
-            BackendEffect::DispatchQualification { identity, .. } => {
-                (identity.replacement, 13, false)
-            }
-            BackendEffect::ActivateReservation { identity, .. } => {
-                (identity.replacement, 14, false)
-            }
-            BackendEffect::CancelQualification { identity, .. } => {
-                (identity.replacement, 15, false)
-            }
-            BackendEffect::AbandonReservation { identity } => (identity.replacement, 16, false),
             BackendEffect::SealRootRead { activation, .. } => (activation.execution(), 24, false),
             BackendEffect::FinishResources { activation } => (activation.execution(), 17, false),
             BackendEffect::AbandonResources { activation } => (activation.execution(), 18, false),
-            BackendEffect::ConvergeDormant { execution, .. } => (*execution, 19, false),
             BackendEffect::RecordTerminalCut { activation, .. } => {
                 (activation.execution(), 20, false)
             }
@@ -815,7 +582,7 @@ impl BackendExecutor {
         Box::pin(async move {
             let causes = self.causes(execution, kind);
             let mut result = None;
-            let outcome = poll_original(self.execute_inner(effect), &causes, None, None, |fact| {
+            let outcome = poll_original(self.execute_inner(effect), &causes, |fact| {
                 result = Some(fact)
             })
             .await;
@@ -847,76 +614,15 @@ impl BackendExecutor {
     fn execute_inner(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
         Box::pin(async move {
             match effect {
-                BackendEffect::ActivateAttempt {
-                    activation,
-                    inherited_admissions,
-                } => self.activate(activation, inherited_admissions).await,
+                BackendEffect::ActivateAttempt { activation } => self.activate(activation).await,
                 BackendEffect::RunAttempt { activation } => self.run(activation).await,
                 BackendEffect::SealRootRead { activation, sealed } => {
                     self.seal_root_read(activation, sealed).await
                 }
-                BackendEffect::PrepareSuccessor {
-                    failed: _,
-                    replacement,
-                    topology,
-                    deadline,
-                } => self.prepare(replacement, topology, deadline).await,
-                BackendEffect::DispatchQualification {
-                    identity,
-                    operation_id,
-                    failed_participations,
-                    replacement_participations,
-                    issued_at,
-                    expires_at,
-                } => {
-                    self.qualify(
-                        identity,
-                        operation_id,
-                        failed_participations,
-                        replacement_participations,
-                        issued_at,
-                        expires_at,
-                    )
-                    .await
+                BackendEffect::FinishResources { activation }
+                | BackendEffect::AbandonResources { activation } => {
+                    self.finish_resources(activation).await
                 }
-                BackendEffect::ActivateReservation {
-                    identity,
-                    operation_id,
-                } => self.activate_reservation(identity, operation_id),
-                BackendEffect::CancelQualification {
-                    identity,
-                    operation_id,
-                } => {
-                    let closed = {
-                        let mut storage = self.lock();
-                        storage.close_qualification(
-                            self.initial_activation,
-                            identity,
-                            Some(operation_id),
-                            false,
-                        )
-                    };
-                    match closed {
-                        Ok((_, _, cancellation)) => {
-                            cancellation.send_replace(true);
-                            BackendFact::Applied
-                        }
-                        Err(error) => failed(identity.replacement, error),
-                    }
-                }
-                BackendEffect::AbandonReservation { identity } => {
-                    self.abandon_qualification(identity)
-                }
-                BackendEffect::FinishResources { activation } => {
-                    self.finish_resources(activation, true).await
-                }
-                BackendEffect::AbandonResources { activation } => {
-                    self.finish_resources(activation, false).await
-                }
-                BackendEffect::ConvergeDormant {
-                    execution,
-                    remote_deadline: _,
-                } => self.cleanup_dormant(execution).await,
                 BackendEffect::RecordTerminalCut {
                     activation,
                     cut,
@@ -934,7 +640,7 @@ impl BackendExecutor {
                 }
                 BackendEffect::RecordStreamingSuccess { activation } => {
                     let mut storage = self.lock();
-                    match storage.active.get_mut(&activation_key(activation)) {
+                    match storage.active_mut(activation) {
                         Some(active) => {
                             active.streamed_success = true;
                             BackendFact::Applied
@@ -949,18 +655,15 @@ impl BackendExecutor {
                     let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
                     {
                         let mut storage = self.lock();
-                        if !storage
-                            .prepared
-                            .get(&cut.activation.execution())
-                            .is_some_and(|p| p.schedule.root() == cut.root)
+                        if cut.activation != self.initial_activation
+                            || storage.prepared.schedule.root() != cut.root
                         {
                             return failed(
                                 cut.activation.execution(),
                                 protocol("computation cut has another original root"),
                             );
                         }
-                        let Some(active) = storage.active.get_mut(&activation_key(cut.activation))
-                        else {
+                        let Some(active) = storage.active_mut(cut.activation) else {
                             return failed(
                                 cut.activation.execution(),
                                 protocol("computation cut has no exact original activation"),
@@ -998,10 +701,8 @@ impl BackendExecutor {
                             }
                         };
                     let mut returned = None;
-                    let outcome = poll_original(future, &causes, None, None, |result| {
-                        returned = Some(result)
-                    })
-                    .await;
+                    let outcome =
+                        poll_original(future, &causes, |result| returned = Some(result)).await;
                     match returned {
                         Some(Err(error)) => failed(cut.activation.execution(), error),
                         Some(Ok(())) if outcome.is_ok() && !causes.failed() => BackendFact::Applied,
@@ -1035,35 +736,25 @@ impl BackendExecutor {
         })
     }
 
-    async fn activate(
-        &self,
-        activation: AttemptActivationIdentity,
-        inherited: Vec<novarocks_coordination_types::AttemptInheritedAdmission>,
-    ) -> BackendFact {
+    async fn activate(&self, activation: AttemptActivationIdentity) -> BackendFact {
         let execution = activation.execution();
-        let schedule = match self.schedule(execution) {
-            Ok(schedule) => schedule,
-            Err(error) => return failed(execution, error),
-        };
-        if self.lock().active.contains_key(&activation_key(activation)) {
+        if activation != self.initial_activation {
             return failed(
                 execution,
-                protocol("Activation already owns its original active slot"),
+                protocol("Activate has a foreign activation identity"),
             );
         }
-        {
-            let storage = self.lock();
-            let original = storage
-                .prepared
-                .get(&execution)
-                .expect("the original schedule came from this prepared record");
-            if original.activation_started.is_some() {
+        let schedule = {
+            let mut storage = self.lock();
+            if storage.prepared.activation_started.is_some() {
                 return failed(
                     execution,
                     protocol("the original Activate action was already issued"),
                 );
             }
-        }
+            storage.prepared.activation_started = Some(activation);
+            Arc::clone(&storage.prepared.schedule)
+        };
         let mut reservation = match self.registry.reserve_active_backend_owner(
             &self.registration,
             execution,
@@ -1077,73 +768,6 @@ impl BackendExecutor {
                 );
             }
         };
-        let admissions = {
-            let mut storage = self.lock();
-            match storage.qualifications.get_mut(&execution) {
-                Some(original)
-                    if original.identity.replacement == execution
-                        && original.identity.actor == activation.actor()
-                        && original.identity.generation == activation.generation() =>
-                {
-                    if original.abandoned
-                        || original.cancellation_issued
-                        || *original.cancellation.borrow()
-                    {
-                        return failed(
-                            execution,
-                            qualification_error(ReplacementQualificationFailure::Rejected),
-                        );
-                    }
-                    let Some(resources) = original.active.as_mut() else {
-                        return failed(
-                            execution,
-                            protocol(
-                                "replacement activation has no original active isolation owner",
-                            ),
-                        );
-                    };
-                    let Some(admissions) = resources.take_admissions() else {
-                        return failed(
-                            execution,
-                            protocol(
-                                "original replacement admission evidence was already consumed",
-                            ),
-                        );
-                    };
-                    let matches = admissions.len() == inherited.len()
-                        && admissions
-                            .iter()
-                            .zip(inherited.iter())
-                            .all(|(original, passive)| {
-                                original.participation() == passive.participation
-                                    && original.receipt() == passive.receipt
-                            });
-                    if !matches {
-                        let _ = resources.restore_admissions(admissions);
-                        return failed(
-                            execution,
-                            protocol(
-                                "replacement initialization differs from original admission evidence",
-                            ),
-                        );
-                    }
-                    original.activation = Some(activation);
-                    Some(admissions)
-                }
-                _ if inherited.is_empty() && activation == self.initial_activation => None,
-                _ => {
-                    return failed(
-                        execution,
-                        protocol("inherited admissions have no original isolation owner"),
-                    );
-                }
-            }
-        };
-        self.lock()
-            .prepared
-            .get_mut(&execution)
-            .expect("validated original Activate schedule")
-            .activation_started = Some(activation);
         let causes = self.causes(execution, 0);
         let mut body = self.body.lock().await;
         let OriginalBackendPreparation {
@@ -1167,7 +791,6 @@ impl BackendExecutor {
             owner,
             activation,
             &schedule,
-            admissions,
             self.cancellation.clone(),
             original_panic,
         ) {
@@ -1175,7 +798,7 @@ impl BackendExecutor {
             Err(error) => return failed(execution, error),
         };
         let mut refusal = None;
-        let outcome = poll_original(future, &causes, None, None, |result| match result {
+        let outcome = poll_original(future, &causes, |result| match result {
             Ok(activated) => reservation.receive_activated_in(pending_activated, activated),
             Err(error) => match error.into_result() {
                 Ok(original) => refusal = Some(original),
@@ -1241,24 +864,21 @@ impl BackendExecutor {
         let root = rows.as_ref().map(|_| schedule.root());
         {
             let mut storage = self.lock();
-            let terminal_cut = storage.inherited_terminal_cut(activation);
+            let terminal_cut = storage.original_terminal_cut(activation);
             storage.dormant_execution = None;
-            storage.active.insert(
-                activation_key(activation),
-                ActiveOriginal {
-                    owner: Arc::new(AsyncMutex::new(owner)),
-                    read: rows.as_ref().map(OriginalRootRead::from_rows),
-                    rows,
-                    terminal_cut,
-                    streamed_success: false,
-                    computation_ready: None,
-                    run_started: false,
-                    resources_exited: false,
-                    cleanup_adopted: false,
-                    dormant_retired_for_cleanup: false,
-                    cleanup_failure: Arc::new(CleanupFailure::default()),
-                },
-            );
+            storage.active = Some(ActiveOriginal {
+                owner: Arc::new(AsyncMutex::new(owner)),
+                read: rows.as_ref().map(OriginalRootRead::from_rows),
+                rows,
+                terminal_cut,
+                streamed_success: false,
+                computation_ready: None,
+                run_started: false,
+                resources_exited: false,
+                cleanup_adopted: false,
+                dormant_retired_for_cleanup: false,
+                cleanup_failure: Arc::new(CleanupFailure::default()),
+            });
         }
         if let Err(error) = self
             .registry
@@ -1275,7 +895,7 @@ impl BackendExecutor {
     async fn run(&self, activation: AttemptActivationIdentity) -> BackendFact {
         let exited = {
             let mut storage = self.lock();
-            let Some(active) = storage.active.get_mut(&activation_key(activation)) else {
+            let Some(active) = storage.active_mut(activation) else {
                 return failed(
                     activation.execution(),
                     protocol("backend run has no exact original activation"),
@@ -1306,8 +926,7 @@ impl BackendExecutor {
             }
         };
         let mut result = None;
-        let outcome =
-            poll_original(future, &causes, None, None, |value| result = Some(value)).await;
+        let outcome = poll_original(future, &causes, |value| result = Some(value)).await;
         let supervision_failed = outcome.is_err() || causes.failed();
         if supervision_failed && let Some(source) = self.original_exit.upgrade() {
             for cleanup in [false, true] {
@@ -1328,506 +947,12 @@ impl BackendExecutor {
         project_start_result(activation, result, supervision_failed)
     }
 
-    async fn prepare(
-        &self,
-        execution: QueryExecutionId,
-        topology: SuccessorTopology,
-        deadline: MonotonicInstant,
-    ) -> BackendFact {
-        {
-            let mut storage = self.lock();
-            if storage.preparations.contains_key(&execution) || storage.dormant_execution.is_some()
-            {
-                return failed(
-                    execution,
-                    protocol("backend successor is already prepared or preparing"),
-                );
-            }
-            storage
-                .preparations
-                .insert(execution, PreparationPhase::Pending);
-        }
-        let result = self.prepare_original(execution, topology, deadline).await;
-        let phase = if matches!(&result, BackendFact::SuccessorPrepared { .. }) {
-            PreparationPhase::Prepared
-        } else {
-            PreparationPhase::Failed
-        };
-        self.lock().preparations.insert(execution, phase);
-        result
-    }
-    async fn prepare_original(
-        &self,
-        execution: QueryExecutionId,
-        topology: SuccessorTopology,
-        deadline: MonotonicInstant,
-    ) -> BackendFact {
-        let causes = self.causes(execution, 2);
-        let mut body = self.body.lock().await;
-        let OriginalBackendPreparation {
-            session, dormant, ..
-        } = &mut *body;
-        let Some(session) = session.as_mut() else {
-            return failed(execution, protocol("original Session is absent"));
-        };
-        let requirement = match topology {
-            SuccessorTopology::LiveSnapshot => AttemptTopologyRequirement::LiveSnapshot,
-            SuccessorTopology::ExcludeProcess(process) => {
-                AttemptTopologyRequirement::ExcludeProcess(process)
-            }
-        };
-        if let Err(error) = session.begin_preparation(execution, requirement) {
-            return failed(
-                execution,
-                projected(error.failure_fact(), error.safe_detail()),
-            );
-        }
-        let session_owner = &mut *session;
-        let future = match catch_unwind(AssertUnwindSafe(move || {
-            let owner = session_owner;
-            owner.prepare_pending()
-        })) {
-            Ok(future) => future,
-            Err(payload) => {
-                causes.retain(payload, false);
-                return failed(execution, panic_error("Replacement preparation panicked"));
-            }
-        };
-        let mut prepared = None;
-        let outcome = poll_original(
-            future,
-            &causes,
-            Some(&self.cancellation),
-            Some(self.absolute(deadline).into()),
-            |result| prepared = Some(result),
-        )
-        .await;
-        if let Err(error) = outcome {
-            return failed(
-                execution,
-                wait_error(
-                    error,
-                    "Replacement preparation was cancelled",
-                    "Replacement preparation exceeded its recovery budget",
-                    "Replacement preparation panicked",
-                ),
-            );
-        }
-        match prepared {
-            Some(Ok(())) => (),
-            Some(Err(AttemptPreparationError::Contract(error))) => {
-                return failed(
-                    execution,
-                    projected(error.failure_fact(), error.safe_detail()),
-                );
-            }
-            Some(Err(AttemptPreparationError::Runtime(failure))) => {
-                return BackendFact::Failed {
-                    execution,
-                    failure: FailureReport::from_attempt(&failure),
-                };
-            }
-            None => {
-                return failed(
-                    execution,
-                    protocol("Preparation returned no original result"),
-                );
-            }
-        }
-        if causes.failed() {
-            return failed(
-                execution,
-                panic_error("Replacement preparation destruction panicked"),
-            );
-        }
-        let facts = match session.accept_pending_in(dormant) {
-            Ok(facts) => facts,
-            Err(error) => {
-                return failed(
-                    execution,
-                    projected(error.failure_fact(), error.safe_detail()),
-                );
-            }
-        };
-        self.lock().dormant_execution = Some(execution);
-        let owner = dormant.as_mut();
-        let schedule = match build_attempt_schedule_with_catalogs(
-            execution,
-            self.coordinator_process,
-            &facts.eligible_backends,
-            &facts.scheduling,
-            owner.catalog_placement(),
-            #[cfg(novarocks_dev_controls)]
-            owner.test_preferred_worker_process(execution),
-        ) {
-            Ok(schedule) => Arc::new(schedule),
-            Err(error) => return failed(execution, error.into_query_error()),
-        };
-        {
-            let mut storage = self.lock();
-            storage.prepared.insert(
-                execution,
-                PreparedAttempt {
-                    schedule: Arc::clone(&schedule),
-                    preparation_deadline: Some(deadline),
-                    terminal_cut: None,
-                    binding_complete: false,
-                    activation_started: None,
-                },
-            );
-        }
-        let binding_causes = self.causes(execution, 3);
-        if let Err(error) = bind_original_schedule(
-            dormant,
-            &schedule,
-            &self.cancellation,
-            self.absolute(deadline).into(),
-            &binding_causes,
-        )
-        .await
-        {
-            let original_health = dormant.convergence_failure().cloned();
-            drop(body);
-            if let Some(original) = original_health {
-                self.registry.record_process_failure(original);
-            }
-            return failed(execution, error);
-        }
-        let participations = Arc::from(schedule.participations());
-        self.lock()
-            .prepared
-            .get_mut(&execution)
-            .expect("same original bound successor slot")
-            .binding_complete = true;
-        BackendFact::SuccessorPrepared {
-            execution,
-            participations,
-        }
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "all fields belong to one immutable qualification request"
-    )]
-    async fn qualify(
-        &self,
-        identity: QualificationIdentity,
-        operation: TaskOperationId,
-        failed_participations: Arc<[novarocks_execution_types::ParticipationRef]>,
-        replacement_participations: Arc<[novarocks_execution_types::ParticipationRef]>,
-        issued_at: MonotonicInstant,
-        expires_at: MonotonicInstant,
-    ) -> BackendFact {
-        let rejected = |error| BackendFact::QualificationSettled {
-            identity,
-            operation_id: operation,
-            dispatched_at: None,
-            settlement: QualificationSettlement::Rejected(error),
-        };
-        if !self
-            .lock()
-            .prepared
-            .get(&identity.replacement)
-            .is_some_and(|original| {
-                original.binding_complete
-                    && original
-                        .preparation_deadline
-                        .is_some_and(|deadline| expires_at <= deadline)
-            })
-        {
-            return rejected(protocol(
-                "qualification has no completed original preparation and dependency binding",
-            ));
-        }
-        let mut cancel_rx = match self.lock().begin_qualification_dispatch(
-            self.initial_activation,
-            identity,
-            operation,
-        ) {
-            Ok(receiver) => receiver,
-            Err(error) => return rejected(error),
-        };
-        let backend_actions = {
-            let body = self.body.lock().await;
-            if body.session.is_none() {
-                return rejected(protocol("original Session is absent"));
-            }
-            body.backend_actions.clone()
-        };
-        let port = self.replacements.clone();
-        let Some(port) = port else {
-            return rejected(qualification_error(
-                ReplacementQualificationFailure::EffectOwnerClosed,
-            ));
-        };
-        let original_identity = ReplacementQualificationIdentity::new(
-            identity.actor,
-            identity.failed,
-            identity.replacement,
-            identity.generation,
-        );
-        let request = Arc::new(ReplacementQualificationRequest::from_logical(
-            operation,
-            original_identity,
-            failed_participations,
-            replacement_participations,
-            issued_at,
-            expires_at,
-            self.absolute(expires_at),
-            backend_actions,
-        ));
-        let causes = self.causes(identity.replacement, 4);
-        let mut capacity = port.subscribe_capacity();
-        let absolute: tokio::time::Instant = request.absolute_expiry().into();
-        let reservation = loop {
-            if *cancel_rx.borrow() {
-                return rejected(qualification_error(
-                    ReplacementQualificationFailure::Rejected,
-                ));
-            }
-            if self.clock.now().has_reached(expires_at) {
-                return rejected(qualification_error(
-                    ReplacementQualificationFailure::Expired,
-                ));
-            }
-            match catch_unwind(AssertUnwindSafe(|| port.try_reserve(&request))) {
-                Ok(ReplacementQualificationEffectAdmission::Admitted(reservation)) => {
-                    break reservation;
-                }
-                Ok(ReplacementQualificationEffectAdmission::Backpressured) => (),
-                Err(payload) => {
-                    causes.retain(payload, false);
-                    return rejected(panic_error("backend qualification admission panicked"));
-                }
-            }
-            tokio::select! { biased;
-                reason=self.cancellation.cancelled()=>return rejected(cancellation_error(reason,"Replacement qualification was cancelled")),
-                ()=tokio::time::sleep_until(absolute)=>return rejected(qualification_error(ReplacementQualificationFailure::Expired)),
-                changed=capacity.changed()=>if changed.is_err(){return rejected(qualification_error(ReplacementQualificationFailure::EffectOwnerClosed));},
-                _=cancel_rx.changed()=>return rejected(qualification_error(ReplacementQualificationFailure::Rejected)),
-            }
-        };
-        let (send, mut receive) = receipt_channel();
-        let dispatched_at = self.clock.now();
-        let submission = ReplacementQualificationEffectSubmission::new(request, send, cancel_rx);
-        self.lock()
-            .qualifications
-            .get_mut(&identity.replacement)
-            .expect("same original qualification dispatch")
-            .dispatch_settled = false;
-        let submit = catch_unwind(AssertUnwindSafe(|| reservation.submit(submission)));
-        if let Err(payload) = submit {
-            causes.retain(payload, false);
-        }
-        // A submitted effect always settles its original position; cancellation is
-        // requested through its original cell and never drops the receipt receiver.
-        let mut cancellation_error = None;
-        let receipt = {
-            tokio::select! { biased;
-                receipt=receive.recv()=>receipt,
-                reason=self.cancellation.cancelled()=>{
-                    let _=reason;
-                    let closed = {
-                        let mut storage = self.lock();
-                        storage.close_qualification(self.initial_activation, identity, Some(operation), false)
-                    };
-                    match closed {
-                        Ok((_, _, cancellation)) => { cancellation.send_replace(true); }
-                        Err(error) => cancellation_error = Some(error),
-                    }
-                    receive.recv().await
-                },
-                ()=tokio::time::sleep_until(absolute)=>{
-                    let closed = {
-                        let mut storage = self.lock();
-                        storage.close_qualification(self.initial_activation, identity, Some(operation), false)
-                    };
-                    match closed {
-                        Ok((_, _, cancellation)) => { cancellation.send_replace(true); }
-                        Err(error) => cancellation_error = Some(error),
-                    }
-                    receive.recv().await
-                },
-            }
-        };
-        let settlement = match receipt {
-            Some(receipt) => {
-                let (actual_operation, actual_identity, settlement) = receipt.into_parts();
-                if actual_operation != operation || actual_identity != original_identity {
-                    QualificationSettlement::Rejected(qualification_error(
-                        ReplacementQualificationFailure::MismatchedReceipt,
-                    ))
-                } else {
-                    match settlement {
-                        ReplacementQualificationSettlement::Failed(
-                            ReplacementQualificationFailure::OutcomeUnknown,
-                        ) => QualificationSettlement::OutcomeUnknown,
-                        ReplacementQualificationSettlement::Failed(reason) => {
-                            QualificationSettlement::Rejected(qualification_error(reason))
-                        }
-                        ReplacementQualificationSettlement::Qualified(qualified) => {
-                            let facts = QualifiedReplacementFacts {
-                                identity,
-                                operation_id: operation,
-                                topology_revision: qualified.topology_revision(),
-                                admissions: qualified
-                                    .admissions()
-                                    .iter()
-                                    .map(|admission| QualifiedAdmission {
-                                        request: admission.request(),
-                                        receipt: admission.receipt(),
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .into_boxed_slice(),
-                            };
-                            let mut storage = self.lock();
-                            let original = storage
-                                .qualifications
-                                .get_mut(&identity.replacement)
-                                .expect("the exact original qualification remains retained");
-                            original.qualified = Some(qualified);
-                            let abandoned = if original.abandoned {
-                                original.resources_retiring = true;
-                                original.qualified.take()
-                            } else {
-                                None
-                            };
-                            drop(storage);
-                            drop(abandoned);
-                            self.lock()
-                                .qualifications
-                                .get_mut(&identity.replacement)
-                                .expect("same original qualification")
-                                .resources_retiring = false;
-                            QualificationSettlement::Qualified(facts)
-                        }
-                    }
-                }
-            }
-            None => QualificationSettlement::OutcomeUnknown,
-        };
-        self.lock()
-            .qualifications
-            .get_mut(&identity.replacement)
-            .expect("same settled original qualification")
-            .dispatch_settled = true;
-        // Even a cancellation-contract error cannot discard an already
-        // submitted receipt or the original resources it eventually returns.
-        let settlement = cancellation_error.map_or(settlement, QualificationSettlement::Rejected);
-        BackendFact::QualificationSettled {
-            identity,
-            operation_id: operation,
-            dispatched_at: Some(dispatched_at),
-            settlement,
-        }
-    }
-
-    fn activate_reservation(
-        &self,
-        identity: QualificationIdentity,
-        operation: TaskOperationId,
-    ) -> BackendFact {
-        let mut storage = self.lock();
-        let Some(original) = storage
-            .qualifications
-            .get_mut(&identity.replacement)
-            .filter(|original| {
-                original.identity == identity && original.operation == Some(operation)
-            })
-        else {
-            return failed(
-                identity.replacement,
-                qualification_error(ReplacementQualificationFailure::MismatchedReceipt),
-            );
-        };
-        if original.abandoned
-            || original.cancellation_issued
-            || *original.cancellation.borrow()
-            || original.active.is_some()
-        {
-            return failed(
-                identity.replacement,
-                qualification_error(ReplacementQualificationFailure::InvalidReservation),
-            );
-        }
-        if original.activation_in_flight || original.resources_retiring {
-            return failed(
-                identity.replacement,
-                panic_error("original qualification operation remains unproven"),
-            );
-        }
-        let Some(qualified) = original.qualified.take() else {
-            return failed(
-                identity.replacement,
-                qualification_error(ReplacementQualificationFailure::InvalidReservation),
-            );
-        };
-        original.activation_in_flight = true;
-        drop(storage);
-        // Retain the original wrapper through a foreign panic. Rich Drop and
-        // callbacks run outside the original storage lock.
-        let mut qualified = std::mem::ManuallyDrop::new(qualified);
-        let activated = catch_unwind(AssertUnwindSafe(|| qualified.activate_retained()));
-        let qualified = std::mem::ManuallyDrop::into_inner(qualified);
-        let mut storage = self.lock();
-        let original = storage
-            .qualifications
-            .get_mut(&identity.replacement)
-            .expect("same original reservation activation");
-        original.qualified = Some(qualified);
-        match activated {
-            Ok(result) => {
-                original.activation_in_flight = false;
-                match result {
-                    Ok(activated) => {
-                        original.active = Some(ActiveReplacementResources::replacement(activated));
-                        BackendFact::ReservationActivated {
-                            identity,
-                            operation_id: operation,
-                        }
-                    }
-                    Err(reason) => failed(identity.replacement, qualification_error(reason)),
-                }
-            }
-            Err(payload) => {
-                drop(storage);
-                self.causes(identity.replacement, 14).retain(payload, false);
-                failed(
-                    identity.replacement,
-                    panic_error("original reservation activation panicked"),
-                )
-            }
-        }
-    }
-
-    fn abandon_qualification(&self, identity: QualificationIdentity) -> BackendFact {
-        let (qualified, active, cancellation) = {
-            let mut storage = self.lock();
-            match storage.close_qualification(self.initial_activation, identity, None, true) {
-                Ok(originals) => originals,
-                Err(error) => return failed(identity.replacement, error),
-            }
-        };
-        // The exact cancellation and resource transfer were fixed under
-        // storage custody. A reentrant observer can now inspect that decision.
-        cancellation.send_replace(true);
-        // Keep the same fixed round slot for an already-submitted action's late
-        // original result. Only its original opaque resources retire here.
-        drop((qualified, active));
-        self.lock()
-            .qualifications
-            .get_mut(&identity.replacement)
-            .expect("same retired original qualification")
-            .resources_retiring = false;
-        BackendFact::Applied
-    }
     pub(crate) fn retained_read_root(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Option<TaskIdentity> {
         self.lock()
-            .active
-            .get(&activation_key(activation))
+            .active(activation)
             .and_then(|active| active.read.as_ref())
             .map(|read| read.root)
     }
@@ -1842,8 +967,7 @@ impl BackendExecutor {
             let result = {
                 let mut storage = self.lock();
                 let Some(original) = storage
-                    .active
-                    .get_mut(&activation_key(activation))
+                    .active_mut(activation)
                     .and_then(|active| active.read.as_mut())
                 else {
                     return Poll::Ready(Err(protocol(
@@ -1887,16 +1011,14 @@ impl BackendExecutor {
         };
         if let Err(error) = port.seal(sealed) {
             self.lock()
-                .active
-                .get_mut(&activation_key(activation))
+                .active_mut(activation)
                 .and_then(|active| active.read.as_mut())
                 .expect("same original refused read close")
                 .failure = Some(error.clone());
             return failed(activation.execution(), error);
         }
         self.lock()
-            .active
-            .get_mut(&activation_key(activation))
+            .active_mut(activation)
             .expect("same original read-close record")
             .read
             .as_mut()
@@ -1904,15 +1026,16 @@ impl BackendExecutor {
             .sealed = true;
         BackendFact::Applied
     }
-    async fn finish_resources(
-        &self,
-        activation: AttemptActivationIdentity,
-        finish: bool,
-    ) -> BackendFact {
+    async fn finish_resources(&self, activation: AttemptActivationIdentity) -> BackendFact {
+        if activation != self.initial_activation {
+            return failed(
+                activation.execution(),
+                protocol("Resource cleanup has a foreign activation identity"),
+            );
+        }
         if self
             .lock()
-            .active
-            .get(&activation_key(activation))
+            .active(activation)
             .is_some_and(|active| active.read.as_ref().is_some_and(|read| !read.sealed))
         {
             return failed(
@@ -1922,22 +1045,19 @@ impl BackendExecutor {
         }
         let active = {
             let mut storage = self.lock();
-            storage
-                .active
-                .get_mut(&activation_key(activation))
-                .map(|active| {
-                    (
-                        Arc::clone(&active.owner),
-                        active.rows.take(),
-                        active.terminal_cut,
-                        Arc::clone(&active.cleanup_failure),
-                        active.resources_exited,
-                    )
-                })
+            storage.active_mut(activation).map(|active| {
+                (
+                    Arc::clone(&active.owner),
+                    active.rows.take(),
+                    active.terminal_cut,
+                    Arc::clone(&active.cleanup_failure),
+                    active.resources_exited,
+                )
+            })
         };
-        let cleanup = if let Some((owner, rows, terminal, reported, exited)) = active {
+        if let Some((owner, rows, terminal, reported, exited)) = active {
             if exited {
-                return self.retire_isolation(activation, finish, BackendFact::Applied);
+                return BackendFact::Applied;
             }
             if let Some(failure) = reported
                 .reported
@@ -1978,7 +1098,7 @@ impl BackendExecutor {
                 }
             };
             let mut completed = false;
-            let outcome = poll_original(future, &causes, None, None, |value| match value {
+            let outcome = poll_original(future, &causes, |value| match value {
                 Ok(()) => completed = true,
                 Err(failure) => {
                     *reported.reported.lock().unwrap_or_else(|e| e.into_inner()) = Some(failure)
@@ -2006,7 +1126,7 @@ impl BackendExecutor {
                 );
             }
             let progress = original.retire_local();
-            if let Some(active) = self.lock().active.get_mut(&activation_key(activation)) {
+            if let Some(active) = self.lock().active_mut(activation) {
                 active.resources_exited = true;
             }
             drop(original);
@@ -2023,79 +1143,17 @@ impl BackendExecutor {
             // The deadline controls remote tracking only. Never time out a local
             // original owner and call its resources exited.
             self.cleanup_dormant(activation.execution()).await
-        };
-        if matches!(cleanup, BackendFact::Failed { .. }) {
-            return cleanup;
         }
-        self.retire_isolation(activation, finish, cleanup)
-    }
-    fn retire_isolation(
-        &self,
-        activation: AttemptActivationIdentity,
-        finish: bool,
-        cleanup: BackendFact,
-    ) -> BackendFact {
-        let resources = {
-            let mut storage = self.lock();
-            match storage.qualifications.get_mut(&activation.execution()) {
-                Some(original)
-                    if original.identity.actor == activation.actor()
-                        && original.identity.replacement == activation.execution()
-                        && original.identity.generation == activation.generation() =>
-                {
-                    if original.activation_in_flight || original.resources_retiring {
-                        return failed(
-                            activation.execution(),
-                            panic_error("original isolation resource operation remains unproven"),
-                        );
-                    }
-                    original.resources_retiring = original.active.is_some();
-                    original.active.take()
-                }
-                None if activation == self.initial_activation => None,
-                _ => {
-                    return failed(
-                        activation.execution(),
-                        protocol("resource retirement has another original activation"),
-                    );
-                }
-            }
-        };
-        if let Some(resources) = resources {
-            if finish {
-                resources.finish();
-            } else {
-                drop(resources);
-            }
-        }
-        if let Some(original) = self.lock().qualifications.get_mut(&activation.execution()) {
-            original.resources_retiring = false;
-        }
-        cleanup
     }
     async fn cleanup_dormant(&self, execution: QueryExecutionId) -> BackendFact {
-        let (phase, dormant_execution, active) = {
+        {
             let storage = self.lock();
-            (
-                storage.preparations.get(&execution).copied(),
-                storage.dormant_execution,
-                storage
-                    .active
-                    .keys()
-                    .any(|(_, original, _)| *original == execution),
-            )
-        };
-        if dormant_execution.is_some_and(|original| original != execution) {
-            return failed(
-                execution,
-                protocol("dormant cleanup has another original execution identity"),
-            );
-        }
-        if active || (dormant_execution.is_none() && phase != Some(PreparationPhase::Failed)) {
-            return failed(
-                execution,
-                protocol("dormant cleanup has no explicit original failed preparation"),
-            );
+            if storage.active.is_some() || storage.dormant_execution != Some(execution) {
+                return failed(
+                    execution,
+                    protocol("dormant cleanup requires the original unactivated owner"),
+                );
+            }
         }
         let causes = self.causes(execution, 6);
         let mut body = self.body.lock().await;
@@ -2104,65 +1162,6 @@ impl BackendExecutor {
                 execution,
                 protocol("dormant cleanup still retains a successful original active output"),
             );
-        }
-        if dormant_execution.is_none() {
-            if body.dormant.drop_unproven() || self.original_backend_failed(execution) {
-                return failed(
-                    execution,
-                    panic_error("original failed preparation remains unproven"),
-                );
-            }
-            let has_pending = body
-                .session
-                .as_ref()
-                .is_some_and(|session| session.pending_prepared_present());
-            if has_pending {
-                let OriginalBackendPreparation {
-                    session, dormant, ..
-                } = &mut *body;
-                let session = session
-                    .as_mut()
-                    .expect("pending original output has its session");
-                match session.accept_pending_in(dormant) {
-                    Ok(facts) if facts.execution == execution => {
-                        self.lock().dormant_execution = Some(execution)
-                    }
-                    Ok(_) => {
-                        return failed(
-                            execution,
-                            protocol("pending cleanup owner has another original execution"),
-                        );
-                    }
-                    Err(error) => {
-                        return failed(
-                            execution,
-                            projected(error.failure_fact(), error.safe_detail()),
-                        );
-                    }
-                }
-            } else {
-                let retire_causes = self.causes(execution, 8);
-                if let Some(session) = body.session.as_mut() {
-                    if let Err(payload) =
-                        catch_unwind(AssertUnwindSafe(|| session.retire_preparation()))
-                    {
-                        retire_causes.retain(payload, false);
-                        return failed(
-                            execution,
-                            panic_error("backend failed preparation destruction panicked"),
-                        );
-                    }
-                    if session.preparation_drop_unproven() {
-                        return failed(
-                            execution,
-                            protocol("original failed preparation Drop is unproven"),
-                        );
-                    }
-                }
-                // This exact failed action never produced an owner, and its
-                // original pending preparation was actually destroyed normally.
-                return BackendFact::DormantConverged { execution };
-            }
         }
         let custody = &mut body.dormant;
         if custody.convergence_completed() {
@@ -2212,7 +1211,7 @@ impl BackendExecutor {
             }
         };
         let mut succeeded = false;
-        let outcome = poll_original(future, &causes, None, None, |result| match result {
+        let outcome = poll_original(future, &causes, |result| match result {
             Ok(()) => succeeded = true,
             Err(failure) => {
                 *original = Some(crate::api::DormantConvergenceFailure::Reported(failure))
@@ -2247,66 +1246,6 @@ impl BackendExecutor {
     }
 }
 
-async fn bind_original_schedule(
-    custody: &mut crate::api::BackendDormantCustody,
-    schedule: &AttemptSchedule,
-    cancellation: &CancellationView,
-    deadline: tokio::time::Instant,
-    causes: &FutureCauses,
-) -> Result<(), QueryExecutionError> {
-    let Some((owner, original, original_health)) = custody.activation_parts() else {
-        return Err(protocol(
-            "original qualification binding owner is unavailable",
-        ));
-    };
-    let binding = std::future::poll_fn(|cx| {
-        match catch_unwind(AssertUnwindSafe(|| {
-            owner.poll_bind_qualification(schedule, cx)
-        })) {
-            Ok(Poll::Ready(result)) => {
-                Poll::Ready(result.map_err(|failure| failure.into_query_error(original_health)))
-            }
-            Ok(Poll::Pending) => Poll::Pending,
-            Err(payload) => {
-                *original = Some(payload);
-                Poll::Ready(Err(panic_error("Backend qualification binding panicked")))
-            }
-        }
-    });
-    let mut result = None;
-    let outcome = poll_original(
-        Box::pin(binding),
-        causes,
-        Some(cancellation),
-        Some(deadline),
-        |value| result = Some(value),
-    )
-    .await;
-    // The original reported close failure precedes any secondary F Drop
-    // failure; both remain retained in their independent original slots.
-    if let Some(original) = custody.convergence_failure() {
-        return Err(QueryExecutionError::new(
-            QueryExecutionErrorKind::Failed,
-            original.detail(),
-        ));
-    }
-    outcome.map_err(|error| {
-        wait_error(
-            error,
-            "Replacement dependency binding was cancelled",
-            "Replacement dependency binding exceeded its recovery budget",
-            "Backend qualification binding panicked",
-        )
-    })?;
-    result.ok_or_else(|| protocol("Binding returned no original result"))??;
-    if causes.failed() {
-        return Err(panic_error(
-            "Backend qualification binding destruction panicked",
-        ));
-    }
-    Ok(())
-}
-
 /// Startup is mechanical work; AP terminal facts arrive through its original port.
 /// Protocol closure settles this callback without authoring Ready, successful
 /// execution, resource exit or an independent Backend failure.
@@ -2339,12 +1278,11 @@ fn start_activation<'a>(
     owner: &'a mut dyn crate::api::DormantAttemptOwner,
     activation_identity: AttemptActivationIdentity,
     schedule: &'a AttemptSchedule,
-    admissions: Option<Box<[crate::coordination::ReplacementWorkerAdmissionEvidence]>>,
     cancellation: CancellationView,
     original_panic: &mut Option<PanicPayload>,
 ) -> Result<crate::api::AttemptActivationFuture<'a>, QueryExecutionError> {
     match catch_unwind(AssertUnwindSafe(move || {
-        owner.activate(activation_identity, schedule, admissions, cancellation)
+        owner.activate(activation_identity, schedule, cancellation)
     })) {
         Ok(future) => Ok(future),
         Err(payload) => {
@@ -2386,46 +1324,11 @@ fn panic_error(detail: &'static str) -> QueryExecutionError {
         SafeDetail::truncating(detail),
     )
 }
-fn qualification_error(reason: ReplacementQualificationFailure) -> QueryExecutionError {
-    projected(reason.failure_fact(), reason.safe_detail())
-}
-fn cancellation_error(reason: CancellationReason, detail: &'static str) -> QueryExecutionError {
-    if reason == CancellationReason::CoordinatorDrainDeadlineExceeded {
-        return QueryExecutionError::from_execution(
-            crate::session_outcome::governed_cancellation_failure_input(reason),
-        );
-    }
-    projected(
-        if reason == CancellationReason::DeadlineExceeded {
-            QueryFailureReason::DeadlineExceeded
-        } else {
-            QueryFailureReason::Cancelled
-        }
-        .failure_fact(),
-        SafeDetail::truncating(detail),
-    )
-}
-fn wait_error(
-    error: WaitFailure,
-    cancelled: &'static str,
-    deadline: &'static str,
-    panicked: &'static str,
-) -> QueryExecutionError {
-    match error {
-        WaitFailure::Panicked => panic_error(panicked),
-        WaitFailure::Cancelled(reason) => cancellation_error(reason, cancelled),
-        WaitFailure::Deadline => projected(
-            QueryFailureReason::RecoveryPreparationBudgetExceeded.failure_fact(),
-            SafeDetail::truncating(deadline),
-        ),
-    }
-}
 fn report(error: QueryExecutionError) -> FailureReport {
     let original_attempt_failure = error.execution_failure().cloned().map(Box::new);
     FailureReport {
         error,
         original_attempt_failure,
-        pre_ready_replacement: None,
     }
 }
 fn failed(execution: QueryExecutionId, error: QueryExecutionError) -> BackendFact {
@@ -2541,7 +1444,7 @@ impl OriginalTailWorkObligation {
             };
             match input {
                 OriginalTailInput::RootAck(future) => {
-                    let outcome = poll_original(future, &slot.causes, None, None, |result| {
+                    let outcome = poll_original(future, &slot.causes, |result| {
                         let mut state = slot.lock();
                         if let Err(failure) = &result {
                             state.ack_failure = Some(failure.clone());
@@ -2578,13 +1481,12 @@ impl OriginalTailWorkObligation {
                             slot.lock().cleanup_returned = true;
                         }
                         Ok(future) => {
-                            let result =
-                                poll_original(future, &slot.causes, None, None, |result| {
-                                    // Original domain outcome is stable before original future Drop.
-                                    slot.lock().consumer_result = Some(result.clone());
-                                    outcome = Some(result);
-                                })
-                                .await;
+                            let result = poll_original(future, &slot.causes, |result| {
+                                // Original domain outcome is stable before original future Drop.
+                                slot.lock().consumer_result = Some(result.clone());
+                                outcome = Some(result);
+                            })
+                            .await;
                             if result.is_err() {
                                 outcome = Some(Err(consumer_panic()));
                             }
@@ -2627,11 +1529,8 @@ impl BackendExecutor {
     ) -> Result<(), QueryExecutionError> {
         let mut storage = self.lock();
         if incoming.is_none()
-            || !storage.active.contains_key(&activation_key(activation))
-            || !storage
-                .prepared
-                .get(&activation.execution())
-                .is_some_and(|prepared| prepared.schedule.root() == root)
+            || storage.active(activation).is_none()
+            || storage.prepared.schedule.root() != root
             || storage
                 .tails
                 .contains_key(&(activation_key(activation), OriginalTailKind::RootAck))
@@ -2763,11 +1662,8 @@ impl BackendExecutor {
         }
         // Reserve while the original incoming position still owns every field.
         let mut storage = self.lock();
-        if !storage.active.contains_key(&activation_key(activation))
-            || !storage
-                .prepared
-                .get(&activation.execution())
-                .is_some_and(|prepared| prepared.schedule.root() == root)
+        if storage.active(activation).is_none()
+            || storage.prepared.schedule.root() != root
             || storage
                 .tails
                 .contains_key(&(activation_key(activation), OriginalTailKind::Consumer))
@@ -2908,10 +1804,6 @@ fn consumer_panic() -> QueryExecutionError {
 #[cfg(test)]
 #[path = "backend/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "backend/qualification_cleanup_tests.rs"]
-mod qualification_cleanup_tests;
 
 #[cfg(test)]
 mod cleanup_tests;

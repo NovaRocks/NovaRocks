@@ -89,7 +89,6 @@ enum Phase {
         success: bool,
     },
     Terminal(TerminalWake),
-    PublishTerminal,
     Tail,
     Converge,
     ClosingGate,
@@ -239,6 +238,7 @@ impl AttemptCore for Core {
                     },
                 ..
             }) = &result.effect
+            && !operation.requires_control_progress()
             && matches!(
                 operation,
                 OperationIntent::CreateTask { .. }
@@ -287,16 +287,10 @@ impl AttemptCore for Core {
             | Phase::AwaitRoot(..)
             | Phase::AwaitSeal { .. }
             | Phase::Common { source_ready: true } => None,
-            Phase::Terminal(_)
-                if self.terminal.waiting_for_permission()
-                    || self.terminal.waiting_for_process() =>
-            {
-                None
+            Phase::Terminal(_) if self.terminal.waiting_for_process() => None,
+            Phase::Terminal(_) | Phase::BackendQuiesce | Phase::Observations => {
+                Some(self.execution.monotonic_now())
             }
-            Phase::Terminal(_)
-            | Phase::PublishTerminal
-            | Phase::BackendQuiesce
-            | Phase::Observations => Some(self.execution.monotonic_now()),
             Phase::Idle if self.stop.pending() && !self.authorizations.waiting_for_reply() => {
                 Some(self.execution.monotonic_now())
             }
@@ -403,9 +397,8 @@ impl Core {
             Phase::Backend => Only(self.sources.backend_source),
             Phase::Common { .. } => Only(self.sources.observation),
             Phase::AwaitRoot(..) | Phase::AwaitSeal { .. } => Only(self.sources.publication),
-            Phase::Terminal(_) if self.terminal.waiting_for_permission() => Only(self.sources.qa),
             Phase::Terminal(_) if self.terminal.waiting_for_process() => Only(self.sources.process),
-            Phase::Terminal(_) | Phase::PublishTerminal => Only(self.sources.actor),
+            Phase::Terminal(_) => Only(self.sources.actor),
             Phase::Tail
                 if self.round_tail.waiting_for_publication()
                     && self.publication.has_pending_apply() =>
@@ -520,24 +513,12 @@ impl Core {
                         .is_some_and(|deadline| now.has_reached(deadline))
                 {
                     self.turn.phase = Phase::Terminal(TerminalWake::Continuation);
-                    return self.drive_terminal(
-                        now,
-                        TerminalWake::Continuation,
-                        false,
-                        context,
-                        result,
-                    );
+                    return self.drive_terminal(now, TerminalWake::Continuation, context, result);
                 }
                 if timer && self.turn.cancellation_due && self.terminal_needs_drive() {
                     self.turn.cancellation_due = false;
                     self.turn.phase = Phase::Terminal(TerminalWake::Cancellation);
-                    return self.drive_terminal(
-                        now,
-                        TerminalWake::Cancellation,
-                        false,
-                        context,
-                        result,
-                    );
+                    return self.drive_terminal(now, TerminalWake::Cancellation, context, result);
                 }
                 self.begin_prefix(now, cut)?;
                 self.enter_common_or_skip()?;
@@ -629,16 +610,6 @@ impl Core {
             }
             Phase::Terminal(wake) => {
                 self.apply_terminal(now, claim, input, wake, context, result)?
-            }
-            Phase::PublishTerminal if timer => {
-                if context.charge(1) {
-                    let terminal = self
-                        .terminal
-                        .terminal()
-                        .expect("selected terminal publication")
-                        .clone();
-                    self.publish_terminal(terminal, result)?;
-                }
             }
             Phase::Tail => self.apply_tail(now, claim, input, context, result)?,
             Phase::Candidates if timer => self.drive_candidates(context, result)?,
@@ -748,42 +719,6 @@ impl Core {
                     // position before driving another settlement.
                     if self.turn.phase == Phase::Candidates {
                         self.drive_candidates(context, result)?;
-                    }
-                }
-                LogicalToAttemptBody::PreReadyReplacementReply { token, may_observe } => {
-                    self.verify_source(claim.source, self.sources.qa)?;
-                    if let Phase::Terminal(wake) = self.turn.phase {
-                        return self
-                            .apply_terminal(now, claim, input.clone(), wake, context, result)
-                            .map(|()| true);
-                    }
-                    // A former permission may finish after Stop or another
-                    // continuation won. Preserve the controller's original
-                    // stale verdict without reviving the old observation.
-                    if port.activation == self.activation {
-                        self.terminal.permission_reply(*token, *may_observe);
-                    }
-                }
-                LogicalToAttemptBody::PreReadyReplacementOwnerFailed { token, failure } => {
-                    self.verify_owner_port(claim.source, port.activation)?;
-                    // Consume the same permission token. The failed owner is
-                    // an explicit stop cause, never a healthy denial/retry.
-                    self.terminal.permission_reply(*token, false);
-                    self.observe_owner_stop(
-                        AttemptStopReason::LogicalExecutionFailed,
-                        AttemptFailure::Logical(failure.clone()),
-                        result,
-                    );
-                }
-                LogicalToAttemptBody::PreReadyReplacementChanged { token } => {
-                    self.verify_source(claim.source, self.sources.qa)?;
-                    if port.activation == self.activation
-                        && self.terminal.permission_changed(*token)
-                            == crate::terminal::ReplyDisposition::Applied
-                        && self.turn.phase == Phase::Idle
-                        && !self.authorizations.waiting_for_reply()
-                    {
-                        self.turn.phase = Phase::Terminal(TerminalWake::Continuation);
                     }
                 }
                 LogicalToAttemptBody::Abort { action, request } => {
@@ -1694,7 +1629,7 @@ impl Core {
                 if self.terminal_needs_drive() {
                     self.turn.cancellation_due = false;
                     self.turn.phase = Phase::Terminal(TerminalWake::Round);
-                    self.drive_terminal(now, TerminalWake::Round, false, context, result)?;
+                    self.drive_terminal(now, TerminalWake::Round, context, result)?;
                 } else {
                     self.begin_candidates_or_resume();
                 }
@@ -1707,8 +1642,11 @@ impl Core {
         if self.candidates.enabled && !self.stop.business_closed() {
             match self.candidates.admission_pause {
                 Some(AdmissionPause::Awaiting(..)) => {
-                    // Participation replay can advance independently of a
-                    // Task result. Keep the original Task cursors parked.
+                    self.candidates.stage_cancel_after = None;
+                    self.candidates.stage_cancels_done = false;
+                    self.candidates.edge_after = None;
+                    self.candidates.edges_done = false;
+                    self.candidates.control_after = None;
                     self.candidates.begin_participants();
                 }
                 Some(AdmissionPause::Ready) => self.candidates.admission_pause = None,
@@ -1754,7 +1692,7 @@ impl Core {
         if !self.execution.consume_create_retry_wakes(context) {
             return Ok(());
         }
-        if !waiting_for_task_admission && !self.candidates.stage_cancels_done {
+        if !self.candidates.stage_cancels_done {
             while let Some((operation, request)) = self
                 .execution
                 .next_stage_cancel_admission(self.candidates.stage_cancel_after)
@@ -1785,7 +1723,7 @@ impl Core {
             }
             self.candidates.splits_done = true;
         }
-        if !waiting_for_task_admission && !self.candidates.edges_done {
+        if !self.candidates.edges_done {
             while let Some(producer) = self
                 .execution
                 .edge_producer_after(self.candidates.edge_after)
@@ -1794,6 +1732,11 @@ impl Core {
                     return Ok(());
                 }
                 let (id, _) = self.turn.issue()?;
+                if waiting_for_task_admission && !self.execution.next_edge_is_close(producer) {
+                    self.candidates.edge_after = Some(producer);
+                    self.candidates.wake = true;
+                    continue;
+                }
                 match self.execution.advance_edge_admission(producer, id)? {
                     EdgeAdmissionProgress::Admitting(effect) => {
                         self.candidates.edge_after = Some(producer);
@@ -1903,20 +1846,36 @@ impl Core {
                 }
             }
         }
-        if waiting_for_task_admission {
-            self.resume_after_terminal();
-            return Ok(());
-        }
         while let Some(task) = self
             .execution
             .graph()
-            .task_after(self.candidates.task_after)
+            .task_after(if waiting_for_task_admission {
+                self.candidates.control_after
+            } else {
+                self.candidates.task_after
+            })
             .map(|task| task.identity())
         {
             if !context.charge(1) {
                 return Ok(());
             }
             let (id, _) = self.turn.issue()?;
+            if waiting_for_task_admission {
+                self.candidates.control_after = Some(task.task_id());
+                if let Some(cancel) = self.execution.next_task_cancel_intent(task)? {
+                    result.effect = Some(self.execution.begin_lifecycle_admission(cancel, id)?);
+                    return Ok(());
+                }
+                if self.execution.control_update_ready(task) {
+                    let (queued, effect) = self.execution.advance_update_send(task, id)?;
+                    self.candidates.wake |= queued;
+                    if effect.is_some() {
+                        result.effect = effect;
+                        return Ok(());
+                    }
+                }
+                continue;
+            }
             let effect = match self.candidates.task_candidate {
                 TaskCandidate::Cancel => {
                     self.candidates.task_candidate = TaskCandidate::Create;
@@ -1950,15 +1909,7 @@ impl Core {
         &mut self,
         failure: AttemptFailure,
     ) -> Result<(), TaskExecutionError> {
-        match failure {
-            AttemptFailure::TaskProtocol(error) => {
-                self.terminal
-                    .record_execution_failure(*error, &self.execution)?;
-            }
-            failure => {
-                self.terminal.record_original_failure(failure)?;
-            }
-        }
+        self.terminal.record_original_failure(failure)?;
         Ok(())
     }
 
@@ -1991,23 +1942,10 @@ impl Core {
         context: &mut dyn StepContext,
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
-        let defer_publication = matches!(&input, AttemptInput::Port(_));
         let wake = match input {
             AttemptInput::Timer => {
                 self.verify_source(claim.source, self.sources.actor)?;
                 wake
-            }
-            AttemptInput::Port(port) => {
-                self.verify_source(claim.source, self.sources.qa)?;
-                let LogicalToAttemptBody::PreReadyReplacementReply { token, may_observe } =
-                    port.body
-                else {
-                    return Err(schedule("terminal decision awaited original permission"));
-                };
-                if port.activation == self.activation {
-                    self.terminal.permission_reply(token, may_observe);
-                }
-                TerminalWake::Continuation
             }
             AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
                 request,
@@ -2041,18 +1979,17 @@ impl Core {
             }
             _ => return Err(schedule("input crossed the original terminal decision")),
         };
-        self.drive_terminal(now, wake, defer_publication, context, result)
+        self.drive_terminal(now, wake, context, result)
     }
 
     fn drive_terminal(
         &mut self,
         now: MonotonicInstant,
         wake: TerminalWake,
-        defer_publication: bool,
         context: &mut dyn StepContext,
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
-        if self.terminal.waiting_for_permission() || self.terminal.waiting_for_process() {
+        if self.terminal.waiting_for_process() {
             return Ok(());
         }
         if !context.charge(1) {
@@ -2077,16 +2014,6 @@ impl Core {
                 self.turn.terminal_after_close = Some(wake);
                 self.turn.phase = Phase::ClosingGate;
             }
-            TerminalDirective::QueryPermission { request, refusal } => {
-                let mut effect =
-                    self.port_effect(AttemptToLogicalBody::PreReadyReplacementQuery {
-                        token: request,
-                        refusal,
-                    })?;
-                effect.class = EffectClass::Settlement;
-                result.effect = Some(effect);
-                self.turn.phase = Phase::Terminal(TerminalWake::Continuation);
-            }
             TerminalDirective::ObserveProcess { request, original } => {
                 let participation = self
                     .execution
@@ -2110,13 +2037,7 @@ impl Core {
                 if matches!(terminal, crate::port_output::AttemptTerminal::Failed(_)) {
                     self.request_stop(result);
                 }
-                if defer_publication {
-                    // Keep the decision at its permission-reply cut, but let
-                    // that input retire before publishing through the same QA lane.
-                    self.turn.phase = Phase::PublishTerminal;
-                } else {
-                    self.publish_terminal(terminal, result)?;
-                }
+                self.publish_terminal(terminal, result)?;
             }
             TerminalDirective::Wait => self.resume_after_terminal(),
             TerminalDirective::NeedRequestCredit => {
@@ -2131,6 +2052,19 @@ impl Core {
         terminal: crate::port_output::AttemptTerminal<AttemptFailure>,
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
+        if self.terminal.stop_reason().is_none()
+            && matches!(
+                &terminal,
+                crate::port_output::AttemptTerminal::Failed(AttemptFailure::Host(
+                    crate::failure::HostProjectedFailure {
+                        kind: crate::failure::HostFailureKind::Workload,
+                        ..
+                    }
+                ))
+            )
+        {
+            self.execution.stop_after_local_admission_refusal();
+        }
         let normal = matches!(terminal, crate::port_output::AttemptTerminal::Completed);
         result.effect = Some(self.port_effect(AttemptToLogicalBody::AttemptTerminal(terminal))?);
         if normal {

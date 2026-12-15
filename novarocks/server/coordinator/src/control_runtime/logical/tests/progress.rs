@@ -23,11 +23,9 @@ use crate::fixtures::{
 };
 use novarocks_control_runtime_core::{history::HistoryFact, identity::ActorId};
 use novarocks_coordination_types::{
-    AttemptConvergenceClosure, AttemptRequestToken, ExecutionFailure, ExecutionFailureInput,
-    ExecutionFailureSite, QueryFailureReason,
+    AttemptConvergenceClosure, AttemptRequestToken,
     logical_port::{AttemptTerminal, AttemptToLogicalBody, LogicalToAttemptBody},
 };
-use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_logical_execution::effect::{ConsumerEffect, LogicalEffectBody};
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
@@ -126,14 +124,22 @@ pub(super) fn assert_actual_exit(
         .expect("the exact original AP child must really retire before its same LP parent");
 }
 
-fn ordinary_query(token: u64) -> AttemptToLogicalBody {
-    AttemptToLogicalBody::PreReadyReplacementQuery {
-        token: AttemptRequestToken::new(NonZeroU64::new(token).unwrap()),
-        refusal: ExecutionFailure::from_input(ExecutionFailureInput::new(
-            QueryFailureReason::BackendLost.failure_fact(),
-            SafeDetail::truncating("original scripted pre-ready query"),
-            ExecutionFailureSite::Coordinator,
-        )),
+// A settlement without a prior issue receives one typed rejection. It
+// creates no grant or cleanup debt in the empty-roster completion fixture.
+fn ordinary_query(logical: &LogicalCase, token: u64) -> AttemptToLogicalBody {
+    use novarocks_coordination_types::{
+        AttemptAuthorizationRef, AttemptIssueSettlement, IdSeed, OperationIds,
+    };
+    let id = NonZeroU64::new(token).unwrap();
+    AttemptToLogicalBody::EstablishSettlement {
+        token: AttemptRequestToken::new(id),
+        authorization: AttemptAuthorizationRef::new(id),
+        participation: crate::fixtures::participations(
+            logical.start.first_attempt.activation.execution(),
+            1,
+        )[0],
+        operation_id: OperationIds::new(IdSeed::new(token.into(), 17)).issue(),
+        settlement: AttemptIssueSettlement::TransportUnknown,
     }
 }
 async fn while_logical_paused(
@@ -188,7 +194,7 @@ fn assert_actual_ap_consumption_between_logical_claim_and_consumption(
 async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
     let mut fixture = CoordinatorFixture::new();
     let script = LogicalScript::default();
-    let start = LogicalScript::start(8101, 0, 1);
+    let start = LogicalScript::start(8101, 0);
     let logical = fixture.install_logical(start, script);
     let attempt = fixture
         .activate_attempt(
@@ -197,7 +203,7 @@ async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
             AttemptScript::default(),
         )
         .await;
-    let ordinary = attempt.script.enqueue(ordinary_query(501));
+    let ordinary = attempt.script.enqueue(ordinary_query(&logical, 501));
     while_logical_paused(&mut fixture, &logical, |f| {
         attempt.script.published().contains(&ordinary) && f.observe(&logical).request_occupied
     })
@@ -223,7 +229,7 @@ async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
         if attempt.script.received().iter().any(|message| {
             matches!(
                 message.body,
-                LogicalToAttemptBody::PreReadyReplacementReply { .. }
+                LogicalToAttemptBody::EstablishSettlementReply { result: Err(_), .. }
             )
         }) {
             break;
@@ -235,7 +241,7 @@ async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
     assert!(
         attempt.script.received().iter().any(|message| matches!(
             message.body,
-            LogicalToAttemptBody::PreReadyReplacementReply { .. }
+            LogicalToAttemptBody::EstablishSettlementReply { result: Err(_), .. }
         )),
         "the original ordinary reply also resumes after LP consumption"
     );
@@ -260,7 +266,7 @@ async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
             .received
             .iter()
             .filter(|message| matches!(message.body,
-        LogicalToAttemptBody::PreReadyReplacementReply { token, .. }
+        LogicalToAttemptBody::EstablishSettlementReply { result:Err(_), token, .. }
         if token == AttemptRequestToken::new(NonZeroU64::new(501).unwrap())))
             .count(),
         1,
@@ -277,8 +283,7 @@ async fn occupied_ordinary_request_does_not_prevent_actual_lifecycle_handoff() {
 #[tokio::test]
 async fn full_original_fact_position_keeps_its_ticket_while_ap_steps_then_resumes_in_order() {
     let mut fixture = CoordinatorFixture::new();
-    let logical =
-        fixture.install_logical(LogicalScript::start(8102, 0, 1), LogicalScript::default());
+    let logical = fixture.install_logical(LogicalScript::start(8102, 0), LogicalScript::default());
     let attempt = fixture
         .activate_attempt(
             &logical,
@@ -358,7 +363,7 @@ async fn full_original_fact_position_keeps_its_ticket_while_ap_steps_then_resume
 #[tokio::test]
 async fn one_held_logical_claim_does_not_exclude_a_sibling_from_the_shared_runtime() {
     let mut fixture = CoordinatorFixture::new();
-    let first = fixture.install_logical(LogicalScript::start(8103, 0, 1), LogicalScript::default());
+    let first = fixture.install_logical(LogicalScript::start(8103, 0), LogicalScript::default());
     let first_attempt = fixture
         .activate_attempt(
             &first,
@@ -366,8 +371,7 @@ async fn one_held_logical_claim_does_not_exclude_a_sibling_from_the_shared_runti
             AttemptScript::default(),
         )
         .await;
-    let second =
-        fixture.install_logical(LogicalScript::start(8104, 0, 1), LogicalScript::default());
+    let second = fixture.install_logical(LogicalScript::start(8104, 0), LogicalScript::default());
     let second_attempt = fixture
         .activate_attempt(
             &second,
@@ -375,7 +379,7 @@ async fn one_held_logical_claim_does_not_exclude_a_sibling_from_the_shared_runti
             AttemptScript::default(),
         )
         .await;
-    let held = first_attempt.script.enqueue(ordinary_query(502));
+    let held = first_attempt.script.enqueue(ordinary_query(&first, 502));
     while_logical_paused(&mut fixture, &first, |f| {
         first_attempt.script.published().contains(&held) && f.observe(&first).request_occupied
     })

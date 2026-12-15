@@ -70,8 +70,7 @@ SELECT from_hex('XY');
 SELECT from_base64('AA=');
 
 -- query 10
--- A negative replacement reaches the UTF-8 decoder when a byte must be replaced.
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT from_utf8(X'FF', BIGINT '-1');
 
 -- query 11
@@ -148,7 +147,8 @@ ORDER BY c0;
 SELECT from_utf8(X'41', BIGINT '1114112');
 
 -- query 24
-SELECT from_utf8(X'41', BIGINT '-1') AS unchanged;
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_utf8(X'41', BIGINT '-1');
 
 -- query 25
 SELECT typeof(sha1(X'0061FF')) AS sha1_type, length(sha1(X'0061FF')) AS sha1_bytes,
@@ -327,50 +327,46 @@ WHERE id IN (1020, 1021)
 ORDER BY id;
 
 -- query 31
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_md5(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 32
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
-SELECT TRY(hmac_md5(payload, key_bytes))
+SELECT TRY(hmac_md5(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 33
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_sha1(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 34
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
-SELECT TRY(hmac_sha1(payload, key_bytes))
+SELECT TRY(hmac_sha1(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 35
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_sha256(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 36
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
-SELECT TRY(hmac_sha256(payload, key_bytes))
+SELECT TRY(hmac_sha256(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 37
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
 SELECT hmac_sha512(payload, key_bytes)
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
 -- query 38
--- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
-SELECT TRY(hmac_sha512(payload, key_bytes))
+SELECT TRY(hmac_sha512(payload, key_bytes)) AS digest
 FROM ${case_db}.digest_inputs
 WHERE id = 1020;
 
@@ -401,3 +397,36 @@ SELECT c0, to_base32(c1) AS encoded_base32, to_base64url(c1) AS encoded_base64ur
        IF(c0 = 3, X'00', from_base64url(base64url_text)) AS selected_base64url
 FROM ${case_db}.t0
 ORDER BY c0;
+
+-- query 43
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT from_utf8(X'C3A9', BIGINT '-1');
+
+-- query 44
+SELECT TRY(from_utf8(c1, BIGINT '-1')) AS decoded FROM ${case_db}.t0 WHERE c0 = 3;
+
+-- query 45
+SELECT id, IF(length(key_bytes) = 0, hmac_sha256(X'61', X''), X'00') AS guarded
+FROM ${case_db}.digest_inputs WHERE id = 1021;
+
+-- query 46
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, IF(length(key_bytes) = 0, hmac_sha256(X'61', X''), X'00') AS guarded
+FROM ${case_db}.digest_inputs WHERE id = 1020;
+
+-- query 47
+SELECT id, IF(length(key_bytes) = 0, TRY(hmac_sha256(X'61', X'')), X'00') AS guarded
+FROM ${case_db}.digest_inputs WHERE id IN (1020, 1021) ORDER BY id;
+
+-- query 48
+SELECT id, IF(length(key_bytes) = 0, from_utf8(X'FF', BIGINT '-1'), 'ok') AS guarded
+FROM ${case_db}.digest_inputs WHERE id = 1021;
+
+-- query 49
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id, IF(length(key_bytes) = 0, from_utf8(X'FF', BIGINT '-1'), 'ok') AS guarded
+FROM ${case_db}.digest_inputs WHERE id = 1020;
+
+-- query 50
+SELECT id, IF(length(key_bytes) = 0, TRY(from_utf8(X'FF', BIGINT '-1')), 'ok') AS guarded
+FROM ${case_db}.digest_inputs WHERE id IN (1020, 1021) ORDER BY id;

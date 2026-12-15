@@ -567,7 +567,7 @@ impl StepSource {
         *target = Some((body.initial.take().unwrap(), body.assembly.take().unwrap()));
         Ok(())
     }
-    pub(super) fn mark_dispatched(&self) -> Result<(), QueryServiceError> {
+    pub(super) fn mark_send_possible(&self) -> Result<(), QueryServiceError> {
         let mut loan = self.loan()?;
         let body = loan.body.as_mut().unwrap();
         let id = body
@@ -585,7 +585,7 @@ impl StepSource {
             source: self,
             normal: false,
         };
-        let result = admitted.mark_dispatched(id);
+        let result = admitted.mark_send_possible(id);
         guard.normal = true;
         result.map_err(service)
     }
@@ -1163,7 +1163,7 @@ impl Body {
         if !Arc::ptr_eq(current.binding(), planning.binding()) {
             return Err(domain_error(MvApplicationError::new(
                 MvApplicationErrorKind::BindingInvalidated,
-                "MV refresh connector generation changed before provider dispatch",
+                "MV refresh connector generation changed before provider call",
             )));
         }
         match self.kind {
@@ -1718,7 +1718,7 @@ fn verify_original_publication(
     if let Some(observation) = observation
         && (observation.publication_id != intent.publication_id()
             || observation.evidence.preselected_snapshot != snapshot
-            || !matches!(&observation.evidence.identity, UnknownCommitIdentity::SnapshotDispatch(dispatch) if &dispatch.target == intent.target_object_id())
+            || !matches!(&observation.evidence.identity, UnknownCommitIdentity::SnapshotSend(send) if &send.target == intent.target_object_id())
             || !matches!(observation.conclusion, CommitConclusion::Committed(_)))
     {
         return Err(phase_service(
@@ -1750,7 +1750,7 @@ mod receipt_migration_tests {
     #[test]
     fn a_successor_does_not_change_the_original_receipt_or_supply_missing_proof() {
         use novarocks_connector_api::connector::{
-            CommitConclusion, CommitProof, KeyedSnapshotDispatch, KeyedWriteObservation,
+            CommitConclusion, CommitProof, KeyedSnapshotSend, KeyedWriteObservation,
             UnknownCommitEvidence, UnknownCommitIdentity,
         };
         let intent = publication_intent();
@@ -1759,19 +1759,17 @@ mod receipt_migration_tests {
             evidence: UnknownCommitEvidence {
                 asserted_parent: intent.expected_target_snapshot_id(),
                 preselected_snapshot: 11,
-                identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(
-                    KeyedSnapshotDispatch {
-                        operation_id:
-                            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
-                                [55; 16],
-                            ),
-                        target: intent.target_object_id().clone(),
-                        delete_stage: None,
-                        records: Vec::new(),
-                        repartition_effect: None,
-                        refresh_state_digest: None,
-                    },
-                )),
+                identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
+                    operation_id:
+                        novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+                            [55; 16],
+                        ),
+                    target: intent.target_object_id().clone(),
+                    delete_stage: None,
+                    records: Vec::new(),
+                    repartition_effect: None,
+                    refresh_state_digest: None,
+                })),
             },
             observed_current_snapshot: Some(12),
             conclusion: CommitConclusion::Committed(CommitProof::Snapshot),

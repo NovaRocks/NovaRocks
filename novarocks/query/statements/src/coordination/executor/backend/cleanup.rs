@@ -40,19 +40,10 @@ impl LogicalOwnerFailureObserver {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendCleanupPreparationPhase {
-    Pending,
-    Failed,
-    Prepared,
-}
 #[derive(Clone)]
 pub struct BackendCleanupPreparation {
     pub execution: QueryExecutionId,
-    pub phase: BackendCleanupPreparationPhase,
-    // None is an unavailable frozen roster, never an empty roster.
-    pub schedule: Option<Arc<AttemptSchedule>>,
-    pub binding_complete: bool,
+    pub schedule: Arc<AttemptSchedule>,
     pub activation_started: Option<AttemptActivationIdentity>,
     pub terminal_cut: Option<(
         AttemptActivationIdentity,
@@ -73,26 +64,11 @@ pub struct BackendCleanupActive {
     pub dormant_retired: bool,
     pub terminal_cut: Option<(MonotonicInstant, MonotonicInstant)>,
 }
-#[derive(Clone, Copy, Debug)]
-pub struct BackendCleanupQualification {
-    pub identity: QualificationIdentity,
-    pub operation: Option<TaskOperationId>,
-    pub dispatch_started: bool,
-    pub cancellation_issued: bool,
-    pub activation_in_flight: bool,
-    pub resources_retiring: bool,
-    pub dispatch_settled: bool,
-    pub qualified_owned: bool,
-    pub active_owned: bool,
-    pub activation: Option<AttemptActivationIdentity>,
-    pub abandoned: bool,
-}
 #[derive(Clone)]
 pub struct BackendCleanupInventory {
     pub initial_activation: AttemptActivationIdentity,
-    pub preparations: Vec<BackendCleanupPreparation>,
-    pub active: Vec<BackendCleanupActive>,
-    pub qualifications: Vec<BackendCleanupQualification>,
+    pub preparation: Option<BackendCleanupPreparation>,
+    pub active: Option<BackendCleanupActive>,
 }
 impl BackendExecutor {
     /// Called only by the original credentialed failure job after its Source
@@ -163,31 +139,14 @@ impl BackendExecutor {
         {
             return Err(Refusal::LocalWorkPending);
         }
-        for execution in storage.preparations.keys() {
-            let active = storage.active.iter().filter(|(key, _)| key.1 == *execution);
-            let mut actual_active = false;
-            for (_, original) in active {
-                actual_active = true;
-                if !original.resources_exited
-                    || original.cleanup_adopted && !original.dormant_retired_for_cleanup
-                {
-                    return Err(Refusal::LocalWorkPending);
-                }
-            }
-            if !actual_active && storage.cleaned_dormant_execution != Some(*execution) {
-                return Err(Refusal::LocalWorkPending);
-            }
-        }
-        for original in storage.qualifications.values() {
-            if original.activation_in_flight
-                || original.resources_retiring
-                || original.dispatch_started && !original.dispatch_settled
-                || !original.abandoned
-                || original.qualified.is_some()
-                || original.active.is_some()
+        if let Some(original) = &storage.active {
+            if !original.resources_exited
+                || original.cleanup_adopted && !original.dormant_retired_for_cleanup
             {
                 return Err(Refusal::LocalWorkPending);
             }
+        } else if storage.cleaned_dormant_execution != Some(self.initial_activation.execution()) {
+            return Err(Refusal::LocalWorkPending);
         }
         if !storage.ready_tails.is_empty() {
             return Err(Refusal::LocalWorkPending);
@@ -210,69 +169,6 @@ impl BackendExecutor {
         }
     }
 
-    /// Recover only the SAME successful pending preparation. An earlier raw
-    /// prepare panic is health, not permission to discard this owned output.
-    /// No factory, schedule, RPC, activation or logical fact is created here.
-    pub fn adopt_pending_preparation_for_cleanup(
-        &self,
-        execution: QueryExecutionId,
-    ) -> LogicalFuture<'_, Result<bool, QueryExecutionError>> {
-        Box::pin(async move {
-            if !self.lock().preparations.contains_key(&execution) {
-                return Err(protocol(
-                    "pending preparation cleanup has no original Prepare action",
-                ));
-            }
-            let mut body = self.body.lock().await;
-            if body.pending_activated.is_some() {
-                return Err(protocol(
-                    "preparation cleanup retains an original active output",
-                ));
-            }
-            let pending = body
-                .session
-                .as_ref()
-                .ok_or_else(|| protocol("pending preparation cleanup lost its original session"))?
-                .pending_prepared_execution_for_cleanup()
-                .map_err(preparation_contract)?;
-            let Some(pending) = pending else {
-                return Ok(false);
-            };
-            if pending != execution {
-                return Err(protocol(
-                    "pending preparation cleanup has another original execution",
-                ));
-            }
-            if self
-                .lock()
-                .dormant_execution
-                .is_some_and(|prior| prior != execution)
-            {
-                return Err(protocol(
-                    "pending preparation cleanup would replace another original dormant owner",
-                ));
-            }
-            let OriginalBackendPreparation {
-                session, dormant, ..
-            } = &mut *body;
-            let session = session.as_mut().expect("same original preparation session");
-            if session.preparation_drop_unproven() {
-                return Err(panic_error(
-                    "original preparation destruction remains unproven",
-                ));
-            }
-            let facts = session
-                .accept_pending_for_cleanup(execution, dormant)
-                .map_err(preparation_contract)?;
-            let mut storage = self.lock();
-            storage.dormant_execution = Some(facts.execution);
-            storage.cleaned_dormant_execution = None;
-            // Frozen facts remain original; cleanup does not complete binding
-            // or install a guessed schedule for an interrupted preparation.
-            Ok(true)
-        })
-    }
-
     /// Physically converge/drop the SAME unactivated original. This reports
     /// only local cleanup, never DormantConverged or positive remote closure to
     /// the dead LP. Old raw activation/preparation causes remain retained.
@@ -284,84 +180,17 @@ impl BackendExecutor {
             if self.lock().cleaned_dormant_execution == Some(execution) {
                 return Ok(());
             }
-            self.adopt_pending_preparation_for_cleanup(execution)
-                .await?;
+            if execution != self.initial_activation.execution() {
+                return Err(protocol("dormant cleanup has another execution"));
+            }
             let mut body = self.body.lock().await;
-            let (phase, dormant) = {
+            let dormant = {
                 let storage = self.lock();
-                if storage.active.keys().any(|key| key.1 == execution)
-                    || body.pending_activated.is_some()
-                {
+                if storage.active.is_some() || body.pending_activated.is_some() {
                     return Err(protocol("dormant cleanup has an original active output"));
                 }
-                (
-                    storage.preparations.get(&execution).copied(),
-                    storage.dormant_execution,
-                )
+                storage.dormant_execution
             };
-            if dormant.is_some_and(|original| original != execution) {
-                return Err(protocol("dormant cleanup has another original execution"));
-            }
-            if dormant.is_none() && !body.dormant.has_owner_for_cleanup() {
-                if phase != Some(PreparationPhase::Failed) {
-                    return Err(protocol(
-                        "owner-free preparation cleanup has no original failed result",
-                    ));
-                }
-                let destruction_unknown = self
-                    .lock()
-                    .causes
-                    .range((execution, 0)..=(execution, u8::MAX))
-                    .any(|(_, causes)| {
-                        causes
-                            .cleanup
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .is_some()
-                    });
-                if destruction_unknown {
-                    return Err(panic_error(
-                        "original preparation future destruction remains unproven",
-                    ));
-                }
-                let session = body.session.as_mut().ok_or_else(|| {
-                    protocol("failed preparation cleanup lost its original session")
-                })?;
-                if session.preparation_drop_unproven() {
-                    return Err(panic_error(
-                        "original preparation body destruction remains unproven",
-                    ));
-                }
-                let pending = session
-                    .pending_execution_for_cleanup()
-                    .map_err(preparation_contract)?;
-                if pending.is_some_and(|original| original != execution)
-                    || pending.is_none() && !session.preparation_retired_for_cleanup()
-                {
-                    return Err(protocol(
-                        "failed preparation cleanup has no exact original request",
-                    ));
-                }
-                let causes = self.causes(execution, 26);
-                if causes.failed() {
-                    return Err(panic_error(
-                        "failed preparation destruction remains unproven",
-                    ));
-                }
-                if let Err(original) =
-                    catch_unwind(AssertUnwindSafe(|| session.retire_preparation()))
-                {
-                    causes.retain(original, true);
-                    return Err(panic_error(
-                        "original failed preparation destruction panicked",
-                    ));
-                }
-                if !session.preparation_retired_for_cleanup() {
-                    return Err(panic_error("failed preparation destruction is incomplete"));
-                }
-                self.lock().cleaned_dormant_execution = Some(execution);
-                return Ok(());
-            }
             if dormant != Some(execution) {
                 return Err(protocol(
                     "dormant cleanup lacks the exact original owner binding",
@@ -389,7 +218,7 @@ impl BackendExecutor {
                     }
                 };
                 let mut succeeded = false;
-                let outcome = poll_original(future, &causes, None, None, |result| match result {
+                let outcome = poll_original(future, &causes, |result| match result {
                     Ok(()) => succeeded = true,
                     Err(failure) => {
                         *original = Some(crate::api::DormantConvergenceFailure::Reported(failure))
@@ -453,50 +282,28 @@ impl BackendExecutor {
     /// not wait for a borrowed Backend owner or infer any missing owner exited.
     pub fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
         let storage = self.lock();
-        let mut preparations = Vec::with_capacity(storage.preparations.len());
-        for (execution, phase) in &storage.preparations {
-            let prepared = storage.prepared.get(execution);
-            if prepared.is_some_and(|row| row.schedule.execution() != *execution) {
-                return Err(protocol(
-                    "cleanup inventory has another original prepared execution",
-                ));
-            }
-            preparations.push(BackendCleanupPreparation {
-                execution: *execution,
-                phase: match phase {
-                    PreparationPhase::Pending => BackendCleanupPreparationPhase::Pending,
-                    PreparationPhase::Failed => BackendCleanupPreparationPhase::Failed,
-                    PreparationPhase::Prepared => BackendCleanupPreparationPhase::Prepared,
-                },
-                schedule: prepared.map(|row| Arc::clone(&row.schedule)),
-                binding_complete: prepared.is_some_and(|row| row.binding_complete),
-                activation_started: prepared.and_then(|row| row.activation_started),
-                terminal_cut: prepared.and_then(|row| row.terminal_cut),
-                dormant: storage.dormant_execution == Some(*execution),
-            });
-        }
-        if storage
-            .prepared
-            .keys()
-            .any(|execution| !storage.preparations.contains_key(execution))
-        {
+        let prepared = &storage.prepared;
+        let execution = self.initial_activation.execution();
+        if prepared.schedule.execution() != execution {
             return Err(protocol(
-                "cleanup inventory has no original preparation phase",
+                "cleanup inventory has another original prepared execution",
             ));
         }
-        let mut active = Vec::with_capacity(storage.active.len());
-        for (key, row) in &storage.active {
-            // Retain the actual Activate argument rather than rebuilding a full
-            // generation from a registry generation or numeric map address.
-            let activation = storage
-                .prepared
-                .get(&key.1)
-                .and_then(|prepared| prepared.activation_started)
-                .filter(|activation| activation_key(*activation) == *key)
+        let preparation = BackendCleanupPreparation {
+            execution,
+            schedule: Arc::clone(&prepared.schedule),
+            activation_started: prepared.activation_started,
+            terminal_cut: prepared.terminal_cut,
+            dormant: storage.dormant_execution == Some(execution),
+        };
+        let active = if let Some(row) = storage.active.as_ref() {
+            let activation = prepared
+                .activation_started
+                .filter(|a| *a == self.initial_activation)
                 .ok_or_else(|| {
                     protocol("cleanup inventory lacks the exact original Activate identity")
                 })?;
-            active.push(BackendCleanupActive {
+            Some(BackendCleanupActive {
                 activation,
                 read_root: row.read.as_ref().map(|read| read.root),
                 read_closing: row.read.as_ref().is_some_and(|read| read.closing),
@@ -505,47 +312,14 @@ impl BackendExecutor {
                 adopted: row.cleanup_adopted,
                 dormant_retired: row.dormant_retired_for_cleanup,
                 terminal_cut: row.terminal_cut,
-            });
-        }
-        let qualifications = storage
-            .qualifications
-            .iter()
-            .map(|(execution, row)| {
-                if row.identity.replacement != *execution
-                    || row.activation.is_some_and(|activation| {
-                        activation.execution() != *execution
-                            || activation.actor() != row.identity.actor
-                            || activation.generation() != row.identity.generation
-                    })
-                {
-                    return Err(protocol(
-                        "cleanup inventory has another original qualification identity",
-                    ));
-                }
-                Ok(BackendCleanupQualification {
-                    identity: row.identity,
-                    operation: row.operation,
-                    dispatch_started: row.dispatch_started,
-                    cancellation_issued: row.cancellation_issued,
-                    activation_in_flight: row.activation_in_flight,
-                    resources_retiring: row.resources_retiring,
-                    dispatch_settled: row.dispatch_settled,
-                    qualified_owned: row.qualified.is_some(),
-                    active_owned: row.active.is_some(),
-                    activation: row.activation,
-                    abandoned: row.abandoned,
-                })
             })
-            .collect::<Result<Vec<_>, _>>()?;
+        } else {
+            None
+        };
         Ok(BackendCleanupInventory {
             initial_activation: self.initial_activation,
-            preparations,
+            preparation: Some(preparation),
             active,
-            qualifications,
         })
     }
-}
-
-fn preparation_contract(error: crate::api::BackendExecutionContractError) -> QueryExecutionError {
-    projected(error.failure_fact(), error.safe_detail())
 }

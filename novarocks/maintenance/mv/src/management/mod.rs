@@ -50,32 +50,32 @@ pub enum EffectDisposition {
     CommitUnknown,
 }
 
-/// Local dispatch state. The original provider call owns any passive
+/// Local send state. The original provider call owns any passive
 /// evidence until actual exit. Nothing is carried into another statement.
 #[derive(Debug)]
 pub struct StatementMutation {
     operation: [u8; 16],
-    dispatched: bool,
+    send_possible: bool,
     outcome: Option<EffectDisposition>,
 }
 impl StatementMutation {
     pub const fn new(operation: [u8; 16]) -> Self {
         Self {
             operation,
-            dispatched: false,
+            send_possible: false,
             outcome: None,
         }
     }
-    pub fn dispatch(&mut self, operation: [u8; 16]) -> Result<(), &'static str> {
-        if self.operation != operation || self.dispatched || self.outcome.is_some() {
-            return Err("MV dispatch changed or repeated its original operation");
+    pub fn mark_send_possible(&mut self, operation: [u8; 16]) -> Result<(), &'static str> {
+        if self.operation != operation || self.send_possible || self.outcome.is_some() {
+            return Err("MV send changed or repeated its original operation");
         }
-        self.dispatched = true;
+        self.send_possible = true;
         Ok(())
     }
     pub fn finish(&mut self, outcome: EffectDisposition) -> Result<(), &'static str> {
-        if !self.dispatched && outcome != EffectDisposition::KnownUncommitted {
-            return Err("MV mutation has no dispatched operation");
+        if !self.send_possible && outcome != EffectDisposition::KnownUncommitted {
+            return Err("MV mutation has no possible send");
         }
         if self.outcome.is_some_and(|original| original != outcome) {
             return Err("MV mutation changed its original outcome");

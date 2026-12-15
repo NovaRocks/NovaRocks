@@ -18,7 +18,6 @@
 mod backend_active_custody;
 mod clock;
 mod original_exit;
-mod replacement;
 mod root_relay;
 mod runtime_registry;
 mod schedule;
@@ -31,7 +30,6 @@ pub use original_exit::{
     LogicalExecutionExitObserver, LogicalExecutionExitReceipt, LogicalExecutionExitView,
     LogicalOwnerFailureObservation, RemoteExecutionDisposition,
 };
-pub use replacement::*;
 pub use root_relay::*;
 pub use runtime_registry::*;
 pub use schedule::*;

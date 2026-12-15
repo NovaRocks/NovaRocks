@@ -38,7 +38,7 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
     use crate::evaluator::{ObservedControl, Work, dictionary_reuse};
     use crate::testkit::{
         constant_policy,
-        expression_text::{TextColumn, TextContext, type_expression_text},
+        expression_text::{TextColumn, TextContext, type_with_bigint},
     };
     use arrow::datatypes::DataType;
     use novarocks_expression_types::{RootOrdinal, ValueId};
@@ -72,7 +72,16 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
     };
     for (sql, root_has_proof, eligible_calls) in [
         ("reverse(upper(city))", true, 2),
+        ("cardinality(split(city, ','))", true, 2),
+        ("cardinality(split(city, ',', max_parts))", true, 2),
+        // Non-identity casts remain outside the dictionary proof.
+        ("cardinality(split(city, ',', 2))", false, 0),
+        ("cardinality(split(city, ',', BIGINT '2'))", false, 0),
+        ("cardinality(split(city,label))", false, 0),
         ("concat(city, label)", false, 0),
+        ("concat_ws(city,city,city)", true, 1),
+        ("concat(city,city)", true, 1),
+        ("url_encode(city)", true, 1),
         (
             "CASE WHEN flag THEN upper(city) ELSE reverse(city) END",
             false,
@@ -80,7 +89,7 @@ fn dictionary_reuse_proof_tracks_all_changing_arguments_and_original_guards() {
         ),
         (r#"TRY("normalize"(city, 'invalid form'))"#, false, 1),
     ] {
-        let text = type_expression_text(sql, &columns, &context, &Control).unwrap();
+        let text = type_with_bigint(sql, ("max_parts", 2), &columns, &context, &Control).unwrap();
         let mut compile =
             CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
         let program = crate::compile_expr_set_pure(

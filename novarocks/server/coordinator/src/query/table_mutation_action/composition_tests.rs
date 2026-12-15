@@ -871,7 +871,13 @@ async fn real_uninstalled_bootstrap_withdraws_without_provider_entry() {
     );
     let source = action.source.as_ref().unwrap();
     assert!(!source.execute.started);
-    assert!(!source.execute.receiving.observation().dispatched());
+    assert!(
+        !source
+            .execute
+            .receiving
+            .observation()
+            .provider_call_started()
+    );
     assert!(matches!(
         source.io.as_ref().unwrap().root_capacity(),
         Err(WorkError::Released)

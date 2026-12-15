@@ -672,7 +672,7 @@ fn build_scalar_array_impl(
         if temporal.carrier() != *output_type {
             return Err(temporal_scalar_contract());
         }
-        use crate::builtin::temporal_output::TemporalOutputBuilder;
+        use crate::temporal_output::TemporalOutputBuilder;
         work.flush()?;
         let mut output = TemporalOutputBuilder::new(
             crate::temporal_cast::Type::Temporal(temporal),

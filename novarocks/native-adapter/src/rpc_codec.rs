@@ -57,11 +57,16 @@ impl UnaryEncodingPlan {
 /// RPC protobuf codec used by generated NovaRocks clients and servers.
 #[derive(Debug, Clone)]
 pub struct RpcProstCodec<T, U> {
-    operation_reply_plan: Option<resource_preflight::OperationReplyDecodePlan>,
+    operation_reply_plan: Option<ApplyReply>,
     operation_encoding_plan: Option<UnaryEncodingPlan>,
     marker: PhantomData<(T, U)>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ApplyReply {
+    Ordinary(resource_preflight::OperationReplyDecodePlan),
+    Control { receipts: usize, max_bytes: usize },
+}
 impl<T, U> Default for RpcProstCodec<T, U> {
     fn default() -> Self {
         Self {
@@ -72,10 +77,21 @@ impl<T, U> Default for RpcProstCodec<T, U> {
     }
 }
 impl<T, U> RpcProstCodec<T, U> {
+    /// Control replies retain the request cardinality and the negotiated
+    /// method length for the wire scanner without a workload claim.
+    pub fn for_control_reply(receipts: usize, max_bytes: usize) -> Self {
+        Self {
+            operation_reply_plan: Some(ApplyReply::Control {
+                receipts,
+                max_bytes,
+            }),
+            ..Self::default()
+        }
+    }
     /// Caller has already installed this exact plan's original reply custody.
     pub fn with_operation_reply_plan(plan: resource_preflight::OperationReplyDecodePlan) -> Self {
         Self {
-            operation_reply_plan: Some(plan),
+            operation_reply_plan: Some(ApplyReply::Ordinary(plan)),
             operation_encoding_plan: None,
             marker: PhantomData,
         }
@@ -90,7 +106,7 @@ impl<T, U> RpcProstCodec<T, U> {
         encoding: UnaryEncodingPlan,
     ) -> Self {
         Self {
-            operation_reply_plan: Some(reply),
+            operation_reply_plan: Some(ApplyReply::Ordinary(reply)),
             operation_encoding_plan: Some(encoding),
             marker: PhantomData,
         }
@@ -182,7 +198,7 @@ impl<T: Message> Encoder for RpcProstEncoder<T> {
 
 #[derive(Debug, Clone)]
 pub struct RpcProstDecoder<U> {
-    operation_reply_plan: Option<resource_preflight::OperationReplyDecodePlan>,
+    operation_reply_plan: Option<ApplyReply>,
     marker: PhantomData<U>,
     buffer_settings: BufferSettings,
 }
@@ -216,7 +232,14 @@ where
             let plan = self.operation_reply_plan.ok_or_else(|| {
                 Status::internal("RPC operation reply requires its original request layout plan")
             })?;
-            plan.check(raw).map_err(operation_reply_failure)?;
+            match plan {
+                ApplyReply::Ordinary(plan) => plan.check(raw),
+                ApplyReply::Control {
+                    receipts,
+                    max_bytes,
+                } => resource_preflight::check_operation_reply(raw, receipts, max_bytes),
+            }
+            .map_err(operation_reply_failure)?;
         } else {
             check_resource_shape::<U>(raw)?;
         }

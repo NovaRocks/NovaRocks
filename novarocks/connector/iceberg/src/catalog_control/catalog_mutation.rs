@@ -202,7 +202,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
             return execute_view_publication(self, &request);
         }
         // The owner freezes its exact request once; the shared journal owns
-        // dispatch and the conclusion for every create mechanism.
+        // send and the conclusion for every create mechanism.
         if matches!(
             &request.operation,
             ConnectorCatalogMutationOperation::CreateTable { .. }
@@ -473,7 +473,7 @@ fn validate_context(
 /// diverge once, and one create path is the point of the owner.
 /// Translate a namespace or view mutation's three-state outcome into an effect.
 ///
-/// Nothing is lost by returning two states here: the caller reads dispatch
+/// Nothing is lost by returning two states here: the caller reads send
 /// certainty off the error's kind and turns an unknown into `CommitUnknown`,
 /// so `Unavailable` is the unknown rather than a flat failure.
 fn publish_existing_frozen(
@@ -537,7 +537,7 @@ fn execute_existing_publication(
         .catalog_runtime()
         .observe_preparation(
             || {
-                let prepare = || -> crate::catalog::publication_dispatch::PreparationResult<_> {
+                let prepare = || -> crate::catalog::publication_send::PreparationResult<_> {
                     let table = match &request.operation {
                         ConnectorCatalogMutationOperation::AlterSchema { table, .. }
                         | ConnectorCatalogMutationOperation::SetTableProperties { table, .. }
@@ -623,7 +623,7 @@ fn execute_existing_publication(
                                 provider.descriptor().instance_id.as_str(),
                             )?
                             .prepare(&loaded.table)
-                            .map_err(crate::catalog::publication_dispatch::PreparationFailure)?
+                            .map_err(crate::catalog::publication_send::PreparationFailure)?
                         }
                         _ => unreachable!(),
                     };
@@ -664,11 +664,11 @@ fn execute_existing_publication(
                 };
                 prepare()
             },
-            |error: &crate::catalog::publication_dispatch::PreparationFailure| error.0.clone(),
+            |error: &crate::catalog::publication_send::PreparationFailure| error.0.clone(),
         );
     let (frozen, external_evidence, seed, table) = match prepared {
         Ok(prepared) => prepared,
-        Err(crate::catalog::publication_dispatch::PreparationFailure(failure)) => {
+        Err(crate::catalog::publication_send::PreparationFailure(failure)) => {
             return Ok(ExternalMutationOutcome::KnownUncommitted {
                 failure,
                 cleanup: ExternalMutationFinalization::Complete,
@@ -1005,7 +1005,7 @@ impl CreateCatalogReads for SynchronousCreateCatalogReads<'_> {
 }
 
 enum CreatePreparationFailure {
-    Provider(crate::catalog::publication_dispatch::PreparationFailure),
+    Provider(crate::catalog::publication_send::PreparationFailure),
     Source(ConnectorError),
 }
 impl From<ConnectorError> for CreatePreparationFailure {
@@ -1013,8 +1013,8 @@ impl From<ConnectorError> for CreatePreparationFailure {
         Self::Provider(error.into())
     }
 }
-impl From<crate::catalog::publication_dispatch::PreparationFailure> for CreatePreparationFailure {
-    fn from(error: crate::catalog::publication_dispatch::PreparationFailure) -> Self {
+impl From<crate::catalog::publication_send::PreparationFailure> for CreatePreparationFailure {
+    fn from(error: crate::catalog::publication_send::PreparationFailure) -> Self {
         Self::Provider(error)
     }
 }
@@ -1048,7 +1048,7 @@ fn prepare_create_preflight(
     columns: &[ConnectorColumnDefinition],
     comment: Option<&str>,
     properties: &[(Arc<str>, novarocks_connector_types::DdlPropertyValue)],
-) -> crate::catalog::publication_dispatch::PreparationResult<CreatePreflightFacts> {
+) -> crate::catalog::publication_send::PreparationResult<CreatePreflightFacts> {
     ensure_owner(provider, &table.instance_id)?;
     let properties = crate::table_properties::prepare_create_table_properties(
         properties,
@@ -1095,7 +1095,7 @@ fn freeze_ordinary_create(
     columns: &[ConnectorColumnDefinition],
     policy: CreatePolicy,
     facts: &CreatePreflightFacts,
-) -> crate::catalog::publication_dispatch::PreparationResult<PreparedCreate> {
+) -> crate::catalog::publication_send::PreparationResult<PreparedCreate> {
     use crate::catalog::catalog_request::CatalogCreatePublicationRequest;
     use crate::commit::attempt::observation::PublicationReceipts;
     let namespace = facts.namespace.clone();
@@ -1136,7 +1136,7 @@ async fn prepare_ordinary_create<R: CreateCatalogReads>(
     policy: CreatePolicy,
     reads: &R,
 ) -> Result<PreparedCreate, CreatePreparationFailure> {
-    use crate::catalog::publication_dispatch::PreparationFailure;
+    use crate::catalog::publication_send::PreparationFailure;
     provider
         .runtime()
         .resources()
@@ -1184,7 +1184,7 @@ fn execute_create_table(
     provider: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    use crate::catalog::publication_dispatch::PreparationFailure;
+    use crate::catalog::publication_send::PreparationFailure;
     use futures::FutureExt;
     let ConnectorCatalogMutationOperation::CreateTable { table, policy, .. } = &request.operation
     else {
@@ -1246,7 +1246,7 @@ fn execute_drop_table(
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::catalog::catalog_request::CatalogPublicationRequest;
-    use crate::catalog::publication_dispatch::{PreparationFailure, PreparationResult};
+    use crate::catalog::publication_send::{PreparationFailure, PreparationResult};
     use crate::commit::attempt::observation::PublicationReceipts;
     let ConnectorCatalogMutationOperation::DropTable {
         table,
@@ -1852,8 +1852,7 @@ fn prepare_property_change(
     changes: &[ConnectorPropertyChange],
     authority: ConnectorPropertyAuthority,
     expected: Option<&ConnectorCommittedPartitioning>,
-) -> crate::catalog::publication_dispatch::PreparationResult<crate::commit::staging::PreparedChange>
-{
+) -> crate::catalog::publication_send::PreparationResult<crate::commit::staging::PreparedChange> {
     if changes.is_empty() {
         return Err(invalid("Iceberg property mutation is empty").into());
     }
@@ -1862,7 +1861,7 @@ fn prepare_property_change(
         if committed_partitioning_from_metadata(metadata, metadata.default_partition_spec_id())?
             != *expected
         {
-            return Err(crate::catalog::publication_dispatch::PreparationFailure(
+            return Err(crate::catalog::publication_send::PreparationFailure(
                 ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Conflict,
                     "Iceberg default partitioning changed before guarded property mutation",
@@ -2313,7 +2312,7 @@ pub(crate) fn prepare_schema_updates(
         .map_err(|error| invalid(format!("build evolved Iceberg schema: {error}")))?;
     crate::schema_capability::admit_schema(&new_schema)?;
     // Scalar integer domain validation above must precede this schema
-    // comparison. An unchanged MODIFY has no schema publication to dispatch.
+    // comparison. An unchanged MODIFY has no schema publication to send.
     if matches!(change, ConnectorSchemaChange::ModifyColumn { .. })
         && &new_schema == metadata.current_schema().as_ref()
     {
@@ -2824,7 +2823,7 @@ fn execute_view_publication(
     request: &ConnectorCatalogMutationRequest,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
     use crate::catalog::catalog_request::CatalogPublicationRequest;
-    use crate::catalog::publication_dispatch::{PreparationFailure, PreparationResult};
+    use crate::catalog::publication_send::{PreparationFailure, PreparationResult};
     use crate::catalog::view_request::{
         ValidatedViewReplace, ViewCreate, materialized_view_already_exists,
     };
@@ -4564,7 +4563,7 @@ mod tests {
     }
 
     #[test]
-    fn namespace_rest_preparation_stop_prevents_send_but_dispatch_stop_keeps_evidence() {
+    fn namespace_rest_preparation_stop_prevents_send_but_send_stop_keeps_evidence() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         for during_probe in [true, false] {
             let server = TestServer::start(
@@ -4636,7 +4635,7 @@ mod tests {
     }
 
     #[test]
-    fn namespace_local_setup_refusal_keeps_zero_dispatch_evidence() {
+    fn namespace_local_setup_refusal_keeps_zero_send_evidence() {
         use crate::rest_protocol::test_server::{Script, TestServer};
         let server = TestServer::start(Script::new());
         let (_executor, provider) = variant_definition_provider(&server.url());
@@ -4735,7 +4734,7 @@ mod tests {
             })
             .unwrap();
         assert!(
-            matches!(result, Err(crate::catalog::publication_dispatch::PreparationFailure(failure)) if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
+            matches!(result, Err(crate::catalog::publication_send::PreparationFailure(failure)) if failure.kind() == ConnectorMutationFailureKind::InvalidRequest)
         );
         assert!(server.requests().is_empty());
     }
@@ -4892,7 +4891,7 @@ mod tests {
             let ExternalMutationOutcome::KnownUncommitted { failure, .. } =
                 provider.execute(request).unwrap()
             else {
-                panic!("{mode} must refuse a materialized view before dispatch");
+                panic!("{mode} must refuse a materialized view before send");
             };
             assert_eq!(
                 failure.kind(),
@@ -5037,7 +5036,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_view_types_are_typed_and_never_dispatch_create_or_replace() {
+    fn unsupported_view_types_are_typed_and_never_send_create_or_replace() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         for mode in ["create", "replace"] {
             let server = TestServer::start(
@@ -5718,7 +5717,7 @@ mod tests {
             }
             let outcome = provider.execute(request).unwrap();
             let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
-                panic!("View local validation did not prove zero dispatch")
+                panic!("View local validation did not prove zero send")
             };
             assert_eq!(failure.kind(), ConnectorMutationFailureKind::InvalidRequest);
             assert!(failure.to_string().contains(if case == "dialect" {
@@ -6821,7 +6820,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_same_name_ref_creates_dispatch_once_and_conflict_at_the_catalog() {
+    fn concurrent_same_name_ref_creates_send_once_and_conflict_at_the_catalog() {
         use crate::iceberg::spec::{ManifestListWriter, TableMetadataBuilder};
         use crate::iceberg::{TableIdent, io::FileIO};
         use crate::rest_protocol::wire::CommitTableRequest;
@@ -7164,7 +7163,7 @@ mod tests {
         {
             let observed = rejected.observation();
             assert!(observed.provider_exited());
-            assert!(observed.dispatched());
+            assert!(observed.provider_call_started());
             assert!(observed.applied_receipt().is_none());
             assert!(observed.needed_committed().is_none());
             let Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) =
@@ -7697,7 +7696,7 @@ mod tests {
             cleanup: ExternalMutationFinalization::Complete,
         } = outcome
         else {
-            panic!("reserved-field request must be refused before dispatch: {outcome:?}");
+            panic!("reserved-field request must be refused before send: {outcome:?}");
         };
 
         assert_eq!(error.kind(), ConnectorMutationFailureKind::Unsupported);
@@ -7801,7 +7800,7 @@ mod tests {
     }
 
     #[test]
-    fn response_loss_after_dispatch_keeps_publication_unknown() {
+    fn response_loss_after_send_keeps_publication_unknown() {
         use crate::rest_protocol::evidence::*;
         for cause in [
             NoStatusCause::Closed,
@@ -7810,7 +7809,7 @@ mod tests {
             NoStatusCause::Other,
         ] {
             let evidence = classify(
-                &DispatchStage::WrittenNoStatus(cause),
+                &RestSendStage::WrittenNoStatus(cause),
                 BodyRead::NotRead,
                 &AttributionExpectation::drop_table(),
             );
@@ -7822,7 +7821,7 @@ mod tests {
             assert!(!outcome.permits_cleanup());
         }
         let evidence = classify(
-            &DispatchStage::NotWritten(NotWrittenCause::Connect),
+            &RestSendStage::NotWritten(NotWrittenCause::Connect),
             BodyRead::NotRead,
             &AttributionExpectation::drop_table(),
         );
@@ -7975,12 +7974,12 @@ mod tests {
                         .expect("original-control preflight reached actual GET");
                     let snapshot = root.snapshot();
                     assert_eq!(
-                        snapshot.phases[P::PreDispatch as usize].inflight,
+                        snapshot.phases[P::PublicationPreparation as usize].inflight,
                         1,
                         "{kind}"
                     );
                     assert_eq!(snapshot.phases[P::Bridge as usize].inflight, 1);
-                    assert_eq!(snapshot.phases[P::Dispatch as usize].started, 0);
+                    assert_eq!(snapshot.phases[P::PublicationExecution as usize].started, 0);
                     if !timed_out {
                         stop.request_stop();
                     }
@@ -7997,15 +7996,24 @@ mod tests {
                         }
                     );
                     let snapshot = root.snapshot();
-                    assert_eq!(snapshot.phases[P::PreDispatch as usize].inflight, 0);
-                    assert_eq!(snapshot.phases[P::PreDispatch as usize].elapsed_count, 1);
-                    assert_eq!(snapshot.phases[P::Bridge as usize].inflight, 0);
-                    assert_eq!(snapshot.phases[P::Dispatch as usize].started, 0);
                     assert_eq!(
-                        snapshot.events.pre_dispatch_cancelled,
+                        snapshot.phases[P::PublicationPreparation as usize].inflight,
+                        0
+                    );
+                    assert_eq!(
+                        snapshot.phases[P::PublicationPreparation as usize].elapsed_count,
+                        1
+                    );
+                    assert_eq!(snapshot.phases[P::Bridge as usize].inflight, 0);
+                    assert_eq!(snapshot.phases[P::PublicationExecution as usize].started, 0);
+                    assert_eq!(
+                        snapshot.events.publication_preparation_cancelled,
                         u64::from(!timed_out)
                     );
-                    assert_eq!(snapshot.events.pre_dispatch_timed_out, u64::from(timed_out));
+                    assert_eq!(
+                        snapshot.events.publication_preparation_timed_out,
+                        u64::from(timed_out)
+                    );
                     assert!(
                         server
                             .requests()
@@ -8225,7 +8233,7 @@ mod tests {
             CatalogActivityPhase as P, CatalogActivityReader,
         };
         // Exercise both a usable projection and an actual wrong-object response
-        // after the exact same Applied dispatch. Cancellation belongs to the
+        // after the exact same Applied send. Cancellation belongs to the
         // preparation request and cannot revoke either publication fact.
         for projection_error in [false, true] {
             let KeyedFinalizationFixture {
@@ -8249,7 +8257,11 @@ mod tests {
                     .recv_timeout(Duration::from_secs(5))
                     .expect("real keyed post-publication reload entered");
                 let snapshot = root.snapshot();
-                for phase in [P::Evidence, P::Dispatch, P::PreDispatch] {
+                for phase in [
+                    P::Evidence,
+                    P::PublicationExecution,
+                    P::PublicationPreparation,
+                ] {
                     assert_eq!(snapshot.phases[phase as usize].inflight, 0);
                 }
                 assert_eq!(snapshot.phases[P::Finalization as usize].inflight, 1);
@@ -8290,8 +8302,8 @@ mod tests {
             let snapshot = root.snapshot();
             for phase in [
                 P::Evidence,
-                P::Dispatch,
-                P::PreDispatch,
+                P::PublicationExecution,
+                P::PublicationPreparation,
                 P::Finalization,
                 P::Bridge,
             ] {
@@ -8797,7 +8809,7 @@ mod tests {
                     operation,
                     context: stale.clone(),
                 })
-                .expect("dispatch stale request through its provider");
+                .expect("send stale request through its provider");
             assert!(
                 matches!(outcome,ExternalMutationOutcome::KnownUncommitted{ref failure,..}
                 if failure.kind()==ConnectorMutationFailureKind::Conflict),
@@ -8843,7 +8855,7 @@ mod tests {
         use crate::rest_protocol::evidence::*;
         for status in [404, 409] {
             let evidence = classify(
-                &DispatchStage::Status {
+                &RestSendStage::Status {
                     code: status,
                     header_names: vec![],
                 },
@@ -9726,7 +9738,7 @@ mod tests {
         {
             let outcome = rejected.observation();
             assert!(outcome.provider_exited());
-            assert!(outcome.dispatched());
+            assert!(outcome.provider_call_started());
             assert!(outcome.original_owner().is_none());
             assert!(outcome.applied_receipt().is_none());
             let Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, .. })) =
@@ -9799,7 +9811,7 @@ mod tests {
             .unwrap();
         let outcome = stale_outcome.observation();
         assert!(outcome.provider_exited());
-        assert!(outcome.dispatched());
+        assert!(outcome.provider_call_started());
         assert!(outcome.original_owner().is_none());
         assert!(outcome.applied_receipt().is_none());
         assert!(matches!(
@@ -9933,7 +9945,7 @@ mod tests {
         }
     }
     #[test]
-    fn keyed_expiry_dispatches_version_deletion_without_snapshot_removal() {
+    fn keyed_expiry_sends_version_deletion_without_snapshot_removal() {
         use novarocks_connector_api::connector::{
             ConnectorDocumentVersion, KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation,
         };
@@ -10571,7 +10583,11 @@ mod tests {
                     (owner as *const _ as usize, context.deadline())
                 };
                 let snapshot = root.snapshot();
-                for phase in [P::Evidence, P::Dispatch, P::PreDispatch] {
+                for phase in [
+                    P::Evidence,
+                    P::PublicationExecution,
+                    P::PublicationPreparation,
+                ] {
                     assert_eq!(snapshot.phases[phase as usize].inflight, 0);
                 }
                 assert_eq!(snapshot.phases[P::Finalization as usize].inflight, 1);
@@ -10657,8 +10673,8 @@ mod tests {
             let snapshot = root.snapshot();
             for phase in [
                 P::Evidence,
-                P::Dispatch,
-                P::PreDispatch,
+                P::PublicationExecution,
+                P::PublicationPreparation,
                 P::Finalization,
                 P::Bridge,
             ] {
@@ -10791,7 +10807,7 @@ mod tests {
     }
 
     #[test]
-    fn async_property_partition_conflict_is_original_uncommitted_without_dispatch() {
+    fn async_property_partition_conflict_is_original_uncommitted_without_send() {
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         use novarocks_failure_types::FailureProjection;
         let (executor, _warehouse, provider) = document_provider();
@@ -10828,7 +10844,7 @@ mod tests {
             ConnectorPropertyAuthority::UserStatement,
             Some(&expected),
         ) {
-            Err(crate::catalog::publication_dispatch::PreparationFailure(failure)) => failure,
+            Err(crate::catalog::publication_send::PreparationFailure(failure)) => failure,
             Ok(_) => panic!("the original partition author must reject the mismatch"),
         };
         let lease = document_control_planning_pin(&provider)
@@ -10869,7 +10885,7 @@ mod tests {
         let Some(Ok(ExternalMutationOutcome::KnownUncommitted { failure, cleanup })) =
             observed.raw_outcome()
         else {
-            panic!("the actual partition guard must reject before dispatch")
+            panic!("the actual partition guard must reject before send")
         };
         assert_eq!(failure.kind(), ConnectorMutationFailureKind::Conflict);
         assert_eq!(failure.message(), original_failure.message());
@@ -10965,7 +10981,7 @@ mod tests {
     }
 
     #[test]
-    fn async_rest_drop_uses_one_dispatch_and_only_applied_authorizes_purge() {
+    fn async_rest_drop_uses_one_send_and_only_applied_authorizes_purge() {
         use crate::rest_protocol::test_server::{Reply, Script, TestServer};
         use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
         for code in [204, 503] {
@@ -11393,7 +11409,7 @@ mod tests {
             let outcome = observation.raw_outcome().unwrap().as_ref().unwrap();
             if action == "wrong-uuid" {
                 let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
-                    panic!("a foreign UUID must refuse before dispatch: {outcome:?}")
+                    panic!("a foreign UUID must refuse before send: {outcome:?}")
                 };
                 assert_eq!(failure.kind(), ConnectorMutationFailureKind::Conflict);
                 assert_eq!(server.count("DELETE", source), 0);

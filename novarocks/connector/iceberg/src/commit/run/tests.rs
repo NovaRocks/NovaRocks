@@ -1057,7 +1057,7 @@ async fn verify_compacted_layout_retention(
     {
         let observed = receiving.observation();
         assert_eq!(observed.operation_id(), Some(operation_id));
-        assert!(observed.dispatched());
+        assert!(observed.provider_call_started());
         assert!(observed.provider_exited());
         let reclamation = observed.validated_outcome();
         let Some(Ok(ExternalMutationOutcome::KnownCommitted {
@@ -1575,11 +1575,11 @@ async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_origin
     let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
         control.finish_write(request).unwrap()
     else {
-        panic!("the applied dispatch reply was lost");
+        panic!("the applied send reply was lost");
     };
     let snapshots = actual_snapshot_updates(&fixture);
     let [deleted, append] = snapshots.as_slice() else {
-        panic!("the original dispatch must publish two snapshots");
+        panic!("the original send must publish two snapshots");
     };
     let mut marked = snapshots.iter().filter(|snapshot| {
         snapshot
@@ -1606,12 +1606,12 @@ async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_origin
     let crate::commit::publication_descriptor::AttributionPlan::KeyedSnapshot(selection) =
         &original.attribution
     else {
-        panic!("the frozen request must own grouped dispatch attribution");
+        panic!("the frozen request must own grouped send attribution");
     };
     assert_eq!(selection.snapshot, append.snapshot_id());
     assert_eq!(selection.parent, prepared.base_snapshot_id);
     let witness = &deleted.summary().additional_properties
-        [crate::commit::mv_dispatch::FULL_REFRESH_STAGE_SUMMARY_KEY];
+        [crate::commit::mv_send::FULL_REFRESH_STAGE_SUMMARY_KEY];
     let proof: serde_json::Value = serde_json::from_str(witness).unwrap();
     assert_eq!(proof["delete_snapshot"], deleted.snapshot_id());
     assert_eq!(proof["append_snapshot"], append.snapshot_id());
@@ -1629,7 +1629,7 @@ async fn full_refresh_lost_reply_recognizes_delete_stage_and_recovers_the_origin
         original.attribution.observe_table_metadata(&without_append),
         Some(
             crate::commit::publication_descriptor::PositiveAttributionObservation::KeyedSnapshot {
-                observed: crate::commit::mv_dispatch::KeyedSnapshotObservation::Delete { .. },
+                observed: crate::commit::mv_send::KeyedSnapshotObservation::Delete { .. },
                 ..
             }
         )
@@ -1910,7 +1910,7 @@ async fn compact_row_delta_publishes_equality_files_with_inherited_sequence() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn keyed_unknown_retains_session_data_and_manifest_without_redispatch() {
+async fn keyed_unknown_retains_session_data_and_manifest_without_resend() {
     let fixture = keyed_fixture().await;
     let prepared = prepare_keyed(&fixture, b"result").await;
     assert_keyed_unknown_retains_artifacts(fixture, prepared).await;
@@ -1954,7 +1954,7 @@ async fn assert_keyed_unknown_retains_artifacts(fixture: Fixture, prepared: Prep
     let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
         control.finish_write(request).unwrap()
     else {
-        panic!("ambiguous dispatch must stay unknown")
+        panic!("ambiguous send must stay unknown")
     };
     assert_eq!(live.load(Ordering::SeqCst), 0);
     let payload = assert_keyed_evidence(&fixture, &plan, &prepared);
@@ -2358,7 +2358,7 @@ async fn real_keyed_incremental_row_mutation_prepares_begins_and_finishes_one_ex
     assert!(plan.targets()[1].position_materialization().is_some());
     assert!(handle.mutation_read().is_some());
     // The exact bytes may be bound before finish; finish's same-value binding
-    // must be idempotent and retain these bytes through checked dispatch.
+    // must be idempotent and retain these bytes through checked send.
     assert!(handle.document_records().unwrap().is_none());
     handle
         .bind_document_records(prepared.records.clone())
@@ -2590,7 +2590,7 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn keyed_fixed_result_conflict_at_write_admission_does_not_dispatch() {
+async fn keyed_fixed_result_conflict_at_write_admission_does_not_send() {
     use novarocks_failure_types::{
         FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
     };

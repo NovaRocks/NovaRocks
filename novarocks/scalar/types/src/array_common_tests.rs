@@ -362,7 +362,7 @@ fn common_coercion_cannot_borrow_explicit_cast_or_narrowing_profiles() {
 }
 
 #[test]
-fn common_varchar_width_widening_preserves_the_exact_text_carrier() {
+fn common_varchar_width_widening_is_independent_of_layout() {
     use crate::CharacterType;
 
     let bounded = |layout: DataType, width, nullable| {
@@ -380,7 +380,7 @@ fn common_varchar_width_widening_preserves_the_exact_text_carrier() {
         )
         .unwrap()
     };
-    for layout in [DataType::Utf8, DataType::Utf8View] {
+    for layout in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
         let short = bounded(layout.clone(), 1, false);
         let wide = bounded(layout.clone(), 10, true);
         let unbounded = physical(layout, true);
@@ -410,18 +410,21 @@ fn common_varchar_width_widening_preserves_the_exact_text_carrier() {
     let view = bounded(DataType::Utf8View, 1, false);
     let offsets = physical(DataType::Utf8, true);
     let binary = physical(DataType::BinaryView, true);
-    for target in [&offsets, &binary] {
-        assert!(
-            !array_common_coercion_types_valid_observed::<Infallible>(&view, target, || Ok(()))
-                .unwrap()
+    let narrow = bounded(DataType::LargeUtf8, 0, true);
+    for (target, allowed) in [(&offsets, true), (&binary, false), (&narrow, false)] {
+        assert_eq!(
+            array_common_coercion_types_valid_observed::<Infallible>(&view, target, || Ok(()))
+                .unwrap(),
+            allowed
         );
-        assert!(
-            !array_common_coercion_types_valid_observed::<Infallible>(
+        assert_eq!(
+            array_common_coercion_types_valid_observed::<Infallible>(
                 &nested(&view, false),
                 &nested(target, true),
                 || Ok(())
             )
-            .unwrap()
+            .unwrap(),
+            allowed
         );
     }
     let nullable = bounded(DataType::Utf8View, 1, true);
@@ -553,4 +556,51 @@ fn array_common_does_not_promote_temporal_integer_carriers() {
     let item = item_of(&infer(&[&time, &time]).unwrap());
     assert_eq!(item.value_type().temporal(), Some(declaration));
     assert_eq!(item.data_type(), &carrier);
+}
+
+#[test]
+fn singleton_unknown_and_repeated_inputs_choose_views_and_widest_lists() {
+    let null = physical(DataType::Null, true);
+    for (carrier, view) in [
+        (DataType::Utf8, DataType::Utf8View),
+        (DataType::LargeUtf8, DataType::Utf8View),
+        (DataType::Binary, DataType::BinaryView),
+        (DataType::LargeBinary, DataType::BinaryView),
+    ] {
+        let scalar = physical(carrier.clone(), false);
+        for args in [
+            vec![&scalar],
+            vec![&scalar, &scalar],
+            vec![&null, &scalar],
+            vec![&scalar, &null],
+        ] {
+            assert_eq!(item_of(&infer(&args).unwrap()).data_type(), &view);
+        }
+        let small = nested(&scalar, false);
+        let large = physical(
+            DataType::LargeList(Arc::new(Field::new("other", carrier, false))),
+            false,
+        );
+        for args in [
+            vec![&large],
+            vec![&small, &large],
+            vec![&large, &small],
+            vec![&null, &large],
+        ] {
+            let item = item_of(&infer(&args).unwrap());
+            let DataType::LargeList(field) = item.data_type() else {
+                panic!("lost large offsets")
+            };
+            assert_eq!(field.data_type(), &view);
+            assert_eq!(field.name(), "item");
+            assert!(!field.is_nullable());
+        }
+        let view_item = nested(&physical(view, false), false);
+        for (source, target) in [(&large, &view_item), (&view_item, &large)] {
+            assert!(
+                array_common_coercion_types_valid_observed::<Infallible>(source, target, || Ok(()))
+                    .unwrap()
+            );
+        }
+    }
 }

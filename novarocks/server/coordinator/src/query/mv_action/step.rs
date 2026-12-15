@@ -930,7 +930,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         );
                         return Poll::Ready(());
                     }
-                    if let Err(error) = source.mark_dispatched() {
+                    if let Err(error) = source.mark_send_possible() {
                         self.execution.reject_execution(error);
                         return Poll::Ready(());
                     }
@@ -1194,6 +1194,66 @@ mod product_failure_tests {
     use super::*;
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     use novarocks_mv::product::MvProductErrorKind;
+
+    #[test]
+    fn capacity_wait_and_query_limit_keep_different_refresh_classes() {
+        use super::super::{classify_refresh_execution_failure as classify, original_error};
+        use novarocks_failure_types::{ResourceDimension, ResourceFacts, ResourceScope};
+        use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
+        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
+        use novarocks_workload_control::WorkError;
+        let timeout = original_error(WorkError::CapacityWaitTimeout);
+        assert_eq!(classify(&timeout), Class::TemporaryShortage);
+        let limit = WorkError::Capacity("query result")
+            .failure_fact()
+            .with_resource(ResourceFacts {
+                request_scope: Some(ResourceScope::Query),
+                constraint_scope: Some(ResourceScope::Query),
+                dimension: ResourceDimension::Bytes,
+                requested: Some(99),
+                required_growth: Some(9),
+                limit: Some(90),
+                live: Some(81),
+                committed: Some(3),
+            });
+        let query = novarocks_query::session_error::QueryServiceError::from_execution_failure(
+            ExecutionFailureInput::new(
+                limit,
+                novarocks_execution_types::SafeDetail::truncating("query limit"),
+                ExecutionFailureSite::Coordinator,
+            ),
+        );
+        assert_eq!(classify(&query), Class::RecoveryUnavailable);
+    }
+
+    #[test]
+    fn retryable_name_admission_retains_its_cause_and_service_class() {
+        use crate::mv::domain::staged_create::create_original::CreatePhaseFailure;
+        use novarocks_mv::management::{ManagementAdmissionError, NameStartupGrace};
+        use novarocks_query::session_error::QueryServiceErrorKind;
+
+        let original = ManagementAdmissionError::StartupGrace {
+            state: NameStartupGrace::Discovering,
+        };
+        let cause = SharedFailureCause::new(original);
+        let blocked = MvProductError::new(MvProductErrorKind::Unavailable, "MV name unavailable")
+            .with_original_failure(cause.clone());
+        let selected = product_error(blocked);
+        assert_eq!(selected.kind(), QueryServiceErrorKind::Unavailable);
+        assert!(selected.execution_failure().is_none());
+        assert_eq!(selected.failure_cause(), Some(&cause));
+        let create = CreatePhaseFailure::name_admission(original);
+        assert_eq!(create.service.kind(), QueryServiceErrorKind::Unavailable);
+        assert!(create.service.execution_failure().is_none());
+        assert_eq!(
+            create
+                .service
+                .failure_cause()
+                .unwrap()
+                .downcast_ref::<ManagementAdmissionError>(),
+            Some(&original),
+        );
+    }
 
     #[test]
     fn product_failure_keeps_its_actual_owner_and_corruption_fact() {

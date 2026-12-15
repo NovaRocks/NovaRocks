@@ -232,8 +232,20 @@ pub(super) fn expr_phys_eq(
             // The selected call and the paired operand declarations must agree.
             // Reversing structurally equal operands must not reorder an error or
             // an evaluation that can differ between replicas.
-            operator.comparison_overload_text() == Some(ra.selected.overload.as_str())
-                && arena.value_type(*left) == arena.value_type(*other_right)
+            crate::common::binary_operator::matches_comparison(
+                ra,
+                operator,
+                [arena.value_type(*left), arena.value_type(*right)],
+                arena.value_type(a),
+            ) && crate::common::binary_operator::matches_comparison(
+                rb,
+                operator,
+                [
+                    arena.value_type(*other_left),
+                    arena.value_type(*other_right),
+                ],
+                arena.value_type(b),
+            ) && arena.value_type(*left) == arena.value_type(*other_right)
                 && arena.value_type(*right) == arena.value_type(*other_left)
                 && crate::optimizer::cascades_rules::implement::safe_key_operand(arena, a)
                 && crate::optimizer::cascades_rules::implement::safe_key_operand(arena, b)

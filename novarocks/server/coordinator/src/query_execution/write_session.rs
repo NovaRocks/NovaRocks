@@ -463,7 +463,7 @@ impl ConnectorWriteSession {
     }
 
     /// Freeze the actual accepted union before constructing a borrowed Provider
-    /// future. This is not evidence that publication has dispatched or committed.
+    /// future. This is not evidence that publication has started or committed.
     pub(crate) fn prepare_finish_call(
         self: &Arc<Self>,
         context: ConnectorRequestContext,
@@ -613,7 +613,7 @@ impl ConnectorWriteSession {
     ///
     /// The dual barrier's whole point is that some outcomes must leave this at
     /// zero, and "zero" is only meaningful if it is observable.
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn finish_invocations(&self) -> usize {
         self.finish_invocations.load(Ordering::SeqCst)
     }

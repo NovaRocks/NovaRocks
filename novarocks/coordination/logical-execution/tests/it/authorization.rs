@@ -97,14 +97,7 @@ fn closing_authority_rejects_new_issues_but_settles_the_original_admission() {
         request: AttemptAuthorization::BeginAdmission(request),
     });
     assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(&p.body,LogicalToAttemptBody::AuthorizationReply{token:t,decision:Err(_)}if *t==token))));
-    assert!(
-        !f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .all_participations_closed
-    );
+    assert!(!f.core.facts().attempt().all_participations_closed);
 }
 #[test]
 fn a_large_uncontacted_roster_is_walked_under_budget_and_idle_does_not_self_wake() {
@@ -125,14 +118,7 @@ fn a_large_uncontacted_roster_is_walked_under_budget_and_idle_does_not_self_wake
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Cancelled)
     );
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .all_participations_closed
-    );
+    assert!(f.core.facts().attempt().all_participations_closed);
     assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Abort{..}))));
     assert_eq!(f.core.next_deadline(), None);
 }
@@ -161,18 +147,11 @@ fn registry_close_shortens_the_existing_remote_bound_without_claiming_local_exit
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
-    let first = f
-        .core
-        .facts()
-        .attempts()
-        .next()
-        .unwrap()
-        .remote_deadline
-        .unwrap();
+    let first = f.core.facts().attempt().remote_deadline.unwrap();
     f.now = MonotonicInstant::from_origin(Duration::from_millis(20));
     assert!(f.now < first);
     f.send(LogicalInput::RegistryClose(RegistryClose::Shutdown));
-    let attempt = f.core.facts().attempts().next().unwrap();
+    let attempt = f.core.facts().attempt();
     assert_eq!(attempt.remote_deadline, Some(f.now));
     assert!(attempt.remote_tracking_ended);
     assert!(!attempt.all_participations_closed);
@@ -196,7 +175,7 @@ fn registry_close_before_the_first_cut_does_not_open_a_new_cleanup_window() {
         novarocks_logical_execution::cancel::LogicalCancellationReason::ServerShutdown,
     ));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().remote_deadline,
+        f.core.facts().attempt().remote_deadline,
         Some(MonotonicInstant::ORIGIN)
     );
 }
@@ -227,14 +206,7 @@ fn buffered_positive_closure_is_not_overwritten_by_end_of_tracking() {
         0,
     );
     f.send(LogicalInput::Timer);
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .all_participations_closed
-    );
+    assert!(f.core.facts().attempt().all_participations_closed);
     assert_eq!(f.core.facts().participation(activation(1),p).unwrap().closure,novarocks_logical_execution::facts::ParticipationClosureState::WorkerStoppedAndParticipationFenced);
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
@@ -316,3 +288,5 @@ fn manifest_member_admission_resource_exhausted_is_retryable() {
     );
     assert_eq!(f.core.facts().conclusion(), None);
 }
+
+pub(crate) mod abort;

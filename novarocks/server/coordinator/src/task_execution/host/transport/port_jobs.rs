@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original call custody for the three passive AP-to-LP fact families.
+//! Original call custody for the two passive AP-to-LP fact families.
 
 use super::{ActorTransportExecutor, AttemptCallSource};
 use crate::task_execution::host::RetirementScan;
@@ -187,7 +187,7 @@ pub(super) struct OriginalPortJobs {
     inputs: Weak<crate::control_runtime::logical::LogicalInputBank>,
     index: usize,
     author_return_issued: bool,
-    rows: [Option<OriginalPortJobObligation>; 3],
+    rows: [Option<OriginalPortJobObligation>; FactRole::ALL.len()],
     next: usize,
     remaining: usize,
 }
@@ -266,8 +266,7 @@ impl OriginalPortJobs {
         #[cfg(test)]
         if matches!(
             &original.body,
-            Body::PreReadyReplacementQuery { .. }
-                | Body::AttemptTerminal(_)
+            Body::AttemptTerminal(_)
                 | Body::AttemptLost { .. }
                 | Body::SealResult { result: Err(_), .. }
                 | Body::TerminalControlResult { result: Err(_), .. }
@@ -416,7 +415,7 @@ impl OriginalPortJobs {
         if let Err(original) = loan.publish(runtime, ticket, message, &self.endpoints) {
             return Err(refused(original));
         }
-        self.remaining = 3;
+        self.remaining = FactRole::ALL.len();
         Ok(PreparedEffectBinding::Retained {
             transport: slot.as_mut().unwrap().transport.take(),
         })
@@ -444,13 +443,13 @@ impl OriginalPortJobs {
             .iter_mut()
             .flatten()
             .find(|row| Arc::ptr_eq(&row.effect, effect))?;
-        self.remaining = 3;
+        self.remaining = FactRole::ALL.len();
         row.transport
             .take()
             .map(|original| (row.effect.clone(), original))
     }
     pub(super) fn notify(&mut self) {
-        self.remaining = 3;
+        self.remaining = FactRole::ALL.len();
         self.reader.begin_pass();
         self.reader_more = !self.reader_closed;
         self.abort_input_scan.request();
@@ -678,7 +677,7 @@ impl OriginalPortJobs {
         let mut progressed = false;
         while units < budget && self.remaining != 0 {
             let index = self.next;
-            self.next = (index + 1) % 3;
+            self.next = (index + 1) % FactRole::ALL.len();
             self.remaining -= 1;
             units += 1;
             let Some(row) = &mut self.rows[index] else {
@@ -714,7 +713,7 @@ impl OriginalPortJobs {
                         assert!(destination.job.is_none());
                         destination.request = None;
                         destination.job = Some(original.job);
-                        self.remaining = 3;
+                        self.remaining = FactRole::ALL.len();
                         progressed = true;
                     }
                 } else if let Some(original) = self.endpoints.requests.take_replied(token) {
@@ -758,7 +757,6 @@ impl OriginalPortJobs {
 pub(super) fn request_token(message: &AttemptToLogical) -> Option<AttemptRequestToken> {
     match message.body {
         AttemptToLogicalBody::AuthorizationRequest { token, .. }
-        | AttemptToLogicalBody::PreReadyReplacementQuery { token, .. }
         | AttemptToLogicalBody::EstablishSettlement { token, .. } => Some(token),
         _ => None,
     }

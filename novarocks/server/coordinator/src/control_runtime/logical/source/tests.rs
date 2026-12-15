@@ -549,7 +549,6 @@ fn fixed_logical_geometry_does_not_grow_with_participation_fan_in() {
     let scope = novarocks_control_runtime_core::identity::ScopeId::new(41).unwrap();
     let first = LogicalGeometry::derive(scope, &empty).unwrap();
     let second = LogicalGeometry::derive(scope, &many).unwrap();
-    assert_eq!(first.attempts, second.attempts);
     assert_eq!(first.purposes, second.purposes);
     assert_eq!(first.config.mailbox, second.config.mailbox);
     assert_eq!(first.config.max_batches, second.config.max_batches);

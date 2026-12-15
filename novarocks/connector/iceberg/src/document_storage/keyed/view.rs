@@ -424,7 +424,7 @@ pub(crate) fn project_snapshot_scope(
             .and_then(|value| DocumentIdentity::parse_hex(value).ok())
             .map(DocumentIdentity::to_bytes),
         full_refresh_stage_witness: summary
-            .get(crate::commit::mv_dispatch::FULL_REFRESH_STAGE_SUMMARY_KEY)
+            .get(crate::commit::mv_send::FULL_REFRESH_STAGE_SUMMARY_KEY)
             .cloned(),
         managed_repartition_effect: summary
             .get(crate::commit::write_stack::control::MANAGED_REPARTITION_EFFECT_SUMMARY_KEY)

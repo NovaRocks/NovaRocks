@@ -33,6 +33,7 @@ use novarocks_control_runtime_core::{
     owned_storage::OwnedSlotNeed,
     scope::{WorkAdmission, WorkKind},
 };
+use novarocks_coordination_types::AttemptRequestToken;
 use novarocks_coordination_types::ExecutionFailureSite;
 use novarocks_coordination_types::{
     AttemptActionId, IdSeed, OperationIds,
@@ -206,7 +207,6 @@ impl Fixture {
         let positions = ControlPositions {
             stop: reserve(&ap, lp.actor(), &ap_work, InputClass::Control),
             convergence: reserve(&ap, lp.actor(), &ap_work, InputClass::Control),
-            changed: reserve(&ap, lp.actor(), &ap_work, InputClass::Ordinary),
         };
         let guard = lp_scope
             .reserve_child_next(
@@ -442,13 +442,6 @@ fn failed_reader_preserves_the_logical_source_fifo_across_roles() {
         .into_standing_input()
         .unwrap();
     let sibling_input = sibling.fill(CoordinatorInput::LogicalHostSettled).unwrap();
-    let changed = f.reader.changed.as_ref().unwrap();
-    changed
-        .notify(ChangedNotice {
-            activation: f.activation,
-            token: token(7),
-        })
-        .unwrap();
     f.reader
         .convergence
         .as_ref()
@@ -504,7 +497,6 @@ fn committed_controls_survive_source_failure_and_tighten_without_waiting_for_ap(
         computation_ready: None,
         retain_diagnostics: false,
     });
-    f.publish(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(7) });
     f.publish(LogicalToAttemptBody::BeginConvergence {
         mode: AttemptConvergenceMode::Cleanup,
         remote_deadline: at(60),
@@ -525,9 +517,8 @@ fn committed_controls_survive_source_failure_and_tighten_without_waiting_for_ap(
     f.lp_scope.fail().unwrap();
     f.pass(1);
     let inputs = f.consume();
-    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs.len(), 1);
     assert!(inputs.iter().any(|v|matches!(v.body,novarocks_coordination_types::LogicalToAttemptBody::BeginConvergence {mode:AttemptConvergenceMode::Cleanup,remote_deadline,retain_diagnostics:true,..} if remote_deadline==at(60))));
-    assert!(inputs.iter().any(|v|matches!(v.body,novarocks_coordination_types::LogicalToAttemptBody::PreReadyReplacementChanged {token:t} if t==token(7))));
     f.pass(1);
     assert!(
         f.consume().is_empty(),
@@ -538,7 +529,12 @@ fn committed_controls_survive_source_failure_and_tighten_without_waiting_for_ap(
 #[test]
 fn source_failure_before_commit_preserves_the_original_empty_mailbox() {
     let mut f = Fixture::new();
-    let message = f.message(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(3) });
+    let message = f.message(LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Cleanup,
+        remote_deadline: at(60),
+        computation_ready: None,
+        retain_diagnostics: false,
+    });
     let ticket = f.ticket(&message);
     f.lp_scope.fail().unwrap();
     assert!(matches!(
@@ -616,8 +612,12 @@ fn identical_public_actor_numbers_do_not_bind_a_foreign_original_lp_ticket() {
             .slot
             .matches_pair(&first.lp, &first.ap, first.activation)
     );
-    let message =
-        first.message(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(6) });
+    let message = first.message(LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Cleanup,
+        remote_deadline: at(60),
+        computation_ready: None,
+        retain_diagnostics: false,
+    });
     let ticket = first.ticket(&message);
     assert!(matches!(
         second.slot.commit(&first.runtime, &ticket, &message),
@@ -657,40 +657,17 @@ fn root_token_collision_is_refused_before_the_actual_packet_is_replaced() {
 }
 
 #[test]
-fn changed_token_waits_for_its_original_occurrence_retirement_before_reuse() {
-    let mut f = Fixture::new();
-    f.publish(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(21) });
-    f.pass(1);
-    let premature =
-        f.message(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(22) });
-    let ticket = f.ticket(&premature);
-    assert!(matches!(
-        f.slot.commit(&f.runtime, &ticket, &premature),
-        Err(PortControlError::ConflictingChangedToken)
-    ));
-    f.complete(ticket);
-    let first = f.consume();
-    assert_eq!(first.len(), 1);
-    f.pass(1);
-    f.publish(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(22) });
-    f.pass(1);
-    let second = f.consume();
-    assert_eq!(second.len(), 1);
-    assert!(
-        matches!(first[0].body,novarocks_coordination_types::LogicalToAttemptBody::PreReadyReplacementChanged {token:t} if t==token(21))
-    );
-    assert!(
-        matches!(second[0].body,novarocks_coordination_types::LogicalToAttemptBody::PreReadyReplacementChanged {token:t} if t==token(22))
-    );
-    f.finish();
-}
-#[test]
 fn closed_publisher_is_not_a_positive_reader_or_storage_exit() {
     let mut f = Fixture::new();
     f.slot.close_publication();
     assert!(!f.reader.custody.body_exited());
     assert!(!f.reader.custody.try_retire().unwrap());
-    let value = f.message(LogicalToAttemptBody::PreReadyReplacementChanged { token: token(31) });
+    let value = f.message(LogicalToAttemptBody::BeginConvergence {
+        mode: AttemptConvergenceMode::Cleanup,
+        remote_deadline: at(60),
+        computation_ready: None,
+        retain_diagnostics: false,
+    });
     let ticket = f.ticket(&value);
     assert!(matches!(
         f.slot.commit(&f.runtime, &ticket, &value),
@@ -766,8 +743,8 @@ fn publication_during_a_budget_one_partial_pass_owes_one_finite_rescan() {
         }
     }
     assert_eq!(
-        visits, 9,
-        "four unfinished rows and exactly one owed five-row pass"
+        visits, 7,
+        "three unfinished rows and exactly one owed four-row pass"
     );
     let input = f.consume();
     assert_eq!(

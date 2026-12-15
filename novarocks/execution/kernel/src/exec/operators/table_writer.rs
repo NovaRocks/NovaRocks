@@ -2978,7 +2978,7 @@ pub(crate) mod tests {
         let program = Arc::new(
             novarocks_local_compiler::compile_fragment(
                 validated,
-                &novarocks_functions::testkit::rng_subset(),
+                &novarocks_builtin_functions::testkit::rng_subset(),
                 novarocks_local_compiler::LocalCompileOptions {
                     pipeline_dop: std::num::NonZeroUsize::MIN,
                     root_sink_dop: None,

@@ -1636,7 +1636,7 @@ mod tests {
 
         let requested = attachment(vec![("type".into(), "iceberg".into())]);
         let create_gate = FaultGate::new();
-        fault.lose_next_post_dispatch_response(create_gate.clone());
+        fault.lose_next_in_flight_commit_response(create_gate.clone());
         let create_task = tokio::spawn({
             let repository = repository.clone();
             let requested = requested.clone();
@@ -1667,7 +1667,7 @@ mod tests {
         assert_eq!(repository.published_wakeups(), 1);
 
         let drop_gate = FaultGate::new();
-        fault.lose_next_post_dispatch_response(drop_gate.clone());
+        fault.lose_next_in_flight_commit_response(drop_gate.clone());
         let drop_task = tokio::spawn({
             let repository = repository.clone();
             async move { repository.drop_exact(created).await }

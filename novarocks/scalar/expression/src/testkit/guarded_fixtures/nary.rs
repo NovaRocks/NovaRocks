@@ -25,11 +25,7 @@ use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::{
     BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
-use novarocks_functions::{
-    EngineFunctionCatalogBuilder, FunctionArgument, FunctionId, FunctionKind, FunctionOverloadId,
-    InstalledPureKernel, PureEngineFunctionCatalog, PureImplementationDeclaration,
-    PureImplementationId, PureKernelAbi,
-};
+use novarocks_functions::{FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -37,64 +33,11 @@ fn functions() -> PureEngineFunctionCatalog {
     functions_with_if(false)
 }
 fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("rand", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    // The catalogue requires a nonempty seal. This actual unused RAND subset
-    // grants no function-call identity to the intrinsic Boolean package.
-    let mut manifest = [
-        "()->f64;strict;legacy",
-        "(i8)->i8;strict;coerce",
-        "(i16)->i16;strict;coerce",
-        "(i32)->i32;strict;coerce",
-        "(i64)->i64;strict;coerce",
-    ]
-    .into_iter()
-    .map(|overload| InstalledPureKernel {
-        function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-        kind: FunctionKind::Scalar,
-        implementation: PureImplementationDeclaration {
-            overload: FunctionOverloadId::try_new(format!("builtin.scalar/rand/{overload}"))
-                .unwrap(),
-            implementation: PureImplementationId::try_new("builtin.scalar/rand/selected-v1")
-                .unwrap(),
-            abi: PureKernelAbi::ScalarV1,
-        },
-        aggregate_state_format: None,
-    })
-    .collect::<Vec<_>>();
     if include_if {
-        builder
-            .register(
-                actual
-                    .definition("if", FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-        manifest.push(InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/if/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(
-                    "builtin.scalar/if/(bool,any<T>,any<T>)->any<T>;widen;legacy",
-                )
-                .unwrap(),
-                implementation: PureImplementationId::try_new("builtin.scalar/if/selected-v1")
-                    .unwrap(),
-                abi: PureKernelAbi::ControlIntrinsicV1,
-            },
-            aggregate_state_format: None,
-        });
+        novarocks_builtin_functions::testkit::scalar_subset(&["rand", "if"])
+    } else {
+        novarocks_builtin_functions::testkit::rng_subset()
     }
-    builder.seal_pure(manifest).unwrap()
 }
 #[derive(Clone, Copy)]
 pub enum Connective {

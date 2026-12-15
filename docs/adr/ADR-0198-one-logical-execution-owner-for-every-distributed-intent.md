@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0329
+    scope: "Only the automatic recovery policy, replacement resources and handoff between attempts. Readiness, publication and cumulative effects remain active."
+    link: "ADR-0329-start-each-logical-execution-at-most-once.md"
   - id: ADR-0317
     scope: "Fixed blocking capacity for coordinator synchronous work; original operation and actual-exit custody remain active."
     link: "ADR-0317-own-coordinator-executors-by-responsibility.md"
@@ -76,7 +79,7 @@ code-anchors:
   - "novarocks/query-application/src/api/result.rs (statement result projection; migration anchor)"
   - "novarocks/spi/src/connector/write_stack/writer.rs (writer seal and deletion authority; migration anchor)"
   - "novarocks/connector/iceberg/src/commit/operation.rs (operation-owned artifacts and actual I/O exit; migration anchor)"
-  - "novarocks/connector/iceberg/src/commit/attempt/observation/dispatch.rs (original journal dispatch frontier)"
+  - "novarocks/connector/iceberg/src/commit/attempt/observation/send.rs (mark_send_start)"
   - "novarocks/connector/iceberg/src/catalog_control/cleanup_maintenance/async_original.rs (original publication fact and cause survive later receipt CPU refusal)"
   - "novarocks/connector/iceberg/src/catalog_control/cleanup_maintenance.rs (scan reclamation admission; migration anchor)"
   - "novarocks/query-application/src/session_control/statement_action.rs (stable SQL Action custody, borrowed context and actual exit)"

@@ -38,7 +38,7 @@ use tokio::{runtime::Handle, task::JoinError};
 type Original = Box<dyn Any + Send>;
 
 /// Constructed only by the original AP Source after its real producer and
-/// three original LP fact positions closed. The index is retained from the
+/// both original LP fact positions closed. The index is retained from the
 /// same activation link, never used to issue Work or reconstruct an author.
 /// Checked by the original metadata disposal body and its real Join/header.
 /// This value has no Drop completion; issuance alone cannot return the author.

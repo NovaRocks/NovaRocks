@@ -22,7 +22,6 @@ use novarocks_attempt::{
     failure::{AttemptFailure, HostFailureRef},
     port_projection::{
         FailureProjectionError, operation_failure_fact, operation_failure_input, project_failure,
-        replacement_refusal,
     },
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
@@ -53,10 +52,9 @@ fn participation() -> ParticipationRef {
 }
 
 #[test]
-fn replacement_keeps_the_original_establish_or_create_refusal() {
+fn projection_keeps_the_original_establish_or_create_refusal() {
     let original = participation();
     let operation_id = operation(100);
-    let replacement = backend(2);
     let rejection = OperationResult::Verdict {
         outcome: OperationOutcome::IdentityMismatch,
         detail: Some(SafeDetail::truncating("original worker refusal")),
@@ -90,31 +88,20 @@ fn replacement_keeps_the_original_establish_or_create_refusal() {
         ),
     ] {
         let refusal = AttemptFailure::TaskProtocol(Box::new(refused));
-        let projected = replacement_refusal(&refusal).unwrap();
-        let selected = |evidence_operation| AttemptFailure::PreReadyReplacement {
-            refusal: Box::new(refusal.clone()),
-            participation: original,
-            operation_id: evidence_operation,
-            kind,
-            replacement,
-        };
-        let actual = project_failure(&selected(operation_id), &mut |_| None).unwrap();
-        assert_eq!(actual.input(), &projected);
+        let actual = project_failure(&refusal, &mut |_| None).unwrap();
+        assert_eq!(
+            actual.input().site(),
+            novarocks_coordination_types::ExecutionFailureSite::Operation {
+                participation: original,
+                operation_id,
+                kind
+            }
+        );
         assert_eq!(actual.input().detail().as_str(), "original worker refusal");
         assert_eq!(
             actual.input().fact().reason(),
             TASK_PROTOCOL_IDENTITY_MISMATCH_REASON
         );
-        assert_eq!(
-            actual
-                .pre_ready_replacement()
-                .unwrap()
-                .replacement_process(),
-            replacement
-        );
-        let wrong = project_failure(&selected(operation(101)), &mut |_| None).unwrap();
-        assert_eq!(wrong.input(), &projected);
-        assert!(wrong.pre_ready_replacement().is_none());
     }
 }
 

@@ -27,10 +27,10 @@ pub enum MaintenanceJobState {
     KnownUncommitted,
     CommitUnknown,
     KnownCommittedFinalizationFailed,
-    PreDispatchFailed,
+    PreEffectFailed,
     Failed,
     TargetReplaced,
-    CancelledBeforeDispatch,
+    LocallyCancelled,
 }
 
 impl MaintenanceJobState {
@@ -45,10 +45,10 @@ impl MaintenanceJobState {
             Self::KnownUncommitted => "KNOWN_UNCOMMITTED",
             Self::CommitUnknown => "COMMIT_UNKNOWN",
             Self::KnownCommittedFinalizationFailed => "KNOWN_COMMITTED_FINALIZATION_FAILED",
-            Self::PreDispatchFailed => "PRE_DISPATCH_FAILED",
+            Self::PreEffectFailed => "PRE_EFFECT_FAILED",
             Self::Failed => "FAILED",
             Self::TargetReplaced => "TARGET_REPLACED",
-            Self::CancelledBeforeDispatch => "CANCELLED_BEFORE_DISPATCH",
+            Self::LocallyCancelled => "LOCALLY_CANCELLED",
         }
     }
 }
@@ -106,7 +106,7 @@ impl TerminalError {
         + Sync
         + 'static,
     ) -> Self {
-        Self::pre_dispatch_failed("table-maintenance original operation failed").with_failure_cause(
+        Self::pre_effect_failed("table-maintenance original operation failed").with_failure_cause(
             Some(
                 novarocks_failure_types::SharedFailureCause::from_static_detail(
                     error,
@@ -116,7 +116,7 @@ impl TerminalError {
         )
     }
     pub fn from_compile_control(error: novarocks_scalar_types::CompileControlError) -> Self {
-        let mut failure = Self::pre_dispatch_failed(error.to_string());
+        let mut failure = Self::pre_effect_failed(error.to_string());
         failure.compile_control = Some(error);
         failure
     }
@@ -127,9 +127,9 @@ impl TerminalError {
         self.compile_control = error;
         self
     }
-    pub fn pre_dispatch_failed(message: impl Into<String>) -> Self {
+    pub fn pre_effect_failed(message: impl Into<String>) -> Self {
         Self {
-            state: MaintenanceJobState::PreDispatchFailed,
+            state: MaintenanceJobState::PreEffectFailed,
             message: message.into(),
             compile_control: None,
             execution_failure: None,
@@ -157,9 +157,9 @@ impl TerminalError {
             effect: Some(novarocks_coordination_types::ExecutionEffect::None),
         }
     }
-    pub fn cancelled_before_dispatch(message: impl Into<String>) -> Self {
+    pub fn locally_cancelled(message: impl Into<String>) -> Self {
         Self {
-            state: MaintenanceJobState::CancelledBeforeDispatch,
+            state: MaintenanceJobState::LocallyCancelled,
             message: message.into(),
             compile_control: None,
             execution_failure: None,
@@ -201,7 +201,7 @@ impl TerminalError {
 
 impl From<String> for TerminalError {
     fn from(error: String) -> Self {
-        Self::pre_dispatch_failed(error)
+        Self::pre_effect_failed(error)
     }
 }
 impl fmt::Display for TerminalError {

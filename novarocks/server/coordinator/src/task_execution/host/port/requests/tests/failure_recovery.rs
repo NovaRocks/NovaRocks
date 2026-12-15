@@ -298,7 +298,7 @@ async fn failed_ap_recovery_keeps_unobserved_actual_reply_after_post_commit_call
     let mut actual = None;
     let interrupted = std::panic::catch_unwind(AssertUnwindSafe(|| {
         let mut loan = requests
-            .loan(token(74), RequestKind::PreReadyReplacement)
+            .loan(token(74), RequestKind::Authorization)
             .unwrap();
         actual = Some(
             loan.job

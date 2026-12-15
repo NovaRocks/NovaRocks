@@ -19,9 +19,9 @@ use std::fmt;
 
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBindingError, FunctionBindingRequest,
-    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionSemantics,
-    FunctionValueType, FunctionVisibility, FunctionVolatility, KernelDiagnostic, KernelFailure,
-    PureImplementationId, ScalarCallContract,
+    FunctionCatalogError, FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionValueType,
+    FunctionVisibility, FunctionVolatility, KernelDiagnostic, KernelFailure, PureImplementationId,
+    ScalarCallContract,
     authoring::{
         ArgumentControl, CompileCheckpoints, FunctionEffectDeclaration, FunctionInstanceState,
         FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
@@ -30,7 +30,7 @@ use novarocks_functions::{
         row::{
             Date, FailureClass, FailureFact, FailureProjection, RowFailure, RowFunction,
             RowKernelFactory, RowResult, RowWork, Temporal,
-            kernel_reason::{DATE_RESULT_OUT_OF_RANGE, INVALID_FUNCTION_ARGUMENT},
+            kernel_reason::{INVALID_FUNCTION_ARGUMENT, NUMERIC_OUT_OF_RANGE},
         },
     },
     datetime_value::date32_to_gregorian,
@@ -76,6 +76,7 @@ pub(super) fn contribute(
         implementation_id: implementation_id.clone(),
         support_version: "date-shift-profile-v1",
         result_type: Some(result_type),
+        static_row_error: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(body),
     })
@@ -87,7 +88,6 @@ pub(super) fn contribute(
                 name: "last_day_of_month",
                 visibility: FunctionVisibility::Public,
                 description: "",
-                semantics: FunctionSemantics::from_effects(&effects),
             },
             overloads,
         },
@@ -248,7 +248,7 @@ impl FailureProjection for MonthEndError {
             FailureClass::Data,
             match self {
                 Self::Arithmetic => INVALID_FUNCTION_ARGUMENT,
-                Self::DateRange(_) => DATE_RESULT_OUT_OF_RANGE,
+                Self::DateRange(_) => NUMERIC_OUT_OF_RANGE,
             },
         )
     }

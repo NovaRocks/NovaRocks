@@ -84,6 +84,7 @@ struct Current {
 enum Selection {
     Unknown,
     PreWorker,
+    LocalAdmissionRefused,
     Worker(OperationOutcome),
     ClosingUnsent,
 }
@@ -309,6 +310,7 @@ impl EstablishAuthorization {
         let selection = match observed.result {
             ObservedDispatch::Unknown => Selection::Unknown,
             ObservedDispatch::Worker(outcome) => Selection::Worker(outcome),
+            ObservedDispatch::LocalAdmissionRefused => Selection::LocalAdmissionRefused,
             ObservedDispatch::PreWorker => Selection::PreWorker,
         };
         self.pass = Some(Pass {
@@ -353,7 +355,7 @@ impl EstablishAuthorization {
                     .pop_front()
                     .or_else(|| self.current.take().map(|c| c.authorization))
                     .map(|authorization| (authorization, AttemptIssueSettlement::Worker(outcome))),
-                Selection::ClosingUnsent => self
+                Selection::LocalAdmissionRefused | Selection::ClosingUnsent => self
                     .current
                     .take()
                     .map(|c| (c.authorization, AttemptIssueSettlement::DefinitelyUnsent)),
@@ -434,7 +436,9 @@ impl EstablishAuthorization {
             .as_ref()
             .ok_or_else(|| invalid("Establish has no settlement pass"))?;
         let pending = match pass.selection {
-            Selection::Unknown | Selection::ClosingUnsent => self.current.is_some(),
+            Selection::Unknown | Selection::LocalAdmissionRefused | Selection::ClosingUnsent => {
+                self.current.is_some()
+            }
             Selection::PreWorker | Selection::Worker(_) => {
                 self.current.is_some() || !self.late.is_empty()
             }
@@ -450,7 +454,10 @@ impl EstablishAuthorization {
             .take()
             .ok_or_else(|| invalid("Establish has no settlement pass"))?;
         let definitive = pass.owns_acknowledgement
-            && matches!(pass.selection, Selection::PreWorker | Selection::Worker(_));
+            && matches!(
+                pass.selection,
+                Selection::LocalAdmissionRefused | Selection::PreWorker | Selection::Worker(_)
+            );
         if matches!(pass.selection, Selection::Worker(_)) {
             self.late_entry = false;
         }

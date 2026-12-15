@@ -195,7 +195,10 @@ fn standalone_selected_cv_and_nullability_keep_actual_sources_and_every_control_
                 .constants
                 .resolve_source_observed(reference, &mut work)
                 .unwrap();
-            assert_eq!(emitted.value_type(), &ty);
+            assert_eq!(
+                emitted.value_type(),
+                &ValueType::new(DataType::Utf8View, true)
+            );
             assert!(emitted.try_utf8().unwrap().is_none());
             work.finish().unwrap();
             continue;

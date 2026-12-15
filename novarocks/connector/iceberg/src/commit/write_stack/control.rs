@@ -327,7 +327,7 @@ impl IcebergWriteSessionControl {
 /// Reject a request whose attempt is already cancelled or past its deadline.
 ///
 /// Callers use this both before staging work and immediately before the single
-/// external catalog mutation dispatch.
+/// external catalog mutation send.
 pub(crate) fn validate_context(context: &ConnectorRequestContext) -> Result<(), ConnectorError> {
     if context.is_cancelled() {
         return Err(ConnectorError::new(
@@ -852,11 +852,11 @@ impl IcebergWriteSessionControl {
             self.prepare_compact_operation(handle, received, document_publication, context)?;
         // The retained operation now owns the objects and their frozen recipe.
         drop(std::mem::take(received));
-        let publication::WritePublicationDispatch {
+        let publication::WritePublicationSend {
             mut outcome,
             cleanup: deferred_cleanup,
         } = self
-            .dispatch_operation_async(
+            .send_operation_async(
                 handle,
                 prepared,
                 statistics,
@@ -1130,7 +1130,7 @@ impl IcebergWriteSessionControl {
         payload.validate(&self.descriptor, self.key.incarnation, handle)?;
         if handle.recovery_evidence()? != *evidence {
             return Err(corrupt(
-                "Iceberg recovery evidence differs from the exact checked dispatch carrier",
+                "Iceberg recovery evidence differs from the exact checked send carrier",
             ));
         }
         Ok(payload)
@@ -1155,7 +1155,7 @@ impl IcebergWriteSessionControl {
         received: IcebergReceiving,
         context: &ConnectorRequestContext,
     ) -> Result<ExternalMutationOutcome<ConnectorWriteReceipt>, ConnectorError> {
-        // This call owns the only finish claim. Existing post-dispatch and
+        // This call owns the only finish claim. Existing post-send and
         // sealed-terminal errors retain their original outcome.
         if !matches!(handle.state(), Ok(IcebergWriteSessionState::Committing)) {
             return Err(error);
@@ -1448,7 +1448,7 @@ impl IcebergWriteSessionControl {
         let descriptor = journal
             .entry_descriptor(entry)
             .ok_or_else(|| invalid("Write journal entry is unavailable"))?;
-        let keyed_dispatch = if let Some(selection) = decoded.keyed_selection.as_ref()
+        let keyed_send = if let Some(selection) = decoded.keyed_selection.as_ref()
             && !known
         {
             if !matches!(&descriptor.attribution, AttributionPlan::KeyedSnapshot(original)
@@ -1474,7 +1474,7 @@ impl IcebergWriteSessionControl {
                 )
                 .map_err(|error| corrupt(error.to_string()))?;
             let publication_id = publication.declaration().publication_id();
-            // Retain the original dispatch proof even if the table read fails.
+            // Retain the original send proof even if the table read fails.
             handle.retain_keyed_observation(KeyedWriteObservation {
                 publication_id,
                 evidence: exact.clone(),
@@ -1566,9 +1566,9 @@ impl IcebergWriteSessionControl {
                 Ok(metadata),
             ));
         }
-        if let Some((publication_id, exact)) = keyed_dispatch {
+        if let Some((publication_id, exact)) = keyed_send {
             let mut current = metadata.current_snapshot_id();
-            let mut conclusion = match observe_keyed_dispatch(metadata, &exact) {
+            let mut conclusion = match observe_keyed_send(metadata, &exact) {
                 Ok(conclusion) => conclusion,
                 Err(error) => return failed_observation(error),
             };
@@ -1588,7 +1588,7 @@ impl IcebergWriteSessionControl {
                     let later = later.into_table();
                     let later_metadata = later.metadata();
                     if later_metadata.uuid() == metadata.uuid() {
-                        if let Ok(next) = observe_keyed_dispatch(later_metadata, &exact) {
+                        if let Ok(next) = observe_keyed_send(later_metadata, &exact) {
                             conclusion = next;
                             current = later_metadata.current_snapshot_id();
                             positive = descriptor
@@ -1604,7 +1604,7 @@ impl IcebergWriteSessionControl {
             if matches!(conclusion, CommitConclusion::Committed(_)) {
                 let Some(observation) = positive else {
                     return failed_observation(corrupt(
-                        "keyed observation did not match the original dispatch probe",
+                        "keyed observation did not match the original send probe",
                     ));
                 };
                 if journal
@@ -1754,13 +1754,13 @@ impl IcebergWriteSessionControl {
     }
 }
 
-fn observe_keyed_dispatch(
+fn observe_keyed_send(
     metadata: &TableMetadata,
     evidence: &novarocks_connector_api::connector::UnknownCommitEvidence,
 ) -> Result<novarocks_connector_api::connector::CommitConclusion, ConnectorError> {
     use crate::document_storage::keyed::{resolution, view::project_snapshot};
     use novarocks_connector_api::connector::UnknownCommitIdentity;
-    let UnknownCommitIdentity::SnapshotDispatch(dispatch) = &evidence.identity else {
+    let UnknownCommitIdentity::SnapshotSend(send) = &evidence.identity else {
         return Err(internal(
             "keyed snapshot selection did not produce grouped evidence",
         ));
@@ -1774,7 +1774,7 @@ fn observe_keyed_dispatch(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let snapshots = resolution::index_snapshots(&snapshots)?;
-    resolution::resolve_snapshot_dispatch(current, &snapshots, evidence, dispatch)
+    resolution::resolve_snapshot_send(current, &snapshots, evidence, send)
 }
 
 fn failed_write_observation<R>(
@@ -1785,7 +1785,7 @@ fn failed_write_observation<R>(
     use crate::commit::commit_failure::{CommitFailureKind, commit_failure};
 
     match original {
-        // A failed or ambiguous observation cannot settle the checked dispatch.
+        // A failed or ambiguous observation cannot settle the checked send.
         // Keep its exact evidence and use the observation as public detail.
         ExternalMutationOutcome::CommitUnknown { failure, evidence }
             if operation.style() == CommitStyle::Transaction =>
@@ -2750,7 +2750,7 @@ impl IcebergWriteSessionControl {
             ConnectorWriteSessionFlavor::ApplicationDocumentPublication { declaration, .. }
                 if let Some(expected) = declaration.aggregate_state_head() =>
             {
-                // An empty computation can settle without dispatch even if T
+                // An empty computation can settle without a send even if T
                 // advanced. Any actual write still asserts this exact parent.
                 expected
             }
@@ -4292,12 +4292,12 @@ mod eager_attempt_io_tests {
     use serde::{Deserialize, Serialize};
 
     use super::*;
-    use crate::catalog::publication_dispatch::{
-        DispatchCompletion, PreparedCatalogDispatch, PreparedPublication,
+    use crate::catalog::publication_send::{
+        CatalogSendCompletion, PreparedCatalogSend, PreparedPublication,
     };
     use crate::catalog::transaction::CommitProof;
     use crate::commit::attempt::observation::{
-        DispatchEvidence, ProtocolObservation, PublicationJournal,
+        CatalogSendEvidence, ProtocolObservation, PublicationJournal,
     };
     use crate::iceberg::TableIdent;
     use crate::iceberg::io::{
@@ -4621,40 +4621,40 @@ mod eager_attempt_io_tests {
     }
 
     #[derive(Clone, Copy, Debug)]
-    enum DispatchBehavior {
+    enum SendBehavior {
         Conflict,
         Commit,
         LoseResponse,
     }
 
     #[derive(Debug)]
-    struct CountingDispatch {
-        behavior: DispatchBehavior,
-        dispatches: AtomicUsize,
+    struct CountingSend {
+        behavior: SendBehavior,
+        sends: AtomicUsize,
     }
 
-    impl CountingDispatch {
-        fn new(behavior: DispatchBehavior) -> Arc<Self> {
+    impl CountingSend {
+        fn new(behavior: SendBehavior) -> Arc<Self> {
             Arc::new(Self {
                 behavior,
-                dispatches: AtomicUsize::new(0),
+                sends: AtomicUsize::new(0),
             })
         }
     }
 
     struct CountingMechanism {
-        owner: Arc<CountingDispatch>,
+        owner: Arc<CountingSend>,
         snapshot_id: Option<i64>,
     }
     #[async_trait]
-    impl PreparedCatalogDispatch for CountingMechanism {
-        async fn dispatch_once(
+    impl PreparedCatalogSend for CountingMechanism {
+        async fn send_once(
             self: Box<Self>,
             _: crate::catalog::publication::EvidenceContext,
-        ) -> DispatchCompletion {
-            self.owner.dispatches.fetch_add(1, Ordering::SeqCst);
+        ) -> CatalogSendCompletion {
+            self.owner.sends.fetch_add(1, Ordering::SeqCst);
             let evidence = match self.owner.behavior {
-                DispatchBehavior::Conflict => DispatchEvidence::Rejected {
+                SendBehavior::Conflict => CatalogSendEvidence::Rejected {
                     failure: ConnectorMutationFailure::new(
                         ConnectorMutationFailureKind::Conflict,
                         "injected confirmed OCC rejection",
@@ -4665,10 +4665,10 @@ mod eager_attempt_io_tests {
                         ..Default::default()
                     },
                 },
-                DispatchBehavior::Commit => DispatchEvidence::Applied {
+                SendBehavior::Commit => CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(self.snapshot_id),
                 },
-                DispatchBehavior::LoseResponse => DispatchEvidence::Unknown {
+                SendBehavior::LoseResponse => CatalogSendEvidence::Unknown {
                     failure: ConnectorMutationFailure::new(
                         ConnectorMutationFailureKind::Unavailable,
                         "injected lost response",
@@ -4680,16 +4680,16 @@ mod eager_attempt_io_tests {
                     },
                 },
             };
-            DispatchCompletion::evidence(evidence)
+            CatalogSendCompletion::evidence(evidence)
         }
     }
 
     /// Owns the unissued capability, never a second mutation verdict. Repeated
-    /// observation reads the original journal without another dispatch.
+    /// observation reads the original journal without another send.
     struct JournalFixture {
         journal: PublicationJournal<()>,
         request: Option<crate::commit::model::FrozenRequest>,
-        dispatch: Arc<CountingDispatch>,
+        send: Arc<CountingSend>,
     }
     impl JournalFixture {
         async fn commit(&mut self) -> CatalogOutcome<CommitProof> {
@@ -4711,7 +4711,7 @@ mod eager_attempt_io_tests {
                     .journal
                     .commit_outcome(self.journal.current_entry().unwrap());
             };
-            let dispatch = Arc::clone(&self.dispatch);
+            let send = Arc::clone(&self.send);
             let entry = self
                 .journal
                 .publish_once(
@@ -4722,8 +4722,8 @@ mod eager_attempt_io_tests {
                         let snapshot_id = request.ref_snapshot_after("main");
                         Ok(PreparedPublication::Mutation {
                             binding: None,
-                            dispatch: Box::new(CountingMechanism {
-                                owner: dispatch,
+                            send: Box::new(CountingMechanism {
+                                owner: send,
                                 snapshot_id,
                             }),
                         })
@@ -4950,7 +4950,7 @@ mod eager_attempt_io_tests {
     async fn stage_attempt(
         fixture: &Fixture,
         attempt: u8,
-        dispatch: Arc<CountingDispatch>,
+        send: Arc<CountingSend>,
     ) -> StagedAttempt {
         use crate::commit::model::{
             AddedContent, FileChanges, OperationIntent, OperationIntentParts, RequestShape,
@@ -5065,7 +5065,7 @@ mod eager_attempt_io_tests {
         let frontier = JournalFixture {
             journal,
             request: Some(commit),
-            dispatch,
+            send,
         };
         StagedAttempt {
             frontier,
@@ -5079,7 +5079,7 @@ mod eager_attempt_io_tests {
     #[tokio::test]
     async fn conflict_fresh_attempt_reuses_data_and_computed_body_without_data_io() {
         let fixture = fixture().await;
-        let conflict = CountingDispatch::new(DispatchBehavior::Conflict);
+        let conflict = CountingSend::new(SendBehavior::Conflict);
         let mut first = stage_attempt(&fixture, 1, Arc::clone(&conflict)).await;
         let first_outcome = first.frontier.commit().await;
         assert!(permits_fresh_eager_attempt(&first_outcome, 0, 3, false));
@@ -5087,16 +5087,16 @@ mod eager_attempt_io_tests {
             !permits_fresh_eager_attempt(&first_outcome, 0, 3, true),
             "a publication bound to its original base must not stage a fresh eager attempt"
         );
-        assert_eq!(conflict.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(conflict.sends.load(Ordering::SeqCst), 1);
 
-        let committed = CountingDispatch::new(DispatchBehavior::Commit);
+        let committed = CountingSend::new(SendBehavior::Commit);
         let mut fresh = stage_attempt(&fixture, 2, Arc::clone(&committed)).await;
         let fresh_outcome = fresh.frontier.commit().await;
         assert!(matches!(
             fresh_outcome,
             CatalogOutcome::KnownCommitted { .. }
         ));
-        assert_eq!(committed.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(committed.sends.load(Ordering::SeqCst), 1);
 
         assert_ne!(first.snapshot_id, fresh.snapshot_id);
         assert_ne!(first.manifest_paths, fresh.manifest_paths);
@@ -5116,10 +5116,10 @@ mod eager_attempt_io_tests {
     }
 
     #[tokio::test]
-    async fn elapsed_deadline_after_eager_stage_vetoes_catalog_dispatch() {
+    async fn elapsed_deadline_after_eager_stage_vetoes_catalog_send() {
         let fixture = fixture().await;
-        let dispatch = CountingDispatch::new(DispatchBehavior::Commit);
-        let mut attempt = stage_attempt(&fixture, 9, Arc::clone(&dispatch)).await;
+        let send = CountingSend::new(SendBehavior::Commit);
+        let mut attempt = stage_attempt(&fixture, 9, Arc::clone(&send)).await;
         assert!(
             fixture
                 .table
@@ -5127,7 +5127,7 @@ mod eager_attempt_io_tests {
                 .exists(&attempt.puffin_path)
                 .await
                 .expect("inspect staged Puffin"),
-            "the test must cross manifest and Puffin staging before the dispatch gate"
+            "the test must cross manifest and Puffin staging before the send gate"
         );
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() - std::time::Duration::from_millis(1),
@@ -5143,7 +5143,7 @@ mod eager_attempt_io_tests {
             if failure.kind()==ConnectorMutationFailureKind::DeadlineExceeded),
             "{outcome:?}"
         );
-        assert_eq!(dispatch.dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(send.sends.load(Ordering::SeqCst), 0);
         assert!(matches!(
             attempt
                 .frontier
@@ -5175,11 +5175,11 @@ mod eager_attempt_io_tests {
     #[tokio::test]
     async fn ac32_publication_observability_report_has_real_puffin_io_and_no_data_reread() {
         let fixture = fixture().await;
-        let committed = CountingDispatch::new(DispatchBehavior::Commit);
+        let committed = CountingSend::new(SendBehavior::Commit);
         let mut attempt = stage_attempt(&fixture, 8, Arc::clone(&committed)).await;
         let outcome = attempt.frontier.commit().await;
         assert!(matches!(outcome, CatalogOutcome::KnownCommitted { .. }));
-        assert_eq!(committed.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(committed.sends.load(Ordering::SeqCst), 1);
         fixture.trace.assert_data_was_not_reopened();
         assert!(
             fixture.trace.puffin_write_calls.load(Ordering::SeqCst) > 0,
@@ -5204,12 +5204,12 @@ mod eager_attempt_io_tests {
     }
 
     #[tokio::test]
-    async fn commit_unknown_never_stages_or_dispatches_a_fresh_attempt() {
+    async fn commit_unknown_never_stages_or_sends_a_fresh_attempt() {
         use novarocks_failure_types::FailureProjection;
         use novarocks_failure_types::connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN;
 
         let fixture = fixture().await;
-        let lost = CountingDispatch::new(DispatchBehavior::LoseResponse);
+        let lost = CountingSend::new(SendBehavior::LoseResponse);
         let mut attempt = stage_attempt(&fixture, 7, Arc::clone(&lost)).await;
         let before_unknown = fixture.trace.attempt_derivative_counts();
         let outcome = attempt.frontier.commit().await;
@@ -5225,7 +5225,7 @@ mod eager_attempt_io_tests {
             evidence: original_evidence,
         } = journal.catalog_entry_outcome(entry)
         else {
-            panic!("the original dispatch must have retained unknown evidence");
+            panic!("the original send must have retained unknown evidence");
         };
         for error in [
             unavailable("catalog observation unavailable"),
@@ -5254,14 +5254,14 @@ mod eager_attempt_io_tests {
                 )
             );
             assert!(detail.ends_with(error.message()));
-            let dispatch = std::error::Error::source(connector)
+            let send = std::error::Error::source(connector)
                 .unwrap()
                 .source()
                 .unwrap()
                 .source()
                 .unwrap()
                 .downcast_ref::<ConnectorMutationFailure>();
-            assert_eq!(dispatch, Some(&original_failure));
+            assert_eq!(send, Some(&original_failure));
             assert_eq!(evidence, original_evidence);
             let (_, retained_entry) = PublicationJournal::<()>::from_evidence(&evidence)
                 .unwrap()
@@ -5277,7 +5277,7 @@ mod eager_attempt_io_tests {
                 error
             );
         }
-        assert_eq!(lost.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(lost.sends.load(Ordering::SeqCst), 1);
         assert_eq!(fixture.trace.attempt_derivative_counts(), before_unknown);
         fixture.trace.assert_data_was_not_reopened();
     }
@@ -5312,7 +5312,7 @@ mod terminal_finalization_tests {
     async fn original_finalization_context_is_received_once_and_expiry_never_regrants() {
         use crate::catalog::publication::CatalogEvidencePolicy;
         use crate::commit::attempt::observation::{
-            DispatchEvidence, MemoryDispatchBarrier, PublicationJournal,
+            CatalogSendEvidence, MemoryCatalogSendBarrier, PublicationJournal,
         };
         use crate::commit::model::OperationToken;
         use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorStopOwner};
@@ -5384,7 +5384,7 @@ mod terminal_finalization_tests {
                 .unwrap()
                 .is_none()
         );
-        // The actual journal refuses a context before positive dispatch proof.
+        // The actual journal refuses a context before positive send proof.
         assert!(
             receive_existing_finalization_context(
                 &handle,
@@ -5402,14 +5402,14 @@ mod terminal_finalization_tests {
                 .is_none()
         );
         journal
-            .claim_dispatch()
+            .claim_send()
             .unwrap()
-            .begin_dispatch(&context, &MemoryDispatchBarrier)
+            .begin_send(&context, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Applied {
+            CatalogSendEvidence::Applied {
                 proof: CommitProof::applied(Some(77)),
             },
         );
@@ -5580,7 +5580,7 @@ mod terminal_finalization_tests {
             "old attempt cleanup failed",
         )));
         use crate::commit::attempt::observation::{
-            DispatchEvidence, MemoryDispatchBarrier, PublicationJournal,
+            CatalogSendEvidence, MemoryCatalogSendBarrier, PublicationJournal,
         };
         use crate::commit::model::OperationToken;
         let token = OperationToken::from_write(
@@ -5628,14 +5628,14 @@ mod terminal_finalization_tests {
         runtime
             .block_on(
                 journal
-                    .claim_dispatch()
+                    .claim_send()
                     .unwrap()
-                    .begin_dispatch(&context, &MemoryDispatchBarrier),
+                    .begin_send(&context, &MemoryCatalogSendBarrier),
             )
             .unwrap();
         journal.conclude_entry(
             entry,
-            DispatchEvidence::Applied {
+            CatalogSendEvidence::Applied {
                 proof: CommitProof::applied(Some(77)),
             },
         );

@@ -66,8 +66,8 @@ pub(crate) fn ensure_label_families() {
         LakePublicationFamily::Ctas,
     ] {
         for phase in [
-            DmlPublicationPhase::PreDispatch,
-            DmlPublicationPhase::DispatchPossible,
+            DmlPublicationPhase::Initial,
+            DmlPublicationPhase::PublicationPossible,
         ] {
             for disposition in [
                 LakePublicationDisposition::KnownUncommitted,
@@ -98,6 +98,60 @@ pub(crate) fn ensure_label_families() {
 }
 
 #[cfg(test)]
+pub(crate) struct TerminalSamples {
+    registry: std::sync::Arc<super::CoordinatorMetricsRegistry>,
+    family: &'static str,
+    previous: std::collections::BTreeMap<String, u64>,
+}
+
+#[cfg(test)]
+impl TerminalSamples {
+    pub(crate) fn new(family: &'static str) -> Self {
+        let mut samples = Self {
+            registry: super::CoordinatorMetricsRegistry::new().unwrap(),
+            family,
+            previous: Default::default(),
+        };
+        samples.previous = samples.read();
+        samples
+    }
+
+    fn read(&self) -> std::collections::BTreeMap<String, u64> {
+        let body = super::render_metrics(&self.registry).unwrap();
+        let family = format!("family=\"{}\"", self.family);
+        body.lines()
+            .filter(|line| {
+                line.starts_with("novarocks_dml_publication_terminal_total{")
+                    && line.contains(&family)
+            })
+            .map(|line| {
+                assert!(!line.contains("phase=\"terminal\""));
+                let (labels, value) = line.rsplit_once(' ').unwrap();
+                (labels.to_owned(), value.parse().unwrap())
+            })
+            .collect()
+    }
+
+    pub(crate) fn assert_one(&mut self, phase: &str, disposition: &str) {
+        let next = self.read();
+        let mut expected = self.previous.clone();
+        let mut found = 0;
+        for (labels, count) in &mut expected {
+            if labels.contains(&format!("phase=\"{phase}\""))
+                && labels.contains(&format!("disposition=\"{disposition}\""))
+                && labels.contains("finalization=\"not_applicable\"")
+            {
+                found += 1;
+                *count += 1;
+            }
+        }
+        assert_eq!(found, 1);
+        assert_eq!(next, expected);
+        self.previous = next;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use prometheus::{Encoder, Registry, TextEncoder};
 
@@ -109,7 +163,7 @@ mod tests {
         register_collectors(&registry).expect("register collectors");
         observe_terminal(
             LakePublicationFamily::Write,
-            DmlPublicationPhase::DispatchPossible,
+            DmlPublicationPhase::PublicationPossible,
             LakePublicationDisposition::CommitUnknown,
             DmlPublicationFinalization::NotApplicable,
         );
@@ -124,14 +178,14 @@ mod tests {
             .find(|line| {
                 line.starts_with("novarocks_dml_publication_terminal_total")
                     && line.contains("family=\"write\"")
-                    && line.contains("phase=\"dispatch_possible\"")
+                    && line.contains("phase=\"publication_possible\"")
                     && line.contains("disposition=\"commit_unknown\"")
                     && line.contains("finalization=\"not_applicable\"")
             })
             .expect("DML publication metric line");
 
         assert!(line.contains("family=\"write\""), "{line}");
-        assert!(line.contains("phase=\"dispatch_possible\""), "{line}");
+        assert!(line.contains("phase=\"publication_possible\""), "{line}");
         assert!(line.contains("disposition=\"commit_unknown\""), "{line}");
         assert!(line.contains("finalization=\"not_applicable\""), "{line}");
         assert!(!line.contains("publication_id"), "{line}");

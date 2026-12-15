@@ -22,7 +22,7 @@ use crate::catalog::{
     SnapshotLoading,
     admission::CatalogOperation,
     admission_test_support::{
-        all_admitted_recording_with_snapshot_trace_and_dispatch_fault,
+        all_admitted_recording_with_snapshot_trace_and_send_fault,
         all_admitted_with_snapshot_trace, publish_frozen,
     },
     error::CatalogOutcome,
@@ -216,11 +216,11 @@ fn catalog_retry_reuses_the_original_received_vector() {
         panic!("fixture must have exactly one live data file");
     };
     let trace = Arc::new(Mutex::new(Vec::new()));
-    let dispatch_vectors = Arc::new(Mutex::new(Vec::new()));
-    let catalog = all_admitted_recording_with_snapshot_trace_and_dispatch_fault(
+    let send_vectors = Arc::new(Mutex::new(Vec::new()));
+    let catalog = all_admitted_recording_with_snapshot_trace_and_send_fault(
         Arc::clone(lake.runtime.novarocks_catalog()),
         Arc::new({
-            let records = Arc::clone(&dispatch_vectors);
+            let records = Arc::clone(&send_vectors);
             let data = crate::commit::write_stack::control::iceberg_data_location(table.metadata());
             let staging = std::path::Path::new(data.trim_start_matches("file://")).join("_staging");
             move |_, _| {
@@ -263,8 +263,8 @@ fn catalog_retry_reuses_the_original_received_vector() {
     lake.seed_position_vector(file);
 
     assert_eq!(*trace.lock().unwrap(), [SnapshotLoading::All; 2]);
-    let dispatches = dispatch_vectors.lock().unwrap();
-    assert_eq!(dispatches.len(), 2);
-    assert_eq!(dispatches[0].len(), 1, "{dispatches:?}");
-    assert_eq!(dispatches[0], dispatches[1]);
+    let sends = send_vectors.lock().unwrap();
+    assert_eq!(sends.len(), 2);
+    assert_eq!(sends[0].len(), 1, "{sends:?}");
+    assert_eq!(sends[0], sends[1]);
 }

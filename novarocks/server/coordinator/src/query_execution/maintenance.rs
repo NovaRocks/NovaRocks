@@ -124,14 +124,14 @@ pub trait TableMaintenanceEngine: Send + Sync {
 
     /// Automatic metadata effects retain the MV owner's exact identity and
     /// the provider's typed terminal state. A missing implementation closes
-    /// management before a provider dispatch.
+    /// management before a provider call.
     async fn execute_automatic_metadata_action(
         &self,
         _state: &MaintenanceActionState,
         _request: MaintenanceActionRequest,
         _effect_id: MaintenanceEffectId,
     ) -> Result<novarocks_table_maintenance::AutomaticMaintenanceOutcome, TerminalError> {
-        Err(TerminalError::pre_dispatch_failed(
+        Err(TerminalError::pre_effect_failed(
             "automatic metadata maintenance identity is unsupported",
         ))
     }
@@ -149,7 +149,7 @@ pub trait TableMaintenanceService: Send + Sync {
         _statement: crate::table_maintenance::ParsedMaintenanceStatement,
         _context: MaintenanceRequestContext<'_>,
     ) -> Result<MaintenanceStatementResult, TerminalError> {
-        Err(TerminalError::pre_dispatch_failed(
+        Err(TerminalError::pre_effect_failed(
             TABLE_MAINTENANCE_SERVICE_UNAVAILABLE,
         ))
     }
@@ -392,7 +392,7 @@ impl TableMaintenanceEngine for RequestScopedMaintenanceEngine {
     ) -> Result<novarocks_table_maintenance::AutomaticMaintenanceOutcome, TerminalError> {
         state
             .install_engine(self.clone())
-            .map_err(TerminalError::pre_dispatch_failed)?;
+            .map_err(TerminalError::pre_effect_failed)?;
         state.execute_automatic(request, effect_id).await
     }
 }
@@ -599,7 +599,6 @@ fn freeze_rewrite_cohort_recipe(
             .collect(),
         novarocks_query::preparation::OutputContract::CompletionOnly,
         novarocks_coordination_types::ExecutionEffect::External,
-        novarocks_coordination_types::RecoveryMode::NoRecovery,
         Vec::new(),
         novarocks_query::preparation::FrozenCostEstimate::unknown(
             novarocks_query::preparation::FrozenEstimateUnknownReason::NotProjected,

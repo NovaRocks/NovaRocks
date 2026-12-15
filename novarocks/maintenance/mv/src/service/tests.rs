@@ -161,7 +161,7 @@ struct RefreshExecutionEffects {
     projection_released: bool,
     execution_started: bool,
     projection_started: bool,
-    dispatches: usize,
+    execution_starts: usize,
     projections: usize,
     execution_polls: usize,
     projection_polls: usize,
@@ -182,7 +182,7 @@ impl RefreshExecutionEffects {
             projection_released: true,
             execution_started: false,
             projection_started: false,
-            dispatches: 0,
+            execution_starts: 0,
             projections: 0,
             execution_polls: 0,
             projection_polls: 0,
@@ -210,7 +210,7 @@ impl MvRefreshProgressPort for RefreshExecutionEffects {
         self.execution_polls += 1;
         if !self.execution_started {
             self.execution_started = true;
-            self.dispatches += 1;
+            self.execution_starts += 1;
             self.observed = Some((target.clone(), attempt.clone()));
         }
         assert_eq!(
@@ -447,7 +447,7 @@ async fn known_committed_refresh_rejects_a_different_publication_before_projecti
             .kind(),
         MvProductErrorKind::Corruption
     );
-    assert_eq!(execution.dispatches, 1);
+    assert_eq!(execution.execution_starts, 1);
     assert_eq!(execution.projections, 0);
 }
 
@@ -719,7 +719,7 @@ async fn cancelling_a_borrowed_refresh_wait_retains_the_original_execution() {
             .poll_refresh(&mut cx, &mut transition, &mut execution)
             .is_pending()
     );
-    assert_eq!(execution.dispatches, 1);
+    assert_eq!(execution.execution_starts, 1);
     assert_eq!(execution.observed.as_ref(), Some(&(target, attempt)));
     assert!(effects.events().is_empty());
     execution.execute_released = true;
@@ -742,7 +742,7 @@ async fn cancelling_a_borrowed_refresh_wait_retains_the_original_execution() {
         (execution.execution_polls, execution.projection_polls),
         polls
     );
-    assert_eq!(execution.dispatches, 1);
+    assert_eq!(execution.execution_starts, 1);
     assert_eq!(execution.projections, 1);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(execution);
@@ -769,7 +769,7 @@ async fn cancelling_a_projection_wait_retains_the_same_known_commit_without_reex
         assert!(borrowed.as_mut().poll(&mut cx).is_pending());
         drop(borrowed);
     }
-    assert_eq!(execution.dispatches, 1);
+    assert_eq!(execution.execution_starts, 1);
     assert_eq!(execution.projections, 1);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(transition.result().is_none());
@@ -794,7 +794,7 @@ async fn cancelling_a_projection_wait_retains_the_same_known_commit_without_reex
         transition.result(),
         Some(Ok(MvProductResult::Acknowledged))
     ));
-    assert_eq!(execution.dispatches, 1);
+    assert_eq!(execution.execution_starts, 1);
     assert_eq!(execution.projections, 1);
     assert_eq!(effects.events(), ["project_known_committed"]);
 }
@@ -959,7 +959,7 @@ impl crate::ports::MvCreateProgressPort for SuspendedCreate<'_> {
 }
 
 #[test]
-fn borrowed_create_wait_drop_keeps_original_product_order_and_single_dispatch() {
+fn borrowed_create_wait_drop_keeps_original_product_order_and_single_execution() {
     let product = MvKeyedProductService::default();
     let effects = CreateEffects::default();
     let mut execution = SuspendedCreate {

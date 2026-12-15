@@ -201,6 +201,8 @@ fn poll_mutation_publication(
 }
 
 struct MutationAction {
+    #[cfg(novarocks_dev_controls)]
+    finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     original: Arc<OriginalInput>,
     root: WorkScope,
     io: Option<Arc<MetadataIoAdmission>>,
@@ -517,6 +519,12 @@ impl MutationAction {
                         return Poll::Pending;
                     }
                     self.publication.as_mut().unwrap().freeze_terminal()?;
+                    #[cfg(novarocks_dev_controls)]
+                    if let (Some(observer), Some(session)) =
+                        (self.finish_observer.take(), session.as_ref())
+                    {
+                        observer.observe_finish_invocations(session.finish_invocations());
+                    }
                     if self.failure.is_none() && self.selected.is_none() {
                         self.selected = Some(
                             self.publication
@@ -863,6 +871,8 @@ pub(crate) fn prepare(
         receiving,
     });
     Ok(Box::new(MutationAction {
+        #[cfg(novarocks_dev_controls)]
+        finish_observer: input.observation,
         original,
         root,
         io: Some(io),

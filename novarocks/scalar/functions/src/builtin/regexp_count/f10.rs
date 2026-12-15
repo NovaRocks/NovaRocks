@@ -36,8 +36,7 @@ use parse::PatternRejection;
 use program::Program;
 use search::RegexpSearch;
 
-pub(crate) use batch::RegexpOperation;
-pub use batch::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow};
+pub(crate) use batch::{RegexpBatch, RegexpOperation, RegexpRow};
 
 struct PatternPrograms<'p> {
     host: Arc<dyn AggregateStateAllocator>,

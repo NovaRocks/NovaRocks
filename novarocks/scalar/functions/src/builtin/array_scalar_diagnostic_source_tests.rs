@@ -19,9 +19,7 @@ use super::super::array_struct_subfield_core::{project, project_with_port};
 use super::super::scalar_invocation_data::{ScalarInvocationData, ScalarInvocationLatch};
 use super::*;
 use crate::opaque_memory::OpaqueAllocationHost;
-use crate::{
-    AggregateStateAllocator, FunctionValueType, KernelDiagnostic, KernelEvaluationControl,
-};
+use crate::{AggregateStateAllocator, KernelDiagnostic, KernelEvaluationControl};
 use arrow_array::{Array, ArrayRef, Int32Array, ListArray, StringArray, StructArray};
 use arrow_buffer::OffsetBuffer;
 use arrow_schema::DataType;
@@ -161,12 +159,7 @@ fn causes() -> [KernelFailure; 7] {
 fn contract() -> Arc<ScalarCallContract> {
     // The actual installed SIGN author supplies immutable scalar identity for
     // diagnostic-only tests. These are not ARRAY producer/ABI acceptance probes.
-    let prepared = super::super::numeric_unary_owner::prepared_for_test(
-        "sign",
-        FunctionValueType::new(DataType::Int64, true),
-    )
-    .unwrap();
-    Arc::clone(prepared.contract())
+    crate::testkit::identity_contract()
 }
 
 fn list(rows: usize) -> ArrayRef {

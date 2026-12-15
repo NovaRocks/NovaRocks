@@ -677,8 +677,8 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         },
     };
     use novarocks_coordination_types::{
-        AttemptActionId, AttemptComputationCut, AttemptConvergenceMode, AttemptInheritedAdmission,
-        LogicalToAttempt, LogicalToAttemptBody, MonotonicClock,
+        AttemptActionId, AttemptComputationCut, AttemptConvergenceMode, LogicalToAttempt,
+        LogicalToAttemptBody, MonotonicClock,
     };
     use novarocks_execution_types::AdmissionEpochCapability;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
@@ -905,18 +905,9 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
             .unwrap()
         })
         .collect::<Vec<_>>();
-    let inherited = Box::new([AttemptInheritedAdmission {
-        participation,
-        receipt: novarocks_execution_types::ParticipationAdmissionTicketReceipt::new(
-            novarocks_execution_types::AdmissionTicketId::try_from_bytes([0x71; 16]).unwrap(),
-            participation,
-            novarocks_execution_types::LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
-        ),
-    }]);
     let mut start = start();
     start.initial_now = original_cut;
     start.activation.identity = activation;
-    start.activation.inherited_admissions = inherited;
     start.activation.policy.retain_diagnostics = true;
     let binding = logical.binding.bound().unwrap();
     start.plan.authorization_limits = novarocks_coordination_types::AttemptAuthorizationLimits {
@@ -1047,6 +1038,7 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
 
     let sources = start.sources;
     let mut core = <Core as AttemptCore>::new(start).unwrap();
+    core.admit_original_for_test(participation);
     let generation_id = NonZeroU64::new(400).unwrap();
     let covered_generation = core
         .open_subscription_for_test(

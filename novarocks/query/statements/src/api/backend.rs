@@ -24,7 +24,6 @@
 //! request's borrowed matcher before using that template; it never receives
 //! coordination authority.
 
-use crate::execution_error::ExecutionFailurePresentation;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 
@@ -43,11 +42,8 @@ use novarocks_workload_control::WorkId;
 use super::{CatalogPlacementFacts, ExecutionSchedulingFacts};
 use super::{QueryExecutionError, QueryExecutionErrorKind, StatementBackendHealthFailure};
 use crate::admitted_query_context::QueryResultCapacityBinding;
-use crate::coordination::{
-    AttemptSchedule, ReplacementQualificationEffectPort, ReplacementWorkerAdmissionEvidence,
-};
+use crate::coordination::AttemptSchedule;
 use crate::preparation::FrozenExecutionDescription;
-use novarocks_coordination_types::RecoveryMode;
 
 /// Runtime failure while opening the role-local Backend execution session.
 ///
@@ -125,35 +121,7 @@ impl fmt::Display for LogicalBackendOpenError {
 
 impl std::error::Error for LogicalBackendOpenError {}
 
-/// Placement constraint retained from a failed attempt's typed transport verdict.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum AttemptTopologyRequirement {
-    #[default]
-    LiveSnapshot,
-    /// Successor placement selects other eligible processes from the live snapshot.
-    ExcludeProcess(WorkerProcessId),
-}
-
-pub use novarocks_coordination_types::{
-    ExecutionFailure as AttemptPreparationFailure, PreReadyProcessReplacementWitness,
-};
-
-pub trait BackendFailureTopology {
-    fn topology_requirement(&self) -> AttemptTopologyRequirement;
-}
-
-impl BackendFailureTopology for AttemptPreparationFailure {
-    fn topology_requirement(&self) -> AttemptTopologyRequirement {
-        self.pre_ready_replacement().map_or_else(
-            || self.input().topology_requirement(),
-            |witness| {
-                AttemptTopologyRequirement::ExcludeProcess(
-                    witness.participation().worker_process_id(),
-                )
-            },
-        )
-    }
-}
+pub use novarocks_coordination_types::ExecutionFailure as AttemptPreparationFailure;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -223,7 +191,6 @@ pub trait LogicalExecutionBackendPort: fmt::Debug + Send + Sync + 'static {
 pub struct BackendLogicalExecutionSeed {
     plan: crate::api::PlanSeal,
     runtime: Option<crate::api::LogicalRuntimeComposition>,
-    replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
     attempts: Box<dyn AttemptPreparationPort>,
 }
 
@@ -231,7 +198,6 @@ impl fmt::Debug for BackendLogicalExecutionSeed {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("BackendLogicalExecutionSeed")
-            .field("has_replacement_port", &self.replacements.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -240,15 +206,10 @@ impl BackendLogicalExecutionSeed {
     /// Called only by the executable request constructor after it has consumed
     /// the frozen description. A role adapter cannot mint a detached seed or
     /// substitute a caller-declared plan seal.
-    pub(crate) fn issue(
-        plan: crate::api::PlanSeal,
-        replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
-        attempts: impl AttemptPreparationPort,
-    ) -> Self {
+    pub(crate) fn issue(plan: crate::api::PlanSeal, attempts: impl AttemptPreparationPort) -> Self {
         Self {
             plan,
             runtime: None,
-            replacements,
             attempts: Box::new(attempts),
         }
     }
@@ -325,22 +286,11 @@ pub trait DormantAttemptOwner: fmt::Debug + Send + 'static {
         None
     }
 
-    /// Install the exact successor manifest's complete dependency union before
-    /// Query Application may issue any replacement qualification RPC. The
-    /// original dormant owner retains its paid proposal, wait and reply across
-    /// Pending, cancellation and unwind. This does not activate Tasks or return
-    /// Worker admission evidence. Later activation consumes the same manifest.
-    fn poll_bind_qualification(
-        &mut self,
-        schedule: &AttemptSchedule,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), AttemptActivationFailure>>;
-
+    /// Activate the original schedule against its captured placement and identity.
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
         schedule: &'a AttemptSchedule,
-        replacement_admissions: Option<Box<[ReplacementWorkerAdmissionEvidence]>>,
         cancellation: CancellationView,
     ) -> AttemptActivationFuture<'a>;
 
@@ -467,21 +417,6 @@ impl AttemptActivationFailure {
             BackendActivationFailureKind::LocalExitUnproven(original) => Err(original),
         }
     }
-
-    pub(crate) fn into_query_error(
-        self,
-        reported: &mut Option<DormantConvergenceFailure>,
-    ) -> QueryExecutionError {
-        match self.into_result() {
-            Ok(original) => original.error().clone(),
-            Err(original) => {
-                let detail = original.detail();
-                assert!(reported.is_none(), "one original dormant health refusal");
-                *reported = Some(DormantConvergenceFailure::Reported(original));
-                QueryExecutionError::new(QueryExecutionErrorKind::Failed, detail)
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -493,12 +428,9 @@ pub enum BackendExecutionContractError {
     DifferentLogicalQuery,
     EmptyEligibleBackends,
     DuplicateEligibleBackend,
-    ExcludedBackendProcess,
     MissingScanWorkFact,
     DuplicateScanWorkFact,
     ForeignScanWorkFact,
-    MissingReplacementPort,
-    UnexpectedReplacementPort,
     AttemptPreparationRetired,
 }
 
@@ -522,18 +454,9 @@ impl BackendExecutionContractError {
             Self::DuplicateEligibleBackend => {
                 "Attempt repeats an eligible backend process identity"
             }
-            Self::ExcludedBackendProcess => {
-                "Attempt includes the backend process excluded by its prepare request"
-            }
             Self::MissingScanWorkFact => "Attempt scan work does not cover every sealed scan",
             Self::DuplicateScanWorkFact => "Attempt repeats a sealed scan work fact",
             Self::ForeignScanWorkFact => "Attempt scan work belongs to another sealed plan",
-            Self::MissingReplacementPort => {
-                "recoverable logical execution requires a replacement qualification port"
-            }
-            Self::UnexpectedReplacementPort => {
-                "non-recoverable logical execution must not install a replacement qualification port"
-            }
         }
     }
 
@@ -554,12 +477,9 @@ impl novarocks_execution_types::failure::FailureProjection for BackendExecutionC
             Self::DifferentLogicalQuery => 113,
             Self::EmptyEligibleBackends => 114,
             Self::DuplicateEligibleBackend => 115,
-            Self::ExcludedBackendProcess => 116,
             Self::MissingScanWorkFact => 117,
             Self::DuplicateScanWorkFact => 118,
             Self::ForeignScanWorkFact => 119,
-            Self::MissingReplacementPort => 120,
-            Self::UnexpectedReplacementPort => 121,
             Self::AttemptPreparationRetired => 122,
         };
         let reason = FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(code).unwrap());
@@ -648,26 +568,14 @@ impl LogicalBackendOpenRequest {
     /// Consumes the only request ticket and binds the role-local attempt port
     /// to its immutable logical description.
     pub fn bind(self) -> Result<LogicalBackendSession, BackendExecutionContractError> {
-        match (
-            self.ticket.description.recovery(),
-            self.seed.replacements.is_some(),
-        ) {
-            (RecoveryMode::RestartAttemptBeforeVisibility, false) => {
-                return Err(BackendExecutionContractError::MissingReplacementPort);
-            }
-            (RecoveryMode::NoRecovery, true) => {
-                return Err(BackendExecutionContractError::UnexpectedReplacementPort);
-            }
-            _ => {}
-        }
         Ok(LogicalBackendSession {
             ticket: self.ticket,
             runtime: self.seed.runtime,
-            replacements: self.seed.replacements,
             attempts: Some(AttemptPreparationState {
                 port: self.seed.attempts,
                 result_capacity: None,
             }),
+            preparation: PreparationPhase::Fresh,
             pending_work: None,
             pending_acceptance: None,
             retiring: false,
@@ -680,19 +588,6 @@ impl LogicalBackendOpenRequest {
     ) -> Result<(), BackendExecutionContractError> {
         if target.is_some() || source.is_none() {
             return Err(BackendExecutionContractError::ForeignLogicalOpenTicket);
-        }
-        let request = source.as_ref().unwrap();
-        match (
-            request.ticket.description.recovery(),
-            request.seed.replacements.is_some(),
-        ) {
-            (RecoveryMode::RestartAttemptBeforeVisibility, false) => {
-                return Err(BackendExecutionContractError::MissingReplacementPort);
-            }
-            (RecoveryMode::NoRecovery, true) => {
-                return Err(BackendExecutionContractError::UnexpectedReplacementPort);
-            }
-            _ => {}
         }
         // The same pure checks have completed before any original source move.
         *target = Some(
@@ -732,15 +627,22 @@ impl LogicalBackendOpenRequest {
 pub struct LogicalBackendSession {
     ticket: Arc<LogicalBackendTicket>,
     runtime: Option<crate::api::LogicalRuntimeComposition>,
-    replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
+    preparation: PreparationPhase,
     attempts: Option<AttemptPreparationState>,
     pending_work: Option<AttemptPreparationWork>,
     pending_acceptance: Option<AttemptPreparationAcceptance>,
     retiring: bool,
 }
 
-/// Explicit preparation custody. It is never shared by the logical ticket or
-/// the opaque Backend seed, and retires before remote convergence begins.
+// Design: ADR-0329 (docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreparationPhase {
+    Fresh,
+    Issued,
+    Dispatched,
+}
+
+/// The session alone holds preparation custody. It retires before remote convergence.
 struct AttemptPreparationState {
     port: Box<dyn AttemptPreparationPort>,
     result_capacity: Option<QueryResultCapacityBinding>,
@@ -784,95 +686,21 @@ impl LogicalBackendOpenAcceptance {
 impl LogicalBackendSession {
     pub(crate) fn take_runtime_composition(
         &mut self,
-    ) -> Result<
-        (
-            crate::api::LogicalRuntimeComposition,
-            Option<Arc<dyn ReplacementQualificationEffectPort>>,
-        ),
-        QueryExecutionError,
-    > {
+    ) -> Result<crate::api::LogicalRuntimeComposition, QueryExecutionError> {
         let runtime = self.runtime.take().ok_or_else(|| {
             QueryExecutionError::new(
                 QueryExecutionErrorKind::InvalidRequest,
                 "the original request has no logical runtime composition",
             )
         })?;
-        Ok((runtime, self.replacements.take()))
-    }
-    /// Observes the SAME pending preparation allocation; no owner is cloned or
-    /// reconstructed and absence alone does not prove the work has exited.
-    pub(crate) fn pending_prepared_present(&self) -> bool {
-        self.pending_work
-            .as_ref()
-            .is_some_and(|work| work.prepared.is_some())
+        Ok(runtime)
     }
 
-    /// Read only the SAME validated successful pending output. None means no
-    /// ready output, never that preparation work or resources have exited.
-    pub(crate) fn pending_prepared_execution_for_cleanup(
-        &self,
-    ) -> Result<Option<QueryExecutionId>, BackendExecutionContractError> {
-        let Some(prepared) = self
-            .pending_work
-            .as_ref()
-            .and_then(|work| work.prepared.as_ref())
-        else {
-            return Ok(None);
-        };
-        if !Arc::ptr_eq(&self.ticket, &prepared.logical_ticket) {
-            return Err(BackendExecutionContractError::ForeignLogicalOpenTicket);
-        }
-        self.pending_acceptance
-            .as_ref()
-            .ok_or(BackendExecutionContractError::ForeignAttemptTicket)?
-            .validate(prepared)?;
-        Ok(Some(prepared.execution))
-    }
-    pub(crate) fn pending_execution_for_cleanup(
-        &self,
-    ) -> Result<Option<QueryExecutionId>, BackendExecutionContractError> {
-        if let Some(execution) = self.pending_prepared_execution_for_cleanup()? {
-            return Ok(Some(execution));
-        }
-        let Some(work) = self.pending_work.as_ref() else {
-            return if self.pending_acceptance.is_none() {
-                Ok(None)
-            } else {
-                Err(BackendExecutionContractError::ForeignAttemptTicket)
-            };
-        };
-        let request = work
-            .request
-            .as_ref()
-            .ok_or(BackendExecutionContractError::ForeignAttemptTicket)?;
-        let acceptance = self
-            .pending_acceptance
-            .as_ref()
-            .ok_or(BackendExecutionContractError::ForeignAttemptTicket)?;
-        if !Arc::ptr_eq(&request.logical_ticket, &self.ticket)
-            || !Arc::ptr_eq(&acceptance.logical_ticket, &request.logical_ticket)
-            || !Arc::ptr_eq(&acceptance.attempt_ticket, &request.attempt_ticket)
-            || acceptance.execution != request.execution
-        {
-            return Err(BackendExecutionContractError::ForeignAttemptTicket);
-        }
-        Ok(Some(request.execution))
-    }
     pub(crate) fn preparation_retired_for_cleanup(&self) -> bool {
         !self.retiring
             && self.attempts.is_none()
             && self.pending_work.is_none()
             && self.pending_acceptance.is_none()
-    }
-    pub(crate) fn accept_pending_for_cleanup(
-        &mut self,
-        expected: QueryExecutionId,
-        dormant: &mut BackendDormantCustody,
-    ) -> Result<BackendPreparedFacts, BackendExecutionContractError> {
-        if self.pending_prepared_execution_for_cleanup()? != Some(expected) {
-            return Err(BackendExecutionContractError::ForeignAttemptTicket);
-        }
-        self.accept_pending_in(dormant)
     }
     #[cfg(test)]
     pub(crate) fn pending_prepared_owner_address_for_cleanup(&self) -> Option<usize> {
@@ -907,7 +735,7 @@ impl LogicalBackendSession {
         *target = capacity.take();
     }
 
-    pub(crate) fn issue_attempt(
+    fn issue_attempt(
         &self,
         execution: QueryExecutionId,
     ) -> Result<
@@ -921,13 +749,15 @@ impl LogicalBackendSession {
         if execution.query_id() != self.ticket.initial_execution.query_id() {
             return Err(BackendExecutionContractError::DifferentLogicalQuery);
         }
+        if execution != self.ticket.initial_execution {
+            return Err(BackendExecutionContractError::ForeignAttemptTicket);
+        }
         let attempt_ticket = Arc::new(AttemptTicket);
         Ok((
             AttemptPreparationRequest {
                 logical_ticket: Arc::clone(&self.ticket),
                 attempt_ticket: Arc::clone(&attempt_ticket),
                 execution,
-                topology_requirement: AttemptTopologyRequirement::LiveSnapshot,
                 result_capacity: preparation.result_capacity.clone(),
             },
             AttemptPreparationAcceptance::new(&self.ticket, attempt_ticket, execution),
@@ -937,22 +767,23 @@ impl LogicalBackendSession {
     pub(crate) fn begin_preparation(
         &mut self,
         execution: QueryExecutionId,
-        requirement: AttemptTopologyRequirement,
     ) -> Result<(), BackendExecutionContractError> {
-        if self.pending_work.is_some() || self.pending_acceptance.is_some() || self.retiring {
+        if self.preparation != PreparationPhase::Fresh || self.retiring {
             return Err(BackendExecutionContractError::ForeignAttemptTicket);
         }
         let (request, acceptance) = self.issue_attempt(execution)?;
-        self.pending_work = Some(AttemptPreparationWork::new(
-            request.require_topology(requirement),
-        ));
+        self.preparation = PreparationPhase::Issued;
+        self.pending_work = Some(AttemptPreparationWork::new(request));
         self.pending_acceptance = Some(acceptance);
         Ok(())
     }
 
     pub(crate) fn prepare_pending(&mut self) -> AttemptPreparationFuture<'_> {
         match (self.attempts.as_mut(), self.pending_work.as_mut()) {
-            (Some(attempts), Some(work)) => attempts.port.prepare_in(work),
+            (Some(attempts), Some(work)) if self.preparation == PreparationPhase::Issued => {
+                self.preparation = PreparationPhase::Dispatched;
+                attempts.port.prepare_in(work)
+            }
             _ => Box::pin(async {
                 Err(BackendExecutionContractError::AttemptPreparationRetired.into())
             }),
@@ -1029,7 +860,7 @@ impl LogicalBackendSession {
         if self.attempts.is_none() {
             return Err(BackendExecutionContractError::AttemptPreparationRetired.into());
         }
-        assert!(self.pending_work.is_none());
+        self.begin_preparation(request.execution)?;
         self.pending_work = Some(AttemptPreparationWork::new(request));
         self.prepare_pending().await?;
         let prepared = self.pending_work.as_mut().unwrap().prepared.take().unwrap();
@@ -1074,7 +905,6 @@ pub enum BackendScanWork {
 /// }
 /// ```
 pub struct AttemptPreparationRequest {
-    topology_requirement: AttemptTopologyRequirement,
     logical_ticket: Arc<LogicalBackendTicket>,
     attempt_ticket: Arc<AttemptTicket>,
     execution: QueryExecutionId,
@@ -1095,15 +925,6 @@ impl AttemptPreparationRequest {
     /// Factories may retain it only in this attempt's concrete runtime owners.
     pub fn result_capacity(&self) -> Option<&QueryResultCapacityBinding> {
         self.result_capacity.as_ref()
-    }
-
-    pub const fn topology_requirement(&self) -> AttemptTopologyRequirement {
-        self.topology_requirement
-    }
-
-    pub(crate) fn require_topology(mut self, requirement: AttemptTopologyRequirement) -> Self {
-        self.topology_requirement = requirement;
-        self
     }
 
     pub const fn execution(&self) -> QueryExecutionId {
@@ -1142,11 +963,6 @@ impl AttemptPreparationRequest {
             &eligible_backends,
             &scheduling,
         )?;
-        if let AttemptTopologyRequirement::ExcludeProcess(excluded) = self.topology_requirement
-            && eligible_backends.contains(&excluded)
-        {
-            return Err(BackendExecutionContractError::ExcludedBackendProcess);
-        }
         Ok(PreparedAttempt {
             logical_ticket: self.logical_ticket,
             attempt_ticket: self.attempt_ticket,
@@ -1213,11 +1029,6 @@ impl AttemptPreparationWork {
             &eligible,
             scheduling.as_ref().unwrap(),
         )?;
-        if let AttemptTopologyRequirement::ExcludeProcess(excluded) = original.topology_requirement
-            && eligible.contains(&excluded)
-        {
-            return Err(BackendExecutionContractError::ExcludedBackendProcess);
-        }
         let original = request.take().unwrap();
         *prepared = Some(PreparedAttempt {
             logical_ticket: original.logical_ticket,
@@ -1547,9 +1358,6 @@ mod tests {
     use crate::api::{
         FragmentSchedulingFacts, PlanScanIdentity, QueryExecutionKind, ScanSchedulingFacts,
     };
-    use crate::coordination::{
-        ReplacementQualificationEffectAdmission, ReplacementQualificationRequest,
-    };
     use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason};
     use crate::preparation::{
         ExecutionResourceRequirements, FrozenCostEstimate, FrozenEstimateUnknownReason,
@@ -1563,7 +1371,6 @@ mod tests {
         ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig,
         WorkloadControl,
     };
-    use tokio::sync::watch;
 
     #[derive(Debug)]
     struct Dormant {
@@ -1581,15 +1388,6 @@ mod tests {
     }
 
     impl DormantAttemptOwner for Dormant {
-        fn poll_bind_qualification(
-            &mut self,
-            _schedule: &crate::coordination::AttemptSchedule,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), crate::api::AttemptActivationFailure>> {
-            // This fixture owns no external dependency or qualification transport.
-            std::task::Poll::Ready(Ok(()))
-        }
-
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &self.eligible_backends
         }
@@ -1598,7 +1396,6 @@ mod tests {
             &'a mut self,
             _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
             _schedule: &'a AttemptSchedule,
-            _replacement_admissions: Option<Box<[ReplacementWorkerAdmissionEvidence]>>,
             _cancellation: CancellationView,
         ) -> AttemptActivationFuture<'a> {
             Box::pin(async move { Ok(ActivatedAttempt::completion(_activation_identity)) })
@@ -1634,7 +1431,7 @@ mod tests {
         version
     }
 
-    fn description(recovery: RecoveryMode) -> Arc<FrozenExecutionDescription> {
+    fn description() -> Arc<FrozenExecutionDescription> {
         let plan = crate::completed_plan_fixture::completed_noop_plan(fixture_version());
         Arc::new(
             FrozenExecutionDescription::for_completed_plan(
@@ -1643,7 +1440,6 @@ mod tests {
                 Vec::new(),
                 OutputContract::CompletionOnly,
                 ExecutionEffect::None,
-                recovery,
                 Vec::new(),
                 FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
                 ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -1654,10 +1450,9 @@ mod tests {
 
     fn seed_for_description(
         description: &FrozenExecutionDescription,
-        replacements: Option<Arc<dyn ReplacementQualificationEffectPort>>,
         attempts: impl AttemptPreparationPort,
     ) -> BackendLogicalExecutionSeed {
-        BackendLogicalExecutionSeed::issue(description.plan_identity(), replacements, attempts)
+        BackendLogicalExecutionSeed::issue(description.plan_identity(), attempts)
     }
 
     struct Governance {
@@ -1701,7 +1496,6 @@ mod tests {
 
     fn issue(
         execution: QueryExecutionId,
-        recovery: RecoveryMode,
     ) -> (
         Governance,
         LogicalBackendOpenRequest,
@@ -1709,19 +1503,13 @@ mod tests {
     ) {
         let governance = Governance::new();
         let scope = governance.scope();
-        let description = description(recovery);
-        let replacements = match recovery {
-            RecoveryMode::NoRecovery => None,
-            RecoveryMode::RestartAttemptBeforeVisibility => {
-                Some(BackpressuredReplacementPort::shared())
-            }
-        };
+        let description = description();
         let (request, acceptance) = LogicalBackendOpenRequest::issue(
             execution,
             Arc::clone(&description),
             scope.id(),
             scope.cancellation().unwrap(),
-            seed_for_description(description.as_ref(), replacements, NoopPreparationPort),
+            seed_for_description(description.as_ref(), NoopPreparationPort),
         );
         (governance, request, acceptance)
     }
@@ -1741,7 +1529,7 @@ mod tests {
             Arc::clone(&description),
             scope.id(),
             scope.cancellation().unwrap(),
-            seed_for_description(description.as_ref(), None, NoopPreparationPort),
+            seed_for_description(description.as_ref(), NoopPreparationPort),
         );
         (governance, request, acceptance)
     }
@@ -1760,7 +1548,6 @@ mod tests {
                 vec![scan],
                 OutputContract::CompletionOnly,
                 ExecutionEffect::None,
-                RecoveryMode::NoRecovery,
                 Vec::new(),
                 FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
                 ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -1769,7 +1556,7 @@ mod tests {
         )
     }
 
-    fn bind_no_recovery(
+    fn bind_original(
         request: LogicalBackendOpenRequest,
     ) -> Result<LogicalBackendSession, BackendExecutionContractError> {
         request.bind()
@@ -1796,31 +1583,6 @@ mod tests {
         (governance, request, acceptance)
     }
 
-    #[derive(Debug)]
-    struct BackpressuredReplacementPort {
-        capacity: watch::Sender<u64>,
-    }
-
-    impl BackpressuredReplacementPort {
-        fn shared() -> Arc<dyn ReplacementQualificationEffectPort> {
-            let (capacity, _) = watch::channel(0);
-            Arc::new(Self { capacity })
-        }
-    }
-
-    impl ReplacementQualificationEffectPort for BackpressuredReplacementPort {
-        fn subscribe_capacity(&self) -> watch::Receiver<u64> {
-            self.capacity.subscribe()
-        }
-
-        fn try_reserve(
-            &self,
-            _request: &ReplacementQualificationRequest,
-        ) -> ReplacementQualificationEffectAdmission {
-            ReplacementQualificationEffectAdmission::Backpressured
-        }
-    }
-
     fn prepared_inputs() -> Vec<WorkerProcessId> {
         let backend = WorkerProcessId::try_from_bytes(process_bytes(2)).unwrap();
         vec![backend]
@@ -1828,10 +1590,9 @@ mod tests {
 
     #[test]
     fn open_acceptance_rejects_a_session_from_another_request() {
-        let (_first_governance, first, first_acceptance) =
-            issue(execution(1, 1), RecoveryMode::NoRecovery);
-        let (_second_governance, second, _) = issue(execution(2, 1), RecoveryMode::NoRecovery);
-        let session = bind_no_recovery(second).unwrap();
+        let (_first_governance, first, first_acceptance) = issue(execution(1, 1));
+        let (_second_governance, second, _) = issue(execution(2, 1));
+        let session = bind_original(second).unwrap();
         assert!(matches!(
             first_acceptance.accept(session),
             Err(BackendExecutionContractError::ForeignLogicalOpenTicket)
@@ -1841,11 +1602,10 @@ mod tests {
 
     #[test]
     fn executable_request_rejects_a_cross_seal_seed_for_identical_no_scan_plans() {
-        let first_description = description(RecoveryMode::NoRecovery);
-        let second_description = description(RecoveryMode::NoRecovery);
+        let first_description = description();
+        let second_description = description();
         let foreign_seed = BackendLogicalExecutionSeed::issue(
             second_description.plan_identity(),
-            None,
             NoopPreparationPort,
         );
         assert!(matches!(
@@ -1859,8 +1619,8 @@ mod tests {
 
     #[test]
     fn attempt_request_matches_only_its_exact_no_scan_template_seal() {
-        let first = description(RecoveryMode::NoRecovery);
-        let second = description(RecoveryMode::NoRecovery);
+        let first = description();
+        let second = description();
         assert_ne!(first.plan_identity(), second.plan_identity());
         let (_governance, open, acceptance) =
             issue_description(execution(21, 1), Arc::clone(&first));
@@ -1873,12 +1633,12 @@ mod tests {
 
     #[test]
     fn attempt_acceptance_rejects_cross_request_splicing() {
-        let (_governance, open, open_acceptance) = issue(execution(1, 1), RecoveryMode::NoRecovery);
+        let (_governance, open, open_acceptance) = issue(execution(1, 1));
         let session = open_acceptance
-            .accept(bind_no_recovery(open).unwrap())
+            .accept(bind_original(open).unwrap())
             .unwrap();
         let (first, first_acceptance) = session.issue_attempt(execution(1, 1)).unwrap();
-        let (second, _) = session.issue_attempt(execution(1, 2)).unwrap();
+        let (second, _) = session.issue_attempt(execution(1, 1)).unwrap();
         let backends = prepared_inputs();
         let prepared = second
             .bind(scheduling_over(&[]), Dormant::new(2, backends))
@@ -1892,11 +1652,11 @@ mod tests {
 
     #[test]
     fn accepted_attempt_preserves_exact_inputs_without_accepting_a_manifest() {
-        let (_governance, open, open_acceptance) = issue(execution(1, 1), RecoveryMode::NoRecovery);
+        let (_governance, open, open_acceptance) = issue(execution(1, 1));
         let session = open_acceptance
-            .accept(bind_no_recovery(open).unwrap())
+            .accept(bind_original(open).unwrap())
             .unwrap();
-        let exact_execution = execution(1, 2);
+        let exact_execution = execution(1, 1);
         let (request, acceptance) = session.issue_attempt(exact_execution).unwrap();
         assert!(std::ptr::eq(
             request.description(),
@@ -1922,24 +1682,15 @@ mod tests {
 
     #[tokio::test]
     async fn mutable_attempt_port_preserves_work_description_and_exact_ticket() {
-        let replacements = BackpressuredReplacementPort::shared();
-        let description = description(RecoveryMode::RestartAttemptBeforeVisibility);
+        let description = description();
         let (_governance, open, open_acceptance) = issue_with_seed(
             execution(1, 1),
             Arc::clone(&description),
-            seed_for_description(
-                description.as_ref(),
-                Some(Arc::clone(&replacements)),
-                EchoPreparationPort { calls: 0 },
-            ),
+            seed_for_description(description.as_ref(), EchoPreparationPort { calls: 0 }),
         );
         let mut session = open_acceptance.accept(open.bind().unwrap()).unwrap();
-        assert!(Arc::ptr_eq(
-            session.replacements.as_ref().unwrap(),
-            &replacements
-        ));
 
-        let exact_execution = execution(1, 2);
+        let exact_execution = execution(1, 1);
         let (request, acceptance) = session.issue_attempt(exact_execution).unwrap();
         assert_eq!(request.work_id(), session.ticket.work_id);
         let prepared = session.prepare(request).await.unwrap();
@@ -1949,7 +1700,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_attempt_preparation_keeps_the_original_completed_plan_and_description() {
+    async fn only_the_original_preparation_can_dispatch_even_after_custody_transfer() {
         #[derive(Debug)]
         struct SamePlanPreparation {
             plan: Arc<novarocks_physical_plan::PhysicalPlan>,
@@ -1972,12 +1723,11 @@ mod tests {
                 Box::pin(async move { work.bind_staged(scheduling_over(&[])).map_err(Into::into) })
             }
         }
-        let description = description(RecoveryMode::RestartAttemptBeforeVisibility);
+        let description = description();
         let plan = description.completed_candidate().plan().clone();
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seed = seed_for_description(
             description.as_ref(),
-            Some(BackpressuredReplacementPort::shared()),
             SamePlanPreparation {
                 plan: plan.clone(),
                 description: description.clone(),
@@ -1986,52 +1736,27 @@ mod tests {
         );
         let (_governance, open, acceptance) = issue_with_seed(execution(1, 1), description, seed);
         let mut session = acceptance.accept(open.bind().unwrap()).unwrap();
-        for attempt in [2, 3] {
-            let (request, acceptance) = session.issue_attempt(execution(1, attempt)).unwrap();
-            assert!(Arc::ptr_eq(
-                request.description().completed_candidate().plan(),
-                &plan
-            ));
-            let prepared = session.prepare(request).await.unwrap();
-            let original = acceptance.accept(prepared).unwrap();
-            assert_eq!(original.execution, execution(1, attempt));
-        }
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-    }
-
-    #[test]
-    fn session_bind_requires_the_recovery_modes_exact_port_shape() {
-        let no_recovery_description = description(RecoveryMode::NoRecovery);
-        let (_governance, no_recovery, _) = issue_with_seed(
-            execution(1, 1),
-            Arc::clone(&no_recovery_description),
-            seed_for_description(
-                no_recovery_description.as_ref(),
-                Some(BackpressuredReplacementPort::shared()),
-                NoopPreparationPort,
-            ),
+        let original = execution(1, 1);
+        assert_eq!(
+            session.begin_preparation(execution(1, 2)),
+            Err(BackendExecutionContractError::ForeignAttemptTicket)
         );
-        assert!(matches!(
-            no_recovery.bind(),
-            Err(BackendExecutionContractError::UnexpectedReplacementPort)
-        ));
-
-        let recoverable_description = description(RecoveryMode::RestartAttemptBeforeVisibility);
-        let (_governance, recoverable, _) = issue_with_seed(
-            execution(2, 1),
-            Arc::clone(&recoverable_description),
-            seed_for_description(recoverable_description.as_ref(), None, NoopPreparationPort),
-        );
-        assert!(matches!(
-            recoverable.bind(),
-            Err(BackendExecutionContractError::MissingReplacementPort)
-        ));
+        session.begin_preparation(original).unwrap();
+        assert!(session.begin_preparation(original).is_err());
+        session.prepare_pending().await.unwrap();
+        assert!(session.prepare_pending().await.is_err());
+        let mut dormant = BackendDormantCustody::default();
+        let _facts = session.accept_pending_in(&mut dormant).unwrap();
+        assert!(session.pending_work.is_none() && session.pending_acceptance.is_none());
+        assert!(session.begin_preparation(original).is_err());
+        assert!(session.begin_preparation(execution(1, 2)).is_err());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
     fn session_rejects_an_attempt_from_another_logical_query() {
-        let (_governance, open, acceptance) = issue(execution(1, 1), RecoveryMode::NoRecovery);
-        let session = acceptance.accept(bind_no_recovery(open).unwrap()).unwrap();
+        let (_governance, open, acceptance) = issue(execution(1, 1));
+        let session = acceptance.accept(bind_original(open).unwrap()).unwrap();
         assert!(matches!(
             session.issue_attempt(execution(2, 1)),
             Err(BackendExecutionContractError::DifferentLogicalQuery)
@@ -2055,14 +1780,7 @@ mod tests {
         );
         let attempt = AttemptPreparationFailure::from_input(input.clone());
         assert_eq!(attempt.input(), &input);
-        assert_eq!(
-            attempt.topology_requirement(),
-            AttemptTopologyRequirement::ExcludeProcess(backend),
-        );
-        assert_eq!(
-            attempt.class(),
-            AttemptFailureClass::RecoverableInfrastructure
-        );
+        assert_eq!(attempt.class(), AttemptFailureClass::ExecutionFailure);
         assert_eq!(attempt.error().kind(), QueryExecutionErrorKind::Failed);
         assert_eq!(attempt.error().message(), "worker disappeared");
     }
@@ -2077,15 +1795,9 @@ mod tests {
             (BackendExecutionContractError::DifferentLogicalQuery, 113),
             (BackendExecutionContractError::EmptyEligibleBackends, 114),
             (BackendExecutionContractError::DuplicateEligibleBackend, 115),
-            (BackendExecutionContractError::ExcludedBackendProcess, 116),
             (BackendExecutionContractError::MissingScanWorkFact, 117),
             (BackendExecutionContractError::DuplicateScanWorkFact, 118),
             (BackendExecutionContractError::ForeignScanWorkFact, 119),
-            (BackendExecutionContractError::MissingReplacementPort, 120),
-            (
-                BackendExecutionContractError::UnexpectedReplacementPort,
-                121,
-            ),
             (
                 BackendExecutionContractError::AttemptPreparationRetired,
                 122,
@@ -2110,8 +1822,8 @@ mod tests {
     #[test]
     fn prepared_attempt_rejects_empty_and_duplicate_eligible_backends() {
         let exact = execution(1, 1);
-        let (_governance, open, acceptance) = issue(exact, RecoveryMode::NoRecovery);
-        let session = acceptance.accept(bind_no_recovery(open).unwrap()).unwrap();
+        let (_governance, open, acceptance) = issue(exact);
+        let session = acceptance.accept(bind_original(open).unwrap()).unwrap();
 
         let backends = prepared_inputs();
         let (request, _) = session.issue_attempt(exact).unwrap();
@@ -2131,7 +1843,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_binding_rejects_excluded_process_and_retains_the_original_funded_owner() {
+    fn prepare_binding_retains_the_original_funded_owner() {
         use novarocks_workload_control::{AllocationCharge, LocalResourceAuthority, ResourceClass};
 
         struct FundedDormant {
@@ -2147,15 +1859,6 @@ mod tests {
             }
         }
         impl DormantAttemptOwner for FundedDormant {
-            fn poll_bind_qualification(
-                &mut self,
-                _schedule: &crate::coordination::AttemptSchedule,
-                _cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::AttemptActivationFailure>> {
-                // This fixture owns no external dependency or qualification transport.
-                std::task::Poll::Ready(Ok(()))
-            }
-
             fn eligible_backends(&self) -> &[WorkerProcessId] {
                 std::slice::from_ref(&self.backend)
             }
@@ -2163,7 +1866,6 @@ mod tests {
                 &'a mut self,
                 _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
                 _schedule: &'a AttemptSchedule,
-                _replacement_admissions: Option<Box<[ReplacementWorkerAdmissionEvidence]>>,
                 _cancellation: CancellationView,
             ) -> AttemptActivationFuture<'a> {
                 Box::pin(async { panic!("binding-only fixture must not activate") })
@@ -2194,44 +1896,15 @@ mod tests {
             )
         }
 
-        // Both original fixture identities exist before any refusal or failure.
-        let excluded = prepared_inputs()[0];
         let alternate = WorkerProcessId::try_from_bytes(process_bytes(3)).unwrap();
         let exact = execution(1, 1);
-        let (governance, open, acceptance) = issue(exact, RecoveryMode::NoRecovery);
+        let (governance, open, acceptance) = issue(exact);
         let scope = governance.scope();
         let resources = governance._control.resources().unwrap();
-        let session = acceptance.accept(bind_no_recovery(open).unwrap()).unwrap();
-        let (request, _) = session.issue_attempt(exact).unwrap();
-        let (bad_owner, bad_data) = funded(excluded, &resources, &scope);
-        assert_eq!(resources.snapshot().data_used_bytes, 64);
-        let error = match request
-            .require_topology(AttemptTopologyRequirement::ExcludeProcess(excluded))
-            .bind(scheduling_over(&[]), bad_owner)
-        {
-            Err(error) => error,
-            Ok(_) => panic!("the exact excluded process must be refused"),
-        };
-        assert_eq!(error, BackendExecutionContractError::ExcludedBackendProcess);
-        assert_eq!(error.failure_fact().reason().code(), 116);
-        assert_eq!(
-            error.failure_fact().class(),
-            novarocks_execution_types::failure::FailureClass::Invariant
-        );
-        assert_eq!(error.failure_fact().resource(), None);
-        assert_eq!(
-            error.safe_detail().as_str(),
-            "Attempt includes the backend process excluded by its prepare request"
-        );
-        assert!(bad_data.upgrade().is_none());
-        assert_eq!(resources.snapshot().data_used_bytes, 0);
-
+        let session = acceptance.accept(bind_original(open).unwrap()).unwrap();
         let (request, accepted) = session.issue_attempt(exact).unwrap();
         let (owner, data) = funded(alternate, &resources, &scope);
-        let prepared = request
-            .require_topology(AttemptTopologyRequirement::ExcludeProcess(excluded))
-            .bind(scheduling_over(&[]), owner)
-            .unwrap();
+        let prepared = request.bind(scheduling_over(&[]), owner).unwrap();
         assert_eq!(resources.snapshot().data_used_bytes, 64);
         assert_eq!(data.upgrade().unwrap().as_slice(), &[0x5a; 64]);
         let prepared = accepted.accept(prepared).unwrap();
@@ -2268,7 +1941,7 @@ mod tests {
         let description = scan_description();
         let expected_scan = description.scan_identities()[0];
         let (_governance, open, acceptance) = issue_description(exact, description);
-        let session = acceptance.accept(bind_no_recovery(open).unwrap()).unwrap();
+        let session = acceptance.accept(bind_original(open).unwrap()).unwrap();
         let backend = prepared_inputs();
 
         let (missing, _) = session.issue_attempt(exact).unwrap();
@@ -2335,10 +2008,9 @@ mod tests {
 
         let calls = Arc::new(AtomicU64::new(0));
         let exits = Arc::new(AtomicU64::new(0));
-        let description = description(RecoveryMode::NoRecovery);
+        let description = description();
         let seed = seed_for_description(
             &description,
-            None,
             ObservedPreparationPort {
                 calls: Arc::clone(&calls),
                 exits: Arc::clone(&exits),
@@ -2411,15 +2083,6 @@ mod tests {
     }
 
     impl DormantAttemptOwner for RetryableBorrowedConvergence {
-        fn poll_bind_qualification(
-            &mut self,
-            _schedule: &crate::coordination::AttemptSchedule,
-            _cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Result<(), crate::api::AttemptActivationFailure>> {
-            // This fixture owns no external dependency or qualification transport.
-            std::task::Poll::Ready(Ok(()))
-        }
-
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
@@ -2428,7 +2091,6 @@ mod tests {
             &'a mut self,
             _activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
             _schedule: &'a AttemptSchedule,
-            _replacement_admissions: Option<Box<[ReplacementWorkerAdmissionEvidence]>>,
             _cancellation: CancellationView,
         ) -> AttemptActivationFuture<'a> {
             Box::pin(async { panic!("test owner is never activated") })
@@ -2469,15 +2131,14 @@ mod tests {
 
     #[test]
     fn silent_open_refusal_keeps_the_same_original_input_and_empty_target() {
-        let (_governance, open, _acceptance) = issue(execution(301, 1), RecoveryMode::NoRecovery);
+        let (_governance, open, _acceptance) = issue(execution(301, 1));
         let mut source = Some(open);
         let original = Arc::as_ptr(&source.as_ref().unwrap().ticket);
         let mut target = None;
         LogicalBackendOpenRequest::bind_in(&mut source, &mut target).unwrap();
         assert!(source.is_none());
         assert_eq!(Arc::as_ptr(&target.as_ref().unwrap().ticket), original);
-        let (_other_governance, other, _other_acceptance) =
-            issue(execution(302, 1), RecoveryMode::NoRecovery);
+        let (_other_governance, other, _other_acceptance) = issue(execution(302, 1));
         let mut source = Some(other);
         let before = Arc::as_ptr(&source.as_ref().unwrap().ticket);
         assert!(LogicalBackendOpenRequest::bind_in(&mut source, &mut target).is_err());
@@ -2487,7 +2148,7 @@ mod tests {
 
     #[test]
     fn silent_attempt_validation_refusal_retains_original_request_owner_and_schedule() {
-        let (_governance, open, acceptance) = issue(execution(303, 1), RecoveryMode::NoRecovery);
+        let (_governance, open, acceptance) = issue(execution(303, 1));
         let session = acceptance.accept(open.bind().unwrap()).unwrap();
         let (request, _) = session.issue_attempt(execution(303, 1)).unwrap();
         let ticket = Arc::as_ptr(&request.attempt_ticket);
@@ -2509,194 +2170,5 @@ mod tests {
             owner.as_ref().unwrap().as_ref() as *const dyn DormantAttemptOwner,
             original
         ));
-    }
-}
-
-/// Shared typed fixture for the QA carrier, pump, and recovery boundary tests.
-#[cfg(test)]
-pub(crate) fn pre_ready_identity_refusal_test_fixture(
-    participation: novarocks_execution_types::ParticipationRef,
-) -> (
-    crate::execution_error::ExecutionFailureInput,
-    PreReadyProcessReplacementWitness,
-    AttemptPreparationFailure,
-) {
-    pre_ready_identity_refusal_test_fixture_for_kind(
-        participation,
-        novarocks_execution_types::OperationKind::UpdateParticipation,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn pre_ready_identity_refusal_test_fixture_for_kind(
-    participation: novarocks_execution_types::ParticipationRef,
-    kind: novarocks_execution_types::OperationKind,
-) -> (
-    crate::execution_error::ExecutionFailureInput,
-    PreReadyProcessReplacementWitness,
-    AttemptPreparationFailure,
-) {
-    use crate::execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite, TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-    };
-    use novarocks_execution_types::SafeDetail;
-    use novarocks_failure_types::{FailureClass, FailureFact};
-    let operation_id = novarocks_execution_types::testkit::task_operation_id();
-    let input = ExecutionFailureInput::new(
-        FailureFact::new(
-            FailureClass::Invariant,
-            TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
-        ),
-        SafeDetail::truncating("backend process id mismatch"),
-        ExecutionFailureSite::Operation {
-            participation,
-            operation_id,
-            kind,
-        },
-    );
-    let witness = PreReadyProcessReplacementWitness::try_new(
-        &input,
-        participation,
-        operation_id,
-        novarocks_cluster_types::testkit::worker_process_id(),
-    )
-    .unwrap();
-    let mut failure = AttemptPreparationFailure::from_input(input.clone());
-    failure
-        .attach_pre_ready_replacement(witness.clone())
-        .unwrap();
-    (input, witness, failure)
-}
-
-#[cfg(test)]
-mod pre_ready_replacement_evidence_tests {
-    use super::*;
-    #[test]
-    fn exact_replacement_evidence_keeps_original_refusal_and_rejects_foreign_input() {
-        use crate::execution_error::{
-            ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
-        };
-        use novarocks_execution_types::{AttemptId, QueryId};
-        use novarocks_execution_types::{ParticipationRef, SafeDetail, failure::FailureProjection};
-        let execution =
-            QueryExecutionId::new(QueryId::new(29, 31), AttemptId::new(1).unwrap()).unwrap();
-        let participation = ParticipationRef::new(
-            execution,
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let (input, witness, failure) = pre_ready_identity_refusal_test_fixture(participation);
-        assert_eq!(failure.input(), &input);
-        assert_eq!(failure.class(), AttemptFailureClass::ContractViolation);
-        assert_eq!(failure.error().execution_failure(), Some(&input));
-        assert_eq!(failure.pre_ready_replacement(), Some(&witness));
-        assert_eq!(
-            failure.topology_requirement(),
-            AttemptTopologyRequirement::ExcludeProcess(participation.worker_process_id())
-        );
-        assert!(
-            PreReadyProcessReplacementWitness::try_new(
-                &input,
-                participation,
-                witness.operation_id(),
-                participation.worker_process_id()
-            )
-            .is_err()
-        );
-        assert!(
-            PreReadyProcessReplacementWitness::try_new(
-                &input,
-                participation,
-                novarocks_execution_types::testkit::task_operation_id(),
-                witness.replacement_process()
-            )
-            .is_err()
-        );
-        let foreign = ExecutionFailureInput::new(
-            input.fact(),
-            input.detail().clone(),
-            ExecutionFailureSite::Backend {
-                process: participation.worker_process_id(),
-            },
-        );
-        assert!(
-            PreReadyProcessReplacementWitness::try_new(
-                &foreign,
-                participation,
-                witness.operation_id(),
-                witness.replacement_process()
-            )
-            .is_err()
-        );
-        let ordinary = ExecutionFailureInput::new(
-            QueryFailureReason::ResultProtocol.failure_fact(),
-            SafeDetail::truncating("another protocol failure"),
-            ExecutionFailureSite::Coordinator,
-        );
-        let mut ordinary_failure = AttemptPreparationFailure::from_input(ordinary.clone());
-        assert!(
-            ordinary_failure
-                .attach_pre_ready_replacement(witness)
-                .is_err()
-        );
-        assert_eq!(ordinary_failure.input(), &ordinary);
-        assert!(ordinary_failure.pre_ready_replacement().is_none());
-    }
-    #[test]
-    fn create_replacement_witness_preserves_kind_and_rejects_cross_kind_input() {
-        use crate::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_execution_types::{OperationKind, ParticipationRef};
-        let execution = QueryExecutionId::new(
-            novarocks_execution_types::QueryId::new(29, 33),
-            novarocks_execution_types::AttemptId::new(1).unwrap(),
-        )
-        .unwrap();
-        let participation = ParticipationRef::new(
-            execution,
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let (input, witness, failure) = pre_ready_identity_refusal_test_fixture_for_kind(
-            participation,
-            OperationKind::CreateTask,
-        );
-        assert_eq!(failure.input(), &input);
-        assert_eq!(failure.class(), AttemptFailureClass::ContractViolation);
-        assert_eq!(
-            PreReadyProcessReplacementWitness::refusal_operation(&input),
-            Some((
-                participation,
-                witness.operation_id(),
-                OperationKind::CreateTask
-            ))
-        );
-        let other = ExecutionFailureInput::new(
-            input.fact(),
-            input.detail().clone(),
-            ExecutionFailureSite::Operation {
-                participation,
-                operation_id: witness.operation_id(),
-                kind: OperationKind::UpdateParticipation,
-            },
-        );
-        assert!(!witness.matches_input(&other));
-        let unrelated = ExecutionFailureInput::new(
-            input.fact(),
-            input.detail().clone(),
-            ExecutionFailureSite::Operation {
-                participation,
-                operation_id: witness.operation_id(),
-                kind: OperationKind::UpdateTask,
-            },
-        );
-        assert!(
-            PreReadyProcessReplacementWitness::try_new(
-                &unrelated,
-                participation,
-                witness.operation_id(),
-                witness.replacement_process()
-            )
-            .is_err()
-        );
     }
 }

@@ -35,6 +35,11 @@ SELECT payload
 FROM ${case_db}.predicate_pushdown_scan_disabled_dist_t
 WHERE k > 10;
 
+SELECT payload
+FROM ${case_db}.predicate_pushdown_scan_disabled_dist_t
+WHERE k > 10
+ORDER BY payload;
+
 SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateScan';
 
 -- @skip_result_check=true

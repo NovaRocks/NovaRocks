@@ -18,7 +18,7 @@
 //! SQL JSON_OBJECT result metadata and throwing projection reachability.
 
 use arrow::datatypes::{DataType, Field};
-use novarocks_functions::{FunctionArgumentType, builtin::json_sql::JsonFunction};
+use novarocks_functions::{FunctionArgumentType, json_sql::JsonFunction};
 use novarocks_scalar_types::ValueLogicalType;
 
 use crate::exec::expr::sql_test_source::sql_source_with_declared_fields;
@@ -144,8 +144,9 @@ fn json_object_sql_metadata_and_error_preservation() {
                     let FunctionArgumentType::Value(key) = key else {
                         panic!("expected character key value");
                     };
-                    // The explicit column fixture uses offsets; later keys are SQL literals.
-                    let expected = if ordinal == 0 {
+                    // Direct column keys retain offsets. IF results and literals
+                    // use the ordinary string layout.
+                    let expected = if ordinal == 0 && matches!(query, 4..=8) {
                         DataType::Utf8
                     } else {
                         DataType::Utf8View

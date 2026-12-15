@@ -235,7 +235,7 @@ fn map_lookup_actual_key_indeterminacy_respects_the_selected_domain() {
 }
 #[test]
 fn collection_every_actual_runtime_checkpoint_preserves_seven_causes_quantum_and_failed_latch() {
-    let text: ArrayRef = Arc::new(StringArray::from(
+    let text: ArrayRef = Arc::new(arrow_array::StringViewArray::from(
         (0..257)
             .map(|r| {
                 if r % 7 == 0 {

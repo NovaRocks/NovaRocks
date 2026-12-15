@@ -122,7 +122,7 @@ pub(crate) fn prepared_with_control(
 fn map_lookup_real_public_arity_and_nullable_result_match_original_binding() {
     let fields = vec![
         Arc::new(Field::new("key", DataType::Int32, false)),
-        Arc::new(Field::new("value", DataType::Utf8, true)),
+        Arc::new(Field::new("value", DataType::Utf8View, true)),
     ];
     let map = FunctionValueType::from_legacy_declared_projection(
         DataType::Map(
@@ -139,7 +139,7 @@ fn map_lookup_real_public_arity_and_nullable_result_match_original_binding() {
     let p = prepared_for_test("__map_element_at", &[map.clone(), key.clone()]).unwrap();
     assert_eq!(
         p.contract().result_type(),
-        &FunctionValueType::new(DataType::Utf8, true)
+        &FunctionValueType::new(DataType::Utf8View, true)
     );
     assert_eq!(
         p.contract().effects().null_behavior,
@@ -457,17 +457,17 @@ fn uninhabited_map_key_carrier_constraint_refuses_nullable_key_and_entries() {
 #[test]
 fn scalar_broadcast_differential_for_public_map_element_at() {
     use crate::builtin::array_invocation_test_support::assert_scalar_broadcast_equivalent;
-    use arrow_array::{Array, ArrayRef, Int64Array, MapArray, StringArray, StructArray};
+    use arrow_array::{Array, ArrayRef, Int64Array, MapArray, StringViewArray, StructArray};
     use arrow_buffer::{NullBuffer, OffsetBuffer};
     let entries = StructArray::new(
         vec![
             Field::new("key", DataType::Int64, false),
-            Field::new("value", DataType::Utf8, true),
+            Field::new("value", DataType::Utf8View, true),
         ]
         .into(),
         vec![
             Arc::new(Int64Array::from(vec![1, 2, 3, 4])),
-            Arc::new(StringArray::from(vec![
+            Arc::new(StringViewArray::from(vec![
                 Some("one"),
                 None,
                 Some("three"),

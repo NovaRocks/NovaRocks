@@ -23,7 +23,7 @@ pub(crate) mod to_json;
 
 pub(crate) use encode::encode_sql_row;
 
-use crate::{KernelFailure, builtin::json_sql_selected::RowFailure, json_value::JsonError};
+use crate::{KernelFailure, json_sql_selected::RowFailure, json_value::JsonError};
 use novarocks_function_types::kernel_failure::{INVALID_CAST_ARGUMENT, INVALID_FUNCTION_ARGUMENT};
 use novarocks_value_arrays::variant::{Primitive, VariantError, VariantRef};
 
@@ -38,6 +38,12 @@ fn duplicate_key() -> RowFailure {
     RowFailure::Data {
         reason: INVALID_FUNCTION_ARGUMENT,
         message: "Duplicate map keys are not allowed",
+    }
+}
+
+impl From<VariantError> for RowFailure {
+    fn from(value: VariantError) -> Self {
+        Self::Outer(KernelFailure::from_domain(value))
     }
 }
 

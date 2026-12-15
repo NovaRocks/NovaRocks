@@ -41,8 +41,8 @@ use novarocks_state_store::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NativeCommitPhase {
-    BeforeDispatch,
-    DispatchStarted,
+    BeforeCall,
+    CallStarted,
     Terminal,
 }
 
@@ -52,15 +52,15 @@ pub(super) struct NativeCommitResult {
     pub result: Result<(), StateStoreError>,
 }
 
-pub(super) trait NativeCommitDispatcher: Send + Sync {
-    fn dispatch<'a>(
+pub(super) trait NativeCommitCaller: Send + Sync {
+    fn call<'a>(
         &'a self,
         connection: MysqlPoolConnection,
         deadline: Instant,
     ) -> BoxFuture<'a, NativeCommitResult>;
 }
 
-pub(super) struct MysqlNativeCommitDispatcher;
+pub(super) struct MysqlNativeCommitCaller;
 
 #[cfg(feature = "state-store-test-hooks")]
 #[derive(Clone, Copy)]
@@ -125,8 +125,8 @@ pub(super) enum TerminalizeDecision {
     Committed(CommitReceipt),
 }
 
-impl NativeCommitDispatcher for MysqlNativeCommitDispatcher {
-    fn dispatch<'a>(
+impl NativeCommitCaller for MysqlNativeCommitCaller {
+    fn call<'a>(
         &'a self,
         mut connection: MysqlPoolConnection,
         deadline: Instant,
@@ -147,7 +147,7 @@ impl NativeCommitDispatcher for MysqlNativeCommitDispatcher {
                         .store(connection_id, std::sync::atomic::Ordering::Release),
                     Ok(Ok(None)) | Ok(Err(_)) | Err(_) => {
                         return NativeCommitResult {
-                            phase: NativeCommitPhase::BeforeDispatch,
+                            phase: NativeCommitPhase::BeforeCall,
                             connection: Some(connection),
                             result: Err(deadline_error()),
                         };
@@ -156,7 +156,7 @@ impl NativeCommitDispatcher for MysqlNativeCommitDispatcher {
                 hook.reached.notify_one();
                 if timeout_at(deadline, hook.release.notified()).await.is_err() {
                     return NativeCommitResult {
-                        phase: NativeCommitPhase::BeforeDispatch,
+                        phase: NativeCommitPhase::BeforeCall,
                         connection: Some(connection),
                         result: Err(deadline_error()),
                     };
@@ -172,13 +172,13 @@ impl NativeCommitDispatcher for MysqlNativeCommitDispatcher {
                 hook.reached.notify_one();
                 if timeout_at(deadline, hook.release.notified()).await.is_err() {
                     return NativeCommitResult {
-                        phase: NativeCommitPhase::BeforeDispatch,
+                        phase: NativeCommitPhase::BeforeCall,
                         connection: Some(connection),
                         result: Err(deadline_error()),
                     };
                 }
             }
-            let phase = NativeCommitPhase::DispatchStarted;
+            let phase = NativeCommitPhase::CallStarted;
             super::client::record_statement();
             let result = timeout_at(deadline, connection.query_drop("COMMIT")).await;
             match result {
@@ -322,8 +322,8 @@ pub(super) async fn reserve_commit(
             return Err(dispose_active_error(connection, deadline, error).await);
         }
     };
-    let dispatch = dispatch_auxiliary_commit(connection, deadline).await;
-    match dispatch.result {
+    let commit = call_auxiliary_commit(connection, deadline).await;
+    match commit.result {
         Ok(()) => Ok(decision),
         Err(_) => match authoritative_reservation_reload(pool, codec, attempt, deadline).await {
             Ok(decision) => Ok(decision),
@@ -348,7 +348,7 @@ async fn authoritative_reservation_reload(
 }
 
 /// Closes an attempt's reservation once its data transaction provably never
-/// dispatched.
+/// called COMMIT.
 ///
 /// An absent row means the reservation itself never became durable, so the
 /// attempt left no trace at all; that is a proven denial and, deliberately,
@@ -356,7 +356,7 @@ async fn authoritative_reservation_reload(
 /// later caller could ask about an arbitrary identifier; no such caller can
 /// exist now, and writing a row only to delete it again would grow the ledger
 /// for nobody's benefit.
-pub(super) async fn terminalize_undispatched(
+pub(super) async fn terminalize_before_data_commit(
     pool: Arc<dyn PoolLifecycle>,
     codec: &MysqlCodec,
     attempt: AttemptId,
@@ -410,7 +410,7 @@ pub(super) async fn terminalize_undispatched(
             return Err(dispose_active_error(connection, deadline, error).await);
         }
     };
-    match dispatch_auxiliary_commit(connection, deadline).await.result {
+    match call_auxiliary_commit(connection, deadline).await.result {
         Ok(()) => Ok(decision),
         Err(_) if !mutated => Ok(decision),
         Err(error) => Err(error),
@@ -558,7 +558,7 @@ async fn execute<T>(
     }
 }
 
-async fn dispatch_auxiliary_commit(
+async fn call_auxiliary_commit(
     mut connection: MysqlPoolConnection,
     deadline: Instant,
 ) -> NativeCommitResult {
@@ -570,7 +570,7 @@ async fn dispatch_auxiliary_commit(
             {
                 connection.destroy().await;
                 return NativeCommitResult {
-                    phase: NativeCommitPhase::DispatchStarted,
+                    phase: NativeCommitPhase::CallStarted,
                     connection: None,
                     result: Err(commit_unknown()),
                 };
@@ -584,7 +584,7 @@ async fn dispatch_auxiliary_commit(
         Ok(Err(_)) | Err(_) => {
             connection.destroy().await;
             NativeCommitResult {
-                phase: NativeCommitPhase::DispatchStarted,
+                phase: NativeCommitPhase::CallStarted,
                 connection: None,
                 result: Err(commit_unknown()),
             }

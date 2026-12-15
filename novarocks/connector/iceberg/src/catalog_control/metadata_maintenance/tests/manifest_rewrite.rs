@@ -670,7 +670,7 @@ fn run_rewrite_source_replacement(sql_execute: bool) {
 }
 
 #[test]
-fn rewrite_uuid_replacement_stops_before_a_second_dispatch_and_keeps_replacement_bytes() {
+fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_bytes() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);
@@ -833,7 +833,7 @@ fn rewrite_uuid_replacement_stops_before_a_second_dispatch_and_keeps_replacement
 }
 
 #[test]
-fn rewrite_real_lost_reply_keeps_one_dispatch_and_reconciles_the_original_journal() {
+fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);

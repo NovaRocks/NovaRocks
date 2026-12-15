@@ -293,7 +293,7 @@ pub trait MvDropProgressPort<G>: Send {
 /// known-committed continuation, raw outcomes and actual-exit custody. A Ready
 /// poll means its corresponding outcome is stable before foreign F Drop.
 /// Polling runs outside Source locks; an unwind retains the same Source and is
-/// never permission to dispatch another execution or projection.
+/// never permission to send another execution or projection.
 pub trait MvRefreshProgressPort: Send {
     fn poll_execute_refresh(
         &mut self,

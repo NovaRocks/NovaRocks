@@ -41,9 +41,7 @@ use crate::{
     },
     rpc::{
         data_runtime::CoordinatorDataRuntime,
-        transport_capacity::{
-            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
-        },
+        transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
     },
     task_execution::host::custody::TransportRetirements,
 };
@@ -186,7 +184,8 @@ type AttemptHostPreparationRefusal = (
 pub(crate) struct AttemptTransportBinding {
     pub(crate) retirement: TransportRetirements,
     pub(crate) admission: super::transport::AdmissionSource,
-    pub(crate) ports: [super::transport::AttemptCallSource; 3],
+    pub(crate) ports:
+        [super::transport::AttemptCallSource; super::port::facts::FactRole::ALL.len()],
     pub(crate) port_binding: AttemptPortSourceBinding,
     pub(crate) process: super::transport::AttemptCallSource,
     pub(crate) publication: super::transport::AttemptCallSource,
@@ -456,7 +455,10 @@ impl AttemptActorRegistration {
         parent: &WorkObligation,
         payer: &ReservationObligation,
         observer: novarocks_control_runtime_core::identity::ConsumerId,
-    ) -> Result<[super::transport::AttemptCallSource; 3], AttemptRegistrationError> {
+    ) -> Result<
+        [super::transport::AttemptCallSource; super::port::facts::FactRole::ALL.len()],
+        AttemptRegistrationError,
+    > {
         let binding = self
             .binding
             .get()
@@ -525,12 +527,8 @@ impl AttemptActorRegistration {
                 "original controls are already bound",
             ));
         }
-        let mut positions = Vec::with_capacity(3);
-        for class in [
-            InputClass::Control,
-            InputClass::Control,
-            InputClass::Ordinary,
-        ] {
+        let mut positions = Vec::with_capacity(2);
+        for class in [InputClass::Control, InputClass::Control] {
             match self.reserve_standing(runtime, logical.actor(), class, work) {
                 Ok(position) => positions.push(position),
                 Err(error) => {
@@ -548,7 +546,6 @@ impl AttemptActorRegistration {
         Ok(super::port::control::ControlPositions {
             stop: positions.next().unwrap(),
             convergence: positions.next().unwrap(),
-            changed: positions.next().unwrap(),
         })
     }
     pub(crate) fn prepare_port_abort(
@@ -1096,7 +1093,7 @@ impl AttemptActorRegistration {
                     .take()
                     .expect("original progress roles"),
             );
-        let [lifecycle, authorization, replacement] = ports;
+        let [lifecycle, authorization] = ports;
         // No typed preflight follows this move. The same pending M/Ready and
         // rich captures now belong to the actual Source, including on a later
         // whole HostBinding registration refusal.
@@ -1110,7 +1107,6 @@ impl AttemptActorRegistration {
             [
                 Some(lifecycle),
                 Some(authorization),
-                Some(replacement),
                 Some(process),
                 Some(publication),
                 Some(release),
@@ -1153,7 +1149,6 @@ impl AttemptActorRegistration {
                 startup: Some(startup_source),
                 capacity: Some(capacity),
                 membership: None,
-
                 local_exit: Some(local_exit),
                 ordered_observations: Some(ordered_host),
                 source: Box::new(source),
@@ -1590,6 +1585,29 @@ impl AttemptActor {
         config: ActorConfig,
         failure_work: &WorkObligation,
     ) -> Result<AttemptActorRegistration, AttemptRegistrationError> {
+        Self::register_with_core(
+            runtime,
+            start,
+            members,
+            scope,
+            capacity,
+            config,
+            failure_work,
+            Core::new,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn register_with_core(
+        runtime: &ActorRuntime<CoordinatorActor>,
+        start: AttemptStart,
+        members: &Arc<[FrozenMember]>,
+        scope: ScopeHandle,
+        capacity: RpcTransportCapacity,
+        config: ActorConfig,
+        failure_work: &WorkObligation,
+        create_core: impl FnOnce(AttemptStart) -> Result<Core, AttemptFailure>,
+    ) -> Result<AttemptActorRegistration, AttemptRegistrationError> {
         config
             .validate()
             .map_err(AttemptRegistrationError::InvalidConfig)?;
@@ -1646,7 +1664,7 @@ impl AttemptActor {
             .iter()
             .find_map(|(id, kind)| (*kind == PumpKind::SplitAssignment).then_some(*id));
         let read_final_task_info = start.activation.policy.reads_final_task_info();
-        let core = Core::new(start).map_err(AttemptRegistrationError::Core)?;
+        let core = create_core(start).map_err(AttemptRegistrationError::Core)?;
         let adapter = Self {
             actor,
             owner,
@@ -1891,14 +1909,6 @@ pub(crate) fn input_class(input: &AttemptInput) -> InputClass {
         AttemptInput::Port(port)
             if matches!(
                 &port.body,
-                LogicalToAttemptBody::PreReadyReplacementChanged { .. }
-            ) =>
-        {
-            InputClass::Ordinary
-        }
-        AttemptInput::Port(port)
-            if matches!(
-                &port.body,
                 LogicalToAttemptBody::Abort { .. }
                     | LogicalToAttemptBody::Stop { .. }
                     | LogicalToAttemptBody::SealRequest { .. }
@@ -1977,13 +1987,13 @@ impl AttemptBinding {
         records: usize,
         queued_bytes: usize,
     ) -> Result<StepRegistration, QueueStage> {
-        let (lane, kind) = if control_progress {
-            (TransportCapacityLane::Control, WorkKind::Settlement)
-        } else {
-            (TransportCapacityLane::Ordinary, WorkKind::Business)
-        };
+        assert!(
+            !control_progress,
+            "control operations bypass the ordinary queue"
+        );
+        let kind = WorkKind::Business;
         let resources =
-            super::transport::send_queue_resources(capacity, target, lane, records, queued_bytes)
+            super::transport::send_queue_resources(capacity, target, records, queued_bytes)
                 .expect("Core queues only validated backend resources");
         match scope.reserve_child_next_or_wait(
             self.generation,
@@ -2010,6 +2020,10 @@ impl AttemptBinding {
 
 impl TurnContext<'_, '_> {
     fn emit(&mut self, effect: AttemptEffect) {
+        // A control preflight has no external grant to return.
+        if matches!(&effect.body, EffectBody::ReleaseQueuedInput {grant} if !grant.funded()) {
+            return;
+        }
         let (kind, author) = {
             let binding = self
                 .binding
@@ -2033,7 +2047,11 @@ impl TurnContext<'_, '_> {
             }
         };
         let id = effect.id.get();
-        if let EffectBody::SendBatch { reservation, .. } = &effect.body {
+        if let EffectBody::SendBatch {
+            reservation: Some(reservation),
+            ..
+        } = &effect.body
+        {
             let (token, work) = self
                 .queue_work
                 .take()

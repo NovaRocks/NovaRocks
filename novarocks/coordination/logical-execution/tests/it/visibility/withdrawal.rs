@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::recovery::contract::*;
+use crate::fixtures::attempt::*;
 use crate::support::*;
 use novarocks_coordination_types::{
     AttemptAuthorizationDecision, AttemptIssueSettlement, ExecutionFailure,
@@ -26,14 +26,10 @@ use novarocks_execution_types::{OperationOutcome, ParticipationRef};
 use novarocks_logical_execution::{CoreFault, facts::ParticipationClosureState};
 use std::{num::NonZeroU64, sync::Arc};
 
-fn stream() -> RecoveryFixture {
-    RecoveryFixture::with_policy(
-        LogicalOutputMode::ResultStream,
-        RecoveryMode::NoRecovery,
-        ExecutionEffect::None,
-    )
+fn stream() -> AttemptFixture {
+    AttemptFixture::new(LogicalOutputMode::ResultStream)
 }
-fn root_issue(r: &mut RecoveryFixture) -> Issued {
+fn root_issue(r: &mut AttemptFixture) -> Issued {
     let p = participant(1, 1);
     let grant = r.grant(activation(1), p, 61);
     let issue = r.issue(activation(1), p, grant, 61);
@@ -41,7 +37,7 @@ fn root_issue(r: &mut RecoveryFixture) -> Issued {
         .unwrap();
     issue
 }
-fn end_and_seal_request(r: &mut RecoveryFixture) -> AttemptRequestToken {
+fn end_and_seal_request(r: &mut AttemptFixture) -> AttemptRequestToken {
     r.f.finished_root();
     r.relay(
         activation(1),
@@ -83,7 +79,7 @@ fn end_and_seal_request(r: &mut RecoveryFixture) -> AttemptRequestToken {
     };
     token
 }
-fn seal_peer(r: &mut RecoveryFixture, token: AttemptRequestToken) {
+fn seal_peer(r: &mut AttemptFixture, token: AttemptRequestToken) {
     r.send_port(
         activation(1),
         AttemptToLogicalBody::SealResult {
@@ -96,7 +92,7 @@ fn seal_peer(r: &mut RecoveryFixture, token: AttemptRequestToken) {
         },
     );
 }
-fn no_end(r: &RecoveryFixture) {
+fn no_end(r: &AttemptFixture) {
     assert!(!r.f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Consumer(
@@ -104,7 +100,7 @@ fn no_end(r: &RecoveryFixture) {
         )
     )));
 }
-fn commit_end(r: &mut RecoveryFixture) {
+fn commit_end(r: &mut AttemptFixture) {
     let slot = r.f.take(|b| {
         matches!(
             b,
@@ -174,7 +170,7 @@ fn exact_seal_withdrawal_keeps_no_grant_unsent_and_unknown_original_responsibili
             state.abort_authorizations, 0,
             "normal success never sends Abort"
         );
-        assert!(!r.f.core.facts().attempts().next().unwrap().cleanup_complete);
+        assert!(!r.f.core.facts().attempt().cleanup_complete);
         if let Some(issue) = peer_issue {
             if mode == 1 {
                 // Withdrawal did not turn DefinitelyUnsent into an invented
@@ -238,7 +234,7 @@ fn eof_and_success_seal_still_wait_for_the_original_required_establish_receipt()
 }
 
 fn admission_refusal(
-    r: &mut RecoveryFixture,
+    r: &mut AttemptFixture,
     p: ParticipationRef,
     mode: usize,
     tag: u8,
@@ -485,143 +481,6 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
 }
 
 #[test]
-fn one_schema_receipt_survives_a_to_b_recovery_and_empty_b_eof() {
-    use novarocks_logical_execution::facts::LogicalSchemaState;
-    let mut r = RecoveryFixture::new(LogicalOutputMode::ResultStream);
-    r.establish_initial(AttemptIssueSettlement::TransportUnknown);
-    r.f.finished_root();
-    r.relay(
-        activation(1),
-        RelayRequest::OpenDelivery {
-            root: root(1),
-            carrier: carrier(false),
-        },
-    );
-    let schema = r.f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::WriteSchema { .. })
-        )
-    });
-    r.f.ack(
-        schema.action,
-        ActionResult::Consumer(ConsumerFact::SchemaWritten),
-    );
-    assert_eq!(r.f.core.facts().schema(), LogicalSchemaState::Done);
-    let first = backend_failure(1, "A failed after the one original schema receipt");
-    r.fail(activation(1), first.clone());
-    let (dispatch, _) = r.prepare(roster(2));
-    let grants = dispatch
-        .replacement
-        .iter()
-        .enumerate()
-        .map(|(i, p)| admission(*p, 70 + i as u8, 1000))
-        .collect::<Vec<_>>();
-    r.f.now = at(10);
-    r.qualify(&dispatch, grants.clone(), at(5));
-    let (b, inherited) = r.activate(&dispatch);
-    assert_eq!(inherited.len(), 2);
-    for (i, grant) in grants.iter().enumerate() {
-        let issued = r.issue(b, grant.request.participation(), *grant, 70 + i as u8);
-        r.settle(issued, AttemptIssueSettlement::TransportOwned)
-            .unwrap();
-        r.settle(
-            issued,
-            AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-        )
-        .unwrap();
-    }
-    let status = TaskStatus::try_new(
-        root(2),
-        TaskStatusVersion::new(6).unwrap(),
-        TaskState::Finished,
-        None,
-        TaskOutputFacts::new(true),
-    )
-    .unwrap();
-    r.send_port(
-        b,
-        AttemptToLogicalBody::RootStatus(Box::new(
-            novarocks_coordination_types::AttemptRootProjection {
-                status,
-                failure: novarocks_coordination_types::AttemptRootFailure::None,
-            },
-        )),
-    );
-    r.relay(
-        b,
-        RelayRequest::OpenDelivery {
-            root: root(2),
-            carrier: carrier(false),
-        },
-    );
-    assert_eq!(r.f.core.facts().schema(), LogicalSchemaState::Done);
-    assert!(!r.f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Consumer(ConsumerEffect::WriteSchema { .. })
-    )));
-    assert!(
-        !r.f.core.facts().output_visible(),
-        "empty B has no visible data packet"
-    );
-    r.relay(
-        b,
-        RelayRequest::EndConsumed {
-            root: root(2),
-            end: end(0, 0),
-            accepted_packets: 0,
-            delivered_through: None,
-        },
-    );
-    let seal = r.f.take(|bdy| {
-        matches!(
-            bdy, LogicalEffectBody::AttemptPort(p)
-                if p.activation == b && matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
-        )
-    });
-    let LogicalEffectBody::AttemptPort(seal) = seal.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::SealRequest { token } = seal.body else {
-        unreachable!()
-    };
-    r.send_port(
-        b,
-        AttemptToLogicalBody::SealResult {
-            token,
-            result: Ok(Arc::from([])),
-        },
-    );
-    commit_end(&mut r);
-    let enqueue = r.f.take(|bdy| matches!(
-        bdy, LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { activation }) if *activation == b
-    ));
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Succeeded)
-    );
-    r.f.ack(
-        enqueue.action,
-        ActionResult::Consumer(ConsumerFact::EndSettled),
-    );
-    assert_eq!(
-        r.f.core.facts().conclusion(),
-        Some(LogicalConclusion::Succeeded)
-    );
-    assert_eq!(r.f.core.facts().schema(), LogicalSchemaState::Done);
-    assert!(r.f.core.facts().failure().is_none());
-    assert_eq!(
-        r.f.core
-            .facts()
-            .attempts()
-            .find(|a| a.activation == activation(1))
-            .unwrap()
-            .accepted_failure,
-        Some(first.input()),
-    );
-}
-
-#[test]
 fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
     use novarocks_coordination_types::{
         ExecutionFailureInput, QueryFailureReason, SelectedTaskTermination,
@@ -653,10 +512,7 @@ fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
         Some(LogicalConclusion::Failed)
     );
     assert_eq!(r.f.core.facts().failure(), Some(original.error()));
-    assert_eq!(
-        r.f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&input),
-    );
+    assert_eq!(r.f.core.facts().attempt().accepted_failure, Some(&input),);
     assert_eq!(
         r.f.effects
             .iter()
@@ -668,4 +524,169 @@ fn current_establish_refusal_waits_for_original_authoritative_task_terminal() {
         vec![original.error()],
     );
     no_end(&r);
+}
+
+fn published_result_errors(
+    r: &AttemptFixture,
+) -> Vec<novarocks_coordination_types::QueryExecutionError> {
+    r.f.effects
+        .iter()
+        .filter_map(|effect| match &effect.body {
+            LogicalEffectBody::Consumer(ConsumerEffect::PublishFailure(error)) => {
+                Some(error.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn one_bounded_turn(r: &mut AttemptFixture, input: LogicalInput, units: usize) {
+    struct Limited(usize);
+    impl StepBudget for Limited {
+        fn charge(&mut self, n: usize) -> bool {
+            if self.0 < n {
+                false
+            } else {
+                self.0 -= n;
+                true
+            }
+        }
+    }
+    #[derive(Default)]
+    struct Collected(Vec<LogicalEffect>);
+    impl EffectSink for Collected {
+        fn emit(&mut self, effect: LogicalEffect) {
+            self.0.push(effect);
+        }
+    }
+    let mut out = Collected::default();
+    r.f.core
+        .handle(r.f.now, input, &mut Limited(units), &mut out)
+        .unwrap();
+    assert!(out.0.len() <= units);
+    r.f.effects.extend(out.0);
+    r.f.core.check_invariants().unwrap();
+}
+fn mandatory_failure() -> novarocks_coordination_types::QueryExecutionError {
+    novarocks_logical_execution::failure::query_failure(
+        novarocks_coordination_types::QueryFailureReason::PreparationProtocol,
+        "original mandatory supervision operation failed",
+    )
+}
+#[test]
+fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obligation() {
+    let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
+    r.establish_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+    let status = TaskStatus::try_new(
+        root(1),
+        TaskStatusVersion::new(6).unwrap(),
+        TaskState::Finished,
+        None,
+        TaskOutputFacts::new(true),
+    )
+    .unwrap();
+    r.send_port(
+        activation(1),
+        AttemptToLogicalBody::RootStatus(Box::new(
+            novarocks_coordination_types::AttemptRootProjection {
+                status,
+                failure: novarocks_coordination_types::AttemptRootFailure::None,
+            },
+        )),
+    );
+    r.relay(
+        activation(1),
+        RelayRequest::OpenDelivery {
+            root: root(1),
+            carrier: carrier(false),
+        },
+    );
+    let schema = r.f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Consumer(ConsumerEffect::WriteSchema { .. })
+        )
+    });
+    r.f.ack(
+        schema.action,
+        ActionResult::Consumer(ConsumerFact::SchemaWritten),
+    );
+    r.relay(
+        activation(1),
+        RelayRequest::EndConsumed {
+            root: root(1),
+            end: end(0, 0),
+            accepted_packets: 0,
+            delivered_through: None,
+        },
+    );
+    let seal=r.f.take(|b|matches!(b,LogicalEffectBody::AttemptPort(message)if matches!(message.body,LogicalToAttemptBody::SealRequest{..})));
+    let LogicalEffectBody::AttemptPort(message) = seal.body else {
+        unreachable!()
+    };
+    let LogicalToAttemptBody::SealRequest { token } = message.body else {
+        unreachable!()
+    };
+    r.send_port(
+        activation(1),
+        AttemptToLogicalBody::SealResult {
+            token,
+            result: Ok(Arc::from([])),
+        },
+    );
+    let slot = r.f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
+        )
+    });
+    one_bounded_turn(
+        &mut r,
+        LogicalInput::ActionResult {
+            action: slot.action,
+            result: ActionResult::Consumer(ConsumerFact::EndSlotReady),
+        },
+        1,
+    );
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
+    );
+    assert!(!r.f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+    )));
+    let record = r.f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::RecordStreamingSuccess { .. })
+        )
+    });
+    let error = mandatory_failure();
+    r.f.ack(
+        record.action,
+        ActionResult::Backend(BackendFact::Failed {
+            execution: activation(1).execution(),
+            failure: FailureReport {
+                error: error.clone(),
+                original_attempt_failure: None,
+            },
+        }),
+    );
+    let enqueue=r.f.take(|b|matches!(b,LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd{activation:a})if *a==activation(1)));
+    r.f.ack(
+        enqueue.action,
+        ActionResult::Consumer(ConsumerFact::EndSettled),
+    );
+    r.f.exit(slot.action);
+    assert_eq!(
+        r.f.core.facts().conclusion(),
+        Some(LogicalConclusion::Succeeded)
+    );
+    assert!(r.f.core.facts().failure().is_none());
+    assert_eq!(r.f.core.facts().supervision_failure(), Some(&error));
+    assert!(published_result_errors(&r).is_empty());
+    assert!(!r.f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+    )));
 }

@@ -110,7 +110,7 @@ fn finished_backend_completed_and_local_end_cannot_replace_original_success_seal
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(original.error()));
     assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
+        f.core.facts().attempt().accepted_failure,
         Some(original.input())
     );
     no_success(&f);
@@ -216,10 +216,7 @@ fn authoritative_attempt_failure_latched_before_seal_refusal_keeps_original_task
         f.core.facts().failure().unwrap().execution_failure(),
         Some(&original)
     );
-    assert_eq!(
-        f.core.facts().attempts().next().unwrap().accepted_failure,
-        Some(&original)
-    );
+    assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
     no_success(&f);
 }
 
@@ -256,15 +253,7 @@ fn foreign_root_observation_cannot_advance_the_registered_root_or_request_succes
         original.execution_failure().unwrap().fact().reason().code(),
         99
     );
-    assert!(
-        f.core
-            .facts()
-            .attempts()
-            .next()
-            .unwrap()
-            .root_projection
-            .is_none()
-    );
+    assert!(f.core.facts().attempt().root_projection.is_none());
     f.relay(RelayRequest::OpenDelivery {
         root: root(1),
         carrier: carrier(false),

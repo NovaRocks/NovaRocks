@@ -19,8 +19,8 @@
 
 use super::*;
 use crate::catalog::publication::EvidenceContext;
-use crate::catalog::publication_dispatch::{PreparationFailure, PreparationResult};
-use crate::commit::attempt::observation::{DispatchEvidence, ProtocolObservation};
+use crate::catalog::publication_send::{PreparationFailure, PreparationResult};
+use crate::commit::attempt::observation::{CatalogSendEvidence, ProtocolObservation};
 use crate::commit::publication_descriptor::{
     PublicationDescriptor, RecoveryBinding, RecoveryPrincipalScope,
 };
@@ -225,12 +225,12 @@ impl PreparedRestMutation {
     }
 
     /// Starts no new session/auth request and serializes no request data.
-    pub(crate) async fn dispatch(
+    pub(crate) async fn send(
         self,
         context: EvidenceContext,
     ) -> Result<PreparedRestOutcome, novarocks_connector_types::ConnectorError> {
         // First publication is independent of statement cancellation after
-        // dispatch. A nested necessary publication retains its phase's own
+        // send. A nested necessary publication retains its phase's own
         // stop and the deadline already bounded by the original journal.
         let stop = if self
             .original
@@ -273,27 +273,27 @@ impl PreparedRestMutation {
 
 pub(crate) struct PreparedRestOutcome {
     pub evidence: RestEvidence,
-    pub stage: DispatchStage,
+    pub stage: RestSendStage,
     pub document: Option<Vec<u8>>,
 }
 impl PreparedRestOutcome {
     /// Mapping is a mechanism observation, not a retryable-error inference.
-    pub(crate) fn dispatch_evidence(&self) -> DispatchEvidence {
+    pub(crate) fn send_evidence(&self) -> CatalogSendEvidence {
         use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind,
         };
         let observation = match &self.stage {
-            DispatchStage::NotWritten(_) => ProtocolObservation {
+            RestSendStage::NotWritten(_) => ProtocolObservation {
                 adapter: "rest",
                 stage: "not-written",
                 ..Default::default()
             },
-            DispatchStage::WrittenNoStatus(_) => ProtocolObservation {
+            RestSendStage::WrittenNoStatus(_) => ProtocolObservation {
                 adapter: "rest",
                 stage: "written-no-status",
                 ..Default::default()
             },
-            DispatchStage::Status { code, header_names } => ProtocolObservation {
+            RestSendStage::Status { code, header_names } => ProtocolObservation {
                 adapter: "rest",
                 stage: "status",
                 status_code: Some(*code),
@@ -304,11 +304,11 @@ impl PreparedRestOutcome {
             },
         };
         match &self.evidence {
-            RestEvidence::NotDispatched { kind, .. } => DispatchEvidence::NotDispatched {
+            RestEvidence::NotSent { kind, .. } => CatalogSendEvidence::NotSent {
                 failure: ConnectorMutationFailure::new(*kind, self.evidence.message()),
             },
             RestEvidence::Rejected { .. } | RestEvidence::RejectedStagedTableExists(_) => {
-                DispatchEvidence::Rejected {
+                CatalogSendEvidence::Rejected {
                     failure: self
                         .evidence
                         .failure()
@@ -316,7 +316,7 @@ impl PreparedRestOutcome {
                     observation,
                 }
             }
-            RestEvidence::Unknown { diagnosis } => DispatchEvidence::Unknown {
+            RestEvidence::Unknown { diagnosis } => CatalogSendEvidence::Unknown {
                 failure: ConnectorMutationFailure::new(
                     if matches!(
                         diagnosis.reason,
@@ -344,7 +344,7 @@ impl PreparedRestOutcome {
                 }
                 proof.metadata_location = receipt.metadata_location.as_deref().map(Arc::from);
                 proof.metadata_predecessor = receipt.metadata_predecessor.clone();
-                DispatchEvidence::Applied { proof }
+                CatalogSendEvidence::Applied { proof }
             }
         }
     }
@@ -431,7 +431,7 @@ mod tests {
             ..Default::default()
         };
         let granted = policy.begin_evidence(&preparation).unwrap();
-        let task = tokio::spawn(prepared.dispatch(granted));
+        let task = tokio::spawn(prepared.send(granted));
         tokio::time::timeout(Duration::from_secs(1), async {
             while server.count("POST", "/v1/namespaces/db/tables/t") == 0 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -442,8 +442,8 @@ mod tests {
         stop.request_stop();
         let outcome = task.await.unwrap().unwrap();
         assert!(matches!(
-            outcome.dispatch_evidence(),
-            DispatchEvidence::Applied { .. }
+            outcome.send_evidence(),
+            CatalogSendEvidence::Applied { .. }
         ));
         let requests = server.requests_to("POST", "/v1/namespaces/db/tables/t");
         assert_eq!(requests.len(), 1);
@@ -490,12 +490,12 @@ mod tests {
                 ..Default::default()
             };
             let outcome = prepared
-                .dispatch(policy.begin_evidence(&preparation).unwrap())
+                .send(policy.begin_evidence(&preparation).unwrap())
                 .await
                 .unwrap();
             assert!(matches!(
-                outcome.dispatch_evidence(),
-                DispatchEvidence::Unknown { .. }
+                outcome.send_evidence(),
+                CatalogSendEvidence::Unknown { .. }
             ));
             let requests = server.requests_to("POST", "/v1/namespaces/db/tables/t");
             assert_eq!(requests.len(), 1);
@@ -599,7 +599,7 @@ mod tests {
             .unwrap();
         assert!(matches!(
             prepared,
-            crate::catalog::publication_dispatch::PreparedPublication::NoOp
+            crate::catalog::publication_send::PreparedPublication::NoOp
         ));
         let error = owner
             .prepare_frozen_publication(

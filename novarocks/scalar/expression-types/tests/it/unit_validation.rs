@@ -247,7 +247,7 @@ fn control_expansion_requires_exact_wrappers_and_ownership() {
     let branch = |left, right| ExprKind::FunctionCall {
         function: BoundFunction::from_exact_signature(
             comparison.function_id(),
-            FunctionOverloadId::try_new(comparison.comparison_overload_text().unwrap()).unwrap(),
+            comparison.comparison_overload().unwrap(),
             FunctionKind::Scalar,
             TypedFactSlice::from_pure_boxed(Box::from([
                 FunctionArgumentType::Value(boolean(false)),

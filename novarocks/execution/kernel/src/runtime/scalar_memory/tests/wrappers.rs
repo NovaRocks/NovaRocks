@@ -138,7 +138,7 @@ fn runtime_scalar_memory_actual_three_sources_use_same_wrapper_arguments_and_emp
                 .unwrap()
                 .requests_for(selection, &arguments)
                 .unwrap();
-            assert!(facts.requests() > 0);
+            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
 
             let selected = call_scalar(
                 &mut RuntimeScalarMemoryScope::new(&control),
@@ -355,7 +355,15 @@ fn runtime_scalar_memory_actual_bitwise_bigint_sources_keep_exact_arity_mapping_
                 .unwrap()
                 .requests_for(selection, arguments)
                 .unwrap();
-            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 7 });
+            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+            assert_eq!(
+                facts,
+                instance
+                    .invocation_resource_profile()
+                    .unwrap()
+                    .requests(selection.len())
+                    .unwrap()
+            );
 
             let selected = call_scalar(
                 &mut RuntimeScalarMemoryScope::new(&control),
@@ -448,7 +456,15 @@ fn runtime_scalar_memory_actual_nine_narrow_sources_keep_original_mapping_and_su
                     .unwrap()
                     .requests_for(selection, &arguments)
                     .unwrap();
-                assert_eq!(facts.requests(), if rows == 0 { 6 } else { 12 });
+                assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+                assert_eq!(
+                    facts,
+                    instance
+                        .invocation_resource_profile()
+                        .unwrap()
+                        .requests(selection.len())
+                        .unwrap()
+                );
 
                 let selected = call_scalar(
                     &mut RuntimeScalarMemoryScope::new(&control),
@@ -490,15 +506,57 @@ fn runtime_scalar_memory_actual_nine_narrow_sources_keep_original_mapping_and_su
 }
 
 #[test]
-fn runtime_scalar_memory_uncovered_original_source_has_no_host_substitution() {
+fn runtime_scalar_memory_abs_preflights_the_primitive_builder_and_row_errors() {
     use arrow::{
         array::{ArrayRef, Int64Array},
         datatypes::DataType,
     };
     use novarocks_scalar_types::FunctionValueType;
-    let control = control(None, Arc::default());
-    // ABS remains an installed scalar without the call-scoped memory profile.
+    let binding = bound();
+    let control = control(Some(&binding), Arc::default());
     let mut instance = actual_scalar("abs", &[FunctionValueType::new(DataType::Int64, true)]);
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![Some(-14), Some(i64::MIN), None]));
+    let arguments = [EvaluatedArgument::Column(&values)];
+    let selection = Selection::all(3);
+    let profile = instance.invocation_resource_profile().unwrap();
+    let facts = profile.requests_for(selection, &arguments).unwrap();
+    assert_eq!(facts, profile.requests(3).unwrap());
+    assert_eq!(facts.requests(), 13);
+    let selected = call_scalar(
+        &mut RuntimeScalarMemoryScope::new(&control),
+        &mut instance,
+        selection,
+        &arguments,
+        &control,
+    )
+    .unwrap();
+    assert_eq!(selected.errors().len(), 1);
+    assert_eq!(selected.errors()[0].selected_ordinal(), 1);
+    assert_eq!(
+        selected
+            .values()
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [Some(14), None, None]
+    );
+}
+
+#[test]
+fn runtime_scalar_memory_uncovered_original_source_has_no_host_substitution() {
+    use arrow::{
+        array::{ArrayRef, Int64Array, StringViewArray},
+        datatypes::DataType,
+    };
+    use novarocks_scalar_types::FunctionValueType;
+    let control = control(None, Arc::default());
+    // Variable-width text output has no primitive builder profile.
+    let mut instance = actual_scalar(
+        "format_number",
+        &[FunctionValueType::new(DataType::Int64, true)],
+    );
     assert!(instance.invocation_resource_profile().is_none());
     let values: ArrayRef = Arc::new(Int64Array::from(vec![Some(-14)]));
     let arguments = [EvaluatedArgument::Column(&values)];
@@ -515,10 +573,10 @@ fn runtime_scalar_memory_uncovered_original_source_has_no_host_substitution() {
         selected
             .values()
             .as_any()
-            .downcast_ref::<Int64Array>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),
-        vec![Some(14)]
+        vec![Some("-14")]
     );
 }

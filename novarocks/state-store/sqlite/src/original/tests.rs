@@ -21,9 +21,9 @@ use novarocks_query::cpu::{
     ExecutorOriginalJob, JobExitFailure, OriginalJobSubmitter, WorkerClaim,
 };
 use novarocks_state_store::{
-    AttemptOutcome, CommitOutcome, Key, Precondition, StateStore, StateStoreBlockingOrigin,
-    StateStoreExecutionPort, StateStoreOpenRequest, StateStoreOriginalOpen,
-    StateStoreProviderFactory, StateStoreProviderInstance, Value,
+    AttemptOutcome, CommitObservationState, CommitOutcome, Key, Precondition, StateStore,
+    StateStoreBlockingOrigin, StateStoreExecutionPort, StateStoreOpenRequest,
+    StateStoreOriginalOpen, StateStoreProviderFactory, StateStoreProviderInstance, Value,
 };
 use std::{
     future::Future,
@@ -562,8 +562,16 @@ async fn marked_never_published_commit_settles_only_after_same_rollback_actual_e
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
+    assert_eq!(
+        observation.publication_state().unwrap(),
+        CommitObservationState::NotYetWritten
+    );
     let prepared = rig.prepare_next();
     assert_eq!(prepared.request.phase, Phase::Commit);
+    assert_eq!(
+        observation.publication_state().unwrap(),
+        CommitObservationState::WritePossible
+    );
     assert_eq!(
         observation.outcome().await.unwrap(),
         AttemptOutcome::Unresolved
@@ -571,12 +579,20 @@ async fn marked_never_published_commit_settles_only_after_same_rollback_actual_e
     prepared.withdraw();
     // A normal unpublished return is not itself a connection-close proof.
     assert_eq!(
+        observation.publication_state().unwrap(),
+        CommitObservationState::WritePossible
+    );
+    assert_eq!(
         observation.outcome().await.unwrap(),
         AttemptOutcome::Unresolved
     );
     let close = rig.prepare_next();
     assert_eq!(close.request.phase, Phase::Close);
     close.publish(&rig.executor).await;
+    assert_eq!(
+        observation.publication_state().unwrap(),
+        CommitObservationState::Terminal(AttemptOutcome::NotCommitted)
+    );
     assert_eq!(
         observation.outcome().await.unwrap(),
         AttemptOutcome::NotCommitted
@@ -1070,7 +1086,7 @@ async fn external_observation_cannot_drop_evidence_connection_outside_close_work
     let mut instance = crate::provider::instance_from_store(descriptor, value_store);
     let external = instance.state_store().unwrap();
     let (attempt, observation) = external.attempts().reserve().unwrap();
-    attempt.cancel_before_dispatch().unwrap();
+    attempt.cancel_before_write().unwrap();
     drop(attempt);
     let scope = instance.blocking_instance_scope().unwrap();
     let rig = Rig::new(StateStoreBlockingOrigin::Instance(scope));

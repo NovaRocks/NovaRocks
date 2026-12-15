@@ -68,6 +68,7 @@ impl RenewSchedule {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn conservative_expiry(self) -> MonotonicInstant {
         self.conservative_expiry
     }

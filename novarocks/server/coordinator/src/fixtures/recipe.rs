@@ -878,20 +878,10 @@ impl DormantAttemptOwner for RecipeDormant {
     fn eligible_backends(&self) -> &[WorkerProcessId] {
         &self.eligible
     }
-    fn poll_bind_qualification(
-        &mut self,
-        _schedule: &AttemptSchedule,
-        _cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AttemptActivationFailure>> {
-        panic!("no-recovery protocol recipe cannot request replacement qualification")
-    }
     fn activate<'a>(
         &'a mut self,
         activation: novarocks_coordination_types::AttemptActivationIdentity,
         actual: &'a AttemptSchedule,
-        replacements: Option<
-            Box<[novarocks_query::coordination::ReplacementWorkerAdmissionEvidence]>,
-        >,
         cancellation: CancellationView,
     ) -> AttemptActivationFuture<'a> {
         self.observation
@@ -899,7 +889,6 @@ impl DormantAttemptOwner for RecipeDormant {
             .fetch_add(1, Ordering::AcqRel);
         let observation = self.observation.clone();
         let inner = Box::pin(async move {
-            assert!(replacements.is_none());
             assert_eq!(actual.execution(), activation.execution());
             let fragment_id = self.root.fragment_id();
             let kind = self.root.kind();
@@ -1216,7 +1205,6 @@ impl DormantAttemptOwner for RecipeDormant {
                     original_exit: &mut self.original_exit,
                     prepared,
                     establish: &mut establish_preparation,
-                    replacements: None,
                     subscriptions: staged,
                     authority: self.authority.clone(),
                     results: diagnostic_results,
@@ -1371,7 +1359,6 @@ pub(crate) fn count_description() -> (
         Vec::new(),
         output,
         ExecutionEffect::None,
-        novarocks_coordination_types::RecoveryMode::NoRecovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -1454,7 +1441,6 @@ fn manual_process_with_observation_budget(
         clock,
         observation,
         host_observation,
-        unresolved_replacements: Mutex::new(BTreeMap::new()),
     }
 }
 
@@ -1552,11 +1538,7 @@ fn original_recipe_supervisor_config(
     let config = LogicalExecutionSupervisorConfig::new(
         NonZeroUsize::MIN,
         NonZeroUsize::MIN,
-        LogicalExecutionRowsConfig::new(
-            NonZeroUsize::MIN,
-            std::num::NonZeroU32::new(1).unwrap(),
-            Duration::from_secs(5),
-        ),
+        LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     );
     match budgets {
         Some((diagnostics, remote)) => config
@@ -1734,10 +1716,6 @@ pub(crate) fn install_original_recipe_with_initial<O>(
     initial: crate::query_execution::logical_execution::InitialComputationReservation,
     storage: Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
 ) -> (ActualLogicalCase, BackendSourceCohort, O) {
-    assert_eq!(
-        originals.description.recovery(),
-        novarocks_coordination_types::RecoveryMode::NoRecovery
-    );
     let original_credentials = initial.credentials();
     original_credentials.verify_storage(&storage).unwrap();
     let execution = original_credentials.execution();
@@ -1861,7 +1839,7 @@ fn install_original_recipe_parts<O>(
         fixture_observation_budget,
         original_exit: None,
     });
-    let request = novarocks_query::api::QueryExecutionRequest::bind(description, None, recipe)
+    let request = novarocks_query::api::QueryExecutionRequest::bind(description, recipe)
         .with_result_capacity(result_binding)
         .unwrap()
         .with_internal_consumer(consumer)

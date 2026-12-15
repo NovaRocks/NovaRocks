@@ -40,6 +40,23 @@ impl fmt::Debug for CoordinatorDialReservation {
 }
 
 impl RpcTransportAdmission {
+    /// Wait before starting the network connect timer. Physical pressure
+    /// belongs to the caller's original deadline, not the DNS/TCP/TLS budget.
+    pub async fn reserve_coordinator_dial(
+        &self,
+        lane: CoordinatorRpcLane,
+    ) -> std::io::Result<CoordinatorDialReservation> {
+        if self.role() != TransportRole::Coordinator {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let original = self.coordinator_dial(lane).await?;
+        Ok(CoordinatorDialReservation {
+            original,
+            admission: self.clone(),
+            lane,
+        })
+    }
+
     /// Take the original physical and handshake positions without waiting or
     /// IO. Call outside every State/cache/receiver lock: the original author
     /// publishes observer transitions and permit Drop may wake another task.
@@ -73,14 +90,10 @@ impl RpcTransportAdmission {
 }
 
 impl CoordinatorDialReservation {
-    /// MOVE the exact original holder into Tonic's connector. The first call
-    /// does not acquire again; reconnect uses the same original author and
-    /// refuses immediately if no local position exists. No hidden local wait,
-    /// extra queue, shared first-holder cell, timer, or task is installed here.
-    ///
-    /// The original stage/process owner must retain the real connect future.
-    /// The connector's URI is still only Tonic's origin; the supplied typed
-    /// RpcEndpointConnector owns DNS/TLS/authenticated endpoint semantics.
+    /// Move the original physical and handshake positions into the first
+    /// connection. Reconnects use fresh positions from the same admission,
+    /// waiting on actual releases until the connector is cancelled or closed.
+    /// The typed connector continues to own DNS and TLS.
     pub fn into_connector(
         self,
         connector: novarocks_rpc_trust::RpcEndpointConnector,
@@ -103,15 +116,13 @@ impl CoordinatorDialReservation {
         // can duplicate the first qualification. Tonic does not need Clone.
         tower::service_fn(move |_| {
             let connector = connector.clone();
-            let original = match first.take() {
-                Some(original) => Ok(original),
-                None => admission.try_dial_lane(lane).map_err(|error| {
-                    std::io::Error::new(error.kind(), "RPC dial admission refused")
-                }),
-            };
+            let original = first.take();
             let admission = admission.clone();
             async move {
-                let original = original?;
+                let original = match original {
+                    Some(holder) => holder,
+                    None => admission.coordinator_dial(lane).await?,
+                };
                 // Original Semaphore::close prevents new reconnect holders.
                 // A first holder reserved before close is checked again before
                 // starting IO. A later close does not counterfeit its exit.

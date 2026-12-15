@@ -969,14 +969,14 @@ impl WritePublicationVerdict {
         }
     }
 }
-pub(super) struct WritePublicationDispatch {
+pub(super) struct WritePublicationSend {
     pub(super) outcome: WritePublicationVerdict,
     pub(super) cleanup: Option<(
         IcebergCommitOperation,
         PublicationJournal<ConnectorWriteReceipt>,
     )>,
 }
-impl WritePublicationDispatch {
+impl WritePublicationSend {
     fn settled(outcome: ExternalMutationOutcome<ConnectorWriteReceipt>) -> Self {
         Self {
             outcome: WritePublicationVerdict::from_outcome(outcome),
@@ -1090,14 +1090,14 @@ impl IcebergWriteSessionControl {
         })
     }
 
-    pub(super) async fn dispatch_operation_async(
+    pub(super) async fn send_operation_async(
         &self,
         handle: &IcebergWriteCommitSession,
         prepared: ReceivedOperation<'_>,
         statistics: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
         publishes_documents: bool,
         context: &ConnectorRequestContext,
-    ) -> WritePublicationDispatch {
+    ) -> WritePublicationSend {
         let ReceivedOperation {
             operation,
             journal,
@@ -1118,7 +1118,7 @@ impl IcebergWriteSessionControl {
                 } else {
                     error
                 };
-                return WritePublicationDispatch::settled(
+                return WritePublicationSend::settled(
                     self.reject_operation(handle, &operation, error).await,
                 );
             }
@@ -1131,7 +1131,7 @@ impl IcebergWriteSessionControl {
             match recipe.preparer(&operation) {
                 Ok(data) => Some(data),
                 Err(error) => {
-                    return WritePublicationDispatch::settled(
+                    return WritePublicationSend::settled(
                         self.reject_operation(handle, &operation, error).await,
                     );
                 }
@@ -1140,7 +1140,7 @@ impl IcebergWriteSessionControl {
         let policy = match RetryPolicy::from_properties(recipe.source.properties()) {
             Ok(policy) => policy,
             Err(error) => {
-                return WritePublicationDispatch::settled(
+                return WritePublicationSend::settled(
                     self.reject_operation(handle, &operation, format_error_to_connector(error))
                         .await,
                 );
@@ -1150,7 +1150,7 @@ impl IcebergWriteSessionControl {
             match RecoveryTemplate::from_handle(&self.descriptor, self.key.incarnation, handle) {
                 Ok(template) => template,
                 Err(error) => {
-                    return WritePublicationDispatch::settled(
+                    return WritePublicationSend::settled(
                         self.reject_operation(handle, &operation, error).await,
                     );
                 }
@@ -1222,17 +1222,14 @@ impl IcebergWriteSessionControl {
                 .runtime()
                 .observe_preparation_async(
                     recipe.intent(&run_operation),
-                    attempt::before_dispatch_failure,
+                    attempt::before_send_failure,
                 )
                 .await
             {
                 Ok(intent) => intent,
                 Err(error) => {
-                    return attempt::rejected(
-                        &run_operation,
-                        attempt::before_dispatch_failure(&error),
-                    )
-                    .await;
+                    return attempt::rejected(&run_operation, attempt::before_send_failure(&error))
+                        .await;
                 }
             };
             let leading = recipe.leading_stage();
@@ -1277,7 +1274,7 @@ impl IcebergWriteSessionControl {
                     ));
                     return attempt::rejected(
                         &run_operation,
-                        attempt::before_dispatch_failure(&failure),
+                        attempt::before_send_failure(&failure),
                     )
                     .await;
                 };
@@ -1312,7 +1309,7 @@ impl IcebergWriteSessionControl {
             .await
         }
         .await;
-        // Before the first dispatch entry exists, the session itself retains
+        // Before the first send entry exists, the session itself retains
         // the complete original cleanup report. Nothing is encoded into a
         // second replay/terminal map, and no object list is reconstructed.
         let mut outcome = if journal.current_entry().is_none() {
@@ -1322,7 +1319,7 @@ impl IcebergWriteSessionControl {
                 crate::commit::model::PublicationOutcome::KnownUncommitted(failure) => {
                     WritePublicationVerdict::KnownUncommitted { failure, cleanup }
                 }
-                _ => unreachable!("publication without a dispatch entry is uncommitted"),
+                _ => unreachable!("publication without a send entry is uncommitted"),
             }
         } else {
             match journal.project_retained_committed_frontier(report) {
@@ -1348,7 +1345,7 @@ impl IcebergWriteSessionControl {
             && let Err(error) = handle.retain_recovery_evidence(evidence)
         {
             // A local custody error cannot erase the journal's original
-            // dispatch fact. Unknown retains its existing checked evidence.
+            // send fact. Unknown retains its existing checked evidence.
             match &mut outcome {
                 WritePublicationVerdict::KnownCommitted { finalization, .. } => {
                     *finalization = add_finalization_failure(finalization.clone(), error.message());
@@ -1366,7 +1363,7 @@ impl IcebergWriteSessionControl {
             mut finalization,
         } = outcome
         else {
-            return WritePublicationDispatch {
+            return WritePublicationSend {
                 outcome,
                 cleanup: None,
             };
@@ -1425,7 +1422,7 @@ impl IcebergWriteSessionControl {
         if let Some(entry) = journal.current_entry() {
             journal.record_entry_finalization(entry, finalization.clone());
         }
-        WritePublicationDispatch {
+        WritePublicationSend {
             outcome: WritePublicationVerdict::KnownCommitted {
                 cleanup,
                 effect,
@@ -1536,7 +1533,7 @@ impl IcebergWriteSessionControl {
         self.reject_operation_failure(
             handle,
             operation,
-            attempt::before_dispatch_failure(&format_error(error)),
+            attempt::before_send_failure(&format_error(error)),
         )
         .await
     }
@@ -1579,7 +1576,7 @@ pub(super) struct RecoveryPayload {
     metadata_location: String,
     published_snapshot_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) keyed_selection: Option<crate::commit::mv_dispatch::KeyedSnapshotSelection>,
+    pub(super) keyed_selection: Option<crate::commit::mv_send::KeyedSnapshotSelection>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -1669,7 +1666,7 @@ impl RecoveryTemplate {
                 "Recovery envelope target differs from its frozen request",
             ));
         }
-        let keyed_selection = crate::commit::mv_dispatch::KeyedSnapshotSelection::frozen(request)
+        let keyed_selection = crate::commit::mv_send::KeyedSnapshotSelection::frozen(request)
             .map_err(format_error_to_connector)?;
         if self.document_record_digest.is_some() && keyed_selection.is_none() {
             return Err(corrupt(
@@ -1926,7 +1923,7 @@ mod recovery_tests {
 
     struct TestPublisher<'a> {
         fixture: &'a Fixture,
-        dispatches: AtomicUsize,
+        sends: AtomicUsize,
         checked: Mutex<Option<ExternalMutationEvidence>>,
         commit: bool,
     }
@@ -1957,8 +1954,8 @@ mod recovery_tests {
             );
             Ok(())
         }
-        async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-            self.dispatches.fetch_add(1, Ordering::SeqCst);
+        async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+            self.sends.fetch_add(1, Ordering::SeqCst);
             if self.commit {
                 return CatalogOutcome::committed(
                     CommitProof::applied(request.ref_snapshot_after(request.target_ref())),
@@ -1974,7 +1971,7 @@ mod recovery_tests {
     fn publisher(fixture: &Fixture) -> TestPublisher<'_> {
         TestPublisher {
             fixture,
-            dispatches: AtomicUsize::new(0),
+            sends: AtomicUsize::new(0),
             checked: Mutex::new(None),
             commit: false,
         }
@@ -1999,7 +1996,7 @@ mod recovery_tests {
             matches!(report.publication, PublicationOutcome::Committed(_)),
             "{report:?}"
         );
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         let checked = publisher.checked.lock().unwrap().clone().unwrap();
         assert!(
             checked.provider_payload().len()
@@ -2134,7 +2131,7 @@ mod recovery_tests {
             report.publication,
             PublicationOutcome::Unknown { .. }
         ));
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert!(matches!(report.cleanup, IcebergCleanupReport::NotAttempted));
         let evidence = publisher.checked.lock().unwrap().clone().unwrap();
         let payload: RecoveryPayload = serde_json::from_slice(evidence.provider_payload()).unwrap();

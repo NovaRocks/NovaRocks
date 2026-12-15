@@ -17,10 +17,8 @@
 
 //! Coordinator-side runtime split assignment.
 //!
-//! One driver exists per execution round. It owns its split sources, its
-//! sequence spaces, and its senders; aborting a round closes all of them, and
-//! a replacement round rebuilds them from scratch under a new attempt id. No
-//! state survives a round.
+//! Aborting the original driver closes all its split sources and senders.
+//! Sequence spaces belong to the tasks of this execution.
 
 mod driver;
 mod round;

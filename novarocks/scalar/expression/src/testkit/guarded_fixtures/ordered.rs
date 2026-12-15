@@ -143,6 +143,31 @@ pub fn ordered_value_program(
                 left,
                 add_call(&mut builder, &mut authors, parse, vec![right]),
             )
+        } else if matches!(
+            scalar.data_type(),
+            DataType::LargeUtf8 | DataType::LargeBinary
+        ) {
+            // The comparison consumes views, while the input port still
+            // exercises the real sliced large-offset columns.
+            let target = scalar
+                .value_type()
+                .kind()
+                .ordinary_byte_execution_layout()
+                .unwrap();
+            let [left, right] = [left, right].map(|expr| {
+                builder
+                    .add(
+                        None,
+                        FunctionValueType::new(target.clone(), scalar.nullable()),
+                        ExprKind::Cast {
+                            expr,
+                            target: target.clone(),
+                            cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
+                        },
+                    )
+                    .unwrap()
+            });
+            (left, right)
         } else {
             (left, right)
         }

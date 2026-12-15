@@ -21,7 +21,7 @@ use super::{trino, *};
 use crate::{
     AggregateStateAllocator, DataFailureReason, SelectedValues, Selection,
     aggregate_host_allocator::HostAggregateAllocator,
-    builtin::json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view},
+    json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view},
     json_value::{self, FixedText, JsonWork, Scalar as JsonScalar},
     variant_value::{
         conversion,
@@ -300,9 +300,6 @@ pub(super) fn evaluate_fixed(
         Err(RowFailure::Data { reason, message }) => Ok(CastRowResult::RowError(
             RowDataError::with_reason(ordinal, DataFailureReason::Domain(reason), message),
         )),
-        Err(RowFailure::VariantSubscript(_)) => {
-            Err(internal("Variant CAST returned a subscript failure"))
-        }
     }
 }
 
@@ -346,8 +343,10 @@ fn fixed_value(
             Primitive::Date(days) => Ok(R::Signed(i64::from(days))),
             Primitive::String(bytes) => {
                 let text = checked_text(bytes, work)?;
-                crate::datetime_value::parse_trino_date32_observed(text.trim(), |_| work.step())?
-                    .map(|days| R::Signed(i64::from(days)))
+                let date = work.parse_text(text, |text| {
+                    crate::datetime_value::parse_trino_date32(text.trim())
+                })?;
+                date.map(|days| R::Signed(i64::from(days)))
                     .ok_or_else(conversion::bad_cast)
             }
             _ => {
@@ -476,8 +475,7 @@ fn temporal(
     use novarocks_scalar_types::PICOS_PER_DAY;
     let result = if let Primitive::String(bytes) = value {
         let text = checked_text(bytes, work)?;
-        work.flush()?;
-        let result = match ty {
+        work.parse_text(text, |text| match ty {
             TemporalType::Time(precision) => {
                 crate::temporal_value::parse_zoned_time_cast(text, precision)
                     .ok()
@@ -485,16 +483,10 @@ fn temporal(
                     .map(|(picos, _)| TemporalValue::Time(picos))
                     .ok_or_else(conversion::bad_cast)
             }
-            _ => crate::temporal_value::parse_timestamp_cast_observed::<RowFailure>(
-                text,
-                ty,
-                Some(TimeZoneKey::UTC),
-                || Ok(work.step()?),
-            )
-            .map(|parsed| parsed.value),
-        };
-        work.flush()?;
-        result?
+            _ => crate::temporal_value::parse_timestamp_cast(text, ty, Some(TimeZoneKey::UTC))
+                .map(|parsed| parsed.value)
+                .map_err(RowFailure::from),
+        })??
     } else {
         let precision = ty.precision();
         match ty {

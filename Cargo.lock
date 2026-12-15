@@ -3265,10 +3265,14 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "novarocks-conversion-functions",
  "novarocks-functions",
+ "novarocks-json-functions",
  "novarocks-numeric-functions",
+ "novarocks-scalar-types",
  "novarocks-string-functions",
  "novarocks-temporal-functions",
+ "novarocks-value-functions",
 ]
 
 [[package]]
@@ -3430,6 +3434,17 @@ name = "novarocks-control-runtime-core"
 version = "0.1.0"
 
 [[package]]
+name = "novarocks-conversion-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-coordination-types"
 version = "0.1.0"
 dependencies = [
@@ -3450,6 +3465,7 @@ dependencies = [
  "futures",
  "h2",
  "hex",
+ "loom",
  "mime",
  "novarocks-arrow-batch-codec",
  "novarocks-attempt",
@@ -3726,29 +3742,20 @@ dependencies = [
  "datasketches",
  "hashbrown 0.14.5",
  "hex",
- "hmac 0.12.1",
- "icu_casemap",
- "icu_normalizer",
  "icu_properties",
- "md-5 0.10.6",
- "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-types",
  "novarocks-failure-types",
  "novarocks-function-types",
- "novarocks-json-value-format",
  "novarocks-scalar-types",
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
  "num-traits",
- "rand 0.8.8",
  "regex",
- "regex-syntax",
  "roaring 0.10.12",
  "ryu",
  "serde",
  "serde_json",
- "sha1 0.10.6",
  "sha2 0.10.9",
  "xxhash-rust",
 ]
@@ -3833,8 +3840,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-json-value-format"
+name = "novarocks-json-functions"
 version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
 
 [[package]]
 name = "novarocks-local-compiler"
@@ -4018,9 +4031,11 @@ name = "novarocks-numeric-functions"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "rand 0.8.8",
 ]
 
 [[package]]
@@ -4533,8 +4548,19 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "base64 0.22.1",
+ "hex",
+ "hmac 0.12.1",
+ "icu_casemap",
+ "icu_normalizer",
+ "md-5 0.10.6",
+ "mur3",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "regex-syntax",
+ "sha1 0.10.6",
+ "sha2 0.10.9",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -4611,6 +4637,7 @@ version = "0.1.0"
 dependencies = [
  "arrow-array",
  "arrow-schema",
+ "arrow-select",
  "novarocks-functions",
  "novarocks-scalar-types",
 ]
@@ -4740,6 +4767,19 @@ dependencies = [
  "arrow-schema",
  "novarocks-failure-types",
  "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-value-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+ "rand 0.8.8",
 ]
 
 [[package]]

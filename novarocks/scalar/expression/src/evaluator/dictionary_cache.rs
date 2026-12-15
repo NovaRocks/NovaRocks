@@ -1318,6 +1318,32 @@ mod tests {
 
     #[test]
     fn actual_nested_projection_skips_inner_calls_after_full_hit() {
+        check_cached_projection("reverse(upper(city))", ["OLSO", "SIRAP", "EMOR"], 2, 1);
+    }
+
+    #[test]
+    fn projections_reuse_repeated_arguments_and_publish_the_same_dictionary() {
+        check_cached_projection(
+            "concat(city,city)",
+            ["oslooslo", "parisparis", "romerome"],
+            1,
+            2,
+        );
+        check_cached_projection(
+            "concat_ws(city,city,city)",
+            ["oslooslooslo", "parisparisparis", "romeromerome"],
+            1,
+            3,
+        );
+        check_cached_projection("url_encode(city)", ["oslo", "paris", "rome"], 1, 1);
+    }
+
+    fn check_cached_projection(
+        sql: &str,
+        expected_bottom: [&str; 3],
+        miss_calls: usize,
+        slot_uses: usize,
+    ) {
         use crate::testkit::{
             constant_policy,
             expression_text::{TextColumn, TextContext, type_expression_text},
@@ -1343,7 +1369,7 @@ mod tests {
             parameters: &parameters,
         };
         let text = type_expression_text(
-            "reverse(upper(city))",
+            sql,
             &[TextColumn {
                 name: "city".to_owned(),
                 value: ValueId::new(1),
@@ -1384,8 +1410,10 @@ mod tests {
             calls: 0,
         };
         let mut frozen = None;
-        let expected_bottom = ["OLSO", "SIRAP", "EMOR"];
-        for (round, keys) in [[2, 0], [0, 1], [2, 0], [1, 2]].into_iter().enumerate() {
+        for (round, keys) in [[2, 0, 2], [0, 1, 1], [2, 0, 2], [1, 2, 1]]
+            .into_iter()
+            .enumerate()
+        {
             let array =
                 DictionaryArray::try_new(Int32Array::from(keys.to_vec()), values.clone()).unwrap();
             let schema = Arc::new(Schema::new(vec![
@@ -1400,7 +1428,7 @@ mod tests {
                 batch: &batch,
                 source: None,
             });
-            let all = Selection::all(2);
+            let all = Selection::all(keys.len());
             let calls = host.calls;
             let previous_reads = reads.load(Ordering::Relaxed);
             let result = evaluator
@@ -1412,10 +1440,11 @@ mod tests {
                     &mut host,
                 )
                 .unwrap();
-            assert_eq!(host.calls - calls, if round == 3 { 0 } else { 2 });
+            assert_eq!(host.calls - calls, if round == 3 { 0 } else { miss_calls });
             assert_eq!(
                 reads.load(Ordering::Relaxed) - previous_reads,
-                usize::from(round < 3)
+                if round < 3 { slot_uses } else { 0 },
+                "{sql} round {round}"
             );
             let expected = keys.map(|key| Some(expected_bottom[key as usize]));
             match result {
@@ -1425,7 +1454,7 @@ mod tests {
                 EvaluatedProjection::Ordinary(result) => {
                     assert!(round < 2);
                     let text = ScalarValues::try_new(result.values()).unwrap();
-                    assert_eq!([text.text(0), text.text(1)], expected);
+                    assert_eq!(std::array::from_fn(|i| text.text(i)), expected);
                     assert!(result.errors().is_empty());
                 }
                 EvaluatedProjection::Dictionary(array) => {
@@ -1436,12 +1465,343 @@ mod tests {
                         .unwrap();
                     let text = ScalarValues::try_new(array.values()).unwrap();
                     assert_eq!(array.keys().values().as_ref(), &keys);
-                    assert_eq!(
-                        [text.text(keys[0] as usize), text.text(keys[1] as usize)],
-                        expected
-                    );
+                    assert_eq!(keys.map(|key| text.text(key as usize)), expected);
                     if let Some(previous) = frozen.replace(array.values().clone()) {
                         assert!(Arc::ptr_eq(&previous, array.values()));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn date_format_reuses_keys_and_scatters_failures_for_both_output_layouts() {
+        use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
+        use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+        use novarocks_functions::DataFailureReason;
+
+        use crate::testkit::{
+            constant_policy,
+            expression_text::{
+                TextColumn, TextContext, type_binary_call_with_result, type_expression_text,
+            },
+        };
+        use crate::{
+            CompiledExpressionInstance, EvaluatedProjection, EvaluationBatch, EvaluationInput,
+            ScopeLayouts,
+        };
+        use arrow::{datatypes::Schema, record_batch::RecordBatch};
+        use novarocks_expression_types::{RootOrdinal, ValueId};
+        use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+        use novarocks_scalar_types::{
+            CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
+        };
+
+        let parameters = SemanticParameters::try_new([]).unwrap();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let context = TextContext {
+            functions: &functions,
+            constant_policy: constant_policy(),
+            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+            parameters: &parameters,
+        };
+
+        let columns = [TextColumn {
+            name: "fmt".to_owned(),
+            value: ValueId::new(1),
+            value_type: FunctionValueType::new(DataType::Utf8View, true),
+        }];
+        for output in [DataType::Utf8View, DataType::Utf8] {
+            let text = if output == DataType::Utf8View {
+                type_expression_text(
+                    "date_format(TIMESTAMP '2024-01-01 00:00:00.000',fmt)",
+                    &columns,
+                    &context,
+                    &HarnessControl,
+                )
+            } else {
+                type_binary_call_with_result(
+                    "date_format",
+                    ["TIMESTAMP '2024-01-01 00:00:00.000'", "fmt"],
+                    &FunctionValueType::new(output.clone(), true),
+                    &columns,
+                    &context,
+                    &HarnessControl,
+                )
+            }
+            .unwrap();
+            let layout = text.layout().unwrap();
+            let mut compilation =
+                CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram).unwrap();
+            let program = crate::compile_expr_set_pure(
+                text.unit(),
+                text.environment(),
+                ScopeLayouts {
+                    ports: std::slice::from_ref(layout),
+                    all_ports: None,
+                },
+                constant_policy(),
+                &functions,
+                &mut compilation,
+            )
+            .unwrap();
+            let call = &program.calls()[&program.roots()[0].use_id];
+            let novarocks_functions::PreparedPureKernel::Scalar(kernel) = call.prepared() else {
+                panic!("date_format must use a scalar kernel")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+            assert!(kernel.supports_scalar_broadcast(0) && kernel.supports_scalar_broadcast(1));
+            let mut evaluator =
+                CompiledExpressionInstance::try_new(program, RootOrdinal::new(0), &HarnessControl)
+                    .unwrap();
+            let mut host = RetainingHost {
+                allocator: Arc::new(TrackingAllocator::default()),
+                calls: 0,
+            };
+            let formats = [Some("%Y"), Some("AB%w"), None, Some("AB")];
+            let keys = [0, 1, 0, 2, 3, 1, 2];
+            for dictionary in [false, true] {
+                let array: ArrayRef = if dictionary {
+                    Arc::new(
+                        DictionaryArray::try_new(
+                            Int32Array::from(keys.to_vec()),
+                            input(formats.to_vec()),
+                        )
+                        .unwrap(),
+                    )
+                } else {
+                    Arc::new(StringViewArray::from(
+                        keys.map(|key| formats[key as usize]).to_vec(),
+                    ))
+                };
+                let schema = Arc::new(Schema::new(vec![
+                    layout
+                        .schema()
+                        .field(0)
+                        .clone()
+                        .with_data_type(array.data_type().clone()),
+                ]));
+                let batch = RecordBatch::try_new(schema, vec![array]).unwrap();
+                let batch = EvaluationBatch::new(EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                });
+                let all = Selection::all(keys.len());
+                let (projection, calls) = observe_calls(|| {
+                    evaluator
+                        .evaluate_projection_on_batch(
+                            &batch,
+                            ScalarInvocationScope::new(all, all),
+                            ScalarInvocationActivation::Activated,
+                            &HarnessControl,
+                            &mut host,
+                        )
+                        .unwrap()
+                });
+                let rows = calls
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        LeafCallObservation::Rows { actual, .. } => Some(actual),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    rows,
+                    [if dictionary {
+                        vec![0, 1, 4]
+                    } else {
+                        vec![0, 1, 2, 4, 5]
+                    }]
+                );
+                let EvaluatedProjection::Ordinary(result) = projection else {
+                    panic!("row errors prevent dictionary publication")
+                };
+                assert_eq!(result.values().data_type(), &output);
+                let values = ScalarValues::try_new(result.values()).unwrap();
+                assert_eq!(
+                    std::array::from_fn(|i| values.text(i)),
+                    [
+                        Some("2024"),
+                        None,
+                        Some("2024"),
+                        None,
+                        Some("AB"),
+                        None,
+                        None
+                    ]
+                );
+                assert_eq!(
+                    result
+                        .errors()
+                        .iter()
+                        .map(|e| e.selected_ordinal())
+                        .collect::<Vec<_>>(),
+                    [1, 5]
+                );
+                assert!(result.errors().iter().all(|e| e.reason() == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)));
+            }
+        }
+    }
+
+    #[test]
+    fn split_projection_restores_errors_at_repeated_dictionary_keys() {
+        use crate::evaluator::scalar_invocation::{LeafCallObservation, observe_calls};
+        use arrow::array::Int64Array;
+        use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+        use novarocks_functions::DataFailureReason;
+
+        use crate::testkit::{
+            constant_policy,
+            expression_text::{TextColumn, TextContext, type_with_bigint},
+        };
+        use crate::{
+            CompiledExpressionInstance, EvaluatedProjection, EvaluationBatch, EvaluationInput,
+            ScopeLayouts,
+        };
+        use arrow::{datatypes::Schema, record_batch::RecordBatch};
+        use novarocks_expression_types::{RootOrdinal, ValueId};
+        use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
+        use novarocks_scalar_types::{
+            CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, SemanticParameters,
+        };
+
+        let parameters = SemanticParameters::try_new([]).unwrap();
+        let functions =
+            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+        let context = TextContext {
+            functions: &functions,
+            constant_policy: constant_policy(),
+            decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+            parameters: &parameters,
+        };
+        // Keep both non-identity casts as negative controls.
+        for (inner, reusable) in [
+            ("cardinality(split('a,b',city))", true),
+            ("cardinality(split('a,b',city,max_parts))", true),
+            ("cardinality(split('a,b',city,2))", false),
+            ("cardinality(split('a,b',city,BIGINT '2'))", false),
+        ] {
+            for caught in [false, true] {
+                for dictionary in [false, true] {
+                    let sql = if caught {
+                        format!("TRY({inner})")
+                    } else {
+                        inner.to_owned()
+                    };
+                    let text = type_with_bigint(
+                        &sql,
+                        ("max_parts", 2),
+                        &[TextColumn {
+                            name: "city".to_owned(),
+                            value: ValueId::new(1),
+                            value_type: FunctionValueType::new(DataType::Utf8View, false),
+                        }],
+                        &context,
+                        &HarnessControl,
+                    )
+                    .unwrap();
+                    let layout = text.layout().unwrap();
+                    let mut compilation =
+                        CompileCheckpoints::try_new(&HarnessControl, CompilePhase::LowerProgram)
+                            .unwrap();
+                    let program = crate::compile_expr_set_pure(
+                        text.unit(),
+                        text.environment(),
+                        ScopeLayouts {
+                            ports: std::slice::from_ref(layout),
+                            all_ports: None,
+                        },
+                        constant_policy(),
+                        &functions,
+                        &mut compilation,
+                    )
+                    .unwrap();
+                    let mut evaluator = CompiledExpressionInstance::try_new(
+                        program,
+                        RootOrdinal::new(0),
+                        &HarnessControl,
+                    )
+                    .unwrap();
+
+                    let array: ArrayRef = if dictionary {
+                        Arc::new(
+                            DictionaryArray::try_new(
+                                Int32Array::from(vec![0, 1, 0, 1, 2]),
+                                input(vec![Some(","), Some(""), Some(";")]),
+                            )
+                            .unwrap(),
+                        )
+                    } else {
+                        Arc::new(StringViewArray::from(vec![",", "", ",", "", ";"]))
+                    };
+                    let schema = Arc::new(Schema::new(vec![
+                        layout
+                            .schema()
+                            .field(0)
+                            .clone()
+                            .with_data_type(array.data_type().clone()),
+                    ]));
+                    let batch = RecordBatch::try_new(schema, vec![array]).unwrap();
+                    let batch = EvaluationBatch::new(EvaluationInput::Batch {
+                        batch: &batch,
+                        source: None,
+                    });
+                    let mut host = RetainingHost {
+                        allocator: Arc::new(TrackingAllocator::default()),
+                        calls: 0,
+                    };
+                    let all = Selection::all(5);
+                    let (projection, calls) = observe_calls(|| {
+                        evaluator
+                            .evaluate_projection_on_batch(
+                                &batch,
+                                ScalarInvocationScope::new(all, all),
+                                ScalarInvocationActivation::Activated,
+                                &HarnessControl,
+                                &mut host,
+                            )
+                            .unwrap()
+                    });
+                    let EvaluatedProjection::Ordinary(result) = projection else {
+                        panic!("expected materialized BIGINT")
+                    };
+                    let rows = calls
+                        .into_iter()
+                        .filter_map(|c| match c {
+                            LeafCallObservation::Rows { actual, .. } => Some(actual),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>();
+                    let expected = if dictionary && reusable {
+                        vec![0, 1, 4]
+                    } else {
+                        vec![0, 1, 2, 3, 4]
+                    };
+                    assert_eq!(rows[0], expected, "{sql}, dictionary={dictionary}");
+                    assert_eq!(
+                        result
+                            .values()
+                            .as_any()
+                            .downcast_ref::<Int64Array>()
+                            .unwrap()
+                            .iter()
+                            .collect::<Vec<_>>(),
+                        [Some(2), None, Some(2), None, Some(1)]
+                    );
+                    if caught {
+                        assert!(result.errors().is_empty());
+                    } else {
+                        assert_eq!(
+                            result
+                                .errors()
+                                .iter()
+                                .map(|err| err.selected_ordinal())
+                                .collect::<Vec<_>>(),
+                            [1, 3]
+                        );
+                        assert!(result.errors().iter().all(|err| err.reason()
+                            == DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)));
                     }
                 }
             }
@@ -1535,6 +1895,138 @@ mod tests {
         drop(dictionaries);
         std::thread::scope(|scope| scope.spawn(move || drop(tail)).join().unwrap());
         assert_eq!(tracking.live.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn frozen_key_only_hits_the_offset_limit_when_actually_expanded() {
+        use novarocks_failure_types::{
+            FailureClass, FailureProjection, RepresentationBoundary, domain,
+        };
+        let source = input(vec![Some("source")]);
+        let tracking = Arc::new(TrackingAllocator::default());
+        let mut cache = DictionaryCache::default();
+        cache.install(tracking.clone());
+        let control = observed();
+        let mut work = work(&control);
+        let ordinary = Arc::new(crate::testkit::CountingAllocator::new(0));
+        let host: Arc<dyn novarocks_functions::AggregateStateAllocator> = ordinary.clone();
+        let output = FunctionValueType::new(DataType::Utf8, false);
+        let first = Arc::new(());
+        assert!(
+            cache
+                .probe(
+                    use_id(),
+                    Arc::downgrade(&source),
+                    1,
+                    &Arc::downgrade(&first),
+                    &[0],
+                    |_| Ok(Some(0)),
+                    true,
+                    &mut work,
+                )
+                .unwrap()
+                .is_none()
+        );
+
+        // One 1 MiB bottom value, 2048 equal keys. Keeping the dictionary
+        // needs no ordinary allocation, while expansion would need 2 GiB.
+        let payload = "a".repeat(1024 * 1024);
+        let rows: Vec<_> = (0..2048).collect();
+        for publish in [true, false] {
+            let batch = Arc::new(());
+            let probe = cache
+                .probe(
+                    use_id(),
+                    Arc::downgrade(&source),
+                    1,
+                    &Arc::downgrade(&batch),
+                    &rows,
+                    |_| Ok(Some(0)),
+                    true,
+                    &mut work,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(probe.first_ordinals().len(), usize::from(publish));
+            let computed = if publish {
+                input(vec![Some(&payload)])
+            } else {
+                input(vec![])
+            };
+            let result = cache.finish(
+                probe,
+                &computed,
+                &[],
+                &output,
+                publish,
+                Some(&host),
+                &mut work,
+            );
+            match result {
+                Ok(Completed::Dictionary(array)) if publish => {
+                    let array = array
+                        .as_any()
+                        .downcast_ref::<DictionaryArray<Int32Type>>()
+                        .unwrap();
+                    assert_eq!(array.len(), rows.len());
+                    assert_eq!(array.values().len(), 1);
+                    assert!(array.keys().values().iter().all(|&key| key == 0));
+                    assert_eq!(
+                        ScalarValues::try_new(array.values()).unwrap().text(0),
+                        Some(payload.as_str())
+                    );
+                }
+                Err(error) if !publish => {
+                    let fact = error.failure_fact();
+                    assert_eq!(fact.class(), FailureClass::Representation);
+                    let shape = fact.representation().unwrap();
+                    assert_eq!(shape.layout.domain, domain::VALUE_ARRAYS);
+                    assert_eq!(shape.layout.code.get(), 1); // Utf8
+                    assert_eq!(shape.boundary, RepresentationBoundary::SingleOutput);
+                    assert_eq!(shape.required, Some(1 << 31));
+                    assert_eq!(shape.extent_limit, Some(i32::MAX as u64));
+                    assert_eq!(shape.representable_prefix, None);
+                }
+                _ => panic!("unexpected output for publish={publish}"),
+            }
+        }
+        cache.clear();
+        assert_eq!(tracking.live.load(Ordering::Relaxed), 0);
+        assert_eq!(ordinary.reservation_totals(), (0, 0));
+    }
+
+    #[test]
+    fn ordinary_expansion_preserves_host_refusal_and_charges_until_last_slice() {
+        let control = observed();
+        let mut work = work(&control);
+        let payload = vec![b'q'; 128 * 1024];
+        let rows = [Some(payload.as_slice()), None, Some(payload.as_slice())];
+        for carrier in [
+            DataType::Utf8,
+            DataType::LargeUtf8,
+            DataType::Utf8View,
+            DataType::Binary,
+            DataType::LargeBinary,
+            DataType::BinaryView,
+        ] {
+            for limit in [4096, usize::MAX] {
+                let ordinary = Arc::new(crate::testkit::CountingAllocator::new(limit));
+                let host: Arc<dyn novarocks_functions::AggregateStateAllocator> = ordinary.clone();
+                let result = materialize_values(&carrier, rows.into_iter(), Some(&host), &mut work);
+                if limit == usize::MAX {
+                    let values = result.unwrap();
+                    let slice = values.slice(2, 1);
+                    drop(values);
+                    assert!(ordinary.outstanding() >= payload.len());
+                    assert_eq!(ScalarValues::try_new(&slice).unwrap().bytes(0), rows[2]);
+                    drop(slice);
+                } else {
+                    assert!(matches!(result, Err(KernelFailure::ResourceExhausted)));
+                }
+                assert!(ordinary.reservation_totals().0 > 0);
+                assert_eq!(ordinary.outstanding(), 0);
+            }
+        }
     }
 
     #[test]

@@ -25,11 +25,7 @@ use arrow::{
 use novarocks_constant_types::ConstantPools;
 use novarocks_expression_types::ExprKind;
 use novarocks_expression_types::ValueId;
-use novarocks_functions::{
-    ConstantValue, EngineFunctionCatalogBuilder, FunctionArgument, FunctionId, FunctionKind,
-    FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-};
+use novarocks_functions::{ConstantValue, FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{
     CompilePhase, ControlShape, EvaluationDemand, FunctionValueType, SemanticParameters,
 };
@@ -41,70 +37,10 @@ pub enum Shape {
     Decimal,
 }
 fn catalogue(shape: Shape) -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    let mut manifest = vec![];
-    for (name, overloads, abi) in [
-        (
-            "if",
-            &["(bool,any<T>,any<T>)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        (
-            "coalesce",
-            &["(any<T>...)->any<T>;widen;legacy"][..],
-            PureKernelAbi::ControlIntrinsicV1,
-        ),
-        (
-            "rand",
-            &[
-                "()->f64;strict;legacy",
-                "(i8)->i8;strict;coerce",
-                "(i16)->i16;strict;coerce",
-                "(i32)->i32;strict;coerce",
-                "(i64)->i64;strict;coerce",
-            ][..],
-            PureKernelAbi::ScalarV1,
-        ),
-        ("round", &["dynamic-v1"][..], PureKernelAbi::ScalarV1),
-    ] {
-        if name == "round" && matches!(shape, Shape::Random) {
-            continue;
-        }
-        builder
-            .register(
-                actual
-                    .definition(name, FunctionKind::Scalar)
-                    .unwrap()
-                    .clone(),
-            )
-            .unwrap();
-        let implementation = if name == "round" {
-            "selected-v2"
-        } else {
-            "selected-v1"
-        };
-        for overload in overloads {
-            manifest.push(InstalledPureKernel {
-                function: FunctionId::try_new(format!("builtin.scalar/{name}/v1")).unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(format!(
-                        "builtin.scalar/{name}/{overload}"
-                    ))
-                    .unwrap(),
-                    implementation: PureImplementationId::try_new(format!(
-                        "builtin.scalar/{name}/{implementation}"
-                    ))
-                    .unwrap(),
-                    abi,
-                },
-                aggregate_state_format: None,
-            });
-        }
-    }
-    // Independent exact installed records seal only these actual test owners.
-    builder.seal_pure(manifest).unwrap()
+    novarocks_builtin_functions::testkit::scalar_subset(match shape {
+        Shape::Random => &["if", "coalesce", "rand"],
+        Shape::Decimal => &["if", "coalesce", "rand", "round"],
+    })
 }
 fn integer_constant(ty: &FunctionValueType, value: i64) -> ConstantValue {
     ConstantValue::from_i64(

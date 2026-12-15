@@ -403,10 +403,7 @@ fn per_peer_connections(g: &ResultSupportGeometry, lane: RpcLane) -> io::Result<
             g.transport_connections_per_coordinator_worker_submission,
             fe_tails,
         ),
-        RpcLane::Observation => add(
-            g.transport_connections_per_coordinator_worker_observation,
-            fe_tails,
-        ),
+        RpcLane::Observation => add(crate::rpc_lane::observation_connections(g)?, fe_tails),
         RpcLane::LifecycleControl => add(
             g.transport_connections_per_coordinator_worker_lifecycle_control,
             fe_tails,
@@ -586,7 +583,7 @@ mod tests {
         assert_eq!(larger.root_process_limit_bytes, 8 << 30);
         assert_eq!(larger.data_owner_limit, 16_384);
         assert_eq!(larger.encoding_requested_bytes, 17_365_168_768);
-        assert_eq!(nominal.known_structural_bytes, 58_874_098_304);
+        assert_eq!(nominal.known_structural_bytes, 58_964_275_840);
         assert_eq!(
             larger.known_structural_bytes,
             report.backend.structural_bytes + larger.encoding_requested_bytes

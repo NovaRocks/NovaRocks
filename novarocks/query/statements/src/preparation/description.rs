@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use crate::api::QueryExecutionKind;
-use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+use novarocks_coordination_types::ExecutionEffect;
 
 use super::CompletedPhysicalPlanCandidate;
 
@@ -34,7 +34,7 @@ pub enum OutputContract {
     CompletionOnly,
 }
 
-/// The event that closes this logical execution's recovery and output.
+/// The event that closes this logical execution's output.
 /// Public statement output and the root computation carrier remain separate.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExecutionFinishBoundary {
@@ -304,7 +304,6 @@ pub struct FrozenExecutionDescription {
     row_carrier: Option<crate::api::ResultRowCarrier>,
     finish_boundary: ExecutionFinishBoundary,
     effect: ExecutionEffect,
-    recovery: RecoveryMode,
     residuals: Arc<[ResidualResponsibility]>,
     cost: FrozenCostEstimate,
     resources: ExecutionResourceRequirements,
@@ -318,13 +317,11 @@ impl FrozenExecutionDescription {
         scan_identities: Vec<crate::api::PlanScanIdentity>,
         output: OutputContract,
         effect: ExecutionEffect,
-        recovery: RecoveryMode,
         residuals: Vec<ResidualResponsibility>,
         cost: FrozenCostEstimate,
         resources: ExecutionResourceRequirements,
     ) -> Result<Self, String> {
         validate_frozen_cost(cost)?;
-        validate_effect_recovery(effect, recovery)?;
         let plan = candidate.plan().version();
         let expected_output = OutputContract::from_completed_candidate(kind, &candidate)?;
         let row_carrier = OutputContract::row_carrier_from_plan(candidate.plan())?;
@@ -383,7 +380,6 @@ impl FrozenExecutionDescription {
             output,
             row_carrier,
             effect,
-            recovery,
             residuals: residuals.into(),
             cost,
             resources,
@@ -391,7 +387,7 @@ impl FrozenExecutionDescription {
     }
 
     /// Freezes internal consumption without changing the statement's public
-    /// output, exact carrier, effect or recovery policy. A registered domain
+    /// output, exact carrier, or effect. A registered domain
     /// consumer must prove completion before the actor can accept readiness.
     pub fn into_internal_computation(mut self) -> Result<Self, String> {
         if self.row_carrier.is_none() {
@@ -435,9 +431,6 @@ impl FrozenExecutionDescription {
     pub const fn effect(&self) -> ExecutionEffect {
         self.effect
     }
-    pub const fn recovery(&self) -> RecoveryMode {
-        self.recovery
-    }
     pub fn residuals(&self) -> &[ResidualResponsibility] {
         &self.residuals
     }
@@ -464,16 +457,6 @@ fn validate_frozen_cost(cost: FrozenCostEstimate) -> Result<(), String> {
                 "frozen {name} cost must be finite and non-negative"
             ));
         }
-    }
-    Ok(())
-}
-
-/// An execution that commits outside this process cannot be retried by
-/// running it again.
-fn validate_effect_recovery(effect: ExecutionEffect, recovery: RecoveryMode) -> Result<(), String> {
-    if matches!(effect, ExecutionEffect::External) && !matches!(recovery, RecoveryMode::NoRecovery)
-    {
-        return Err("external effects cannot use replay recovery".to_string());
     }
     Ok(())
 }
@@ -592,7 +575,6 @@ mod tests {
             Vec::new(),
             raw_output,
             ExecutionEffect::None,
-            RecoveryMode::NoRecovery,
             Vec::new(),
             FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
             ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -625,7 +607,6 @@ mod tests {
                 scans,
                 output,
                 ExecutionEffect::None,
-                RecoveryMode::NoRecovery,
                 Vec::new(),
                 FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
                 ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
@@ -655,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn cost_and_effect_recovery_are_checked_before_publication() {
+    fn cost_is_checked_before_publication() {
         assert!(
             validate_frozen_cost(FrozenCostEstimate::new(
                 FrozenCostValue::Known(f64::NAN),
@@ -663,13 +644,6 @@ mod tests {
                 FrozenCostValue::Unknown(FrozenEstimateUnknownReason::NotProjected),
                 FrozenCostValue::Unknown(FrozenEstimateUnknownReason::NotProjected),
             ))
-            .is_err()
-        );
-        assert!(
-            validate_effect_recovery(
-                ExecutionEffect::External,
-                RecoveryMode::RestartAttemptBeforeVisibility,
-            )
             .is_err()
         );
     }

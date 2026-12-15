@@ -314,20 +314,8 @@ pub(super) fn prepare_value(
     if source.same_physical_binding_ignoring_root_nullability_observed(result, || work.step())? {
         return Ok(recipe);
     }
-    let byte_relayout = match (source.data_type(), result.data_type()) {
-        (DataType::Utf8, DataType::Utf8View) | (DataType::Binary, DataType::BinaryView) => {
-            Some(f3_array::Body::ByteToView)
-        }
-        _ => None,
-    };
-    if let Some(body) = byte_relayout
-        && source
-            .same_semantics_ignoring_nullability_observed(result, || {
-                work.step().map_err(KernelFailure::CompileControl)
-            })
-            .map_err(CastPrepareError::Kernel)?
-    {
-        recipe.body = CastBody::SelectedArray(body);
+    if f3_array::byte_projection(source, result, work)? {
+        recipe.body = CastBody::SelectedArray(f3_array::Body::ByteLayout);
         return Ok(recipe);
     }
     if matches!(from, Kind(Null)) {
@@ -359,6 +347,11 @@ pub(super) fn prepare_value(
         return Ok(recipe);
     }
     if matches!((from, to), (Map { .. }, Map { .. })) {
+        if !matches!((source.data_type(), result.data_type()),
+            (DataType::Map(_, a), DataType::Map(_, b)) if a == b)
+        {
+            return Err(CastPrepareError::TypeMismatch);
+        }
         let source_key = source.child_at(0).ok_or(CastPrepareError::TypeMismatch)?;
         let target_key = result.child_at(0).ok_or(CastPrepareError::TypeMismatch)?;
         let source_value = source.child_at(1).ok_or(CastPrepareError::TypeMismatch)?;
@@ -438,7 +431,7 @@ pub(super) fn prepare_value(
     }
 
     if is_timestamp_text_cast(from, to, mode) {
-        let cast = crate::builtin::TemporalTextCast::bind(source, result)
+        let cast = crate::value_conversion_temporal::TemporalTextCast::bind(source, result)
             .ok_or(CastPrepareError::Unsupported)?;
         recipe.body = CastBody::TemporalText(cast);
         return Ok(recipe);
@@ -474,6 +467,16 @@ pub(super) fn prepare_value(
         recipe.body = CastBody::Trino(Scalar::Uuid(operation));
         return Ok(recipe);
     }
+    // Domain-changing widening still requires the SQL authorization above.
+    if let (Some(from), Some(to)) = (from_text, to_text)
+        && from.can_retag_to(to)
+        && f3_array::same_byte_layout_family(source.data_type(), result.data_type())
+    {
+        if source.data_type() != result.data_type() {
+            recipe.body = CastBody::SelectedArray(f3_array::Body::ByteLayout);
+        }
+        return Ok(recipe);
+    }
     let from_number = Numeric::from_kind(from);
     let to_number = Numeric::from_kind(to);
     if (from_text.is_some() && !text_carrier(source.data_type()))
@@ -482,19 +485,13 @@ pub(super) fn prepare_value(
         return Err(CastPrepareError::Unsupported);
     }
     recipe.body = if let (Some(from), Some(to)) = (from_text, to_text) {
-        if from.can_retag_to(to) && source.data_type() == result.data_type() {
-            CastBody::Identity
-        } else if from.can_retag_to(to) && result.data_type() == &DataType::Utf8View {
-            CastBody::SelectedArray(f3_array::Body::ByteToView)
-        } else {
-            CastBody::Trino(Scalar::Character {
-                target: to,
-                check_truncation: mode == TrinoCastMode::StoreAssignment
-                    && to
-                        .length()
-                        .is_some_and(|len| from.length().is_none_or(|n| n > len)),
-            })
-        }
+        CastBody::Trino(Scalar::Character {
+            target: to,
+            check_truncation: mode == TrinoCastMode::StoreAssignment
+                && to
+                    .length()
+                    .is_some_and(|len| from.length().is_none_or(|n| n > len)),
+        })
     } else if matches!(to, Binary)
         && let Some(text) = from_text
     {
@@ -504,7 +501,7 @@ pub(super) fn prepare_value(
             (TextKind::Varchar(_), _, DataType::Binary) => f3_array::Body::ArrowScalar,
             (TextKind::Char(len), _, DataType::Binary) => f3_array::Body::TrinoCharBinary(len),
             (TextKind::Varchar(_), Utf8 | DataType::Utf8View, DataType::BinaryView) => {
-                f3_array::Body::ByteToView
+                f3_array::Body::ByteLayout
             }
             (TextKind::Char(len), Utf8 | DataType::Utf8View, DataType::BinaryView) => {
                 f3_array::Body::TrinoCharBinary(len)

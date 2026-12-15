@@ -531,6 +531,12 @@ fn preparation_refuses_other_domains_and_wrong_result_or_nonnullable_output() {
         FunctionValueType::try_with_logical_type(
             DataType::FixedSizeBinary(16),
             false,
+            ValueLogicalType::LargeInt,
+        )
+        .unwrap(),
+        FunctionValueType::try_with_logical_type(
+            DataType::FixedSizeBinary(16),
+            false,
             ValueLogicalType::Uuid,
         )
         .unwrap(),
@@ -551,12 +557,6 @@ fn preparation_refuses_other_domains_and_wrong_result_or_nonnullable_output() {
     for other in [
         ty(DataType::Float32, false),
         ty(DataType::Float64, false),
-        FunctionValueType::try_with_logical_type(
-            DataType::FixedSizeBinary(16),
-            false,
-            ValueLogicalType::LargeInt,
-        )
-        .unwrap(),
         ty(DataType::Decimal128(18, 6), false),
     ] {
         assert_eq!(

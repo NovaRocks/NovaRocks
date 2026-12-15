@@ -184,24 +184,54 @@ impl<'a> ByteSource<'a> {
     /// NULL and inline values have no external region. Use `mapped_row` and
     /// `value` when the caller needs to distinguish their logical states.
     pub fn backing_region(&self, row: usize) -> Result<Option<ByteRegion<'a>>, ValueError> {
-        Ok(match self.span(row)? {
-            Some(ByteSpan::Region {
-                buffer,
-                offset,
-                len,
-            }) => Some(ByteRegion {
-                buffer,
-                offset,
-                len,
-            }),
-            _ => None,
-        })
+        Ok(backing_region(self.span(row)?))
     }
     pub(crate) fn span(&self, row: usize) -> Result<Option<ByteSpan<'a>>, ValueError> {
         let Some(row) = self.mapped_row(row)? else {
             return Ok(None);
         };
         arrow_raw::byte_span(self.values.as_ref(), row)
+    }
+}
+
+/// A plain, already selected column. Its caller owns ordinal mapping
+/// (including scalar broadcast and nonzero constant-pool positions).
+#[derive(Clone, Copy)]
+pub struct BoundByteSource<'a>(arrow_raw::BoundBytes<'a>);
+
+impl<'a> BoundByteSource<'a> {
+    pub fn bind(input: &'a ArrayRef, layout: ByteLayout) -> Result<Self, ValueError> {
+        if input.data_type() != &layout.data_type() {
+            return Err(ValueError::Invariant(ValueViolation::Layout));
+        }
+        arrow_raw::BoundBytes::bind(input.as_ref()).map(Self)
+    }
+
+    pub fn text(self, row: usize) -> Result<Option<&'a str>, ValueError> {
+        self.0.text(row)
+    }
+
+    pub fn value(self, row: usize) -> Result<Option<&'a [u8]>, ValueError> {
+        Ok(self.0.span(row)?.map(ByteSpan::bytes))
+    }
+
+    pub fn backing_region(self, row: usize) -> Result<Option<ByteRegion<'a>>, ValueError> {
+        Ok(backing_region(self.0.span(row)?))
+    }
+}
+
+fn backing_region(span: Option<ByteSpan<'_>>) -> Option<ByteRegion<'_>> {
+    match span {
+        Some(ByteSpan::Region {
+            buffer,
+            offset,
+            len,
+        }) => Some(ByteRegion {
+            buffer,
+            offset,
+            len,
+        }),
+        _ => None,
     }
 }
 
@@ -259,5 +289,49 @@ mod tests {
         let source = ByteSource::constant(&input, ByteLayout::Utf8, 4).unwrap();
         assert_eq!(source.mapped_row(3).unwrap(), Some(0));
         assert_eq!(source.value_len(3).unwrap(), Some(12));
+    }
+    #[test]
+    fn selected_byte_reads_and_regions_bind_each_actual_column_once() {
+        use arrow_array::{BinaryArray, BinaryViewArray, LargeBinaryArray, LargeStringArray};
+        let values = [
+            Some("ignored prefix"),
+            Some("短"),
+            None,
+            Some("external bytes with text"),
+        ];
+        let bytes = values.map(|value| value.map(str::as_bytes));
+        let columns: [ArrayRef; 6] = [
+            Arc::new(StringArray::from(values.to_vec())),
+            Arc::new(LargeStringArray::from(values.to_vec())),
+            Arc::new(StringViewArray::from(values.to_vec())),
+            Arc::new(BinaryArray::from(bytes.to_vec())),
+            Arc::new(LargeBinaryArray::from(bytes.to_vec())),
+            Arc::new(BinaryViewArray::from(bytes.to_vec())),
+        ];
+        for input in columns {
+            let input = input.slice(1, 3);
+            let layout = ByteLayout::from_data_type(input.data_type()).unwrap();
+            let before = arrow_raw::concrete_bindings();
+            let bound = BoundByteSource::bind(&input, layout).unwrap();
+            assert_eq!(arrow_raw::concrete_bindings(), before + 1);
+            for _ in 0..256 {
+                for (row, expected) in bytes[1..].iter().copied().enumerate() {
+                    if layout.is_utf8() {
+                        assert_eq!(bound.text(row).unwrap(), values[row + 1]);
+                    }
+                    assert_eq!(bound.value(row).unwrap(), expected);
+                    let backing = bound.backing_region(row).unwrap();
+                    let expected_region =
+                        expected.filter(|value| !layout.is_view() || value.len() > 12);
+                    assert_eq!(
+                        backing.map(|region| &region.buffer.as_slice()
+                            [region.offset..region.offset + region.len]),
+                        expected_region
+                    );
+                }
+            }
+            assert!(bound.value(3).is_err());
+            assert_eq!(arrow_raw::concrete_bindings(), before + 1);
+        }
     }
 }

@@ -5,8 +5,8 @@
 
 /// Product disposition of a materialized-view refresh failure.
 ///
-/// The caller retains the exact original failure and uses this classification
-/// to choose its publication, recovery or retry action.
+/// Keep the original failure and publication evidence. A temporary shortage
+/// ends this refresh step. A later submission observes the current lake state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvRefreshFailureClass {
     InconsistentContent,

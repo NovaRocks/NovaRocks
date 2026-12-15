@@ -544,12 +544,12 @@ fn take_abort_admission(effect: AttemptEffect) -> (AbortParticipation, SendGener
             EffectBody::AdmitQueuedInput {
                 operation: OperationIntent::AbortParticipation(request),
                 generation,
-                lane: DispatchLane::Lifecycle,
+                lane: DispatchLane::Control,
                 ..
             },
     } = effect
     else {
-        panic!("expected exact Lifecycle Abort admission, got {effect:?}");
+        panic!("expected exact control Abort measurement, got {effect:?}");
     };
     assert_eq!(generation.admission_effect(), id);
     (request, generation)
@@ -736,7 +736,7 @@ fn stop_dispatches_the_original_actor_abort_after_terminal_cleanup() {
         assert!(!fixture.core.execution.has_pending_terminal_cleanup());
 
         let operation = OperationIntent::AbortParticipation(request);
-        let grant = QueuedInputGrantRef::new(id(802), generation, 64);
+        let grant = QueuedInputGrantRef::control(generation, 64);
         let granted = fixture.step(
             fixture.sources.transport,
             AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
@@ -757,7 +757,7 @@ fn stop_dispatches_the_original_actor_abort_after_terminal_cleanup() {
                 panic!("unexpected post-cleanup effect {effect:?}");
             };
             assert!(!std::mem::replace(&mut sent, true));
-            assert_eq!(batch.lane, DispatchLane::Lifecycle);
+            assert_eq!(batch.lane, DispatchLane::Control);
             assert!(batch.control_progress);
             assert_eq!(batch.backend, request.participation().worker_process_id());
             assert_eq!(batch.queued_inputs.as_ref(), [grant]);
@@ -1077,7 +1077,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
         // The minimum dispatch quote is larger than the four-unit scan turn.
         fixture.units = 128;
         let abort = OperationIntent::AbortParticipation(request);
-        let grant = QueuedInputGrantRef::new(id(832), generation, 64);
+        let grant = QueuedInputGrantRef::control(generation, 64);
         let granted = fixture.step(
             fixture.sources.transport,
             AttemptInput::Executor(ExecutorFact::QueuedInputGranted {
@@ -1097,7 +1097,7 @@ fn ticket_after_logical_failure_stand_down_scan_settles_without_reissuing_abort(
             other => observe_terminal(other),
         });
         let (send, batch) = dispatched.expect("the original stand-down Abort dispatch");
-        assert_eq!(batch.lane, DispatchLane::Lifecycle);
+        assert_eq!(batch.lane, DispatchLane::Control);
         assert!(batch.control_progress);
         assert_eq!(batch.queued_inputs.as_ref(), [grant]);
         let [OperationIntent::AbortParticipation(sent)] = batch.operations.as_ref() else {
@@ -1684,107 +1684,151 @@ fn next_convergence_read_is_authored_by_a_separate_timer_input() {
 }
 
 #[test]
-fn replacement_permission_reply_defers_only_same_lane_terminal_publication() {
-    for may_observe in [false, true] {
-        let mut fixture = Fixture::new(BeforeStop::Ticket, 64);
-        let sources = fixture.sources;
-        let participation = fixture.participation;
-        let intent = fixture
+fn original_establish_refusal_publishes_without_process_observation() {
+    let mut fixture = Fixture::new(BeforeStop::Ticket, 64);
+    let sources = fixture.sources;
+    let participation = fixture.participation;
+    let intent = fixture
+        .core
+        .execution
+        .next_authorization_intent(
+            participation,
+            fixture.core.establish_material[&participation],
+        )
+        .unwrap()
+        .unwrap();
+    let generation = fixture.emit_fixture_send(&intent, 710);
+    let execution = &mut fixture.core.execution;
+    execution
+        .establish_send_started(participation, intent.operation_id())
+        .unwrap();
+    let error = execution
+        .apply_dispatched_reply(&reply(
+            &intent,
+            generation,
+            OperationReplyResult::Worker(OperationResult::Verdict {
+                outcome: OperationOutcome::IdentityMismatch,
+                detail: None,
+                acknowledgement: None,
+            }),
+        ))
+        .1
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        TaskExecutionError::PreReadyEstablishRejected { .. }
+    ));
+    assert!(
+        fixture
             .core
-            .execution
-            .next_authorization_intent(
-                participation,
-                fixture.core.establish_material[&participation],
-            )
+            .terminal
+            .record_original_failure(AttemptFailure::TaskProtocol(Box::new(error.clone())))
             .unwrap()
-            .unwrap();
-        let generation = fixture.emit_fixture_send(&intent, 710);
-        let execution = &mut fixture.core.execution;
-        execution
-            .establish_send_started(participation, intent.operation_id())
-            .unwrap();
-        let error = execution
-            .apply_dispatched_reply(&reply(
-                &intent,
-                generation,
-                OperationReplyResult::Worker(OperationResult::Verdict {
-                    outcome: OperationOutcome::IdentityMismatch,
-                    detail: None,
-                    acknowledgement: None,
-                }),
-            ))
-            .1
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            TaskExecutionError::PreReadyEstablishRejected { .. }
-        ));
+    );
+
+    let publication = (0..8)
+        .find_map(|_| fixture.step(sources.actor, AttemptInput::Timer).effect)
+        .expect("original protocol publication");
+    assert!(matches!(
+        publication.body,
+        EffectBody::Publish(Publication::ProtocolBatch(_))
+    ));
+    let asked = fixture.step(
+        sources.publication,
+        AttemptInput::Executor(ExecutorFact::PublicationApplied {
+            effect: publication.id,
+            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+        }),
+    );
+    let mut effect = asked.effect;
+    for _ in 0..8 {
+        if effect.is_some() {
+            break;
+        }
+        effect = fixture.step(sources.actor, AttemptInput::Timer).effect;
+    }
+    let refusal = AttemptFailure::TaskProtocol(Box::new(error));
+    assert!(
+        matches!(effect,Some(AttemptEffect{body:EffectBody::Port(port),..}) if matches!(&port.body,AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(original)) if original==&refusal))
+    );
+    assert_eq!(
+        fixture.core.terminal.terminal(),
+        Some(&AttemptTerminal::Failed(refusal))
+    );
+}
+
+#[test]
+fn local_refusal_keeps_abort_for_unclosed_or_uncertain_establish() {
+    use crate::failure::{
+        AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure,
+    };
+    for state in [
+        BeforeStop::Ticket,
+        BeforeStop::EstablishUnknown,
+        BeforeStop::Active,
+        BeforeStop::Released,
+    ] {
+        let mut fixture = Fixture::new(state, 128);
+        let original = AttemptFailure::Host(HostProjectedFailure {
+            original: HostFailureRef(id(992)),
+            kind: HostFailureKind::Workload,
+            class: novarocks_coordination_types::AttemptFailureClass::ExecutionFailure,
+            site: AttemptFailureSite::Attempt,
+        });
         assert!(
             fixture
                 .core
                 .terminal
-                .record_execution_failure(error.clone(), execution)
+                .record_original_failure(original.clone())
                 .unwrap()
         );
-
-        let publication = (0..8)
-            .find_map(|_| fixture.step(sources.actor, AttemptInput::Timer).effect)
-            .expect("original protocol publication");
-        assert!(matches!(
-            publication.body,
-            EffectBody::Publish(Publication::ProtocolBatch(_))
-        ));
-        let asked = fixture.step(
-            sources.publication,
-            AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                effect: publication.id,
-                result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-            }),
+        assert!(
+            fixture
+                .step(fixture.sources.actor, AttemptInput::Timer)
+                .effect
+                .is_none()
         );
-        let Some(AttemptEffect {
-            body: EffectBody::Port(port),
-            ..
-        }) = asked.effect
-        else {
-            panic!("expected the original replacement permission query");
-        };
-        let AttemptToLogicalBody::PreReadyReplacementQuery { token, refusal } = port.body else {
-            panic!("expected replacement permission, got {:?}", port.body);
-        };
-        assert_eq!(refusal, AttemptFailure::TaskProtocol(Box::new(error)));
-        assert_eq!(asked.selection, InputSelection::Only(sources.qa));
-        if !may_observe {
-            fixture.stop(AttemptStopReason::Client);
-            assert_eq!(
-                fixture.core.authorizations.preparation(),
-                crate::terminal::GatePreparation::Applied { ready: true },
-            );
-        }
-        let reply = fixture.step(
-            sources.qa,
+        let mut terminal = None;
+        fixture.drain(|effect| match effect.body {
+            EffectBody::ReleaseCreationPayload { .. } => {}
+            EffectBody::Port(port) => {
+                let AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)) =
+                    port.body
+                else {
+                    panic!("expected the original terminal cause")
+                };
+                assert!(terminal.replace(failure).is_none());
+            }
+            other => panic!("unexpected terminal effect: {other:?}"),
+        });
+        assert_eq!(terminal, Some(original));
+        let stop = fixture.step(
+            fixture.sources.actor,
             AttemptInput::Port(LogicalToAttempt {
                 activation: fixture.activation,
-                body: LogicalToAttemptBody::PreReadyReplacementReply { token, may_observe },
+                body: LogicalToAttemptBody::Stop {
+                    reason: AttemptStopReason::LogicalExecutionFailed,
+                    failure: crate::test_support::logical_failure("original refusal"),
+                },
             }),
         );
-        if may_observe {
-            assert!(matches!(reply.effect, Some(AttemptEffect {
-                body: EffectBody::ObserveProcess { participation: exact, .. }, ..
-            }) if exact == participation));
-            assert_eq!(reply.selection, InputSelection::Only(sources.process));
-        } else {
-            assert!(reply.effect.is_none());
-            assert_eq!(reply.selection, InputSelection::Only(sources.actor));
-            assert_eq!(fixture.core.next_deadline(), Some(fixture.now));
-            assert_eq!(
-                fixture.core.terminal.terminal(),
-                Some(&AttemptTerminal::Failed(refusal.clone()))
+        assert!(stop.effect.is_none());
+        let mut abort = None;
+        fixture.drain(|effect| match effect.body {
+            EffectBody::ReleaseCreationPayload { .. } => {}
+            _ => assert!(abort.replace(take_abort_admission(effect)).is_none()),
+        });
+        let expected = matches!(state, BeforeStop::EstablishUnknown | BeforeStop::Active);
+        assert_eq!(abort.is_some(), expected, "{state:?}");
+        if let Some((request, _)) = abort {
+            assert_eq!(request.participation(), fixture.participation);
+            assert!(
+                fixture
+                    .core
+                    .execution
+                    .participation_convergence_receipt(fixture.participation)
+                    .is_none()
             );
-            let publication = fixture.step(sources.actor, AttemptInput::Timer);
-            assert!(matches!(publication.effect, Some(AttemptEffect {
-                body: EffectBody::Port(port), ..
-            }) if matches!(&port.body, AttemptToLogicalBody::AttemptTerminal(
-                AttemptTerminal::Failed(original)) if original == &refusal)));
         }
     }
 }

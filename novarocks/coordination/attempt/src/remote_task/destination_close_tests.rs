@@ -112,14 +112,8 @@ fn transport_unknown(
     }
 }
 #[test]
-fn rejected_create_snapshot_is_not_renewed_by_late_receipts_or_owned_tasks() {
-    for (owned, established, expiry) in [
-        (false, true, Some(Duration::from_secs(9))),
-        (true, true, Some(Duration::from_secs(9))),
-        (false, false, Some(Duration::from_secs(9))),
-        (false, true, None),
-        (false, true, Some(Duration::ZERO)),
-    ] {
+fn rejected_create_keeps_custody_and_consumes_the_in_flight_operation_once() {
+    for (owned, established) in [(false, true), (true, true), (false, false)] {
         let (mut task, _, _, _, _ids) = producer_with_two_destinations();
         let operation = task.create_envelope.operation_id();
         task.create_in_flight = Some(operation);
@@ -130,36 +124,12 @@ fn rejected_create_snapshot_is_not_renewed_by_late_receipts_or_owned_tasks() {
             OperationOutcome::IdentityMismatch,
             AckPayload::None,
         );
-        // Preserve the old false-parent plus valid Applied-lease negative.
-        // Unknown submitted parents require their distinct owner source.
-        let old = expiry
-            .map(MonotonicInstant::from_origin)
-            .map(CreateRefusalObservationHorizon::AppliedLease);
-        task.on_create_ack(&ack, MonotonicInstant::ORIGIN, established, old)
+        task.on_create_ack(&ack, MonotonicInstant::ORIGIN, established)
             .unwrap();
-        let before =
-            task.rejected_create_observation_remaining(operation, MonotonicInstant::ORIGIN);
-        assert_eq!(
-            before,
-            (!owned && established && expiry == Some(Duration::from_secs(9)))
-                .then_some(Duration::from_secs(9))
-        );
-        // A later effective lease cannot be used by a duplicate Create
-        // receipt: the original in-flight operation was already consumed.
+        assert_eq!(task.create_ownership_proven(), owned);
         assert!(
-            task.on_create_ack(
-                &ack,
-                MonotonicInstant::ORIGIN,
-                true,
-                Some(CreateRefusalObservationHorizon::AppliedLease(
-                    MonotonicInstant::from_origin(Duration::from_secs(90))
-                ))
-            )
-            .is_err()
-        );
-        assert_eq!(
-            task.rejected_create_observation_remaining(operation, MonotonicInstant::ORIGIN),
-            before
+            task.on_create_ack(&ack, MonotonicInstant::ORIGIN, true,)
+                .is_err()
         );
     }
 }
@@ -221,7 +191,6 @@ fn owner_failed_create_stops_replay_without_synthesizing_terminal_status() {
                 ),
                 MonotonicInstant::ORIGIN,
                 true,
-                None,
             )
             .unwrap(),
         CreateSettlement::FailedClosed(OperationOutcome::OwnerFailed)
@@ -358,13 +327,13 @@ fn destination_close_reservation_matches_frozen_control_class() {
     let preview =
         TaskOperationQueueRequest::task_update(producer.identity().worker_process_id(), &close);
     assert!(preview.requires_control_progress());
-    assert_eq!(preview.lane(), crate::config::DispatchLane::Update);
+    assert_eq!(preview.lane(), crate::config::DispatchLane::Control);
     enqueue(&mut producer, &mut ids, close).unwrap();
     let (frozen, _) = producer.next_update_intent().unwrap().unwrap();
     assert_eq!(preview, frozen.queue_request());
     assert!(
         producer.next_update_intent().unwrap().is_none(),
-        "control reserve does not bypass the Task's single in-flight Update"
+        "control priority does not bypass the Task's single in-flight Update"
     );
 
     let (mut ordinary_producer, edge, _, _, mut ordinary_ids) = producer_with_two_destinations();

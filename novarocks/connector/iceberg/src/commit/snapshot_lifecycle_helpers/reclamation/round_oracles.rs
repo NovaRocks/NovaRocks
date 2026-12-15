@@ -772,7 +772,7 @@ async fn real_round_revalidates_after_scan_and_stat_wait_and_each_delete_is_with
         }
     }
     // Hand timeline: retired manifest scan takes 11; first stat adds 11;
-    // dispatch starts 22,26,30; revalidate at34; then34,38,42.
+    // send starts 22,26,30; revalidate at34; then34,38,42.
     assert_eq!(deletes, vec![22, 26, 30, 34, 38, 42]);
     assert_eq!(
         log.iter()

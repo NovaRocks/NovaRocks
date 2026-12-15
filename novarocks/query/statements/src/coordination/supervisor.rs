@@ -29,7 +29,7 @@ use super::LogicalExecutionExitObserver;
 use super::original_exit::OriginalLogicalExit;
 use std::fmt;
 use std::future::Future;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
@@ -63,7 +63,7 @@ use super::{
     LogicalExecutionRuntimeRegistryHandle, LogicalExecutionRuntimeShutdownError,
     assert_shutdown_complete, build_attempt_schedule_with_catalogs,
 };
-use novarocks_coordination_types::{MonotonicClock, RecoveryMode};
+use novarocks_coordination_types::MonotonicClock;
 
 static NEXT_PROCESS_QUERY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 const DEFAULT_REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
@@ -80,27 +80,15 @@ pub struct LogicalExecutionSupervisorConfig {
 
 /// Process-fixed bounds for every row-producing logical execution.
 ///
-/// These limits are role composition facts. A frozen query description cannot
-/// raise them, and the supervisor supplies the same bounds to each replacement
-/// attempt.
+/// The carrier capacity is fixed by role composition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalExecutionRowsConfig {
     delivery_capacity: NonZeroUsize,
-    max_attempts: NonZeroU32,
-    replacement_reservation_valid_for: Duration,
 }
 
 impl LogicalExecutionRowsConfig {
-    pub const fn new(
-        delivery_capacity: NonZeroUsize,
-        max_attempts: NonZeroU32,
-        replacement_reservation_valid_for: Duration,
-    ) -> Self {
-        Self {
-            delivery_capacity,
-            max_attempts,
-            replacement_reservation_valid_for,
-        }
+    pub const fn new(delivery_capacity: NonZeroUsize) -> Self {
+        Self { delivery_capacity }
     }
 }
 
@@ -117,10 +105,6 @@ impl LogicalExecutionSupervisorConfig {
             remote_cleanup_timeout: DEFAULT_REMOTE_CLEANUP_TIMEOUT,
             diagnostic_timeout: DEFAULT_REMOTE_CLEANUP_TIMEOUT,
         }
-    }
-
-    pub const fn replacement_reservation_valid_for(self) -> Duration {
-        self.rows.replacement_reservation_valid_for
     }
 
     /// Sets the one absolute observation budget that starts after the FE has
@@ -1675,16 +1659,6 @@ async fn run_logical_role(
         }
         OutputContract::CompletionOnly => None,
     };
-    if !internal && result_schema.is_none() && description.recovery() != RecoveryMode::NoRecovery {
-        return fail_uninstalled_start(
-            pending_owner,
-            reply,
-            QueryExecutionError::new(
-                QueryExecutionErrorKind::InvalidRequest,
-                "completion-only logical execution cannot restart as a row attempt",
-            ),
-        );
-    }
     let cancellation = match scope.cancellation() {
         Ok(cancellation) => cancellation,
         Err(error) => return fail_uninstalled_start(pending_owner, reply, work_error(error)),
@@ -1735,10 +1709,7 @@ async fn run_logical_role(
         session, dormant, ..
     } = body;
     let session = session.as_mut().unwrap();
-    if let Err(error) = session.begin_preparation(
-        initial_execution,
-        crate::api::AttemptTopologyRequirement::LiveSnapshot,
-    ) {
+    if let Err(error) = session.begin_preparation(initial_execution) {
         return fail_uninstalled_start(pending_owner, reply, contract_error(error));
     }
     match await_before_actor_install(
@@ -1834,7 +1805,7 @@ async fn run_logical_role(
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode,
         LogicalPlanIdentity, LogicalPolicy, LogicalStart, ObservationBudgets, RootCarrier,
     };
-    let (composition, replacements) = match session.take_runtime_composition() {
+    let composition = match session.take_runtime_composition() {
         Ok(original) => original,
         Err(error) => {
             drop(stage);
@@ -1859,7 +1830,6 @@ async fn run_logical_role(
         identity: initial_execution.query_id(),
         actor_instance: actor,
         policy: LogicalPolicy {
-            recovery: description.recovery(),
             effect: description.effect(),
             output: if internal {
                 LogicalOutputMode::InternalResultStream
@@ -1884,13 +1854,6 @@ async fn run_logical_role(
             internal_plan: internal.then_some(LogicalPlanIdentity(*version.as_bytes())),
         },
         budgets: LogicalBudgets {
-            max_attempts: match description.recovery() {
-                RecoveryMode::NoRecovery => NonZeroU32::MIN,
-                RecoveryMode::RestartAttemptBeforeVisibility => config.rows.max_attempts,
-            },
-            replacement_reservation_valid_for: (description.recovery()
-                == RecoveryMode::RestartAttemptBeforeVisibility)
-                .then_some(config.rows.replacement_reservation_valid_for),
             remote_cleanup_timeout: config.remote_cleanup_timeout,
             admission_issues_per_participation: config.max_admission_issues_per_participation,
             establish_per_participation: config.max_establish_authorizations_per_participation,
@@ -1923,6 +1886,7 @@ async fn run_logical_role(
     }
     let consumer = if internal {
         ConsumerExecutor::new_internal(
+            activation,
             carrier.expect("validated internal carrier"),
             description.plan_identity(),
             config.rows.delivery_capacity,
@@ -1931,7 +1895,7 @@ async fn run_logical_role(
         .map(Some)
     } else if let Some(schema) = result_schema {
         ConsumerExecutor::new_client(
-            initial_execution.query_id(),
+            activation,
             schema,
             carrier.expect("validated client carrier"),
             description.plan_identity(),
@@ -1949,24 +1913,22 @@ async fn run_logical_role(
             return fail_uninstalled_start(pending_owner, reply, error);
         }
     };
-    let governance =
-        match GovernanceExecutor::new(start.identity, actor, pending_owner.take(), stage) {
-            Ok(original) => Arc::new(original),
-            Err(refusal) => {
-                drop(refusal.stage);
-                return fail_uninstalled_start(
-                    PendingWorkOwner(Some(refusal.owner)),
-                    reply,
-                    refusal.error,
-                );
-            }
-        };
+    let governance = match GovernanceExecutor::new(activation, pending_owner.take(), stage) {
+        Ok(original) => Arc::new(original),
+        Err(refusal) => {
+            drop(refusal.stage);
+            return fail_uninstalled_start(
+                PendingWorkOwner(Some(refusal.owner)),
+                reply,
+                refusal.error,
+            );
+        }
+    };
     let consumer = Arc::new(match consumer {
         Some(original) => original.with_start_reply(requester, reply),
-        None => ConsumerExecutor::new_completion(requester, reply),
+        None => ConsumerExecutor::new_completion(activation, requester, reply),
     });
     let backend = Arc::new(BackendExecutor::new(
-        replacements,
         attempts,
         backend_body,
         original_exit,
@@ -1974,7 +1936,6 @@ async fn run_logical_role(
         reservation.runtime_registration(),
         activation,
         Arc::new(schedule),
-        coordinator_process_id,
         clock,
         cancellation.clone(),
     ));
@@ -2201,7 +2162,7 @@ mod tests {
         FrozenExecutionDescription, OutputContract,
     };
     use novarocks_cluster_types::CoordinatorProcessId;
-    use novarocks_coordination_types::{MonotonicClock, RecoveryMode};
+    use novarocks_coordination_types::MonotonicClock;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryProcessNamespace};
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
@@ -2212,7 +2173,7 @@ mod tests {
     use std::{
         fmt,
         future::Future,
-        num::{NonZeroU32, NonZeroUsize},
+        num::NonZeroUsize,
         panic::{AssertUnwindSafe, catch_unwind},
         sync::{
             Arc,

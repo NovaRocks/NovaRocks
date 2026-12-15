@@ -97,7 +97,7 @@ impl FrozenBaseFacts {
     }
 }
 
-/// Deliberately not Clone: one owner accepts the complete request and dispatches it once.
+/// Deliberately not Clone: one owner accepts the complete request and sends it once.
 #[derive(Debug)]
 pub struct FrozenRequest {
     parts: FrozenRequestParts,

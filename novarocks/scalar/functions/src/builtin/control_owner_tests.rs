@@ -208,7 +208,7 @@ fn fresh_and_frozen_keep_exact_full_types_nullable_policy_and_selected_arc() {
     let parameters = SemanticParameters::try_new([]).unwrap();
     let nested = DataType::List(Arc::new(Field::new(
         "item",
-        DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8)),
+        DataType::Dictionary(Box::new(DataType::Int8), Box::new(DataType::Utf8View)),
         true,
     )));
     for name in NAMES {
@@ -725,5 +725,93 @@ fn actual_fresh_and_frozen_factories_keep_original_control_at_every_boundary() {
                 assert_eq!(*stop.trace.lock().unwrap(), trace[..=ordinal]);
             }
         }
+    }
+}
+
+#[test]
+fn ordered_regexp_prepares_only_the_original_operation_and_selected_types() {
+    use crate::{PreparedRegexp, ordered_regexp::RegexpProfile};
+    let catalog = crate::testkit::shared_installed_builtin_owner_catalogue();
+    let control = crate::binding_test_control();
+    let parameters = SemanticParameters::default();
+    for (name, late) in [
+        ("regexp_count", &[][..]),
+        ("regexp_position", &[]),
+        ("regexp_position", &[DataType::Int32]),
+        ("regexp_position", &[DataType::Int32, DataType::Int32]),
+        ("regexp_extract", &[]),
+        ("regexp_extract", &[DataType::Int64]),
+        ("regexp_extract_all", &[]),
+        ("regexp_extract_all", &[DataType::Int64]),
+        ("regexp_replace", &[]),
+        ("regexp_replace", &[DataType::Utf8]),
+    ] {
+        let arguments = [DataType::Utf8, DataType::Utf8]
+            .into_iter()
+            .chain(late.iter().cloned())
+            .map(|ty| argument(FunctionValueType::new(ty, true)))
+            .collect::<Vec<_>>();
+        let uses = uses(arguments.len());
+        let owner = test_owner(name);
+        let selected = Arc::new(owner.resolve(request(&arguments), control).unwrap());
+        let exact = input(&owner, &selected, &arguments, &uses, &parameters);
+        let fresh = catalog
+            .prepare_fresh(exact, selected.clone(), preparation(), control)
+            .unwrap();
+        let frozen = catalog
+            .prepare_frozen(
+                exact,
+                selected.clone(),
+                fresh.call_contract().effects(),
+                preparation(),
+                control,
+            )
+            .unwrap();
+        for specialization in [&fresh, &frozen] {
+            let PreparedPureKernel::OrderedRegexp(prepared) = specialization.prepared() else {
+                panic!("ordered regexp must retain its prepared operation");
+            };
+            assert!(Arc::ptr_eq(prepared.call().selected_owner(), &selected));
+        }
+
+        // Two-argument extract and replace share the same text carriers.
+        // Matching the shape alone must not authorize the other operation.
+        let other = test_owner(if name == "regexp_extract" {
+            "regexp_replace"
+        } else {
+            "regexp_extract"
+        });
+        let ControlOperation::OrderedRegexp(operation) = other.operation else {
+            unreachable!()
+        };
+        let profile = RegexpProfile::F10 {
+            function: other.declaration.function_id().clone(),
+            operation,
+        };
+        assert!(
+            PreparedRegexp::from_call(&profile, Arc::new(fresh.call_contract().clone())).is_err()
+        );
+
+        let mut wrong_count = exact;
+        wrong_count.request.logical_argument_count = 1;
+        assert!(
+            catalog
+                .prepare_fresh(wrong_count, selected.clone(), preparation(), control)
+                .is_err()
+        );
+        let mut wrong_type = selected.as_ref().clone();
+        wrong_type.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Boolean, true));
+        let wrong_type = Arc::new(wrong_type);
+        assert!(
+            catalog
+                .prepare_fresh(
+                    input(&owner, &wrong_type, &arguments, &uses, &parameters),
+                    wrong_type.clone(),
+                    preparation(),
+                    control
+                )
+                .is_err()
+        );
     }
 }

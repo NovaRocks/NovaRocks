@@ -20,7 +20,7 @@
 //! instruction. Transport loss must be authored where it was actually observed;
 //! capacity, a local timeout and an answered remote refusal cannot manufacture it.
 
-use crate::api::AttemptTopologyRequirement;
+#[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_execution_types::{
@@ -114,22 +114,12 @@ pub fn data_mutation_publication_effect(
 }
 
 pub trait ExecutionFailurePresentation {
-    fn topology_requirement(&self) -> AttemptTopologyRequirement;
     fn descriptor(&self) -> SqlExecutionErrorDescriptor;
     fn user_error(&self) -> UserError;
     fn row_match_violation_message(&self) -> Option<&'static str>;
 }
 
 impl ExecutionFailurePresentation for ExecutionFailureInput {
-    fn topology_requirement(&self) -> AttemptTopologyRequirement {
-        match (self.attempt_class(), self.site()) {
-            (
-                AttemptFailureClass::RecoverableInfrastructure,
-                ExecutionFailureSite::Backend { process },
-            ) => AttemptTopologyRequirement::ExcludeProcess(process),
-            _ => AttemptTopologyRequirement::LiveSnapshot,
-        }
-    }
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
         use SqlExecutionErrorKind as K;
         let kind = if self.fact().evidence()
@@ -198,11 +188,6 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
                 == novarocks_function_types::kernel_failure::EXCEEDED_FUNCTION_MEMORY_LIMIT
         {
             K::ExceededFunctionMemoryLimit
-        } else if self.fact().class() == FailureClass::Data
-            && self.fact().reason()
-                == novarocks_function_types::kernel_failure::DATE_RESULT_OUT_OF_RANGE
-        {
-            K::DateResultOutOfRange
         } else if self.fact().class() == FailureClass::Data
             && self.fact().reason()
                 == novarocks_function_types::kernel_failure::UNKNOWN_EPOCH_TIME_ZONE
@@ -414,7 +399,6 @@ pub enum SqlExecutionErrorKind {
     InvalidCastArgument,
     InvalidFunctionArgument,
     ExceededFunctionMemoryLimit,
-    DateResultOutOfRange,
     UnknownEpochTimeZone,
     Data,
     MergeTargetRowMultipleMatches,
@@ -454,7 +438,6 @@ impl SqlExecutionErrorDescriptor {
                 1105,
                 "HY000",
             ),
-            DateResultOutOfRange => ("query.execution.date_result_out_of_range", 1105, "HY000"),
             UnknownEpochTimeZone => ("query.execution.unknown_epoch_time_zone", 1105, "HY000"),
             Data => ("query.execution.invalid_data", 1105, "HY000"),
             MergeTargetRowMultipleMatches => (
@@ -508,7 +491,11 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededFunctionMemoryLimit)
         .descriptor,
-    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::DateResultOutOfRange).descriptor,
+    ErrorCodeDescriptor {
+        code: ErrorCodeId::new("query.execution.date_result_out_of_range"),
+        phase: ErrorPhase::Execution,
+        status: ErrorCodeStatus::Deprecated,
+    },
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::UnknownEpochTimeZone).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Data).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::MergeTargetRowMultipleMatches)
@@ -537,7 +524,6 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         InvalidCastArgument,
         InvalidFunctionArgument,
         ExceededFunctionMemoryLimit,
-        DateResultOutOfRange,
         UnknownEpochTimeZone,
         Data,
         MergeTargetRowMultipleMatches,
@@ -866,10 +852,6 @@ mod boundary_tests {
             input.attempt_class(),
             AttemptFailureClass::ResourceGovernance
         );
-        assert_eq!(
-            input.topology_requirement(),
-            AttemptTopologyRequirement::LiveSnapshot
-        );
         let sql = input.descriptor();
         assert_eq!((sql.errno, sql.sqlstate), (1041, "HY000"));
         let user = input.user_error();
@@ -877,7 +859,7 @@ mod boundary_tests {
         assert_eq!(user.location(), None);
     }
     #[test]
-    fn only_actual_backend_loss_can_request_a_replacement_process() {
+    fn backend_loss_and_transport_failures_keep_their_original_site_and_reason() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         for reason in [
             QueryFailureReason::TransportDeadline,
@@ -891,23 +873,17 @@ mod boundary_tests {
                 ExecutionFailureSite::Backend { process: backend },
             );
             assert_eq!(input.attempt_class(), AttemptFailureClass::ExecutionFailure);
-            assert_eq!(
-                input.topology_requirement(),
-                AttemptTopologyRequirement::LiveSnapshot
-            );
+            assert_eq!(input.fact(), reason.failure_fact());
         }
         let input = ExecutionFailureInput::new(
             QueryFailureReason::BackendLost.failure_fact(),
             SafeDetail::truncating("original connection lost"),
             ExecutionFailureSite::Backend { process: backend },
         );
+        assert_eq!(input.attempt_class(), AttemptFailureClass::ExecutionFailure);
         assert_eq!(
-            input.attempt_class(),
-            AttemptFailureClass::RecoverableInfrastructure
-        );
-        assert_eq!(
-            input.topology_requirement(),
-            AttemptTopologyRequirement::ExcludeProcess(backend)
+            input.site(),
+            ExecutionFailureSite::Backend { process: backend }
         );
     }
     #[test]
@@ -1048,13 +1024,13 @@ mod boundary_tests {
     #[test]
     fn temporal_value_errors_require_the_original_kernel_data_reason() {
         use novarocks_function_types::kernel_failure::{
-            DATE_RESULT_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE,
+            NUMERIC_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE,
         };
 
         for (reason, kind) in [
             (
-                DATE_RESULT_OUT_OF_RANGE,
-                SqlExecutionErrorKind::DateResultOutOfRange,
+                NUMERIC_OUT_OF_RANGE,
+                SqlExecutionErrorKind::NumericOutOfRange,
             ),
             (
                 UNKNOWN_EPOCH_TIME_ZONE,

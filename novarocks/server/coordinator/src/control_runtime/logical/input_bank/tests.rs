@@ -39,7 +39,7 @@ use novarocks_control_runtime_core::{
     scope::WorkKind,
 };
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, RecoveryMode,
+    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_logical_execution::start::{
@@ -49,7 +49,7 @@ use novarocks_logical_execution::start::{
 use novarocks_query::api::{InstalledLogicalExecution, LogicalHostFact, LogicalSourceKind};
 use std::{
     future::Future,
-    num::{NonZeroU32, NonZeroUsize},
+    num::NonZeroUsize,
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, Wake},
@@ -98,7 +98,6 @@ fn start() -> LogicalStart {
         identity: activation.execution().query_id(),
         actor_instance: activation.actor(),
         policy: LogicalPolicy {
-            recovery: RecoveryMode::NoRecovery,
             effect: ExecutionEffect::None,
             output: LogicalOutputMode::CompletionOnly,
             finish: LogicalFinishBoundary::TaskCompletion,
@@ -107,8 +106,6 @@ fn start() -> LogicalStart {
             internal_plan: None,
         },
         budgets: LogicalBudgets {
-            max_attempts: NonZeroU32::new(3).unwrap(),
-            replacement_reservation_valid_for: None,
             remote_cleanup_timeout: Duration::from_millis(100),
             admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
             establish_per_participation: NonZeroUsize::new(2).unwrap(),
@@ -171,9 +168,7 @@ impl Fixture {
         let marker = runtime
             .reserve_admitted_input_for(
                 &registration,
-                geometry
-                    .source(geometry.purposes + geometry.attempts + 6)
-                    .unwrap(),
+                geometry.source(geometry.purposes + 7).unwrap(),
                 InputClass::Lifecycle,
                 marker_author.work(),
             )
@@ -197,11 +192,7 @@ impl Fixture {
         let author = inputs.ap_author(0).unwrap();
         let original_ap = author.reference();
         let mut roles = Vec::new();
-        for class in [
-            InputClass::Lifecycle,
-            InputClass::Ordinary,
-            InputClass::Ordinary,
-        ] {
+        for class in [InputClass::Lifecycle, InputClass::Ordinary] {
             roles.push(
                 runtime
                     .reserve_admitted_input_for(
@@ -306,7 +297,7 @@ async fn busy_host_waits_for_one_actual_return_of_the_same_paid_inventory() {
     {
         let mut same = f.bank.try_loan().unwrap();
         assert_eq!(same.ap_author(0).unwrap().reference(), f.original_ap);
-        assert_eq!(same.ap_count(), 3);
+        assert_eq!(same.ap_count(), 1);
     }
     assert_eq!(
         f.host.count(),
@@ -425,7 +416,7 @@ async fn external_close_preserves_loans_until_all_original_input_authors_actuall
                 .progress(&f.runtime, true, false, usize::MAX)
                 .unwrap()
                 .complete,
-            "exposed AP Work remains live while its original three roles remain"
+            "exposed AP Work remains live while its original two roles remain"
         );
         assert!(!original.is_retired());
         assert!(
@@ -441,7 +432,7 @@ async fn external_close_preserves_loans_until_all_original_input_authors_actuall
             .expect("external close is not bank retirement");
         assert_eq!(
             same.ap_count(),
-            3,
+            1,
             "the original inventory remains inspectable"
         );
         assert!(
@@ -485,7 +476,7 @@ async fn external_close_preserves_loans_until_all_original_input_authors_actuall
             .try_loan()
             .expect("host may inspect the same retired inventory");
         assert!(retired.is_retired());
-        assert_eq!(retired.ap_count(), 3);
+        assert_eq!(retired.ap_count(), 1);
     }
     f.finish();
 }

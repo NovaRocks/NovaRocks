@@ -414,7 +414,27 @@ fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
         assert_eq!(frame.start, WindowBound::UnboundedPreceding);
         assert_eq!(frame.end, WindowBound::CurrentRow);
         let child = &args(expr)[0];
-        assert!(matches!(child.kind, ExprKind::ColumnRef { .. }));
+        if index == 0 {
+            assert!(matches!(child.kind, ExprKind::ColumnRef { .. }));
+        } else {
+            let ExprKind::FunctionCall { binding, args, .. } = &child.kind else {
+                panic!("expected array layout conversion");
+            };
+            assert_eq!(
+                binding.selected.overload,
+                novarocks_functions::authoring::ExactPattern::Conversion(
+                    novarocks_functions::value_conversion::Conversion::ArrayCommon
+                )
+                .identity()
+                .unwrap()
+            );
+            assert_eq!(args.len(), 1);
+            assert_eq!(
+                source_column(&args[0]),
+                source_column(projection(&query, 2))
+            );
+            assert_eq!(args[0].value_type, projection(&query, 2).value_type);
+        }
         assert_eq!(child.value_type, expr.value_type);
         assert_eq!(query.output_columns[index].value_type, expr.value_type);
     }
@@ -422,13 +442,14 @@ fn window_canonical_first_last_normalization_keeps_complete_selected_result() {
         projection(&query, 0).value_type.logical_type(),
         ValueLogicalType::Json
     );
-    assert_eq!(
-        projection(&query, 1).value_type,
-        projection(&query, 2).value_type
-    );
-    let DataType::LargeList(item) = &projection(&query, 1).value_type.data_type() else {
+    let DataType::LargeList(original) = projection(&query, 2).value_type.data_type() else {
         panic!("source LargeList");
     };
+    assert_eq!(original.data_type(), &DataType::Utf8);
+    let DataType::LargeList(item) = projection(&query, 1).value_type.data_type() else {
+        panic!("selected LargeList");
+    };
+    assert_eq!(item.data_type(), &DataType::Utf8View);
     assert_eq!(item.name(), "item");
     assert!(!item.is_nullable());
     assert!(item.metadata().as_arc().is_none());

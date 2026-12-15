@@ -25,7 +25,6 @@
 //! built-ins. A handful of functions whose return type depends on:
 //!
 //! - cross-argument type widening (`if`, `ifnull`, `coalesce`, `case`),
-//! - Decimal128 precision/scale propagation (`round`, `truncate`),
 //! - complex composite-type construction (`struct`, `named_struct`,
 //!   `map`, `map_from_arrays`, `map_entries`, `arrays_zip`,
 //!   `map_concat`, `array_generate`, `array_sum`, `array_avg`,
@@ -129,7 +128,6 @@ static SCALAR_FN_SIGNATURES: LazyLock<HashMap<String, Vec<LegacySignature>>> =
         register_condition_fns(&mut m);
         register_array_fns(&mut m);
         register_map_fns(&mut m);
-        register_bitwise_fns(&mut m);
         register_window_fns(&mut m);
         register_hll_fns(&mut m);
         register_json_fns(&mut m);
@@ -159,326 +157,13 @@ fn add(map: &mut HashMap<String, Vec<LegacySignature>>, name: &str, mut sig: Leg
     map.entry(name.to_ascii_lowercase()).or_default().push(sig);
 }
 
-fn add_for_every<T>(
-    map: &mut HashMap<String, Vec<LegacySignature>>,
-    name: &str,
-    types: &[T],
-    mut build_sig: impl FnMut(&T) -> LegacySignature,
-) {
-    for t in types {
-        add(map, name, build_sig(t));
-    }
-}
-
-/// Numeric carriers used for generic registration. Parameterized decimals
-/// are registered separately.
-const NUMERIC_PRESERVING_TYPES: &[TypeSpec] = &[
-    TypeSpec::Int8,
-    TypeSpec::Int16,
-    TypeSpec::Int32,
-    TypeSpec::Int64,
-    TypeSpec::Float32,
-    TypeSpec::Float64,
-];
-
-/// Integer-only types used by bitwise ops and `crc32`.
-const INTEGER_TYPES: &[TypeSpec] = &[
-    TypeSpec::Int8,
-    TypeSpec::Int16,
-    TypeSpec::Int32,
-    TypeSpec::Int64,
-];
-
 // ---------------------------------------------------------------------------
 // String functions
 // ---------------------------------------------------------------------------
 
 fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    add(
-        m,
-        super::like_escape_owner::BOOLEAN_NOT,
-        LegacySignature::new(vec![TypeSpec::Boolean], TypeSpec::Boolean).with_argument_coercion(),
-    );
-    for count in [2, 3] {
-        add(
-            m,
-            super::like_escape_owner::LIKE,
-            LegacySignature::new(vec![TypeSpec::Utf8; count], TypeSpec::Boolean)
-                .with_argument_coercion(),
-        );
-    }
     use crate::signature::CharacterWidth;
     use novarocks_scalar_types::CharacterKind;
-    let varchar_width = |width| TypeSpec::Character(CharacterKind::Varchar, width);
-    let varchar = varchar_width(CharacterWidth::Argument("x"));
-    let varchar_y = varchar_width(CharacterWidth::Argument("y"));
-    let varchar_z = varchar_width(CharacterWidth::Argument("z"));
-    let varchar_one = varchar_width(CharacterWidth::Fixed(1));
-    let fixed_char = TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument("x"));
-    for (name, arguments, result) in [
-        ("to_utf8", vec![varchar.clone()], TypeSpec::Binary),
-        ("to_utf8", vec![fixed_char.clone()], TypeSpec::Binary),
-        ("from_utf8", vec![TypeSpec::Binary], TypeSpec::Utf8),
-        (
-            "from_utf8",
-            vec![TypeSpec::Binary, varchar.clone()],
-            TypeSpec::Utf8,
-        ),
-        (
-            "from_utf8",
-            vec![TypeSpec::Binary, TypeSpec::Int64],
-            TypeSpec::Utf8,
-        ),
-        ("to_big_endian_64", vec![TypeSpec::Int64], TypeSpec::Binary),
-        ("to_big_endian_32", vec![TypeSpec::Int32], TypeSpec::Binary),
-        (
-            "from_big_endian_32",
-            vec![TypeSpec::Binary],
-            TypeSpec::Int32,
-        ),
-        (
-            "from_big_endian_64",
-            vec![TypeSpec::Binary],
-            TypeSpec::Int64,
-        ),
-        ("to_ieee754_32", vec![TypeSpec::Float32], TypeSpec::Binary),
-        ("from_ieee754_32", vec![TypeSpec::Binary], TypeSpec::Float32),
-        ("to_ieee754_64", vec![TypeSpec::Float64], TypeSpec::Binary),
-        ("from_ieee754_64", vec![TypeSpec::Binary], TypeSpec::Float64),
-        ("to_hex", vec![TypeSpec::Binary], TypeSpec::Utf8),
-        ("from_hex", vec![varchar.clone()], TypeSpec::Binary),
-        ("from_hex", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("to_base32", vec![TypeSpec::Binary], TypeSpec::Utf8),
-        ("from_base32", vec![varchar.clone()], TypeSpec::Binary),
-        ("from_base32", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("to_base64", vec![TypeSpec::Binary], TypeSpec::Utf8),
-        ("from_base64", vec![varchar.clone()], TypeSpec::Binary),
-        ("from_base64", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("to_base64url", vec![TypeSpec::Binary], TypeSpec::Utf8),
-        ("from_base64url", vec![varchar.clone()], TypeSpec::Binary),
-        ("from_base64url", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("hmac_md5", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
-        ("hmac_sha1", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
-        ("hmac_sha256", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
-        ("hmac_sha512", vec![TypeSpec::Binary; 2], TypeSpec::Binary),
-        ("md5", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("sha1", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("sha256", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("sha512", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("murmur3", vec![TypeSpec::Binary], TypeSpec::Binary),
-        (
-            "spooky_hash_v2_32",
-            vec![TypeSpec::Binary],
-            TypeSpec::Binary,
-        ),
-        (
-            "spooky_hash_v2_64",
-            vec![TypeSpec::Binary],
-            TypeSpec::Binary,
-        ),
-        ("xxhash64", vec![TypeSpec::Binary], TypeSpec::Binary),
-        ("crc32", vec![TypeSpec::Binary], TypeSpec::Int64),
-    ] {
-        add(
-            m,
-            name,
-            LegacySignature::new(arguments, result).with_argument_coercion(),
-        );
-    }
-
-    for (name, result) in [
-        ("url_extract_protocol", varchar.clone()),
-        ("url_extract_host", varchar.clone()),
-        ("url_extract_port", TypeSpec::Int64),
-        ("url_extract_path", varchar.clone()),
-        ("url_extract_query", varchar.clone()),
-        ("url_extract_fragment", varchar.clone()),
-        ("url_decode", varchar.clone()),
-        (
-            "url_encode",
-            TypeSpec::Character(CharacterKind::Varchar, CharacterWidth::UrlEncode("x")),
-        ),
-    ] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![varchar.clone()], result).with_argument_coercion(),
-        );
-    }
-    add(
-        m,
-        "url_extract_parameter",
-        LegacySignature::new(vec![varchar.clone(), varchar_y.clone()], varchar.clone())
-            .with_argument_coercion(),
-    );
-
-    for (name, arguments, result) in [
-        ("chr", vec![TypeSpec::Int64], varchar_one.clone()),
-        ("codepoint", vec![varchar_one], TypeSpec::Int32),
-        ("length", vec![varchar.clone()], TypeSpec::Int64),
-        ("length", vec![fixed_char.clone()], TypeSpec::Int64),
-        ("length", vec![TypeSpec::Binary], TypeSpec::Int64),
-        ("title_case", vec![varchar.clone()], varchar.clone()),
-        ("title_case", vec![fixed_char.clone()], fixed_char.clone()),
-        (
-            "strpos",
-            vec![varchar.clone(), varchar_y.clone()],
-            TypeSpec::Int64,
-        ),
-        (
-            "strpos",
-            vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
-            TypeSpec::Int64,
-        ),
-        (
-            "normalize",
-            vec![varchar.clone(), varchar_y.clone()],
-            TypeSpec::Utf8,
-        ),
-        (
-            "split",
-            vec![varchar.clone(), varchar_y.clone()],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
-            "split",
-            vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
-            "split_part",
-            vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
-            varchar.clone(),
-        ),
-        (
-            "replace",
-            vec![varchar.clone(), varchar_y.clone()],
-            varchar.clone(),
-        ),
-        (
-            "replace",
-            vec![varchar.clone(), varchar_y.clone(), varchar_z.clone()],
-            varchar_width(CharacterWidth::Replace {
-                source: "x",
-                replacement: "z",
-            }),
-        ),
-        (
-            "translate",
-            vec![varchar.clone(), varchar_y.clone(), varchar_z],
-            TypeSpec::Utf8,
-        ),
-        (
-            "lpad",
-            vec![fixed_char.clone(), TypeSpec::Int64, varchar_y.clone()],
-            TypeSpec::Utf8,
-        ),
-        (
-            "bar",
-            vec![TypeSpec::Float64, TypeSpec::Int64],
-            TypeSpec::Utf8,
-        ),
-        (
-            "width_bucket",
-            vec![
-                TypeSpec::Float64,
-                TypeSpec::Float64,
-                TypeSpec::Float64,
-                TypeSpec::Int64,
-            ],
-            TypeSpec::Int64,
-        ),
-    ] {
-        add(
-            m,
-            name,
-            LegacySignature::new(arguments, result).with_argument_coercion(),
-        );
-    }
-
-    for name in ["lower", "upper", "ltrim", "rtrim", "trim"] {
-        let char_result = if matches!(name, "lower" | "upper") {
-            fixed_char.clone()
-        } else {
-            varchar.clone()
-        };
-        for (argument, result) in [
-            (varchar.clone(), varchar.clone()),
-            (fixed_char.clone(), char_result),
-        ] {
-            add(
-                m,
-                name,
-                LegacySignature::new(vec![argument], result).with_argument_coercion(),
-            );
-        }
-    }
-    for name in ["lpad", "rpad"] {
-        for (argument, fill, result) in [
-            (varchar.clone(), varchar_y.clone(), TypeSpec::Utf8),
-            (TypeSpec::Binary, TypeSpec::Binary, TypeSpec::Binary),
-        ] {
-            add(
-                m,
-                name,
-                LegacySignature::new(vec![argument, TypeSpec::Int64, fill], result)
-                    .with_argument_coercion(),
-            );
-        }
-    }
-
-    for name in ["substr", "substring"] {
-        let text = [
-            (varchar.clone(), varchar.clone()),
-            (fixed_char.clone(), varchar.clone()),
-        ];
-        let bytes = (name == "substr").then_some((TypeSpec::Binary, TypeSpec::Binary));
-        for (argument, result) in text.into_iter().chain(bytes) {
-            for indices in [vec![TypeSpec::Int64], vec![TypeSpec::Int64; 2]] {
-                let mut arguments = vec![argument.clone()];
-                arguments.extend(indices);
-                add(
-                    m,
-                    name,
-                    LegacySignature::new(arguments, result.clone()).with_argument_coercion(),
-                );
-            }
-        }
-    }
-
-    // Two fixed parameters establish the minimum arity; the last spec repeats.
-    for (name, ty) in [
-        ("concat", TypeSpec::Utf8),
-        ("concat", TypeSpec::Binary),
-        ("concat_ws", TypeSpec::Utf8),
-    ] {
-        add(
-            m,
-            name,
-            LegacySignature::variadic(vec![ty.clone(); 3], ty).with_argument_coercion(),
-        );
-    }
-    add(
-        m,
-        "concat",
-        LegacySignature::new(
-            vec![
-                fixed_char,
-                TypeSpec::Character(CharacterKind::Char, CharacterWidth::Argument("y")),
-            ],
-            TypeSpec::Character(CharacterKind::Char, CharacterWidth::Sum("x", "y")),
-        )
-        .with_argument_coercion(),
-    );
-    add(
-        m,
-        "concat_ws",
-        LegacySignature::new(
-            vec![TypeSpec::Utf8, TypeSpec::List(Box::new(TypeSpec::Utf8))],
-            TypeSpec::Utf8,
-        )
-        .with_argument_coercion(),
-    );
     add(
         m,
         "format",
@@ -547,75 +232,7 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    use crate::signature::CharacterWidth;
-    use novarocks_scalar_types::CharacterKind;
-
-    let varchar = |width| TypeSpec::Character(CharacterKind::Varchar, width);
-    add(
-        m,
-        "to_base",
-        LegacySignature::new(
-            vec![TypeSpec::Int64, TypeSpec::Int64],
-            varchar(CharacterWidth::Fixed(64)),
-        )
-        .with_argument_coercion(),
-    );
-    add(
-        m,
-        "from_base",
-        LegacySignature::new(
-            vec![varchar(CharacterWidth::Argument("x")), TypeSpec::Int64],
-            TypeSpec::Int64,
-        )
-        .with_argument_coercion(),
-    );
-    for name in ["parse_data_size", "parse_presto_data_size"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(
-                vec![varchar(CharacterWidth::Argument("x"))],
-                TypeSpec::Decimal128(38, 0),
-            )
-            .with_argument_coercion(),
-        );
-    }
-    for argument in [TypeSpec::Int64, TypeSpec::Float64] {
-        add(
-            m,
-            "format_number",
-            LegacySignature::new(vec![argument], TypeSpec::Utf8).with_argument_coercion(),
-        );
-    }
-    for name in ["abs", "ceil", "ceiling", "floor", "sign"] {
-        add_for_every(m, name, NUMERIC_PRESERVING_TYPES, |ty| {
-            LegacySignature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
-        });
-        let result = match name {
-            "abs" => TypeSpec::Decimal128Of("D"),
-            "sign" => TypeSpec::Decimal128(1, 0),
-            _ => TypeSpec::DecimalIntegralOf("D"),
-        };
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::Decimal128Of("D")], result)
-                .with_argument_coercion(),
-        );
-    }
-
-    for (signature, _) in super::negation_owner::signatures() {
-        add(
-            m,
-            super::negation_owner::NAME,
-            LegacySignature::from_signature(signature),
-        );
-    }
-
-    for name in [
-        "sqrt", "cbrt", "exp", "ln", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan",
-        "sinh", "cosh", "tanh", "radians", "degrees",
-    ] {
+    for name in ["sinh", "cosh", "tanh"] {
         add(
             m,
             name,
@@ -623,41 +240,6 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
                 .with_argument_coercion(),
         );
     }
-
-    add(
-        m,
-        "log",
-        LegacySignature::new(
-            vec![TypeSpec::Float64, TypeSpec::Float64],
-            TypeSpec::Float64,
-        )
-        .with_argument_coercion(),
-    );
-    for name in ["pi", "e", "rand", "random"] {
-        add(m, name, LegacySignature::new(vec![], TypeSpec::Float64));
-    }
-    for name in ["rand", "random"] {
-        add_for_every(m, name, INTEGER_TYPES, |ty| {
-            LegacySignature::new(vec![ty.clone()], ty.clone()).with_argument_coercion()
-        });
-    }
-
-    let vector = TypeSpec::List(Box::new(TypeSpec::Float64));
-    for name in ["cosine_similarity", "euclidean_distance"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![vector.clone(), vector.clone()], TypeSpec::Float64)
-                .with_argument_coercion(),
-        );
-    }
-
-    // `greatest` / `least` are intentionally NOT registered: StarRocks
-    // widens pure Date32 inputs to Datetime (because the BE only ships
-    // a DATETIME-typed implementation), and that semantic isn't
-    // expressible as a `TypeSpec` widening. The legacy
-    // `infer_scalar_return_type` slim match in `sql/analyzer/functions.rs`
-    // handles them with the Date32→Datetime promotion.
 }
 
 // ---------------------------------------------------------------------------
@@ -784,25 +366,6 @@ fn register_array_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Int64,
         )
         .with_widening(),
-    );
-
-    let item = TypeSpec::Any("T");
-    let array = TypeSpec::List(Box::new(item.clone()));
-    add(
-        m,
-        "concat",
-        LegacySignature::variadic(vec![array.clone(), array.clone()], array.clone())
-            .with_widening(),
-    );
-    add(
-        m,
-        "concat",
-        LegacySignature::new(vec![array.clone(), item.clone()], array.clone()).with_widening(),
-    );
-    add(
-        m,
-        "concat",
-        LegacySignature::new(vec![item, array.clone()], array).with_widening(),
     );
 
     // array_contains(List<T>, T) -> bool. Widening for the same reason as
@@ -1048,42 +611,6 @@ fn register_map_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
                 TypeSpec::Any("V"),
             ),
         );
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Bitwise functions — preserve first-arg integer width.
-// ---------------------------------------------------------------------------
-
-fn register_bitwise_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    add(
-        m,
-        "bit_count",
-        LegacySignature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
-            .with_argument_coercion(),
-    );
-    for name in ["bitwise_and", "bitwise_or", "bitwise_xor"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![TypeSpec::Int64, TypeSpec::Int64], TypeSpec::Int64)
-                .with_argument_coercion(),
-        );
-    }
-    add(
-        m,
-        "bitwise_not",
-        LegacySignature::new(vec![TypeSpec::Int64], TypeSpec::Int64).with_argument_coercion(),
-    );
-    for name in [
-        "bitwise_left_shift",
-        "bitwise_right_shift",
-        "bitwise_right_shift_arithmetic",
-    ] {
-        add_for_every(m, name, INTEGER_TYPES, |t| {
-            LegacySignature::new(vec![t.clone(), TypeSpec::Int32], t.clone())
-                .with_argument_coercion()
-        });
     }
 }
 
@@ -1347,14 +874,6 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
         LegacySignature::new(vec![TypeSpec::AnyType, TypeSpec::Utf8], TypeSpec::Json),
     );
 
-    for &(function, name) in super::json_sql::FUNCTIONS {
-        add(
-            m,
-            name,
-            LegacySignature::from_signature(function.signature()),
-        );
-    }
-
     // One document in, one answer out.
     for name in ["to_json", "json_keys"] {
         add(
@@ -1384,27 +903,7 @@ fn register_json_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
 // ---------------------------------------------------------------------------
 
 fn register_misc_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
-    use crate::variant_value::access::{IS_NULL, SUBSCRIPT};
-    add(
-        m,
-        IS_NULL,
-        LegacySignature::new(vec![TypeSpec::Variant], TypeSpec::Boolean),
-    );
-    for key in [TypeSpec::Utf8, TypeSpec::Int64] {
-        add(
-            m,
-            SUBSCRIPT,
-            LegacySignature::new(vec![TypeSpec::Variant, key], TypeSpec::Variant)
-                .with_argument_coercion(),
-        );
-    }
     add(m, "version", LegacySignature::new(vec![], TypeSpec::Utf8));
-    add(m, "uuid", LegacySignature::new(vec![], TypeSpec::Uuid));
-    add(
-        m,
-        "typeof",
-        LegacySignature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
-    );
     // cast: preserves first-arg type. (Special — analyzer's type_hint is
     // usually authoritative for cast, so the registry answer is rarely
     // used; we register defensively to avoid UnknownFunction.)

@@ -291,12 +291,11 @@ impl MethodClass {
 
 /// Sits after RPC authentication and before the generated Tonic service.
 ///
-/// On an admitted listener every request of a known lane first takes one of
-/// that lane's served stream positions. The position is held by the response
-/// body wrapper until the body ends, errors (including a client reset), or is
-/// dropped -- never only until the handler returns. Server-streaming methods
-/// hold theirs for the life of the stream. A refusal answers
-/// `RESOURCE_EXHAUSTED` before any execution gate or decoder.
+/// The response holder survives until the body ends, errors (including a
+/// client reset), or is dropped. For lanes with local stream positions the
+/// holder carries a position for the same lifetime. Isolated FE unary calls
+/// rely on HTTP/2 for stream concurrency. All methods keep their original
+/// execution gate and message limits.
 // Design: ADR-0157 (docs/adr/ADR-0157-native-rpc-ingress-cost-boundaries.md)
 #[derive(Clone)]
 pub struct RpcIngressService<S> {
@@ -370,8 +369,7 @@ impl<S> RpcIngressService<S> {
         }
     }
 
-    /// Hold each request's lane stream position from `admission` until its
-    /// response body exits.
+    /// Retain the response holder from `admission` until body exit.
     pub fn with_lane_streams(mut self, admission: Option<RpcTransportAdmission>) -> Self {
         if self.domain == RpcEndpointDomain::WorkerData
             && let Some(admission) = &admission
@@ -440,8 +438,8 @@ where
         // returned future immediately, and that delay consumes the request's
         // original ingress deadline, including response capacity preparation.
         let arrival = Instant::now();
-        // The stream position precedes every execution gate and decoder; a
-        // refusal holds nothing.
+        // Acquire any local stream position before the execution gate
+        // and decoder. A refusal holds nothing.
         let stream = match &self.lane_streams {
             Some(admission) => match admission.try_incoming_stream(method) {
                 Some(stream) => stream,

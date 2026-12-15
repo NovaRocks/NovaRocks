@@ -65,10 +65,7 @@ use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, T
 use novarocks_workload_control::{CancellationReason, WorkClass, WorkError, WorkRequest};
 use std::{
     num::NonZeroU64,
-    sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -540,9 +537,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         control_runtime::membership::{
             AttemptMembershipSource, MembershipRegistry, MembershipTarget, membership_input,
         },
-        rpc::transport_capacity::{
-            RpcTransportCapacity, TransportCapacityLane, TransportCapacityRefusal,
-        },
+        rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityRefusal},
         task_execution::host::{
             adapter::AttemptCapacitySource, geometry::AttemptHostGeometry,
             startup::AttemptStartupSource,
@@ -851,13 +846,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     );
     let membership_registry = Arc::new(MembershipRegistry::new());
     let queue_parent = payer.id();
-    let changed_role = sources.map(|sources| {
-        Mutex::new(standing(
-            source_id(sources.qa),
-            InputClass::Ordinary,
-            parent,
-        ))
-    });
     let ordinary = sources.map(|sources| {
         let (startup, witness) = AttemptStartupSource::new(
             registration.clone(),
@@ -882,10 +870,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             (progress_id, inbox.source()),
             (membership_id, source_id(sources.membership)),
             (capacity_id, source_id(sources.capacity)),
-            (
-                changed_role.as_ref().unwrap().lock().unwrap().id(),
-                source_id(sources.qa),
-            ),
         ];
         (
             (startup, capacity, membership),
@@ -932,7 +916,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
                 startup,
                 capacity: capacity_source,
                 membership,
-
                 local_exit: None,
                 ordered_observations: Some(
                     OrderedObservationHost::new(ingress.clone()).with_read_progress([progress]),
@@ -974,13 +957,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     };
     let eof_observed = Cell::new(false);
     let next_fact = || {
-        while let Some((envelope, input)) = {
-            let original = inbox.try_commit_envelope();
-            if let Some(role) = &changed_role {
-                role.lock().unwrap().retire_ready_after_exit().unwrap();
-            }
-            original
-        } {
+        while let Some((envelope, input)) = inbox.try_commit_envelope() {
             let AttemptInput::Executor(fact) = input else {
                 panic!("expected an original subscription fact");
             };
@@ -1052,7 +1029,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let filled_ordinary = || {
         let (_, _, _, roles) = ordinary.as_ref().unwrap();
         let rows = ordinary_inventory();
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows.len(), mailbox[InputClass::Ordinary.index()]);
         for &(id, source) in roles {
             let row = rows.iter().find(|row| row.standing_input_id == id).unwrap();
@@ -1080,11 +1057,7 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
     let mut wait_target = None;
     let ordinary_cut = if let Some((_, _, registrant, _)) = &ordinary {
         membership_registry.publish_for_test(1, &CurrentProcess(roster[0].clone()));
-        let resources = |items| {
-            layout
-                .queue_resources(backend, TransportCapacityLane::Ordinary, items, 1)
-                .unwrap()
-        };
+        let resources = |items| layout.queue_resources(backend, items, 1).unwrap();
         let blocker = scope
             .reserve_next(
                 generation,
@@ -1110,14 +1083,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
         wait_target = Some((registrant.id(), denial.wait_target()));
         drop(blocker);
         assert_eq!(ledger.capacity_waiter_count(), 0);
-        changed_role.as_ref().unwrap().lock().unwrap().fill(CoordinatorInput::Attempt(Box::new(AttemptInput::Port(
-            novarocks_coordination_types::LogicalToAttempt {
-                activation: root.activation(),
-                body: novarocks_coordination_types::LogicalToAttemptBody::PreReadyReplacementChanged {
-                    token: novarocks_coordination_types::AttemptRequestToken::new(NonZeroU64::new(2).unwrap()),
-                },
-            },
-        )))).unwrap();
         // The actual stream takes its first original credit before the backend
         // opening poll. Leave its genuine resume hint in the paid role.
         tokio::time::timeout(wait, async {
@@ -1307,11 +1272,6 @@ async fn run_installed_subscription(saturate_ordinary: bool) {
             .reap_observed_header(&command.retirement_observer())
             .unwrap()
     );
-    if let Some(role) = &changed_role {
-        let mut original = role.lock().unwrap();
-        assert!(original.retire_ready_after_exit().unwrap());
-        original.close_after_exit().unwrap();
-    }
     exit.request_close().unwrap();
     tokio::time::timeout(wait, async {
         while !sources_retired.load(Ordering::Acquire) {

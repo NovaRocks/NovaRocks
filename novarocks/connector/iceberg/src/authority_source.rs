@@ -29,7 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use novarocks_connector_api::connector::{
     ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialRefreshCallPolicy,
-    VendedS3CredentialRefreshDispatch, VendedS3CredentialRefreshDispatchGuard,
+    VendedS3CredentialRefreshSend, VendedS3CredentialRefreshSendGuard,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
 use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSource};
@@ -37,15 +37,15 @@ use novarocks_fs::{AcquisitionFailure, AuthorityMaterial, AuthorityMaterialSourc
 /// The consumer-side authority needs no attempt fence.
 ///
 /// The coordinator's guard existed to stop a refresh belonging to a terminated
-/// attempt from dispatching. A consumer-held authority has no attempt to
+/// attempt from sending. A consumer-held authority has no attempt to
 /// terminate, and the equivalent protection is its own generation fence: a
 /// result that arrives after its generation was replaced or closed is discarded
-/// on publication rather than prevented on dispatch (CAD-1 D8).
-struct AlwaysDispatch;
+/// on publication rather than prevented on send (CAD-1 D8).
+struct AlwaysSend;
 
-impl VendedS3CredentialRefreshDispatchGuard for AlwaysDispatch {
-    fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch {
-        VendedS3CredentialRefreshDispatch::Permitted
+impl VendedS3CredentialRefreshSendGuard for AlwaysSend {
+    fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+        VendedS3CredentialRefreshSend::Permitted
     }
 }
 
@@ -151,7 +151,7 @@ impl AuthorityMaterialSource for IcebergAuthorityMaterialSource {
             Self::budget_for(deadline),
             std::num::NonZeroU8::new(ACQUISITION_MAX_ATTEMPTS).expect("non-zero attempts"),
             ACQUISITION_RETRY_BACKOFF,
-            Arc::new(AlwaysDispatch),
+            Arc::new(AlwaysSend),
         )
         .map_err(|error| AcquisitionFailure::Denied(error.to_string()))?;
 
@@ -173,7 +173,7 @@ impl AuthorityMaterialSource for IcebergAuthorityMaterialSource {
                 Self::budget_for(deadline),
                 std::num::NonZeroU8::new(ACQUISITION_MAX_ATTEMPTS).expect("non-zero attempts"),
                 ACQUISITION_RETRY_BACKOFF,
-                Arc::new(AlwaysDispatch),
+                Arc::new(AlwaysSend),
             )
             .map_err(|error| AcquisitionFailure::Denied(error.to_string()))?;
 

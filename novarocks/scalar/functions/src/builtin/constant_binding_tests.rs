@@ -17,7 +17,7 @@
 
 //! Explicit finite fixtures and actual CV-dependent binder regressions.
 use crate::{ConstantPolicy, ConstantPool, ConstantValue, FunctionValueType};
-use arrow_array::{Array, ArrayRef, Int32Array, StringArray};
+use arrow_array::{Array, ArrayRef, StringArray};
 use arrow_schema::{DataType, Field};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
@@ -49,14 +49,6 @@ pub(crate) fn pool(array: ArrayRef, ty: FunctionValueType) -> ConstantPool {
         CompilePhase::FunctionSpecialization,
         crate::binding_test_control(),
     )
-    .unwrap()
-}
-pub(crate) fn i32(value: i32, nullable: bool) -> ConstantValue {
-    pool(
-        Arc::new(arrow_array::Int32Array::from(vec![value])),
-        FunctionValueType::new(DataType::Int32, nullable),
-    )
-    .value(0)
     .unwrap()
 }
 pub(crate) fn utf8(value: &str, nullable: bool) -> ConstantValue {
@@ -123,60 +115,6 @@ fn selected_text_ordinal_and_typed_null_are_actual_dynamic_binding_facts() {
     assert!(matches!(
         resolver.resolve(request(&null_args), crate::binding_test_control()),
         Err(FunctionBindingError::NoMatchingOverload)
-    ));
-}
-
-#[test]
-fn selected_integer_digits_keep_declared_scale_and_the_original_null_constant() {
-    let digits = pool(
-        Arc::new(Int32Array::from(vec![None, Some(257), Some(2)])),
-        FunctionValueType::new(DataType::Int32, true),
-    );
-    for (name, precision) in [("round", 13), ("truncate", 12)] {
-        let (_, resolver) = super::dynamic_definition_parts(name).unwrap();
-        for value in [
-            digits.value(1).unwrap(),
-            digits.value(0).unwrap(),
-            i32(257, false),
-        ] {
-            let nullable = value.value_type().nullable();
-            let args = [
-                FunctionArgument::Value {
-                    value_type: FunctionValueType::new(DataType::Decimal128(12, 5), false),
-                    constant: None,
-                },
-                argument(value),
-            ];
-            let selected = resolver
-                .resolve(request(&args), crate::binding_test_control())
-                .unwrap();
-            assert_eq!(
-                selected.result_type,
-                FunctionResultType::Scalar(FunctionValueType::new(
-                    DataType::Decimal128(precision, 5),
-                    nullable,
-                ))
-            );
-            resolver
-                .validate_selected(&selected, request(&args), crate::binding_test_control())
-                .unwrap();
-        }
-    }
-    let typed_null = digits.value(0).unwrap();
-    assert!(
-        typed_null
-            .is_null_observed(
-                CompilePhase::FunctionSpecialization,
-                crate::binding_test_control()
-            )
-            .unwrap()
-    );
-    assert!(matches!(
-        argument(typed_null),
-        FunctionArgument::Value {
-            constant: Some(_),
-            ..
-        }
     ));
 }
 

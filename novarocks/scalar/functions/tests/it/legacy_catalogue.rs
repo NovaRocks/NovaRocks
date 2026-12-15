@@ -15,15 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_functions::FunctionBundleContributor;
 use std::sync::LazyLock;
 
 use novarocks_functions::{
-    EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionBundleContributor,
-    FunctionCatalogError, PureEngineFunctionCatalog, builtin::catalogue::LegacyBuiltinFunctions,
-    validate_installed_operator_functions,
+    EngineFunctionCatalog, EngineFunctionCatalogBuilder, FunctionCatalogError,
+    PureEngineFunctionCatalog, builtin::catalogue::LegacyBuiltinFunctions,
 };
-
-use super::scalar_rows::Control;
 
 pub(super) fn build_builtin_engine_function_catalog()
 -> Result<EngineFunctionCatalog, FunctionCatalogError> {
@@ -39,7 +37,7 @@ pub(super) fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalo
     &CATALOG
 }
 
-// Use the same checked installation and declaration closure as Server.
+// The legacy contributor owns only a subset of the complete catalogue.
 pub(super) fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureEngineFunctionCatalog>
 {
     static SHARED: std::sync::OnceLock<std::sync::Arc<PureEngineFunctionCatalog>> =
@@ -51,16 +49,13 @@ pub(super) fn shared_installed_builtin_owner_catalogue() -> std::sync::Arc<PureE
 
 pub(super) fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
     let metadata = builtin_engine_function_catalog();
-    let control = Control;
     let mut builder = EngineFunctionCatalogBuilder::new();
     for definition in metadata.definitions() {
         if definition.pure_definition_exclusion().is_none() {
             builder.register(definition.clone()).unwrap();
         }
     }
-    let catalog = builder
+    builder
         .seal_checked_pure(metadata.checked_pure_installations())
-        .unwrap();
-    validate_installed_operator_functions(&catalog, &control).unwrap();
-    catalog
+        .unwrap()
 }

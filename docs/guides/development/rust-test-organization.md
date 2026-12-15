@@ -247,7 +247,7 @@ foo/tests/
 规则：
 
 - 内联 `mod tests { ... }` 只用于不需要任何 helper 的少量断言。一旦需要构造函数、fixture 或第二个主题，移到独立文件。
-  Functions 里有两组实例（路径相对 `novarocks/scalar/functions/src/`）：`builtin/value_conversion.rs` 与 `builtin/round_cast_text.rs`
+  Functions 里有两组实例（路径相对 `novarocks/scalar/functions/src/`）：`json_value.rs` 与 `cast/round_cast_text.rs`
   的内联块各有多个场景和顶层 helper，已移到各自的 `tests.rs`；`decimal_text.rs` 与 `date_float_cast.rs` 的内联块
   都只有一个短断言、没有 helper，保留内联。行数不是判断标准。向一个已经带 helper 的内联块加用例时，先把它整体移到独立文件。
 - 测试主题的清单放在测试树里：测试树的根（`tests.rs`）声明它的子模块，不在生产 `mod.rs` 里逐个列出

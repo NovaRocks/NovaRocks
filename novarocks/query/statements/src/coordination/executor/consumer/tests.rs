@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution_types::{AttemptId, StageId, TaskId};
+use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_result_types::RootOutputKind;
 use std::{future::Future, pin::Pin, task::Poll, time::Duration};
@@ -57,12 +57,20 @@ fn carrier() -> RootCarrier {
 async fn exit_registration_refusals_preserve_original_fact_and_first_consumer_receiver() {
     use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let r = root(a);
     let original = owner.bind_internal(a, r).unwrap();
-    let seal = owner.lock().internal.get(&key(a)).unwrap().seal.clone();
+    let seal = owner
+        .lock()
+        .internal
+        .as_ref()
+        .filter(|i| i.seal.activation == a)
+        .unwrap()
+        .seal
+        .clone();
     let port = RuntimeReadyPort {
         owner: Arc::downgrade(&owner),
         seal: seal.clone(),
@@ -100,7 +108,8 @@ async fn exit_registration_refusals_preserve_original_fact_and_first_consumer_re
     let first_exit = owner
         .lock()
         .internal
-        .get(&key(a))
+        .as_ref()
+        .filter(|i| i.seal.activation == a)
         .unwrap()
         .exit
         .as_ref()
@@ -154,7 +163,7 @@ async fn exit_registration_refusals_preserve_original_fact_and_first_consumer_re
 }
 fn client() -> ConsumerExecutor {
     ConsumerExecutor::new_client(
-        QueryId::new(19, 23),
+        activation(1),
         ResultSchema::new(Vec::<ResultField>::new()),
         carrier(),
         plan(),
@@ -255,25 +264,26 @@ async fn end_reservation_finishing_after_stop_releases_its_position() {
     owner.retire_pending_end(a);
     drop(held);
     assert!(matches!(reserve.await, ConsumerFact::Failed(_)));
-    assert!(owner.lock().end_slots.is_empty());
-    assert!(owner.reserve_segment(activation(2)).await.is_ok());
+    assert!(owner.lock().end_slot.is_none());
+    assert!(owner.reserve_segment(activation(2)).await.is_err());
 }
 #[tokio::test]
-async fn stopping_one_attempt_does_not_revoke_successor_end_position() {
+async fn stopped_stream_cannot_reopen_with_a_foreign_activation() {
     let owner = client();
-    let first = activation(1);
-    let second = activation(2);
+    let a = activation(1);
     owner
-        .execute(ConsumerEffect::ReserveEndSlot { activation: first })
+        .execute(ConsumerEffect::ReserveEndSlot { activation: a })
         .await;
-    owner.retire_pending_end(first);
-    assert!(matches!(
-        owner
-            .execute(ConsumerEffect::ReserveEndSlot { activation: second })
-            .await,
-        ConsumerFact::EndSlotReady
-    ));
-    assert!(owner.lock().end_slots.contains_key(&key(second)));
+    owner.retire_pending_end(a);
+    for activation in [a, activation(2)] {
+        assert!(matches!(
+            owner
+                .execute(ConsumerEffect::ReserveEndSlot { activation })
+                .await,
+            ConsumerFact::Failed(_)
+        ));
+    }
+    assert!(owner.lock().end_slot.is_none());
 }
 #[tokio::test]
 async fn missing_original_observation_owner_is_a_typed_failure() {
@@ -312,7 +322,7 @@ async fn exercise_original_ready_handoff(supervise: bool) {
     let (_control, _work, original_start, mut start_result) = completion();
     let start = original_start.lock().start_reply.take().unwrap();
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None)
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
             .unwrap()
             .with_start_reply(start.requester, start.reply.unwrap()),
     );
@@ -350,7 +360,8 @@ async fn exercise_original_ready_handoff(supervise: bool) {
         owner
             .lock()
             .internal
-            .get(&key(a))
+            .as_ref()
+            .filter(|i| i.seal.activation == a)
             .unwrap()
             .ready
             .borrow()
@@ -437,14 +448,19 @@ async fn exercise_original_ready_handoff(supervise: bool) {
             owner
                 .lock()
                 .internal
-                .get(&key(a))
+                .as_ref()
+                .filter(|i| i.seal.activation == a)
                 .unwrap()
                 .failure_issued
                 .is_none()
         );
         owner.begin_supervised_failure(protocol("original owner failed after actual Ready"));
         let state = owner.lock();
-        let original = state.internal.get(&key(a)).unwrap();
+        let original = state
+            .internal
+            .as_ref()
+            .filter(|i| i.seal.activation == a)
+            .unwrap();
         assert!(original.failure.borrow().is_none());
         assert!(matches!(*original.ready.borrow(), Some(Ok(token)) if token == accepted));
     }
@@ -456,13 +472,20 @@ async fn exercise_original_ready_handoff(supervise: bool) {
 #[tokio::test]
 async fn decoded_end_from_a_foreign_original_seal_cannot_be_accepted() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let r = root(a);
     let original = owner.bind_internal(a, r).unwrap();
     let id = InternalEndReceiptId(NonZeroU64::MIN);
-    owner.lock().internal.get_mut(&key(a)).unwrap().decoded = Some((id, end()));
+    owner
+        .lock()
+        .internal
+        .as_mut()
+        .filter(|i| i.seal.activation == a)
+        .unwrap()
+        .decoded = Some((id, end()));
     let foreign = Arc::new(InternalConsumerSeal {
         activation: a,
         root: r,
@@ -519,18 +542,17 @@ async fn dropped_client_before_or_after_schema_reports_real_channel_close() {
     }
 }
 #[tokio::test]
-async fn old_attempt_failure_stays_with_its_original_stream() {
+async fn failure_stays_with_its_original_stream() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let first = activation(1);
     let second = activation(2);
     let original = owner.bind_internal(first, root(first)).unwrap();
-    let successor = owner.bind_internal(second, root(second)).unwrap();
+    assert!(owner.bind_internal(second, root(second)).is_err());
     let (mut old, _old_source) = original.into_parts();
-    let (mut new, _new_source) = successor.into_parts();
     let old_failure = protocol("original attempt failure");
-    let new_failure = protocol("replacement attempt failure");
     assert!(matches!(
         owner
             .execute(ConsumerEffect::PublishAttemptFailure {
@@ -541,20 +563,14 @@ async fn old_attempt_failure_stays_with_its_original_stream() {
         ConsumerFact::Applied
     ));
     assert_eq!(old.failure().await, old_failure);
-    assert!(new.current_failure().is_none());
-    owner
-        .execute(ConsumerEffect::PublishAttemptFailure {
-            activation: second,
-            error: new_failure.clone(),
-        })
-        .await;
-    assert_eq!(new.failure().await, new_failure);
+    assert!(owner.bind_internal(first, root(first)).is_err());
     assert_eq!(old.current_failure(), Some(old_failure));
 }
 #[tokio::test]
 async fn supervised_closed_receiver_waits_for_original_exit_error() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let original = owner.bind_internal(a, root(a)).unwrap();
@@ -597,7 +613,8 @@ async fn supervised_closed_receiver_waits_for_original_exit_error() {
 #[tokio::test]
 async fn supervised_internal_end_drop_waits_for_original_exit_error() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let original = owner.bind_internal(a, root(a)).unwrap();
@@ -682,7 +699,8 @@ async fn cancelled_known_reply_waiter_settles_without_replacing_original_failure
 #[tokio::test]
 async fn internal_end_acknowledgement_loss_waits_for_original_exit_error() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let original = owner.bind_internal(a, root(a)).unwrap();
@@ -751,7 +769,14 @@ async fn pending_internal_end_receives_original_frozen_failure_before_actual_exi
         "original accepted governed cancellation",
     ] {
         let owner = Arc::new(
-            ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+            ConsumerExecutor::new_internal(
+                activation(1),
+                carrier(),
+                plan(),
+                NonZeroUsize::MIN,
+                None,
+            )
+            .unwrap(),
         );
         let a = activation(1);
         let original = owner.bind_internal(a, root(a)).unwrap();
@@ -797,7 +822,8 @@ async fn pending_internal_end_receives_original_frozen_failure_before_actual_exi
             owner
                 .lock()
                 .internal
-                .get(&key(a))
+                .as_ref()
+                .filter(|i| i.seal.activation == a)
                 .unwrap()
                 .exit
                 .as_ref()
@@ -834,7 +860,11 @@ fn completion() -> (
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
     let (reply, receiver) = oneshot::channel();
-    let owner = ConsumerExecutor::new_completion(original.owner.cancellation_requester(), reply);
+    let owner = ConsumerExecutor::new_completion(
+        activation(1),
+        original.owner.cancellation_requester(),
+        reply,
+    );
     (control, original, owner, receiver)
 }
 #[tokio::test]
@@ -932,7 +962,8 @@ async fn result_stream_cannot_be_repurposed_as_a_completion_reply() {
 #[tokio::test]
 async fn independent_stop_settles_original_internal_end_after_start_waiter_vanished() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let original = owner.bind_internal(a, root(a)).unwrap();
@@ -975,7 +1006,8 @@ async fn independent_stop_settles_original_internal_end_after_start_waiter_vanis
         owner
             .lock()
             .internal
-            .get(&key(a))
+            .as_ref()
+            .filter(|i| i.seal.activation == a)
             .unwrap()
             .exit
             .as_ref()
@@ -1056,7 +1088,7 @@ async fn supervised_failure_does_not_publish_an_unpolled_original_end() {
         ClientEndPublication::Owed
     );
     assert!(
-        owner.lock().end_slots.contains_key(&key(a)),
+        owner.lock().end_slot.is_some(),
         "failure does not fake physical retirement of the original unused End position"
     );
     owner.retire_pending_end(a);
@@ -1205,7 +1237,8 @@ async fn supervised_failure_preserves_canonical_error_when_original_source_close
 #[tokio::test]
 async fn supervised_failure_before_ready_wakes_original_waiter_without_accepting_payload() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let original = owner.bind_internal(a, root(a)).unwrap();
@@ -1221,7 +1254,8 @@ async fn supervised_failure_before_ready_wakes_original_waiter_without_accepting
         owner
             .lock()
             .internal
-            .get(&key(a))
+            .as_ref()
+            .filter(|i| i.seal.activation == a)
             .unwrap()
             .decoded
             .is_none()
@@ -1230,7 +1264,8 @@ async fn supervised_failure_before_ready_wakes_original_waiter_without_accepting
         owner
             .lock()
             .internal
-            .get(&key(a))
+            .as_ref()
+            .filter(|i| i.seal.activation == a)
             .unwrap()
             .exit
             .clone()
@@ -1274,7 +1309,11 @@ impl std::task::Wake for ReenterOriginalFailureWake {
                 assert_eq!(state.client_failure_issued.as_ref(), Some(&self.original));
             }
             FailureWakeDestination::Internal(activation) => {
-                let original = state.internal.get(&key(activation)).unwrap();
+                let original = state
+                    .internal
+                    .as_ref()
+                    .filter(|i| i.seal.activation == activation)
+                    .unwrap();
                 assert_eq!(original.failure_issued.as_ref(), Some(&self.original));
                 assert!(original.ready_issued.is_none());
             }
@@ -1343,7 +1382,8 @@ async fn ordinary_client_failure_notification_reenters_supervision_without_lock_
 #[tokio::test]
 async fn ordinary_internal_failure_reentry_completes_same_failure_ready_tail_without_recursion() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let original_activation = owner.bind_internal(a, root(a)).unwrap();
@@ -1361,7 +1401,8 @@ async fn ordinary_internal_failure_reentry_completes_same_failure_ready_tail_wit
     let mut ready = owner
         .lock()
         .internal
-        .get(&key(a))
+        .as_ref()
+        .filter(|i| i.seal.activation == a)
         .unwrap()
         .ready
         .subscribe();
@@ -1392,7 +1433,13 @@ async fn ordinary_internal_failure_reentry_completes_same_failure_ready_tail_wit
     assert!(matches!(ready.borrow().as_ref(), Some(Err(error)) if error == &original));
     assert_eq!(owner.lock().supervision, Some(supervision));
     assert_eq!(
-        owner.lock().internal.get(&key(a)).unwrap().failure_issued,
+        owner
+            .lock()
+            .internal
+            .as_ref()
+            .filter(|i| i.seal.activation == a)
+            .unwrap()
+            .failure_issued,
         Some(original)
     );
     assert_eq!(observer.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -1433,7 +1480,8 @@ async fn ordinary_completion_failure_sends_original_reply_outside_lock_before_re
 #[tokio::test]
 async fn promised_internal_business_failure_survives_supervision_before_its_notification_tail() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
     let activation = owner.bind_internal(a, root(a)).unwrap();
@@ -1444,7 +1492,14 @@ async fn promised_internal_business_failure_survives_supervision_before_its_noti
     // same original channel pair. No watch value has been published yet.
     let tail = {
         let mut state = owner.lock();
-        InternalFailureNotice::reserve(state.internal.get_mut(&key(a)).unwrap(), original.clone())
+        InternalFailureNotice::reserve(
+            state
+                .internal
+                .as_mut()
+                .filter(|i| i.seal.activation == a)
+                .unwrap(),
+            original.clone(),
+        )
     };
     assert!(stream.current_failure().is_none());
     owner.begin_supervised_failure(supervision.clone());
@@ -1452,24 +1507,22 @@ async fn promised_internal_business_failure_survives_supervision_before_its_noti
     tail.notify();
     assert_eq!(stream.failure().await, original.clone());
     assert!(
-        matches!(owner.lock().internal.get(&key(a)).unwrap().ready.borrow().as_ref(),
+        matches!(owner.lock().internal.as_ref().filter(|i| i.seal.activation == a).unwrap().ready.borrow().as_ref(),
         Some(Err(error)) if error == &original)
     );
     assert_eq!(owner.lock().supervision, Some(supervision));
 }
 #[tokio::test]
-async fn later_global_business_failure_keeps_each_original_attempts_first_promise() {
+async fn later_global_business_failure_keeps_the_original_first_promise() {
     let owner = Arc::new(
-        ConsumerExecutor::new_internal(carrier(), plan(), NonZeroUsize::MIN, None).unwrap(),
+        ConsumerExecutor::new_internal(activation(1), carrier(), plan(), NonZeroUsize::MIN, None)
+            .unwrap(),
     );
     let a = activation(1);
-    let b = activation(2);
     let old = owner.bind_internal(a, root(a)).unwrap();
-    let new = owner.bind_internal(b, root(b)).unwrap();
     let (mut old, _old_source) = old.into_parts();
-    let (mut new, _new_source) = new.into_parts();
     let original = protocol("original failed attempt A");
-    let later = protocol("later accepted logical failure from B");
+    let later = protocol("later accepted logical failure");
     owner
         .execute(ConsumerEffect::PublishAttemptFailure {
             activation: a,
@@ -1480,14 +1533,9 @@ async fn later_global_business_failure_keeps_each_original_attempts_first_promis
         .execute(ConsumerEffect::PublishFailure(later.clone()))
         .await;
     assert_eq!(old.failure().await, original.clone());
-    assert_eq!(new.failure().await, later.clone());
     assert!(
-        matches!(owner.lock().internal.get(&key(a)).unwrap().ready.borrow().as_ref(),
+        matches!(owner.lock().internal.as_ref().filter(|i| i.seal.activation == a).unwrap().ready.borrow().as_ref(),
         Some(Err(error)) if error == &original)
-    );
-    assert!(
-        matches!(owner.lock().internal.get(&key(b)).unwrap().ready.borrow().as_ref(),
-        Some(Err(error)) if error == &later)
     );
 }
 #[tokio::test]
@@ -1515,7 +1563,7 @@ async fn earlier_client_failure_prevents_late_end_without_disposing_the_original
         owner.lock().client_end_publication,
         ClientEndPublication::Owed
     );
-    assert!(owner.lock().end_slots.contains_key(&key(a)));
+    assert!(owner.lock().end_slot.is_some());
     assert_eq!(output.next().await.err(), Some(original));
     owner.retire_pending_end(a);
 }

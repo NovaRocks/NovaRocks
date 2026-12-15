@@ -123,7 +123,7 @@ impl ControlSource {
             .map_err(connector)?;
         self.check_business_refusal()?;
         claim.ensure_active(&context).map_err(invalid)?;
-        // Confirm the exact public version and capture history before dispatch.
+        // Confirm the exact public version and capture history before the provider call.
         let context = context.after_external_effect();
         if observe(&planning, &identity, context.clone()).await? != public {
             return Err(invalid(

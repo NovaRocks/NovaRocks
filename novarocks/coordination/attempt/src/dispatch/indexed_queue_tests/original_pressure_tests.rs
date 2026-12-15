@@ -49,7 +49,7 @@ fn original_create(
 }
 
 fn assert_original_bounds(
-    dispatcher: &OperationDispatcher,
+    dispatcher: &OperationSendQueue,
     budget: DispatchBudget,
     limits: TransportBudget,
 ) {
@@ -68,7 +68,7 @@ fn assert_original_bounds(
 }
 
 fn accept_available_rotation(
-    dispatcher: &mut OperationDispatcher,
+    dispatcher: &mut OperationSendQueue,
     budget: DispatchBudget,
     limits: TransportBudget,
     seen: &mut BTreeSet<TaskOperationId>,
@@ -89,7 +89,7 @@ fn accept_available_rotation(
     batches
 }
 
-fn settle_original_rotation(dispatcher: &mut OperationDispatcher, batches: Vec<DispatchBatch>) {
+fn settle_original_rotation(dispatcher: &mut OperationSendQueue, batches: Vec<DispatchBatch>) {
     for batch in batches {
         for (operation, grant) in batch.operations.iter().zip(batch.queued_inputs.iter()) {
             assert!(
@@ -106,7 +106,7 @@ fn settle_original_rotation(dispatcher: &mut OperationDispatcher, batches: Vec<D
 fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
     let budget = DispatchBudget::DEFAULT;
     let limits = limits();
-    let mut dispatcher = OperationDispatcher::new(budget, limits);
+    let mut dispatcher = OperationSendQueue::new(budget, limits);
     let backend = crate::test_support::backend(1);
     for index in 1..=66 {
         dispatcher
@@ -130,7 +130,7 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
     let first = accept_available_rotation(&mut dispatcher, budget, limits, &mut seen);
     assert!(first.iter().any(|batch| batch.lane == DispatchLane::Create));
     assert!(first.iter().any(|batch| {
-        batch.lane == DispatchLane::Lifecycle
+        batch.lane == DispatchLane::Control
             && batch
                 .operations
                 .iter()
@@ -159,7 +159,7 @@ fn original_ten_hundred_thousand_leaf_fanout_keeps_four_backend_bounds_and_paral
     for leaves in [10_u32, 100, 1000] {
         let budget = DispatchBudget::DEFAULT;
         let limits = limits();
-        let mut dispatcher = OperationDispatcher::new(budget, limits);
+        let mut dispatcher = OperationSendQueue::new(budget, limits);
         // Original shape: N leaf tasks, four middle tasks, and one Root.
         for index in 1..=leaves + 5 {
             let (backend, stage) = if index <= leaves {
@@ -218,7 +218,7 @@ fn original_sixty_six_large_quotes_wait_at_the_target_bound_and_drain_without_du
         max_backend_queued_bytes: bytes * 4,
         ..limits()
     };
-    let mut dispatcher = OperationDispatcher::new(budget, limits);
+    let mut dispatcher = OperationSendQueue::new(budget, limits);
     let backend = crate::test_support::backend(1);
     let mut pending = (1..=66)
         .map(|index| original_create(index, backend, 1, bytes))

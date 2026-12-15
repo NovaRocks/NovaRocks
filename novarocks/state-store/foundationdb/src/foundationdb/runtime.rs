@@ -24,7 +24,7 @@ use std::thread::JoinHandle;
 use std::time::Instant as StdInstant;
 
 use foundationdb::Database;
-use foundationdb::api::{FdbApiBuilder, NetworkRunner, NetworkStop};
+use foundationdb::api::{FdbApiBuilder, NetworkRunner, NetworkStop as FdbNetworkStop};
 use foundationdb::options::NetworkOption;
 use novarocks_state_store::{
     StateStore, StateStoreError, StateStoreErrorKind, StateStoreOpenRequest,
@@ -116,7 +116,7 @@ trait NetworkStopAction: Send {
 }
 
 #[cfg(feature = "foundationdb-provider")]
-struct NetworkStop(NetworkStop);
+struct NetworkStop(FdbNetworkStop);
 
 #[cfg(feature = "foundationdb-provider")]
 impl NetworkStopAction for NetworkStop {

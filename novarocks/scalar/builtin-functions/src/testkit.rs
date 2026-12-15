@@ -45,3 +45,34 @@ pub fn installed_builtin_owner_catalogue() -> PureEngineFunctionCatalog {
     validate_installed_operator_functions(&catalog, &control).unwrap();
     catalog
 }
+
+/// Seal only the selected scalar definitions and their original checked installations.
+pub fn scalar_subset(names: &[&str]) -> PureEngineFunctionCatalog {
+    let metadata = crate::builtin_engine_function_catalog();
+    let mut builder = EngineFunctionCatalogBuilder::new();
+    let mut ids = Vec::new();
+    for name in names {
+        let definition = metadata
+            .definition(name, novarocks_functions::FunctionKind::Scalar)
+            .unwrap();
+        ids.push(
+            definition
+                .binding_declaration()
+                .unwrap()
+                .function_id()
+                .clone(),
+        );
+        builder.register(definition.clone()).unwrap();
+    }
+    builder
+        .seal_checked_pure(
+            metadata
+                .checked_pure_installations()
+                .filter(|entry| ids.contains(&entry.identity().function)),
+        )
+        .unwrap()
+}
+
+pub fn rng_subset() -> PureEngineFunctionCatalog {
+    scalar_subset(&["rand"])
+}

@@ -1646,7 +1646,13 @@ impl<'a> AnalyzerContext<'a> {
                         self.control,
                     )?;
                 } else {
-                    column_types.push(typed.value_type.clone());
+                    // Even a singleton VALUES column has a common SQL layout.
+                    // The original cell is converted only during lowering.
+                    column_types.push(helpers::assignment_common_value_type(
+                        &typed.value_type,
+                        &typed.value_type,
+                        self.control,
+                    )?);
                 }
                 resolved_row.push(typed);
             }
@@ -5334,6 +5340,34 @@ mod tests {
                             write_default: None,
                             logical_type: None,
                         },
+                        ColumnDef {
+                            name: "n".into(),
+                            data_type: arrow::datatypes::DataType::FixedSizeBinary(16),
+                            nullable: false,
+                            write_default: None,
+                            logical_type: Some(novarocks_catalog_types::schema::SqlType::LargeInt),
+                        },
+                        ColumnDef {
+                            name: "details".into(),
+                            data_type: arrow::datatypes::DataType::Struct(
+                                vec![
+                                    arrow::datatypes::Field::new(
+                                        "n",
+                                        arrow::datatypes::DataType::FixedSizeBinary(16),
+                                        false,
+                                    ),
+                                    arrow::datatypes::Field::new(
+                                        "id",
+                                        arrow::datatypes::DataType::Int64,
+                                        false,
+                                    ),
+                                ]
+                                .into(),
+                            ),
+                            nullable: false,
+                            write_default: None,
+                            logical_type: None,
+                        },
                     ],
                     iceberg_row_lineage_metadata_columns: vec![
                         ColumnDef {
@@ -5351,14 +5385,31 @@ mod tests {
                             logical_type: None,
                         },
                     ],
-                    source: sql_test_scan_source(
-                        "test_catalog",
-                        database,
-                        table,
-                        SqlScanKind::Data {
-                            version: SqlTableVersionSelector::Current,
-                        },
-                    ),
+                    source: {
+                        use novarocks_connector_types::ConnectorRetiredReadField;
+                        let mut source = sql_test_scan_source(
+                            "test_catalog",
+                            database,
+                            table,
+                            SqlScanKind::Data {
+                                version: SqlTableVersionSelector::Current,
+                            },
+                        );
+                        let ScanSource::Sql(scan) = &mut source;
+                        scan.retired_read_fields = vec![
+                            ConnectorRetiredReadField {
+                                field_path: vec!["n".into()],
+                                field_id: 3,
+                                sql_type: "LARGEINT",
+                            },
+                            ConnectorRetiredReadField {
+                                field_path: vec!["details".into(), "n".into()],
+                                field_id: 5,
+                                sql_type: "LARGEINT",
+                            },
+                        ];
+                        source
+                    },
                 }),
                 _ => Err(format!("table not found: {table}")),
             }
@@ -5910,7 +5961,7 @@ mod tests {
                 };
                 assert_eq!(
                     binding.function_id.as_str(),
-                    novarocks_functions::builtin::value_conversion::VALUE_CONVERSION_FUNCTION_ID,
+                    "builtin.scalar/__value_domain_conversion/v1",
                 );
                 assert!(matches!(&args[0].kind, ExprKind::ColumnRef { .. }));
             }
@@ -9046,6 +9097,37 @@ mod tests {
             novarocks_sql_parser::parser::parse_query("SELECT * FROM orders.branch_dev$snapshots")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn ordinary_and_delta_scans_check_retired_paths_before_binding_operators() {
+        for relation in [
+            "cat.ns.iv_orders",
+            "TABLE(__nr_ivm_delta('cat.ns.iv_orders',100,200))",
+        ] {
+            for projection in ["1", "t.o_orderkey", "t.details.id", "t._row_id"] {
+                let sql = format!("SELECT {projection} FROM {relation} AS t");
+                parse_raw_and_analyze(&sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+            }
+            for (projection, field, id) in [
+                ("n + 1", "n", 3),
+                ("t.n + 1", "n", 3),
+                ("t.details.n", "details.n", 5),
+                ("t.details", "details.n", 5),
+            ] {
+                let sql = format!("SELECT {projection} FROM {relation} AS t");
+                let query = parse_query(&sql).unwrap();
+                let Err(error) = analyze(&query, &TestCatalog, "default") else {
+                    panic!("accepted {sql}")
+                };
+                assert_eq!(
+                    error.kind(),
+                    crate::analyze_error::AnalyzeErrorKind::UnsupportedExpression,
+                    "{sql}: {error}"
+                );
+                assert!(error.message().contains(&format!("Field {field} (ID {id}) uses retired SQL type LARGEINT in table cat.ns.iv_orders")), "{sql}: {error}");
+            }
+        }
     }
 
     #[test]

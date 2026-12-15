@@ -342,7 +342,7 @@ fn rest_concurrent_registration_rechecks_paths_and_reuses_added_manifests() {
 }
 
 #[test]
-fn rest_rejects_missing_ids_without_dispatch_and_publishes_empty_append() {
+fn rest_rejects_missing_ids_without_send_and_publishes_empty_append() {
     let target = RestTarget::new(|_, _| false);
     let dir = tempfile::tempdir().unwrap();
     let path = external_file(&dir.path().join("legacy"), vec![Some(5)], None, None);
@@ -418,14 +418,52 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
         connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN
     );
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
-    let logical: IcebergDataMutationEvidenceV3 =
+    assert_eq!(evidence.schema_version(), 4);
+    let json: serde_json::Value = serde_json::from_slice(evidence.provider_payload()).unwrap();
+    assert_eq!(json["version"], 4);
+    assert_eq!(json["publication"]["phase"], "with_facts");
+    let facts = &json["publication"]["facts"];
+    for key in [
+        "authority",
+        "operation_id",
+        "attempt",
+        "shape",
+        "namespace",
+        "table",
+        "target_ref",
+        "base",
+        "published_snapshot_id",
+    ] {
+        assert!(facts.get(key).is_some(), "missing frozen fact {key}");
+    }
+    let legacy = std::str::from_utf8(evidence.provider_payload())
+        .unwrap()
+        .replacen(r#""version":4"#, r#""version":3"#, 1)
+        .replace(r#""with_facts""#, r#""dispatched""#);
+    let legacy = ExternalMutationEvidence::try_new(
+        3,
+        evidence.descriptor().clone(),
+        evidence.incarnation(),
+        evidence.operation_id(),
+        evidence.operation_kind(),
+        legacy.into(),
+    )
+    .unwrap();
+    let incompatible =
+        ConnectorDataMutationReconcileRequest::try_new(&plan, legacy, original_context.clone())
+            .unwrap();
+    assert_eq!(
+        adapter.reconcile(incompatible).unwrap_err().kind(),
+        ConnectorErrorKind::InvalidRequest
+    );
+    let logical: IcebergDataMutationEvidenceV4 =
         decode_canonical_json(evidence.provider_payload(), "actual registration evidence").unwrap();
     assert_eq!(logical.file_count, 1);
     assert_eq!(logical.row_count, 1);
     assert_eq!(logical.total_bytes, original.len() as u64);
     assert!(matches!(
         logical.publication,
-        RecoveryPublication::Dispatched { .. }
+        RecoveryPublication::WithPublicationFacts { .. }
     ));
     {
         let mut state = target.state.lock().unwrap();

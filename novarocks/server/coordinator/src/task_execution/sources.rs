@@ -25,7 +25,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use novarocks_connector_api::connector::{CredentialLeaseDescriptor, DevMemoryCatalogDefinition};
 use novarocks_connector_types::CatalogHandle;
@@ -55,11 +54,6 @@ use crate::query_execution::artifact::{TaskManifestBinding, ValidatedSubmission}
 use crate::query_execution::lifecycle_plan::QueryCredentialLeases;
 use crate::task_execution::error::TaskExecutionError;
 use crate::task_execution::graph::{TaskPlanFacts, TaskPlanSource};
-/// How long query coordination asks a Worker to hold an unconsumed ticket.
-///
-/// This is a query-side policy. Worker retention limits remain Worker-owned
-/// and are not imported into the coordinator.
-pub(crate) const ADMISSION_TICKET_VALID_FOR: Duration = Duration::from_secs(10);
 
 /// The shared facts an establish installs atomically.
 ///

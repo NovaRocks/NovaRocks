@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use novarocks_coordination_types::{ExecutionEffect, RecoveryMode};
+use novarocks_coordination_types::ExecutionEffect;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_query::api::QueryExecutionKind;
 use novarocks_query::preparation::{
@@ -131,7 +131,6 @@ pub(super) fn freeze(
         scans,
         output,
         ExecutionEffect::None,
-        RecoveryMode::NoRecovery,
         Vec::new(),
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),

@@ -215,7 +215,7 @@ impl PreparedRefMutation {
         self,
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<StatementResult, CommandError> {
-        let outcome = crate::connector::mutation::dispatch_catalog_mutation_once_with_lease(
+        let outcome = crate::connector::mutation::invoke_catalog_mutation_once_with_lease(
             &self.binding.mutation,
             novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
                 uuid::Uuid::now_v7().into_bytes(),
@@ -449,12 +449,7 @@ mod tests {
                 request.operation,
                 ConnectorCatalogMutationOperation::AlterRef { .. }
             ));
-            let respond = self
-                .response
-                .lock()
-                .unwrap()
-                .take()
-                .expect("one ref dispatch");
+            let respond = self.response.lock().unwrap().take().expect("one ref call");
             Ok(respond(&request))
         }
 
@@ -462,7 +457,7 @@ mod tests {
             &self,
             _: ConnectorCatalogMutationReconcileRequest,
         ) -> Result<MutationOutcome, ConnectorError> {
-            panic!("ref command must not reconcile or replay a dispatched mutation")
+            panic!("ref command must not reconcile or replay a mutation after invocation")
         }
     }
 
@@ -516,7 +511,7 @@ mod tests {
         let result = command.execute(&context);
         assert!(
             provider.response.lock().unwrap().is_none(),
-            "ref dispatch must run"
+            "ref call must run"
         );
         result
     }

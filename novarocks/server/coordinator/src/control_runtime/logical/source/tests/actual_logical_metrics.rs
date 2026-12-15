@@ -240,7 +240,7 @@ pub(super) async fn assert_before_attempt(
         &bound.start,
     )
     .unwrap();
-    let mut routing = crate::control_runtime::logical::purpose::LogicalPurposes::new(&bound.start);
+    let routing = crate::control_runtime::logical::purpose::LogicalPurposes::new(&bound.start);
     let carrier_sources = [
         crate::control_runtime::logical::adapter::LogicalHostEffect::Bootstrap,
         crate::control_runtime::logical::adapter::LogicalHostEffect::ClientCloseObservation,
@@ -324,9 +324,8 @@ pub(super) async fn assert_before_attempt(
     // The two real pending service calls await results/exits. The Registry's
     // original readiness reply itself is a reply, not another service action.
     assert_eq!(snapshot.outstanding_actions, 2);
-    // A non-Timer Started marks the fair scan dirty. Finishing that original
-    // scan requests its bounded continuation at the SAME observed origin,
-    // even though these two effects were already emitted in full.
+    // The single attempt fits the scan budget. Its two pending calls
+    // have no deadline and require no timer continuation.
     let original_tick =
         Tick(u64::try_from(bound.start.started_at.since_origin().as_nanos()).unwrap());
     assert_eq!(original.process.clock.now(), original_tick);
@@ -339,11 +338,8 @@ pub(super) async fn assert_before_attempt(
             .last_progress,
         original_tick
     );
-    assert_eq!(snapshot.next_deadline_ns, Some(original_tick.0));
-    assert_eq!(
-        original.process.actor_runtime().next_deadline(),
-        Some(original_tick)
-    );
+    assert_eq!(snapshot.next_deadline_ns, None);
+    assert_eq!(original.process.actor_runtime().next_deadline(), None);
 
     let after = original
         .process
@@ -452,7 +448,7 @@ pub(super) async fn assert_before_attempt(
         ("emitted_effects", snapshot.total_effects),
         ("max_step_effects", snapshot.max_step_effects),
         ("outstanding_actions", snapshot.outstanding_actions),
-        ("deadline_present", 1),
+        ("deadline_present", 0),
     ] {
         assert_gauge(
             &families,
@@ -461,11 +457,13 @@ pub(super) async fn assert_before_attempt(
             value,
         );
     }
-    assert_gauge(
-        &families,
-        "novarocks_control_runtime_logical",
-        &[("resource", "next_deadline_ns")],
-        original_tick.0,
+    assert_eq!(
+        gauge(
+            &families,
+            "novarocks_control_runtime_logical",
+            &[("resource", "next_deadline_ns")]
+        ),
+        None
     );
     assert_eq!(
         gauge(

@@ -17,8 +17,8 @@
 
 use novarocks_functions::{
     FunctionBindingRequest, FunctionCatalogError, FunctionFailureBehavior,
-    FunctionIntrinsicRowError, FunctionSemantics, FunctionVisibility, FunctionVolatility,
-    KernelDiagnostic, KernelFailure, PureImplementationId, ScalarCallContract,
+    FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility, KernelDiagnostic,
+    KernelFailure, PureImplementationId, ScalarCallContract,
     authoring::{
         ArgumentControl, CharacterKind, CharacterWidth, FunctionEffectDeclaration,
         FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
@@ -51,6 +51,7 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
         implementation_id: implementation_id.clone(),
         support_version: "string-reverse-profile-v1",
         result_type: None,
+        static_row_error: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(implementation),
     };
@@ -59,7 +60,6 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
             name: "reverse",
             visibility: FunctionVisibility::Public,
             description: "",
-            semantics: FunctionSemantics::from_effects(&effects),
         },
         overloads: vec![
             overload(varchar, RowKernelFactory::new(ReverseText)),

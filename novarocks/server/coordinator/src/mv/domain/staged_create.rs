@@ -314,7 +314,7 @@ impl novarocks_mv::readiness::MvKeyedCurrentProjectionSource
     }
 }
 
-/// One statement owns the original Provider admission and exact dispatch.
+/// One statement owns the original Provider admission and exact send.
 pub(crate) struct AdmittedMvPublication {
     mutation: StatementMutation,
     admission: ConnectorDocumentManagementAdmission,
@@ -491,12 +491,12 @@ impl AdmittedMvPublication {
     /// is the moment after which nobody can say the effect did not happen.
     /// Until then a failed statement leaves the target untouched and still
     /// admitting; afterwards every path must reach an explicit terminal.
-    pub(crate) fn mark_dispatched(
+    pub(crate) fn mark_send_possible(
         &mut self,
         publication_id: LakePublicationId,
     ) -> Result<(), String> {
         self.mutation
-            .dispatch(publication_id.to_bytes())
+            .mark_send_possible(publication_id.to_bytes())
             .map_err(str::to_owned)
     }
 
@@ -634,8 +634,8 @@ impl AdmittedMvPublication {
         Ok((documents, refresh_state))
     }
 
-    /// Close either the local admission or the dispatched publication with
-    /// its actual outcome. A pre-dispatch refusal owns no external effect.
+    /// Close either the local admission or the possible publication with
+    /// its actual outcome. A local refusal before registration owns no external effect.
     pub(crate) fn record_unknown_publication(
         mut self,
         publication_id: LakePublicationId,
@@ -643,14 +643,23 @@ impl AdmittedMvPublication {
         observation: Option<Arc<novarocks_connector_api::connector::KeyedWriteObservation>>,
     ) -> Result<(), String> {
         use novarocks_connector_api::connector::{CommitConclusion, UnknownCommitIdentity};
-        if self.admission.operation_id().to_bytes()!=publication_id.to_bytes()
- || self.managed_target.table().instance_id != original.descriptor().instance_id
- || observation.as_ref().is_some_and(|observed| {
- observed.publication_id!=publication_id || matches!(observed.conclusion,CommitConclusion::Committed(_))
- || !matches!(&observed.evidence.identity,UnknownCommitIdentity::SnapshotDispatch(dispatch)
- if dispatch.operation_id==original.operation_id() && &dispatch.target==self.managed_target.object_id()
- && !dispatch.records.is_empty() && observed.evidence.preselected_snapshot>0)
- }) {return Err("MV publication evidence does not identify the original dispatch".into());}
+        if self.admission.operation_id().to_bytes() != publication_id.to_bytes()
+            || self.managed_target.table().instance_id != original.descriptor().instance_id
+            || observation.as_ref().is_some_and(|observed| {
+                observed.publication_id != publication_id
+                    || matches!(observed.conclusion, CommitConclusion::Committed(_))
+                    || observed.evidence.preselected_snapshot <= 0
+                    || !matches!(
+                        &observed.evidence.identity,
+                        UnknownCommitIdentity::SnapshotSend(send)
+                            if send.operation_id == original.operation_id()
+                                && &send.target == self.managed_target.object_id()
+                                && !send.records.is_empty()
+                    )
+            })
+        {
+            return Err("MV publication evidence does not identify the original send".into());
+        }
         self.mutation
             .finish(EffectDisposition::CommitUnknown)
             .map_err(str::to_owned)
@@ -763,11 +772,11 @@ impl AdmittedMvDataPublication {
 
     /// Take responsibility for this publication's commit, immediately before
     /// the provider call that performs it.
-    pub(crate) fn mark_dispatched(
+    pub(crate) fn mark_send_possible(
         &mut self,
         publication_id: LakePublicationId,
     ) -> Result<(), String> {
-        self.publication.mark_dispatched(publication_id)
+        self.publication.mark_send_possible(publication_id)
     }
 
     pub(crate) async fn recheck_current_dependencies_async(
@@ -1157,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_publication_refuses_main_movement_before_dispatch() {
+    fn a_fixed_publication_refuses_main_movement_before_send() {
         use novarocks_failure_types::{
             FailureProjection, connector_reason::ICEBERG_COMMIT_VALIDATION_CONFLICT,
         };

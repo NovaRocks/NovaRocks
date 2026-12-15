@@ -39,7 +39,7 @@ fn state_store_kind(error: &StateStoreError) -> MvRepositoryErrorKind {
         }
         StateStoreErrorKind::Corruption => MvRepositoryErrorKind::Corruption,
         // Reachable only from `Begin`, `Operation` and `DefiniteFailure`, none
-        // of which has dispatched a commit that could still land. Calling that
+        // of which leaves a commit that could still land. Calling that
         // unknown would be conservative in the wrong direction: it is provably
         // clean, and saying otherwise blocks the caller from simply retrying.
         StateStoreErrorKind::DeadlineExceeded => MvRepositoryErrorKind::Unavailable,
@@ -113,13 +113,12 @@ pub(crate) fn run_failure<E: RunError>(error: RunFailure<E>) -> MvRepositoryErro
         .with_original_failure(error.into_cause())
         .with_commit_observation(observation),
         RunFailure::Begin(error) | RunFailure::DefiniteFailure(error) => error.project(),
-        // The budget ran out before any commit was dispatched, so nothing
-        // landed and there is nothing in doubt. Catalog and GC already report
+        // The budget expired without an uncertain commit. Catalog and GC already report
         // this as an ordinary unavailability; MV used to be alone in calling it
         // unknown, which is the one answer that forbids a caller from retrying.
         RunFailure::DeadlineExceeded => MvRepositoryError::new(
             MvRepositoryErrorKind::Unavailable,
-            "MV StateStore operation budget expired before any commit was dispatched",
+            "MV StateStore operation budget expired without an uncertain commit",
         ),
     }
 }

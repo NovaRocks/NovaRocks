@@ -57,7 +57,6 @@ use crate::input::{
 };
 use crate::intent::TaskOperationQueueRequest;
 use crate::lease::RequestedLeaseDurations;
-use novarocks_coordination_types::AttemptInheritedAdmission as ReplacementWorkerAdmissionEvidence;
 use novarocks_coordination_types::{MonotonicInstant, StatusObservation};
 use novarocks_execution_types::{
     AdmissionEpochCapability, CancelReason, OperationKind, ParticipationRef, TaskIdentity,
@@ -70,7 +69,7 @@ use crate::start::PayloadRef;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::AttemptRequestToken as AcceptedRootControlRequest;
 
-use super::dispatch::{DispatchOperationState, LocalQueueCapacity, OperationDispatcher};
+use super::dispatch::{DispatchOperationState, LocalQueueCapacity, OperationSendQueue};
 use super::error::TaskExecutionError;
 use super::graph::TaskGraph;
 #[cfg(test)]
@@ -253,7 +252,7 @@ pub struct QueryTaskExecution {
     owners: BTreeMap<ParticipationRef, ParticipationOwner>,
     diagnostics: Option<crate::diagnostics::controller::DiagnosticCollector>,
     diagnostic_sources: crate::diagnostics::sources::DiagnosticSourcesState,
-    dispatcher: OperationDispatcher,
+    dispatcher: OperationSendQueue,
     edges: EdgeOpenTracker,
     derived_edges: EdgeDerivations,
     stage_demand: crate::stage::demand::StageDemandObservations,
@@ -296,6 +295,7 @@ pub struct QueryTaskExecution {
     normal_drain_cursor: Option<NormalDrainCursor>,
     profile_release_deadline: Option<MonotonicInstant>,
     terminal_cleanup_started: bool,
+    local_admission_failed: bool,
     terminal_cleanup_cursor: Option<TerminalCleanupCursor>,
     failure: TerminationLatch,
     accepted_protocol_revision: u64,
@@ -446,7 +446,7 @@ impl QueryTaskExecution {
             );
         }
 
-        let dispatcher = OperationDispatcher::new(budget, transport);
+        let dispatcher = OperationSendQueue::new(budget, transport);
         let (graph, seeds) = graph.into_seeds();
         let mut stage_tasks = BTreeMap::<StageId, BTreeMap<TaskId, RemoteTask>>::new();
         let mut stage_of_task = BTreeMap::<TaskId, StageId>::new();
@@ -554,6 +554,7 @@ impl QueryTaskExecution {
             normal_drain_cursor: None,
             profile_release_deadline: None,
             terminal_cleanup_started: false,
+            local_admission_failed: false,
             terminal_cleanup_cursor: None,
             failure: TerminationLatch::open(),
             accepted_protocol_revision: 0,
@@ -566,34 +567,6 @@ impl QueryTaskExecution {
             released_outputs: BTreeSet::new(),
             released_children_of: BTreeSet::new(),
         })
-    }
-
-    /// Installs the complete admission set acquired by a qualified
-    /// replacement. Missing, duplicate, or foreign evidence is rejected
-    /// before the first Task-protocol turn.
-    pub(crate) fn adopt_replacement_admissions(
-        &mut self,
-        admissions: &[ReplacementWorkerAdmissionEvidence],
-    ) -> Result<(), TaskExecutionError> {
-        let expected = self.owners.keys().copied().collect::<BTreeSet<_>>();
-        let actual = admissions
-            .iter()
-            .map(|evidence| evidence.participation)
-            .collect::<BTreeSet<_>>();
-        if admissions.len() != actual.len() || actual != expected {
-            return Err(TaskExecutionError::Schedule(
-                "qualified replacement admission set differs from the Task manifest participations"
-                    .to_owned(),
-            ));
-        }
-        let now = self.now;
-        for admission in admissions.iter() {
-            self.owners
-                .get_mut(&admission.participation)
-                .expect("the complete replacement admission set was validated")
-                .adopt_replacement_admission(admission.receipt, now)?;
-        }
-        Ok(())
     }
 
     pub const fn graph(&self) -> &TaskGraph {
@@ -629,7 +602,7 @@ impl QueryTaskExecution {
     }
 
     #[cfg(test)]
-    pub const fn dispatcher(&self) -> &OperationDispatcher {
+    pub const fn dispatcher(&self) -> &OperationSendQueue {
         &self.dispatcher
     }
 
@@ -650,31 +623,6 @@ impl QueryTaskExecution {
         self.owners
             .get(&self.graph.participation_on_backend(backend)?)?
             .pre_ready_observation_remaining(self.now)
-    }
-
-    pub(crate) fn rejected_establish_observation_remaining(
-        &self,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    ) -> Option<Duration> {
-        self.owners
-            .get(&participation)?
-            .rejected_establish_observation_remaining(operation_id, self.now)
-    }
-
-    /// Only the Task that accepted this exact Create refusal retains its
-    /// snapshot. A participation/op correlation cannot manufacture that evidence.
-    pub(crate) fn rejected_create_observation_remaining(
-        &self,
-        identity: TaskIdentity,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    ) -> Option<Duration> {
-        let task = self.task_by_identity_ref(identity)?;
-        if task.participation() != participation {
-            return None;
-        }
-        task.rejected_create_observation_remaining(operation_id, self.now)
     }
 
     /// Takes participations whose task-operation acknowledgement requires an
@@ -1627,25 +1575,11 @@ impl QueryTaskExecution {
                     .owners
                     .get(&participation)
                     .is_some_and(ParticipationOwner::establish_acknowledged);
-                let observation_horizon = self
-                    .owners
-                    .get(&participation)
-                    .and_then(ParticipationOwner::create_refusal_observation_horizon);
                 let previous_status = task.status().map(TaskStatus::version);
                 let result = if prior_create {
-                    task.on_prior_create_ack(
-                        ack,
-                        self.now,
-                        participation_established,
-                        observation_horizon,
-                    )
+                    task.on_prior_create_ack(ack, self.now, participation_established)
                 } else {
-                    task.on_create_ack(
-                        ack,
-                        self.now,
-                        participation_established,
-                        observation_horizon,
-                    )
+                    task.on_create_ack(ack, self.now, participation_established)
                 };
                 let became_owned = !was_owned && task.create_ownership_proven();
                 let create_rejected_without_custody = task.create_rejected();
@@ -2744,9 +2678,19 @@ impl QueryTaskExecution {
     /// during cancellation without waiting for local planned Tasks to report
     /// terminal status: none of them could have been created there.
     pub(crate) fn participation_never_established(&self, participation: ParticipationRef) -> bool {
-        self.owners
-            .get(&participation)
-            .is_some_and(ParticipationOwner::never_attempted_establish)
+        self.owners.get(&participation).is_some_and(|owner| {
+            owner.never_attempted_establish()
+                || (self.local_admission_failed
+                    && owner.establish_excluded_after_refusal(
+                        owner.startup_operations()[1].is_some_and(|operation| {
+                            self.lifecycle_unknown.contains_key(&operation)
+                        }),
+                    ))
+        })
+    }
+
+    pub(crate) fn stop_after_local_admission_refusal(&mut self) {
+        self.local_admission_failed = true;
     }
 
     /// The first termination cause of this attempt, if one was latched.
@@ -4128,7 +4072,7 @@ mod bounded_drain_tests {
         assert_eq!(
             execution
                 .dispatcher
-                .lane_in_flight(backend, DispatchLane::Lifecycle),
+                .lane_in_flight(backend, DispatchLane::Control),
             1
         );
         settle_test_lease(
@@ -4518,7 +4462,7 @@ mod bounded_drain_tests {
         assert_eq!(
             execution
                 .dispatcher
-                .lane_in_flight(backend, DispatchLane::Lifecycle),
+                .lane_in_flight(backend, DispatchLane::Control),
             1
         );
         assert!(
@@ -4544,7 +4488,7 @@ mod bounded_drain_tests {
         assert_eq!(
             execution
                 .dispatcher
-                .lane_in_flight(backend, DispatchLane::Lifecycle),
+                .lane_in_flight(backend, DispatchLane::Control),
             0
         );
         assert_eq!(
@@ -4595,11 +4539,10 @@ mod bounded_drain_tests {
     }
 
     #[test]
-    fn exact_task_refusal_keeps_its_original_horizon_without_finding_a_sibling() {
+    fn exact_task_refusal_preserves_the_original_operation_without_custody() {
         use novarocks_execution_types::OperationOutcome;
         let mut execution = many_tasks(128);
         let refused = identity(&execution, 128);
-        let sibling = identity(&execution, 1);
         let participation = execution.task(refused.task_id()).unwrap().participation();
         begin_test_establish(&mut execution, participation);
         let op = enqueue_create(&mut execution, refused, grant(1));
@@ -4609,48 +4552,8 @@ mod bounded_drain_tests {
             .acknowledge(&refusal_reply(op, OperationOutcome::IdentityMismatch))
             .unwrap_err();
         assert!(matches!(error, TaskExecutionError::OperationFailed {
-                task: Some(task),
-                create_rejected_without_custody: true,
-                ..
-            } if task == refused));
-        let original = execution
-            .rejected_create_observation_remaining(refused, participation, op)
-            .unwrap();
-        assert!(original > Duration::ZERO);
-        assert_eq!(
-            execution.rejected_create_observation_remaining(sibling, participation, op),
-            None
-        );
-        let foreign = crate::test_support::remote(2).participation();
-        assert_eq!(
-            execution.rejected_create_observation_remaining(refused, foreign, op),
-            None
-        );
-        let unrelated_operation = execution.ids.issue();
-        assert_eq!(
-            execution.rejected_create_observation_remaining(
-                refused,
-                participation,
-                unrelated_operation
-            ),
-            None
-        );
-        let mut controller = crate::terminal::TerminalController::new();
-        controller
-            .record_execution_failure(error, &execution)
-            .unwrap();
-        assert!(
-            matches!(controller.observation(), Some(crate::terminal::PreReadyObservation::RejectedIdentity {
-            task: Some(task), participation: part, operation, kind: OperationKind::CreateTask
-        }) if task == refused && part == participation && operation == op)
-        );
-        execution
-            .set_now(execution.now.saturating_add(Duration::from_millis(1)))
-            .unwrap();
-        assert_eq!(
-            execution.rejected_create_observation_remaining(refused, participation, op),
-            Some(original.saturating_sub(Duration::from_millis(1)))
-        );
+ task:Some(task), participation: part,operation_id,create_rejected_without_custody:true, ..
+} if task==refused && part==participation && operation_id==op));
     }
     #[test]
     fn original_create_unknown_keeps_the_same_tasks_admitted_split_out_of_dispatch() {
@@ -5345,7 +5248,84 @@ mod bounded_drain_tests {
     }
 
     #[test]
+    fn local_refusal_retires_a_queued_establish_only_when_no_generation_may_have_started() {
+        for started in [false, true] {
+            let mut execution = many_tasks(1);
+            let part = *execution.graph().participations().next().unwrap();
+            let intent = prepare_test_establish(&mut execution, part);
+            let operation = intent.operation_id();
+            let generation = grant(1).generation();
+            let effect = execution
+                .begin_lifecycle_admission(intent, generation.admission_effect())
+                .unwrap();
+            assert_eq!(effect.id, generation.admission_effect());
+            if started {
+                execution.establish_send_started(part, operation).unwrap();
+            }
+            execution.stop_after_local_admission_refusal();
+            assert!(!execution.participation_never_established(part));
+            assert!(execution.close_lifecycle_admission(operation, generation));
+            assert_eq!(execution.participation_never_established(part), !started);
+        }
+    }
+
+    #[test]
+    fn a_non_worker_reply_without_local_evidence_cannot_exclude_create_ownership() {
+        use crate::input::{LocalDispatchResult, OperationObservation, OperationReplyResult};
+        let mut execution = many_tasks(1);
+        let task = identity(&execution, 1);
+        let part = execution.task(task.task_id()).unwrap().participation();
+        begin_test_establish(&mut execution, part);
+        let sent = grant(1);
+        let operation = enqueue_create(&mut execution, task, sent);
+        let batch = execution.dispatcher.take_batch().unwrap();
+        execution
+            .dispatcher
+            .accept_emitted(&batch, grant(11).generation().admission_effect())
+            .unwrap();
+        let malformed = OperationObservation {
+            generation: sent.generation(),
+            reply: OperationAcknowledgement {
+                operation_id: operation,
+                kind: OperationKind::CreateTask,
+                result: OperationReplyResult::Local {
+                    result: LocalDispatchResult::NonWorkerRejected,
+                    failure: None,
+                    protocol_failure: None,
+                    detail: None,
+                },
+            },
+        };
+        assert!(matches!(
+            execution.apply_dispatched_reply(&malformed).1,
+            Err(TaskExecutionError::DispatchRejected { .. })
+        ));
+        let state = execution.task(task.task_id()).unwrap();
+        assert!(state.create_result_is_unresolved());
+        assert!(!state.is_terminal());
+        assert!(!state.create_pending());
+        assert_eq!(
+            execution.create_receipts[&operation].unknown,
+            Some(sent.generation())
+        );
+    }
+
+    #[test]
     fn create_receipt_can_arrive_between_two_sends_in_the_same_ack_prefix() {
+        apply_prior_create_after_replay(false, false);
+    }
+
+    #[test]
+    fn a_local_create_refusal_still_accepts_the_original_worker_receipt() {
+        apply_prior_create_after_replay(true, false);
+    }
+
+    #[test]
+    fn local_refusal_preserves_an_installed_task_observed_before_the_replay_reply() {
+        apply_prior_create_after_replay(true, true);
+    }
+
+    fn apply_prior_create_after_replay(local_refusal: bool, status_first: bool) {
         use crate::input::{
             AckPayload, LocalDispatchResult, OperationObservation, OperationReplyResult,
         };
@@ -5368,7 +5348,7 @@ mod bounded_drain_tests {
                 .dispatcher
                 .accept_emitted(&batch, grant(n + 10).generation().admission_effect())
                 .unwrap();
-            let unknown = OperationObservation {
+            let mut unknown = OperationObservation {
                 generation: sent.generation(),
                 reply: OperationAcknowledgement {
                     operation_id: operation,
@@ -5381,11 +5361,53 @@ mod bounded_drain_tests {
                     },
                 },
             };
-            assert!(matches!(
-                execution.apply_dispatched_reply(&unknown),
-                (None, Ok(()))
-            ));
+            if n == 2 && local_refusal {
+                if status_first {
+                    execution
+                        .apply_published(
+                            &TaskStatus::created(task).with_installed(),
+                            &mut StatusReport::default(),
+                        )
+                        .unwrap();
+                }
+                use crate::failure::{
+                    AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure,
+                };
+                let original = HostProjectedFailure {
+                    original: HostFailureRef(std::num::NonZeroU64::MIN),
+                    kind: HostFailureKind::Workload,
+                    class: novarocks_coordination_types::AttemptFailureClass::ExecutionFailure,
+                    site: AttemptFailureSite::Attempt,
+                };
+                unknown.reply.result = OperationReplyResult::Local {
+                    result: LocalDispatchResult::NonWorkerRejected,
+                    failure: Some(original),
+                    protocol_failure: None,
+                    detail: None,
+                };
+                assert!(matches!(execution.apply_dispatched_reply(&unknown),
+                    (None, Err(TaskExecutionError::Workload(error))) if error == original));
+                let state = execution.task(task.task_id()).unwrap();
+                assert!(!state.is_terminal());
+                assert_eq!(state.create_ownership_proven(), status_first);
+                assert_eq!(state.create_result_is_unresolved(), !status_first);
+                assert!(!execution.task(task.task_id()).unwrap().create_pending());
+            } else {
+                assert!(matches!(
+                    execution.apply_dispatched_reply(&unknown),
+                    (None, Ok(()))
+                ));
+            }
             assert_eq!(execution.dispatcher.in_flight_operations(), 0);
+        }
+        if status_first {
+            assert!(
+                execution
+                    .begin_create_admission(task, grant(3).generation().admission_effect())
+                    .unwrap()
+                    .is_none()
+            );
+            return;
         }
         let earlier_receipt = OperationObservation {
             generation: first.generation(),

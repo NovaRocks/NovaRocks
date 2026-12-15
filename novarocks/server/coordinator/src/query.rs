@@ -885,8 +885,8 @@ type TypedCommandWorker = Pin<
     >,
 >;
 
-/// Runs a DML plan and its external-effect dispatch as distinct governed
-/// blocking edges. A successful plan is still pre-dispatch state, so the
+/// Runs a DML plan and its publication as distinct governed
+/// blocking edges. Planning does not start publication, so the
 /// second edge independently checks cancellation before it can cross the
 /// publication boundary.
 async fn execute_prepared_dml_statement<P, Prepare, Execute>(
@@ -1781,8 +1781,7 @@ async fn wait_for_initial_query_topology(
     }
 }
 
-/// Waits for the replacement round's exact eligibility condition through the
-/// topology watch stream. This owns no blocking thread while topology is empty.
+/// Wait for initial placement using the topology watch and the original deadline.
 async fn wait_for_eligible_query_topology_after(
     topology: &WorkerTopologyService,
     cancellation: &QueryCancellationView,
@@ -1816,7 +1815,7 @@ async fn wait_for_eligible_query_topology_after(
             changed = changes.changed() => {
                 changed.map_err(|_| QueryServiceError::new(
                     QueryServiceErrorKind::Unavailable,
-                    "backend topology change stream closed while waiting for an eligible replacement",
+                    "backend topology change stream closed while waiting for initial placement",
                 ))?;
             }
         }
@@ -2100,14 +2099,6 @@ mod tests {
             }
         }
 
-        fn wait_for_eligible_after(
-            &self,
-            _revision: u64,
-            _deadline: Instant,
-        ) -> Result<WorkerTopologySnapshot, novarocks_query::api::WorkerTopologyError> {
-            unreachable!("governed planning uses the event-driven subscription")
-        }
-
         fn record_successful_stage(&self, _backend_idx: usize, _fragment_count: usize) {}
     }
 
@@ -2359,7 +2350,7 @@ mod tests {
             target,
             None,
         );
-        attempt.terminal_pre_dispatch_uncommitted().unwrap();
+        attempt.terminal_initial_uncommitted().unwrap();
         let terminal = attempt.terminal().unwrap().clone();
         let control = novarocks_scalar_types::CompileControlError::ResourceExhausted;
         let error = crate::dml::error::DmlExecutionError::from_distributed(
@@ -2435,7 +2426,7 @@ mod tests {
             target,
             None,
         );
-        attempt.terminal_pre_dispatch_uncommitted().unwrap();
+        attempt.terminal_initial_uncommitted().unwrap();
         let terminal = attempt.terminal().unwrap().clone();
         for raw in [
             LayoutResourceError::SourceModel,
@@ -2949,7 +2940,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacement_topology_wait_requires_a_new_eligible_revision() {
+    async fn initial_topology_wait_requires_a_new_eligible_revision() {
         let topology = Arc::new(ChangingTopology::empty());
         topology.publish(eligible_topology(1));
         let service: WorkerTopologyService = topology.clone();
@@ -2970,7 +2961,7 @@ mod tests {
         );
         assert_eq!(
             observed
-                .expect("replacement topology becomes eligible")
+                .expect("initial placement becomes eligible")
                 .revision(),
             2
         );

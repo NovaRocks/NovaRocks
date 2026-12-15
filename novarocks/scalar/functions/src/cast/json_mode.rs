@@ -18,7 +18,7 @@
 use super::trino::{self, ConversionFailure, Numeric};
 use super::*;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
-use crate::builtin::json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view};
+use crate::json_sql_selected::{RowFailure, RowWork, assemble_bytes, assemble_view};
 use crate::json_value::{self, JsonError, JsonWork, Kind, Node, Scalar};
 use crate::{AggregateStateAllocator, SelectedValues, Selection};
 use arrow_array::LargeBinaryArray;
@@ -317,11 +317,10 @@ pub(super) fn fixed_value(
         Target::Boolean => trino::json_boolean_cast(value, work).map(R::Boolean),
         Target::Date => match value {
             Scalar::Date(days) => Ok(R::Signed(i64::from(days))),
-            Scalar::String(text) => {
-                crate::datetime_value::parse_trino_date32_observed(text, |_| work.step())?
-                    .map(|days| R::Signed(i64::from(days)))
-                    .ok_or(ConversionFailure::Invalid)
-            }
+            Scalar::String(text) => work
+                .parse_text(text, crate::datetime_value::parse_trino_date32)?
+                .map(|days| R::Signed(i64::from(days)))
+                .ok_or(ConversionFailure::Invalid),
             _ => Err(ConversionFailure::Invalid),
         },
         Target::Time(precision) => {
@@ -331,10 +330,8 @@ pub(super) fn fixed_value(
                     ..
                 } => round_time(picos, precision).map_err(|_| ConversionFailure::Invalid)?,
                 Scalar::String(text) => {
-                    for _ in text.as_bytes().chunks(256) {
-                        work.step()?;
-                    }
-                    let (picos, zone) = parse_zoned_time_cast(text, precision)
+                    let (picos, zone) = work
+                        .parse_text(text, |text| parse_zoned_time_cast(text, precision))?
                         .map_err(|_| ConversionFailure::Invalid)?;
                     if zone.is_some() {
                         return Err(ConversionFailure::Invalid);

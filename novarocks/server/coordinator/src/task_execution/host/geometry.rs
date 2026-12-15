@@ -144,9 +144,8 @@ impl AttemptHostGeometry {
         // Control is one Abort per participant plus root, Stop and BeginConvergence.
         let control = participants.get().checked_add(3).ok_or(OVERFLOW)?;
         // Ordinary is one read-progress role per participant plus membership,
-        // capacity and the original LP permission-change notification. Split
-        // also owns its independent delivery and profile.
-        let ordinary = sum([participants.get(), 3, split_ordinary]).ok_or(OVERFLOW)?;
+        // capacity, and the independent split delivery and profile when enabled.
+        let ordinary = sum([participants.get(), 2, split_ordinary]).ok_or(OVERFLOW)?;
         // CR owns one Timer occurrence. Its builtin IsolateScope failure
         // input and batch are funded independently by supervised registration.
         let mut mailbox = [0; InputClass::ALL.len()];
@@ -219,18 +218,12 @@ fn transport_roles(
     layout: &RpcTransportCapacity,
 ) -> Option<[usize; 2]> {
     let facts = layout.capacity_sources();
-    // The dispatcher enforces the per-attempt target queue limit for both
-    // purposes. The process additionally withholds one maximum control batch
-    // from ordinary traffic. The deployment window is exactly create_permits.
-    let target_queue = facts.target_items.checked_mul(participants)?;
+    // Only ordinary sends retain a queue window. Control reports have
+    // their own positions in the attempt's original mailbox.
     let ordinary_queue = facts
-        .process_items
-        .checked_sub(facts.control_reserved_items)?
-        .min(target_queue);
-    let control_queue = facts.process_items.min(target_queue);
-    // Update includes ordinary task updates and control-only exchange closes.
-    // Lifecycle includes ordinary Acquire/Establish/domain advance and
-    // control Renew/Abort/Release. Cancel and Quiesce use the Control lane.
+        .target_items
+        .checked_mul(participants)?
+        .min(facts.process_items);
     let shared = dispatch
         .update_permits()
         .checked_add(dispatch.lifecycle_permits())?;
@@ -240,7 +233,7 @@ fn transport_roles(
         ordinary_credit
             .checked_mul(participants)?
             .min(ordinary_queue),
-        control_credit.checked_mul(participants)?.min(control_queue),
+        control_credit.checked_mul(participants)?,
     ])
 }
 
@@ -260,13 +253,7 @@ fn send_report_positions(
     ]
     .into_iter()
     .max()?;
-    let control = members(
-        dispatch
-            .update_permits()
-            .max(dispatch.lifecycle_permits())
-            .max(dispatch.control_permits()),
-    )
-    .checked_add(1)?;
+    let control = transport.max_batch_items().checked_add(1)?;
     // A received ACK can advance Core before the send and report positions
     // actually exit. Bound these reports by the independently owned send
     // roles, including old generations, rather than by today's Core credit.
@@ -336,11 +323,11 @@ mod tests {
 
         assert_eq!(geometry.admission_results, [96, 60]);
         assert_eq!(geometry.send_results, [96, 60]);
-        assert_eq!(geometry.transport_joins, 331);
-        // 662 causal positions, 2412 send reports, 7 standing, 3 split callbacks.
-        assert_eq!(geometry.sources.mailbox, [3084, 6, 8, 1]);
+        assert_eq!(geometry.transport_joins, 330);
+        // 660 causal positions, 3612 send reports, 7 standing, 3 split callbacks.
+        assert_eq!(geometry.sources.mailbox, [4282, 6, 7, 1]);
         let config = geometry.config_with_core_floor(1).unwrap();
-        assert_eq!(config.max_batches, 3099);
+        assert_eq!(config.max_batches, 4296);
         assert_eq!(config.max_step_work, 261);
         assert_eq!(config.turn_budget, 1048);
         assert_eq!(config.max_effects_per_step, OUTPUT_UNITS);
@@ -349,7 +336,7 @@ mod tests {
 
     #[test]
     fn tight_process_item_window_and_exact_scope_bound_original_host_roles() {
-        // Item limits bound the original role counts; bytes still fit the
+        // Item limits bound only the ordinary role counts. Bytes still fit the
         // actual method requests and the queue author's Q-hat windows.
         let transport = TransportBudget::new(
             2,
@@ -375,10 +362,10 @@ mod tests {
         };
         let first = geometry(1).unwrap();
         let second = geometry(2).unwrap();
-        assert_eq!(first.admission_results, [4, 6]);
-        assert_eq!(first.send_results, [4, 6]);
-        assert_eq!(first.transport_joins, 30);
-        assert_eq!(first.sources.mailbox, [100, 5, 5, 1]);
+        assert_eq!(first.admission_results, [6, 40]);
+        assert_eq!(first.send_results, [6, 40]);
+        assert_eq!(first.transport_joins, 101);
+        assert_eq!(first.sources.mailbox, [352, 5, 4, 1]);
         assert!(first.sources.membership.0 < second.sources.actor.0);
         assert!(geometry(u64::MAX).is_err());
     }

@@ -19,8 +19,8 @@
 //!
 //! Every backend keeps four queues, one per [`DispatchLane`]. A weighted round
 //! robin releases ordinary work; cancellation has its own control lane and is
-//! selected first. A lane's weight is its
-//! permit count from [`DispatchBudget`], and a lane may never have more
+//! selected first without debiting ordinary credits. An ordinary lane's weight is its
+//! permit count from [`DispatchBudget`], and that lane may never have more
 //! operations in flight than it has permits, so a large create burst can
 //! neither exhaust the lifecycle permits nor take more than its share of a
 //! rotation. That is the whole content of "every task is created
@@ -257,7 +257,7 @@ impl BackendQueues {
     }
 
     fn is_empty(&self) -> bool {
-        self.queued_items == 0
+        self.lanes.iter().all(OrderedQueue::is_empty)
     }
 }
 
@@ -279,6 +279,9 @@ fn batch_allowance(
     budget: DispatchBudget,
     max_items: usize,
 ) -> usize {
+    if LANES[lane] == DispatchLane::Control {
+        return max_items;
+    }
     budget
         .permits_for(LANES[lane])
         .saturating_sub(queues.in_flight[lane])
@@ -304,14 +307,14 @@ pub(super) enum LocalQueueCapacity {
     AttemptFull,
 }
 
-/// The per-attempt dispatcher.
+/// The per-attempt operation send queue.
 ///
 /// It is scoped to one query execution, so its per-backend queues are exactly
 /// the protocol's per-query-per-backend queues. Its local bounds protect one
-/// attempt. Every production enqueue also carries a reservation from the
+/// attempt. Every ordinary production enqueue also carries a reservation from the
 /// process transport supervisor, which is the authority across attempts.
 #[derive(Debug)]
-pub struct OperationDispatcher {
+pub struct OperationSendQueue {
     budget: DispatchBudget,
     transport: TransportBudget,
     backends: BTreeMap<WorkerProcessId, BackendQueues>,
@@ -327,7 +330,7 @@ pub struct OperationDispatcher {
     queued_times: BTreeSet<(MonotonicInstant, TaskOperationId)>,
 }
 
-impl OperationDispatcher {
+impl OperationSendQueue {
     pub fn new(budget: DispatchBudget, transport: TransportBudget) -> Self {
         Self {
             budget,
@@ -396,25 +399,26 @@ impl OperationDispatcher {
         let backend = intent.worker_process_id();
         let lane = lane_index(intent.lane());
 
+        let ordinary = !intent.requires_control_progress();
         let per_backend_items = self.transport.max_query_backend_queued_operations();
         let per_backend_bytes = self.transport.max_query_backend_queued_bytes();
         let total_items = self.transport.max_backend_queued_operations();
         let total_bytes = self.transport.max_backend_queued_bytes();
-        if self.queued_items + 1 > total_items {
+        if ordinary && self.queued_items >= total_items {
             return Err(CapacityBound::BackendOperations { limit: total_items }.into());
         }
-        if self.queued_bytes + queued_bytes > total_bytes {
+        if ordinary && queued_bytes > total_bytes - self.queued_bytes {
             return Err(CapacityBound::BackendBytes { limit: total_bytes }.into());
         }
 
         let queues = self.backend_entry(backend);
-        if queues.queued_items + 1 > per_backend_items {
+        if ordinary && queues.queued_items >= per_backend_items {
             return Err(CapacityBound::QueryBackendOperations {
                 limit: per_backend_items,
             }
             .into());
         }
-        if queues.queued_bytes + queued_bytes > per_backend_bytes {
+        if ordinary && queued_bytes > per_backend_bytes - queues.queued_bytes {
             return Err(CapacityBound::QueryBackendBytes {
                 limit: per_backend_bytes,
             }
@@ -431,10 +435,12 @@ impl OperationDispatcher {
         } else {
             queues.lanes[lane].push_back(entry);
         }
-        queues.queued_items += 1;
-        queues.queued_bytes += queued_bytes;
-        self.queued_items += 1;
-        self.queued_bytes += queued_bytes;
+        if ordinary {
+            queues.queued_items += 1;
+            queues.queued_bytes += queued_bytes;
+            self.queued_items += 1;
+            self.queued_bytes += queued_bytes;
+        }
         self.queued_routes
             .insert(operation_id, (backend, lane, now));
         self.queued_times.insert((now, operation_id));
@@ -460,6 +466,9 @@ impl OperationDispatcher {
     /// or taken. A full per-backend queue refuses only that target; a full
     /// attempt total refuses every target of this attempt alike.
     pub(super) fn local_capacity(&self, request: TaskOperationQueueRequest) -> LocalQueueCapacity {
+        if request.requires_control_progress() {
+            return LocalQueueCapacity::Fits;
+        }
         let queued_bytes = request.queued_bytes();
         if self.queued_items + 1 > self.transport.max_backend_queued_operations()
             || self.queued_bytes + queued_bytes > self.transport.max_backend_queued_bytes()
@@ -484,10 +493,11 @@ impl OperationDispatcher {
         &self,
         request: TaskOperationQueueRequest,
     ) -> Result<(), TaskExecutionError> {
+        if request.requires_control_progress() {
+            return Ok(());
+        }
         let queued_bytes = request.queued_bytes();
-        let operation_limit = self
-            .transport
-            .queued_max_bytes(request.requires_control_progress());
+        let operation_limit = self.transport.ordinary_queued_max_bytes;
         if queued_bytes > operation_limit {
             return Err(CapacityBound::OperationBytes {
                 limit: operation_limit,
@@ -599,10 +609,12 @@ impl OperationDispatcher {
             .remove(operation_id)
             .expect("indexed original queue entry");
         self.queued_times.remove(&(at, operation_id));
-        queues.queued_items -= 1;
-        queues.queued_bytes -= entry.queued_bytes;
-        self.queued_items -= 1;
-        self.queued_bytes -= entry.queued_bytes;
+        if !entry.intent.requires_control_progress() {
+            queues.queued_items -= 1;
+            queues.queued_bytes -= entry.queued_bytes;
+            self.queued_items -= 1;
+            self.queued_bytes -= entry.queued_bytes;
+        }
         Ok(entry)
     }
     pub(crate) fn queue_deadline(&self) -> Option<MonotonicInstant> {
@@ -697,11 +709,13 @@ impl OperationDispatcher {
             operations.push(entry.intent);
             queue_permits.push(entry.queue_permit);
         }
-        queues.queued_items -= prefix.items;
-        queues.queued_bytes -= prefix.bytes;
+        if !prefix.control_progress {
+            queues.queued_items -= prefix.items;
+            queues.queued_bytes -= prefix.bytes;
+            self.queued_items -= prefix.items;
+            self.queued_bytes -= prefix.bytes;
+        }
         queues.cursor = (lane + 1) % LANES.len();
-        self.queued_items -= prefix.items;
-        self.queued_bytes -= prefix.bytes;
         DispatchBatch::with_queued_at(
             backend,
             LANES[lane],
@@ -733,8 +747,8 @@ impl OperationDispatcher {
         let count = batch.operations.len();
         if count == 0
             || count != batch.queued_inputs.len()
-            || count > queues.credits[lane]
-            || queues.in_flight[lane].saturating_add(count) > self.budget.permits_for(batch.lane())
+            || batch.control_progress != (batch.lane() == DispatchLane::Control)
+            || count > batch_allowance(queues, lane, self.budget, self.transport.max_batch_items())
             || batch.operations.iter().any(|intent| {
                 let operation = intent.operation_id();
                 self.in_flight.contains_key(&operation)
@@ -745,7 +759,9 @@ impl OperationDispatcher {
                 "transport accepted a batch outside its dispatcher reservation".to_owned(),
             ));
         }
-        queues.credits[lane] -= count;
+        if !batch.control_progress {
+            queues.credits[lane] -= count;
+        }
         queues.in_flight[lane] += count;
         for (intent, grant) in batch.operations.iter().zip(&batch.queued_inputs) {
             self.in_flight.insert(
@@ -774,6 +790,7 @@ impl OperationDispatcher {
         let lane = lane_index(batch.lane());
         let queued_at = batch.queued_at();
         let batch_queued_bytes = batch.queued_bytes();
+        let ordinary = !batch.control_progress;
         let (operations, queue_permits) = batch.into_queue_parts();
         let item_count = operations.len();
         let recomputed_bytes = operations
@@ -802,12 +819,16 @@ impl OperationDispatcher {
                     queued_bytes,
                 };
                 queues.lanes[lane].push_front(entry);
-                queues.queued_items += 1;
-                queues.queued_bytes += queued_bytes;
+                if ordinary {
+                    queues.queued_items += 1;
+                    queues.queued_bytes += queued_bytes;
+                }
             }
         }
-        self.queued_items += item_count;
-        self.queued_bytes += batch_queued_bytes;
+        if ordinary {
+            self.queued_items += item_count;
+            self.queued_bytes += batch_queued_bytes;
+        }
     }
 
     /// Picks the next lane in weighted rotation.
@@ -822,6 +843,9 @@ impl OperationDispatcher {
                 let lane = (queues.cursor + offset) % LANES.len();
                 if queues.lanes[lane].is_empty() {
                     continue;
+                }
+                if LANES[lane] == DispatchLane::Control {
+                    return Some(lane);
                 }
                 if queues.in_flight[lane] >= budget.permits_for(LANES[lane]) {
                     continue;
@@ -911,13 +935,24 @@ impl OperationDispatcher {
     }
 
     #[cfg(test)]
-    pub const fn queued_items(&self) -> usize {
-        self.queued_items
+    pub fn queued_items(&self) -> usize {
+        self.queued_routes.len()
     }
 
     #[cfg(test)]
-    pub const fn queued_bytes(&self) -> usize {
+    pub fn queued_bytes(&self) -> usize {
         self.queued_bytes
+            + self
+                .backends
+                .values()
+                .map(|queues| {
+                    queues.lanes[lane_index(DispatchLane::Control)]
+                        .entries
+                        .values()
+                        .map(|entry| entry.queued_bytes)
+                        .sum::<usize>()
+                })
+                .sum::<usize>()
     }
 
     #[cfg(test)]
@@ -961,7 +996,6 @@ mod indexed_queue_tests {
             ordinary_request_max_bytes: 1_048_576,
             control_request_max_bytes: 1_048_576,
             ordinary_queued_max_bytes: 1_048_576,
-            control_queued_max_bytes: 1_048_576,
             max_query_backend_queued_operations: 1024,
             max_query_backend_queued_bytes: 1_048_576,
             max_backend_queued_operations: 4096,
@@ -1018,7 +1052,7 @@ mod indexed_queue_tests {
             ordinary_queued_max_bytes: 255,
             ..limits()
         };
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, transport);
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, transport);
         let oversized = operation(1);
         let id = oversized.operation_id();
         assert_eq!(
@@ -1041,7 +1075,7 @@ mod indexed_queue_tests {
 
     #[test]
     fn legal_head_above_the_grouping_target_is_dispatched() {
-        let mut dispatcher = OperationDispatcher::new(
+        let mut dispatcher = OperationSendQueue::new(
             DispatchBudget::DEFAULT,
             TransportBudget {
                 batch_target_encoded_bytes: 128,
@@ -1063,7 +1097,7 @@ mod indexed_queue_tests {
 
     #[test]
     fn batching_obeys_exact_method_bytes_independently_of_queue_bytes() {
-        let mut dispatcher = OperationDispatcher::new(
+        let mut dispatcher = OperationSendQueue::new(
             DispatchBudget::DEFAULT,
             TransportBudget {
                 ordinary_request_max_bytes: 600,
@@ -1093,7 +1127,7 @@ mod indexed_queue_tests {
 
     #[test]
     fn exact_method_overflow_cannot_enter_the_dispatcher() {
-        let mut dispatcher = OperationDispatcher::new(
+        let mut dispatcher = OperationSendQueue::new(
             DispatchBudget::DEFAULT,
             TransportBudget {
                 ordinary_request_max_bytes: 300,
@@ -1137,7 +1171,7 @@ mod indexed_queue_tests {
         ));
         let cancel_id = cancel.operation_id();
         let mut dispatcher =
-            OperationDispatcher::new(DispatchBudget::new(1, 1, 1, 1).unwrap(), limits());
+            OperationSendQueue::new(DispatchBudget::new(1, 1, 1, 1).unwrap(), limits());
         dispatcher
             .enqueue_reserved(first, MonotonicInstant::ORIGIN, grant(1))
             .unwrap();
@@ -1170,6 +1204,73 @@ mod indexed_queue_tests {
     }
 
     #[test]
+    fn pure_close_and_cancel_pass_full_ordinary_windows_but_mixed_input_stays_ordinary() {
+        use crate::effect::TaskDomainIntent;
+        use novarocks_execution_types::{
+            CancelReason, CancelTask, DomainVersion, EdgeOpenVersion, ExchangeEdgeId,
+        };
+        let identity = crate::test_support::remote(1).identity();
+        let edge = ExchangeEdgeId::new(1).unwrap();
+        let close = TaskDomainIntent::CloseExchangeDestination {
+            version: DomainVersion::FIRST,
+            edge,
+            destination: identity,
+        };
+        let open = TaskDomainIntent::OpenExchangeEdges {
+            version: EdgeOpenVersion::FIRST,
+            edges: vec![edge],
+        };
+        let mut ids = OperationIds::new(IdSeed::new(108, 1));
+        let mut update = |domains| OperationIntent::UpdateTask {
+            envelope: OperationEnvelope::with_default_wait(ids.issue(), OperationKind::UpdateTask),
+            identity,
+            domains,
+        };
+        let mixed = update(std::sync::Arc::from([close.clone(), open]));
+        let pure = update(std::sync::Arc::from([close]));
+        let cancel = OperationIntent::CancelTask(CancelTask::new(
+            ids.issue(),
+            identity,
+            CancelReason::UpstreamNoLongerNeeded,
+        ));
+        assert_eq!(mixed.lane(), DispatchLane::Update);
+        assert_eq!(pure.lane(), DispatchLane::Control);
+        for process in [false, true] {
+            let mut transport = limits();
+            transport.max_query_backend_queued_operations = 1;
+            if process {
+                transport.max_backend_queued_operations = 1;
+            }
+            let mut dispatcher =
+                OperationSendQueue::new(DispatchBudget::new(1, 1, 1, 1).unwrap(), transport);
+            dispatcher
+                .enqueue_reserved(mixed.clone(), at(0), grant(1))
+                .unwrap();
+            assert_ne!(
+                dispatcher.local_capacity(mixed.queue_request()),
+                LocalQueueCapacity::Fits
+            );
+            for (n, intent) in [(2, &pure), (3, &cancel)] {
+                assert_eq!(
+                    dispatcher.local_capacity(intent.queue_request()),
+                    LocalQueueCapacity::Fits
+                );
+                let input = QueuedInputGrantRef::control(grant(n).generation(), 64);
+                dispatcher
+                    .enqueue_reserved(intent.clone(), at(0), input)
+                    .unwrap();
+                let batch = dispatcher.take_batch().unwrap();
+                assert!(batch.control_progress);
+                assert_eq!(batch.operations[0].operation_id(), intent.operation_id());
+                dispatcher.accept(&batch).unwrap();
+            }
+            let batch = dispatcher.take_batch().unwrap();
+            assert!(!batch.control_progress);
+            assert_eq!(batch.operations[0].operation_id(), mixed.operation_id());
+        }
+    }
+
+    #[test]
     fn small_operations_keep_grouping_at_the_target_without_losing_the_next_head() {
         use novarocks_execution_types::{CancelReason, CancelTask};
         let identity = crate::test_support::remote(1).identity();
@@ -1189,7 +1290,7 @@ mod indexed_queue_tests {
             .collect::<Vec<_>>();
         let mut transport = limits();
         transport.batch_target_encoded_bytes = 2 * operations[0].queued_bytes();
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, transport);
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, transport);
         for (index, original) in operations.into_iter().enumerate() {
             dispatcher
                 .enqueue_reserved(original, MonotonicInstant::ORIGIN, grant(index as u64 + 1))
@@ -1211,46 +1312,131 @@ mod indexed_queue_tests {
         assert!(dispatcher.take_batch().is_none());
     }
 
+    use crate::capacity::{QueueStage, ReservationToken, StepContext};
+    struct BatchTurn {
+        left: usize,
+        quote: Option<(DispatchLane, bool, WorkerProcessId, usize, usize)>,
+    }
+
+    impl StepContext for BatchTurn {
+        fn charge(&mut self, units: usize) -> bool {
+            let Some(left) = self.left.checked_sub(units) else {
+                return false;
+            };
+            self.left = left;
+            true
+        }
+
+        fn reserve_queue_stage(
+            &mut self,
+            lane: DispatchLane,
+            control: bool,
+            backend: WorkerProcessId,
+            items: usize,
+            bytes: usize,
+        ) -> QueueStage {
+            assert!(
+                self.quote
+                    .replace((lane, control, backend, items, bytes))
+                    .is_none()
+            );
+            QueueStage::Granted(ReservationToken(NonZeroU64::MIN))
+        }
+    }
+
+    #[test]
+    fn cancelling_a_producer_does_not_release_its_update_permit_to_another_task() {
+        use crate::effect::{EffectBody, TaskDomainIntent};
+        use novarocks_execution_types::{
+            CancelReason, CancelTask, EdgeOpenVersion, ExchangeEdgeId, TaskId,
+        };
+
+        let graph = crate::stage::demand::tests::graph();
+        let a = graph.task(TaskId::new(4).unwrap()).unwrap().identity();
+        let b = graph.task(TaskId::new(2).unwrap()).unwrap().identity();
+        let backend = a.worker_process_id();
+        assert_eq!(backend, b.worker_process_id());
+        let mut ids = OperationIds::new(IdSeed::new(92, 1));
+        let mut update = |identity, edge| OperationIntent::UpdateTask {
+            envelope: OperationEnvelope::with_default_wait(ids.issue(), OperationKind::UpdateTask),
+            identity,
+            domains: std::sync::Arc::from([TaskDomainIntent::OpenExchangeEdges {
+                version: EdgeOpenVersion::FIRST,
+                edges: vec![ExchangeEdgeId::new(edge).unwrap()],
+            }]),
+        };
+        let first = update(a, 4);
+        let second = update(b, 2);
+        let cancel = OperationIntent::CancelTask(CancelTask::new(
+            ids.issue(),
+            a,
+            CancelReason::UpstreamNoLongerNeeded,
+        ));
+        let mut queue = OperationSendQueue::new(DispatchBudget::new(1, 1, 1, 1).unwrap(), limits());
+        let emit = |queue: &mut OperationSendQueue, sequence, expected: &OperationIntent| {
+            let mut turn = BatchTurn {
+                left: BatchDispatchPass::max_batch_units(4).unwrap(),
+                quote: None,
+            };
+            let effect = grant(sequence).generation().admission_effect();
+            let BatchDispatch::Ready(emitted) = BatchDispatchPass::new()
+                .advance(queue, effect, &mut turn, |_| Ok(()))
+                .unwrap()
+            else {
+                panic!("expected the next send")
+            };
+            let EffectBody::SendBatch { batch, reservation } = emitted.body else {
+                panic!("expected SendBatch")
+            };
+            assert_eq!(batch.operations.len(), 1);
+            assert_eq!(batch.operations[0].operation_id(), expected.operation_id());
+            assert_eq!(
+                reservation.is_some(),
+                expected.lane() == DispatchLane::Update
+            );
+            assert_eq!(turn.quote.is_some(), reservation.is_some());
+        };
+        queue
+            .enqueue_reserved(first.clone(), at(0), grant(1))
+            .unwrap();
+        emit(&mut queue, 11, &first);
+        queue
+            .enqueue_reserved(second.clone(), at(0), grant(2))
+            .unwrap();
+        queue
+            .enqueue_reserved(
+                cancel.clone(),
+                at(0),
+                QueuedInputGrantRef::control(grant(3).generation(), 64),
+            )
+            .unwrap();
+        emit(&mut queue, 12, &cancel);
+        assert_eq!(queue.lane_in_flight(backend, DispatchLane::Control), 1);
+        assert_eq!(queue.lane_in_flight(backend, DispatchLane::Update), 1);
+        assert_eq!(queue.lane_queued(backend, DispatchLane::Update), 1);
+        assert!(
+            queue
+                .settle_generation(cancel.operation_id(), grant(3).generation())
+                .unwrap()
+        );
+        assert_eq!(queue.lane_in_flight(backend, DispatchLane::Control), 0);
+        assert!(queue.take_batch().is_none());
+        assert!(
+            queue
+                .settle_generation(first.operation_id(), grant(1).generation())
+                .unwrap()
+        );
+        emit(&mut queue, 13, &second);
+    }
+
     #[test]
     fn bounded_dispatch_sends_a_whole_configured_control_batch() {
-        use crate::capacity::{QueueStage, ReservationToken, StepContext};
         use crate::effect::EffectBody;
         use novarocks_execution_types::{CancelReason, CancelTask};
 
-        struct Turn {
-            left: usize,
-            quote: Option<(DispatchLane, bool, WorkerProcessId, usize, usize)>,
-        }
-
-        impl StepContext for Turn {
-            fn charge(&mut self, units: usize) -> bool {
-                let Some(left) = self.left.checked_sub(units) else {
-                    return false;
-                };
-                self.left = left;
-                true
-            }
-
-            fn reserve_queue_stage(
-                &mut self,
-                lane: DispatchLane,
-                control: bool,
-                backend: WorkerProcessId,
-                items: usize,
-                bytes: usize,
-            ) -> QueueStage {
-                assert!(
-                    self.quote
-                        .replace((lane, control, backend, items, bytes))
-                        .is_none()
-                );
-                QueueStage::Granted(ReservationToken(NonZeroU64::MIN))
-            }
-        }
-
         let count = 32;
-        let mut dispatcher = OperationDispatcher::new(
-            DispatchBudget::new(count, count, count, count).unwrap(),
+        let mut dispatcher = OperationSendQueue::new(
+            DispatchBudget::new(count, count, count, 1).unwrap(),
             TransportBudget {
                 max_batch_items: count,
                 batch_target_encoded_bytes: 32_768,
@@ -1279,7 +1465,7 @@ mod indexed_queue_tests {
             inputs.push(input);
             dispatcher.enqueue_reserved(cancel, at(0), input).unwrap();
         }
-        let mut turn = Turn {
+        let mut turn = BatchTurn {
             left: BatchDispatchPass::max_batch_units(count).unwrap(),
             quote: None,
         };
@@ -1293,17 +1479,9 @@ mod indexed_queue_tests {
         let EffectBody::SendBatch { batch, reservation } = emitted.body else {
             panic!("expected the exact Send batch");
         };
-        assert_eq!(reservation, ReservationToken(NonZeroU64::MIN));
-        assert_eq!(
-            turn.quote,
-            Some((
-                DispatchLane::Control,
-                true,
-                identity.worker_process_id(),
-                count,
-                bytes
-            ))
-        );
+        assert!(reservation.is_none());
+        assert!(turn.quote.is_none());
+        assert_eq!(batch.queued_bytes, bytes);
         assert_eq!(
             batch
                 .operations
@@ -1315,11 +1493,15 @@ mod indexed_queue_tests {
         assert_eq!(batch.queued_inputs.as_ref(), inputs);
         assert_eq!(dispatcher.queued_items(), 0);
         assert_eq!(dispatcher.in_flight_operations(), count);
+        assert_eq!(
+            dispatcher.lane_in_flight(identity.worker_process_id(), DispatchLane::Control),
+            count
+        );
     }
 
     #[test]
     fn exact_cancellation_keeps_surrounding_fifo_and_returns_only_original_grant() {
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, limits());
         for value in 1..=100 {
             dispatcher
                 .enqueue_reserved(operation(value), at(0), grant(value))
@@ -1355,7 +1537,7 @@ mod indexed_queue_tests {
     }
     #[test]
     fn oldest_expiry_is_not_hidden_by_new_priority_head() {
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, limits());
         dispatcher
             .enqueue_reserved(operation(1), at(0), grant(1))
             .unwrap();
@@ -1386,7 +1568,7 @@ mod indexed_queue_tests {
     }
     #[test]
     fn refused_batch_keeps_identity_and_original_residence_before_atomic_acceptance() {
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, limits());
         for value in 1..=4 {
             dispatcher
                 .enqueue_reserved(operation(value), at(value), grant(value))
@@ -1423,7 +1605,7 @@ mod indexed_queue_tests {
 
     #[test]
     fn late_result_cannot_spend_the_replays_lane_credit() {
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, limits());
         let request = operation(1);
         let id = request.operation_id();
         let backend = request.worker_process_id();
@@ -1477,7 +1659,6 @@ mod indexed_queue_tests {
 
     #[test]
     fn dispatch_yield_and_capacity_refusal_keep_the_original_fifo_until_one_send() {
-        use crate::capacity::{QueueStage, ReservationToken, StepContext};
         struct Turn {
             left: usize,
             reservation: QueueStage,
@@ -1509,7 +1690,7 @@ mod indexed_queue_tests {
             }
         }
 
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, limits());
         let first = operation(1);
         let backend = first.worker_process_id();
         let first_id = first.operation_id();
@@ -1577,7 +1758,7 @@ mod indexed_queue_tests {
         let crate::effect::EffectBody::SendBatch { batch, reservation } = effect.body else {
             panic!("the reserved batch must keep its original effect");
         };
-        assert_eq!(reservation, token);
+        assert_eq!(reservation, Some(token));
         assert_eq!(batch.operations[0].operation_id(), first_id);
         assert_eq!(batch.operations[1].operation_id(), second_id);
         assert_eq!(batch.queued_inputs.as_ref(), &[grant(1), grant(2)]);
@@ -1597,7 +1778,7 @@ mod indexed_queue_tests {
 
         // A refused target stays parked through a successful batch for a
         // different target. It does not consume another reservation call.
-        let mut dispatcher = OperationDispatcher::new(DispatchBudget::DEFAULT, limits());
+        let mut dispatcher = OperationSendQueue::new(DispatchBudget::DEFAULT, limits());
         dispatcher
             .enqueue_reserved(operation(1), at(1), grant(1))
             .unwrap();

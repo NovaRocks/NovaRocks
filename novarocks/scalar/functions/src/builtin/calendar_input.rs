@@ -48,15 +48,6 @@ impl CalendarCarrierError<'_> {
         };
         KernelFailure::from_domain(CalendarInputFailure(detail))
     }
-
-    pub(super) fn legacy_message(self) -> String {
-        match self {
-            Self::UnsupportedDatetime(data_type) => {
-                format!("unsupported datetime input type: {data_type:?}")
-            }
-            Self::Downcast(message) => message.to_string(),
-        }
-    }
 }
 
 #[derive(Debug)]

@@ -1023,9 +1023,14 @@ fn build_merge_match_query(
         build::case_when(action_cases, Some(build::integer(0)))
             .map_err(|error| error.to_string())?
     };
-    let mut projection = Vec::new();
+    // The right side of this LEFT JOIN already null-extends the locator.
+    // A CASE would normalize it to the ordinary string result layout and
+    // lose the offsets required by the signed delete route.
+    let mut projection = vec![build::item(
+        qualify("_file"),
+        Some(build::ident("__nr_file", false)),
+    )];
     for (name, alias) in [
-        ("_file", "__nr_file"),
         ("_pos", "__nr_pos"),
         ("_row_id", "__nr_row_id"),
         (

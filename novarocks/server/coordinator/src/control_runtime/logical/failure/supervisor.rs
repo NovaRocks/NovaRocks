@@ -65,7 +65,6 @@ enum Job {
     SealRead(AttemptActivationIdentity),
     Active(AttemptActivationIdentity),
     Dormant(QueryExecutionId),
-    Cancel(QueryExecutionId),
 }
 #[derive(Debug)]
 struct Remote {
@@ -109,7 +108,7 @@ impl LogicalFailureSupervisor {
         > = FuturesUnordered::new();
         let mut issued = Vec::new();
         let mut completed = Vec::new();
-        let mut remote: Vec<Remote> = Vec::new();
+        let mut remote = None;
         let mut stopped = Vec::new();
         let mut local_unproven = false;
         let mut adoption_unproven = false;
@@ -246,26 +245,18 @@ impl LogicalFailureSupervisor {
                     )?;
                 }
                 let governor = originals.governance();
-                remember_completed(&mut remote, &governor.cleanup_inventory())?;
-                for row in governor.cleanup_inventory() {
-                    if row.state != GovernanceObligationState::Held
-                        || governor.cleanup_inventory().iter().any(|original| {
-                            original.activation == row.activation
-                                && matches!(
-                                    original.state,
-                                    GovernanceObligationState::Registering
-                                        | GovernanceObligationState::Settling
-                                )
-                        })
-                    {
+                let obligation = governor.cleanup_inventory();
+                remember_completed(&mut remote, obligation)?;
+                for row in obligation.as_slice() {
+                    if row.state != GovernanceObligationState::Held {
                         continue;
                     }
-                    let selected = remote.iter().find(|r| r.activation == row.activation);
+                    let selected = remote.as_ref().filter(|r| r.activation == row.activation);
                     let positive = match selected {
                         Some(selected) => Some(selected.positive),
                         None => {
                             let original_deadline = inventory
-                                .preparations
+                                .preparation
                                 .iter()
                                 .find(|p| p.execution == row.activation.execution())
                                 .and_then(|p| p.terminal_cut)
@@ -298,7 +289,7 @@ impl LogicalFailureSupervisor {
                         continue;
                     };
                     if selected.is_none() {
-                        remote.push(Remote {
+                        remote = Some(Remote {
                             activation: row.activation,
                             positive,
                         });
@@ -306,12 +297,10 @@ impl LogicalFailureSupervisor {
                     let effect = if positive {
                         GovernanceEffect::ResolveObligation {
                             activation: row.activation,
-                            kind: row.kind,
                         }
                     } else {
                         GovernanceEffect::EndRemoteTracking {
                             activation: row.activation,
-                            kind: row.kind,
                         }
                     };
                     #[cfg(test)]
@@ -322,7 +311,7 @@ impl LogicalFailureSupervisor {
                 }
                 // Active resources require an immutable original remote
                 // disposition; an empty/terminal mailbox never supplies one.
-                for row in &inventory.active {
+                for row in inventory.active.as_slice() {
                     let key = Job::Active(row.activation);
                     if row.read_root.is_some() && !row.read_sealed {
                         continue;
@@ -339,7 +328,7 @@ impl LogicalFailureSupervisor {
                     {
                         continue;
                     }
-                    let selected = remote.iter().find(|r| r.activation == row.activation);
+                    let selected = remote.as_ref().filter(|r| r.activation == row.activation);
                     let Some(selected) = selected else {
                         // An already settled normal obligation keeps its end;
                         // select cleanup from the actual AP receipt or deadline.
@@ -356,13 +345,13 @@ impl LogicalFailureSupervisor {
                         if let Some(positive) =
                             exact_closure(&inventory, row.activation, &endpoints)?
                         {
-                            remote.push(Remote {
+                            remote = Some(Remote {
                                 activation: row.activation,
                                 positive,
                             });
                             rescan = true;
                         } else if tokio::time::Instant::now() >= absolute.into() {
-                            remote.push(Remote {
+                            remote = Some(Remote {
                                 activation: row.activation,
                                 positive: false,
                             });
@@ -406,7 +395,7 @@ impl LogicalFailureSupervisor {
                         (key, result)
                     }));
                 }
-                for row in &inventory.preparations {
+                for row in inventory.preparation.as_slice() {
                     let key = Job::Dormant(row.execution);
                     if issued.contains(&key)
                         || !completed.contains(&Job::Adopt)
@@ -432,30 +421,6 @@ impl LogicalFailureSupervisor {
                             backend.converge_dormant_for_owner_failure(execution).await,
                         )
                     }));
-                }
-                for row in &inventory.qualifications {
-                    let key = Job::Cancel(row.identity.replacement);
-                    if issued.contains(&key) {
-                        continue;
-                    }
-                    if let Some(operation_id) = row.operation {
-                        issued.push(key);
-                        let backend = backend.clone();
-                        let identity = row.identity;
-                        jobs.push(Box::pin(async move {
-                            (
-                                key,
-                                backend_applied(
-                                    backend
-                                        .execute_backend(BackendEffect::CancelQualification {
-                                            identity,
-                                            operation_id,
-                                        })
-                                        .await,
-                                ),
-                            )
-                        }));
-                    }
                 }
                 let unsettled = governor.cleanup_inventory().iter().any(|row| {
                     matches!(
@@ -493,15 +458,6 @@ impl LogicalFailureSupervisor {
             }
         }
         if let Some(originals) = &self.originals {
-            for row in originals.cleanup_inventory()?.qualifications {
-                backend_applied(
-                    originals
-                        .execute_backend(BackendEffect::AbandonReservation {
-                            identity: row.identity,
-                        })
-                        .await,
-                )?;
-            }
             backend_applied(
                 originals
                     .execute_backend(BackendEffect::RetirePreparation)
@@ -648,10 +604,10 @@ fn exact_closure(
         return Ok(None);
     };
     let Some(schedule) = inventory
-        .preparations
-        .iter()
-        .find(|p| p.execution == activation.execution())
-        .and_then(|p| p.schedule.as_ref())
+        .preparation
+        .as_ref()
+        .filter(|p| p.execution == activation.execution())
+        .map(|p| &p.schedule)
     else {
         return Ok(None);
     };
@@ -718,24 +674,24 @@ fn shorten_deadline(
 // preserves a completed normal-Core disposition; it cannot create one from an
 // identity, absence or a new failure observation.
 fn remember_completed(
-    remote: &mut Vec<Remote>,
-    rows: &[novarocks_query::coordination::executor::GovernanceObligationSnapshot],
+    remote: &mut Option<Remote>,
+    row: Option<novarocks_query::coordination::executor::GovernanceObligationSnapshot>,
 ) -> Result<(), QueryExecutionError> {
-    for row in rows {
+    if let Some(row) = row {
         let positive = match row.state {
             GovernanceObligationState::Resolved => true,
             GovernanceObligationState::RemoteTrackingEnded => false,
-            _ => continue,
+            _ => return Ok(()),
         };
-        if let Some(selected) = remote.iter().find(|r| r.activation == row.activation) {
-            if selected.positive != positive {
+        if let Some(selected) = remote {
+            if selected.activation != row.activation || selected.positive != positive {
                 return Err(QueryExecutionError::new(
                     novarocks_coordination_types::QueryExecutionErrorKind::Failed,
-                    "original governance kinds have conflicting remote dispositions",
+                    "original governance settlement changed identity or disposition",
                 ));
             }
         } else {
-            remote.push(Remote {
+            *remote = Some(Remote {
                 activation: row.activation,
                 positive,
             });

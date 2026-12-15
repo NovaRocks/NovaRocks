@@ -1230,7 +1230,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         AttemptActivationInputs {
             identity: activation,
             authorization_limits,
-            replacement_admissions: None,
             ids: IdSeed::new(1, 100),
             initial_now: MonotonicInstant::from_origin(Duration::from_secs(2)),
             lifecycle: novarocks_coordination_types::AttemptLifecyclePolicy {

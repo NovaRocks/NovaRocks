@@ -68,64 +68,110 @@ fn concrete<T: Array + 'static>(array: &dyn Array) -> Result<&T, ValueError> {
         .downcast_ref()
         .ok_or(ValueError::Invariant(ValueViolation::Carrier))
 }
-pub(crate) fn byte_span(array: &dyn Array, row: usize) -> Result<Option<ByteSpan<'_>>, ValueError> {
-    if row >= array.len() {
-        return Err(ValueError::Invariant(ValueViolation::Bounds));
+/// Concrete downcasts are part of binding. Reads (including repeated
+/// location queries) borrow the original typed arrays and their slices.
+#[derive(Clone, Copy)]
+pub(crate) enum BoundBytes<'a> {
+    Text(&'a StringArray),
+    LargeText(&'a LargeStringArray),
+    TextView(&'a StringViewArray),
+    Binary(&'a BinaryArray),
+    LargeBinary(&'a LargeBinaryArray),
+    BinaryView(&'a BinaryViewArray),
+}
+
+impl<'a> BoundBytes<'a> {
+    pub(crate) fn bind(array: &'a dyn Array) -> Result<Self, ValueError> {
+        use arrow_schema::DataType;
+        Ok(match array.data_type() {
+            DataType::Utf8 => Self::Text(concrete(array)?),
+            DataType::LargeUtf8 => Self::LargeText(concrete(array)?),
+            DataType::Utf8View => Self::TextView(concrete(array)?),
+            DataType::Binary => Self::Binary(concrete(array)?),
+            DataType::LargeBinary => Self::LargeBinary(concrete(array)?),
+            DataType::BinaryView => Self::BinaryView(concrete(array)?),
+            _ => return Err(ValueError::Invariant(ValueViolation::Carrier)),
+        })
     }
-    if array.is_null(row) {
-        return Ok(None);
+
+    fn valid<A: Array>(array: &A, row: usize) -> Result<bool, ValueError> {
+        if row >= array.len() {
+            return Err(ValueError::Invariant(ValueViolation::Bounds));
+        }
+        Ok(array.is_valid(row))
     }
-    macro_rules! offsets {
-        ($ty:ty) => {{
-            let a = concrete::<$ty>(array)?;
-            let start = usize::try_from(a.value_offsets()[row])
-                .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
-            let end = usize::try_from(a.value_offsets()[row + 1])
-                .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
-            if end < start || end > a.values().len() {
-                return Err(ValueError::Invariant(ValueViolation::Bounds));
-            }
-            ByteSpan::Region {
-                buffer: a.values(),
-                offset: start,
-                len: end - start,
-            }
-        }};
+
+    pub(crate) fn text(self, row: usize) -> Result<Option<&'a str>, ValueError> {
+        Ok(match self {
+            Self::Text(a) => Self::valid(a, row)?.then(|| a.value(row)),
+            Self::LargeText(a) => Self::valid(a, row)?.then(|| a.value(row)),
+            Self::TextView(a) => Self::valid(a, row)?.then(|| a.value(row)),
+            _ => return Err(ValueError::Invariant(ValueViolation::Carrier)),
+        })
     }
-    macro_rules! views {
-        ($ty:ty) => {{
-            let a = concrete::<$ty>(array)?;
-            let raw = a.views()[row];
-            let v = ByteView::from(raw);
-            if v.length <= 12 {
-                ByteSpan::Inline(a.value(row).as_ref())
-            } else {
-                let buffer = a
-                    .data_buffers()
-                    .get(v.buffer_index as usize)
-                    .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
-                let offset = v.offset as usize;
-                let len = v.length as usize;
-                if offset.checked_add(len).is_none_or(|end| end > buffer.len()) {
+
+    pub(crate) fn span(self, row: usize) -> Result<Option<ByteSpan<'a>>, ValueError> {
+        macro_rules! offsets {
+            ($values:expr) => {{
+                let a = $values;
+                if !Self::valid(a, row)? {
+                    return Ok(None);
+                }
+                let start = usize::try_from(a.value_offsets()[row])
+                    .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
+                let end = usize::try_from(a.value_offsets()[row + 1])
+                    .map_err(|_| ValueError::Invariant(ValueViolation::Bounds))?;
+                if end < start || end > a.values().len() {
                     return Err(ValueError::Invariant(ValueViolation::Bounds));
                 }
                 ByteSpan::Region {
-                    buffer,
-                    offset,
-                    len,
+                    buffer: a.values(),
+                    offset: start,
+                    len: end - start,
                 }
-            }
-        }};
+            }};
+        }
+        macro_rules! views {
+            ($values:expr) => {{
+                let a = $values;
+                if !Self::valid(a, row)? {
+                    return Ok(None);
+                }
+                let raw = a.views()[row];
+                let v = ByteView::from(raw);
+                if v.length <= 12 {
+                    ByteSpan::Inline(a.value(row).as_ref())
+                } else {
+                    let buffer = a
+                        .data_buffers()
+                        .get(v.buffer_index as usize)
+                        .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
+                    let offset = v.offset as usize;
+                    let len = v.length as usize;
+                    if offset.checked_add(len).is_none_or(|end| end > buffer.len()) {
+                        return Err(ValueError::Invariant(ValueViolation::Bounds));
+                    }
+                    ByteSpan::Region {
+                        buffer,
+                        offset,
+                        len,
+                    }
+                }
+            }};
+        }
+        Ok(Some(match self {
+            Self::Text(a) => offsets!(a),
+            Self::LargeText(a) => offsets!(a),
+            Self::Binary(a) => offsets!(a),
+            Self::LargeBinary(a) => offsets!(a),
+            Self::TextView(a) => views!(a),
+            Self::BinaryView(a) => views!(a),
+        }))
     }
-    Ok(Some(match array.data_type() {
-        arrow_schema::DataType::Utf8 => offsets!(StringArray),
-        arrow_schema::DataType::LargeUtf8 => offsets!(LargeStringArray),
-        arrow_schema::DataType::Binary => offsets!(BinaryArray),
-        arrow_schema::DataType::LargeBinary => offsets!(LargeBinaryArray),
-        arrow_schema::DataType::Utf8View => views!(StringViewArray),
-        arrow_schema::DataType::BinaryView => views!(BinaryViewArray),
-        _ => return Err(ValueError::Invariant(ValueViolation::Carrier)),
-    }))
+}
+
+pub(crate) fn byte_span(array: &dyn Array, row: usize) -> Result<Option<ByteSpan<'_>>, ValueError> {
+    BoundBytes::bind(array)?.span(row)
 }
 
 pub(crate) fn fixed_binary_span(
@@ -163,6 +209,25 @@ pub(crate) fn inline_view(bytes: &[u8]) -> Result<u128, ValueError> {
     raw[4..4 + bytes.len()].copy_from_slice(bytes);
     Ok(u128::from_le_bytes(raw))
 }
+pub(crate) fn check_view_region_index(buffer_index: usize) -> Result<(), ValueError> {
+    // Exhausting one output's region table is not an unrepresentable value.
+    // Callers can flush an output or rebase a source slice before this adapter.
+    if buffer_index > i32::MAX as usize {
+        return Err(ValueError::Representation(
+            crate::error::field_representation(
+                7,
+                RepresentationBoundary::SingleOutput,
+                u64::try_from(buffer_index)
+                    .ok()
+                    .and_then(|v| v.checked_add(1)),
+                Some(i32::MAX as u64 + 1),
+                None,
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Signed field bounds come from the Arrow format, independently of Rust u32.
 /// The sum offset+length is checked against the region, not limited to i32.
 pub(crate) fn external_view(
@@ -185,21 +250,7 @@ pub(crate) fn external_view(
     if bytes.len() > i32::MAX as usize {
         return Err(invalid(bytes.len() as u64));
     }
-    // Exhausting one output's region table is not an unrepresentable value.
-    // Callers can flush an output or rebase a source slice before this adapter.
-    if buffer_index > i32::MAX as usize {
-        return Err(ValueError::Representation(
-            crate::error::field_representation(
-                7,
-                RepresentationBoundary::SingleOutput,
-                u64::try_from(buffer_index)
-                    .ok()
-                    .and_then(|v| v.checked_add(1)),
-                Some(i32::MAX as u64 + 1),
-                None,
-            ),
-        ));
-    }
+    check_view_region_index(buffer_index)?;
     if offset > i32::MAX as usize {
         return Err(ValueError::Representation(
             crate::error::field_representation(

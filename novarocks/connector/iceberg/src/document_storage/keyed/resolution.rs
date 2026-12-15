@@ -19,8 +19,8 @@
 
 use super::record::encode_record;
 use novarocks_connector_api::connector::{
-    CommitConclusion, CommitProof, FullKeyedDocumentView, KeyedDocumentView, KeyedSnapshotDispatch,
-    KeyedSnapshotObservation, UnknownCommitEvidence, UnknownCommitIdentity,
+    CommitConclusion, CommitProof, FullKeyedDocumentView, KeyedDocumentView,
+    KeyedSnapshotObservation, KeyedSnapshotSend, UnknownCommitEvidence, UnknownCommitIdentity,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,8 +48,8 @@ pub(crate) fn resolve(
             "commit observations belong to different provider or table scopes",
         ));
     }
-    if let UnknownCommitIdentity::SnapshotDispatch(dispatch) = &evidence.identity {
-        if refs.object_id != dispatch.target {
+    if let UnknownCommitIdentity::SnapshotSend(send) = &evidence.identity {
+        if refs.object_id != send.target {
             return Ok(Resolution::Conclusion(
                 CommitConclusion::InvalidatedUndetermined,
             ));
@@ -58,13 +58,8 @@ pub(crate) fn resolve(
             return Ok(Resolution::NeedFull);
         };
         let snapshots = index_snapshots(&full.snapshots)?;
-        return resolve_snapshot_dispatch(
-            full.current.current_snapshot,
-            &snapshots,
-            evidence,
-            dispatch,
-        )
-        .map(Resolution::Conclusion);
+        return resolve_snapshot_send(full.current.current_snapshot, &snapshots, evidence, send)
+            .map(Resolution::Conclusion);
     }
     let combined_effect = match &evidence.identity {
         UnknownCommitIdentity::SlotStorageEffect { effect_digest, .. } => Some(effect_digest),
@@ -174,20 +169,20 @@ pub(crate) fn index_snapshots(
     Ok(snapshots)
 }
 
-pub(crate) fn resolve_snapshot_dispatch(
+pub(crate) fn resolve_snapshot_send(
     current: Option<i64>,
     snapshots: &BTreeMap<i64, &KeyedSnapshotObservation>,
     evidence: &UnknownCommitEvidence,
-    dispatch: &KeyedSnapshotDispatch,
+    send: &KeyedSnapshotSend,
 ) -> Result<CommitConclusion, ConnectorError> {
     let selected = evidence.preselected_snapshot;
     let parent = evidence.asserted_parent;
-    let delete = dispatch.delete_stage.as_ref();
+    let delete = send.delete_stage.as_ref();
     let receipt_parent = delete.map(|delete| delete.snapshot).or(parent);
     if let Some(snapshot) = snapshots.get(&selected)
         && snapshot.parent == receipt_parent
-        && snapshot.managed_repartition_effect == dispatch.repartition_effect
-        && has_dispatch_records(snapshot, dispatch)?
+        && snapshot.managed_repartition_effect == send.repartition_effect
+        && has_send_records(snapshot, send)?
     {
         return Ok(CommitConclusion::Committed(CommitProof::Snapshot));
     }
@@ -202,9 +197,9 @@ pub(crate) fn resolve_snapshot_dispatch(
     // pointer, or an equal app payload on a different branch, does not suffice.
     let mut observed_record = false;
     for snapshot in snapshots.values() {
-        if has_dispatch_records(snapshot, dispatch)? {
+        if has_send_records(snapshot, send)? {
             observed_record = true;
-            if dispatch.repartition_effect.is_none() && snapshot.parent == Some(selected) {
+            if send.repartition_effect.is_none() && snapshot.parent == Some(selected) {
                 return Ok(CommitConclusion::Committed(CommitProof::CarriedRecord));
             }
         }
@@ -225,20 +220,20 @@ pub(crate) fn resolve_snapshot_dispatch(
     Ok(CommitConclusion::InvalidatedUndetermined)
 }
 
-fn has_dispatch_records(
+fn has_send_records(
     snapshot: &KeyedSnapshotObservation,
-    dispatch: &KeyedSnapshotDispatch,
+    send: &KeyedSnapshotSend,
 ) -> Result<bool, ConnectorError> {
-    if dispatch.records.is_empty() {
+    if send.records.is_empty() {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "managed snapshot evidence has no record frame",
         ));
     }
-    if snapshot.refresh_state_digest != dispatch.refresh_state_digest {
+    if snapshot.refresh_state_digest != send.refresh_state_digest {
         return Ok(false);
     }
-    for record in &dispatch.records {
+    for record in &send.records {
         if !has_record(snapshot, &record.owner, &record.name, &record.envelope)? {
             return Ok(false);
         }

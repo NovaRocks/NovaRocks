@@ -57,7 +57,7 @@ fn parameters() -> SemanticParameters {
     SemanticParameters::default()
 }
 
-fn context<'a>(
+pub(super) fn context<'a>(
     functions: &'a novarocks_functions::PureEngineFunctionCatalog,
     parameters: &'a SemanticParameters,
 ) -> TextContext<'a> {
@@ -69,7 +69,7 @@ fn context<'a>(
     }
 }
 
-fn column(name: &str, id: u32, carrier: DataType, nullable: bool) -> TextColumn {
+pub(super) fn column(name: &str, id: u32, carrier: DataType, nullable: bool) -> TextColumn {
     TextColumn {
         name: name.into(),
         value: ValueId::new(id),
@@ -77,7 +77,7 @@ fn column(name: &str, id: u32, carrier: DataType, nullable: bool) -> TextColumn 
     }
 }
 
-fn batch(columns: &[TextColumn], values: Vec<ArrayRef>) -> RecordBatch {
+pub(super) fn batch(columns: &[TextColumn], values: Vec<ArrayRef>) -> RecordBatch {
     if columns.is_empty() {
         return RecordBatch::new_empty(Arc::new(Schema::empty()));
     }
@@ -88,12 +88,16 @@ fn batch(columns: &[TextColumn], values: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), values).unwrap()
 }
 
-fn compile<'a>(text: &str, columns: &[TextColumn], context: &TextContext<'a>) -> TypedText<'a> {
+pub(super) fn compile<'a>(
+    text: &str,
+    columns: &[TextColumn],
+    context: &TextContext<'a>,
+) -> TypedText<'a> {
     type_expression_text(text, columns, context, &HarnessControl)
         .unwrap_or_else(|error| panic!("{text}: {error:?}"))
 }
 
-fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows {
+pub(super) fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows {
     expr.check_rows(batch, &HarnessControl, &HarnessControl)
         .unwrap()
 }
@@ -533,6 +537,96 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
 }
 
 #[test]
+fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
+    use novarocks_functions::{FunctionBindingError, FunctionKind};
+
+    let functions = fixture();
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let columns = [column("x", 22, DataType::Utf8, false)];
+    let type_text = |text| type_expression_text(text, &columns, &context, &HarnessControl);
+    let mut diagnostics = std::collections::BTreeSet::new();
+    for text in [
+        "TRIM('a' FROM x)",
+        "TRIM('a' FROM CAST(x AS CHAR(4)))",
+        "ltrim(x, 'a')",
+        "ltrim(CAST(x AS CHAR(4)), 'a')",
+        "rtrim(x, 'a')",
+        "TRIM(TRAILING 'a' FROM CAST(x AS CHAR(4)))",
+        "overlay(x PLACING 'xy' FROM 2)",
+        "overlay(x PLACING 'xy' FROM 2 FOR 1)",
+        "format('%s', x)",
+    ] {
+        let Err(TextError::Typing {
+            cause: TypingError::Binding(FunctionBindingError::UnavailableImplementation(id)),
+            ..
+        }) = type_text(text)
+        else {
+            panic!("expected unavailable overload for {text}");
+        };
+        assert!(diagnostics.insert(id), "{text}");
+    }
+    for name in ["$overlay", "format"] {
+        assert!(
+            functions
+                .metadata()
+                .definition(name, FunctionKind::Scalar)
+                .is_none()
+        );
+    }
+    assert!(
+        functions
+            .public_function_overloads()
+            .all(|entry| !diagnostics.contains(entry.overload_id))
+    );
+    for declaration in functions
+        .metadata()
+        .definitions()
+        .iter()
+        .filter_map(|entry| entry.binding_declaration())
+    {
+        assert!(
+            declaration
+                .overloads()
+                .iter()
+                .all(|entry| !diagnostics.contains(&entry.identity))
+        );
+    }
+    for text in [
+        "ltrim(x, 7)",
+        "rtrim(x, x, x)",
+        "overlay(x PLACING x FROM x)",
+    ] {
+        assert!(
+            matches!(
+                type_text(text),
+                Err(TextError::Typing {
+                    cause: TypingError::Binding(FunctionBindingError::NoMatchingOverload),
+                    ..
+                })
+            ),
+            "{text}"
+        );
+    }
+    for text in ["format(7, x)", "format(CAST(x AS CHAR(4)), x)"] {
+        assert!(
+            matches!(
+                type_text(text),
+                Err(TextError::Typing { cause: TypingError::TypeMismatch(message), .. })
+                    if message.starts_with("Type of first argument to format() must be VARCHAR")
+            ),
+            "{text}"
+        );
+    }
+    for text in ["format()", "format(x)"] {
+        assert!(
+            matches!(type_text(text), Err(TextError::Parse(_))),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn parser_column_migration_and_type_errors_keep_their_identity() {
     let functions = fixture();
     let parameters = parameters();
@@ -559,12 +653,15 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
     ));
     let conditional = type_text("CASE WHEN TRUE THEN x ELSE x END").unwrap();
     let values = Arc::new(StringArray::from(vec!["original value"]));
-    let result = evaluate(&conditional, &batch(&columns, vec![values.clone()]));
+    let result = evaluate(&conditional, &batch(&columns, vec![values]));
     assert_eq!(
         result.batch.result_type,
-        columns[0].value_type.with_nullable(true).unwrap()
+        FunctionValueType::new(DataType::Utf8View, true)
     );
-    assert_eq!(result.batch.values.to_data(), values.to_data());
+    assert_eq!(
+        result.batch.values.to_data(),
+        StringViewArray::from(vec!["original value"]).to_data()
+    );
 
     let trim = type_text("TRIM(x)").unwrap();
     let values = Arc::new(StringArray::from(vec!["  original value  "]));
@@ -573,7 +670,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
             .batch
             .values
             .to_data(),
-        StringArray::from(vec!["original value"]).to_data()
+        StringViewArray::from(vec!["original value"]).to_data()
     );
 
     let cast = type_text("CAST(x AS BIGINT)").unwrap();
@@ -588,15 +685,6 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
             cause: TypingError::TypeMismatch(_),
             ..
         })
-    ));
-    assert!(matches!(
-        type_text("TRIM('a' FROM x)"),
-        Err(TextError::Typing {
-            cause: TypingError::Binding(
-                novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
-            ),
-            ..
-        }) if overload.as_str() == "builtin.scalar/trim/trino-varchar-codepoints-v1"
     ));
     for source in [
         "-NULL",
@@ -1467,10 +1555,14 @@ fn standard_mixed_arithmetic_rounds_decimals_directly_to_the_selected_ieee_width
         .with_precision_and_scale(38, 37)
         .unwrap();
     let typed = compile("r + d", &columns, &context);
-    let coercion = novarocks_functions::builtin::value_conversion::OPERATOR_DECIMAL_FLOAT_COERCION;
+    let coercion = novarocks_functions::authoring::ExactPattern::Conversion(
+        novarocks_functions::value_conversion::Conversion::OperatorDecimalFloat,
+    )
+    .identity()
+    .unwrap();
     assert!(typed.unit().definitions().iter().any(|definition| matches!(
         &definition.kind,
-        ExprKind::FunctionCall { function, .. } if function.overload.as_str() == coercion
+        ExprKind::FunctionCall { function, .. } if function.overload == coercion
     )));
     let input = batch(
         &columns,
@@ -1962,5 +2054,138 @@ fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_c
         let (reserved, refunded) = allocator.reservation_totals();
         assert!(reserved > 0);
         assert_eq!(reserved, refunded);
+    }
+}
+
+mod nested_copy;
+mod split_lambda;
+
+#[test]
+fn array_concat_mixed_character_layouts() {
+    use arrow::array::{ListBuilder, StringBuilder, StringViewBuilder};
+    let mut l = ListBuilder::new(StringBuilder::new());
+    l.values().append_value("long first element");
+    l.append(true);
+    let mut r = ListBuilder::new(StringViewBuilder::new());
+    r.values().append_value("long second element");
+    r.append(true);
+    let (l, r) = (l.finish(), r.finish());
+    let columns = [
+        column("a", 1, l.data_type().clone(), false),
+        column("b", 2, r.data_type().clone(), false),
+        column("needle", 3, DataType::Utf8View, false),
+    ];
+    let data = batch(
+        &columns,
+        vec![
+            Arc::new(l),
+            Arc::new(r),
+            Arc::new(StringViewArray::from(vec!["long first element"])),
+        ],
+    );
+    let functions = fixture();
+    let parameters = parameters();
+    let ctx = context(&functions, &parameters);
+    let left = "long first element";
+    let right = "long second element";
+    for (sql, expected) in [
+        ("concat(a,b)", vec![left, right]),
+        ("concat(b,a)", vec![right, left]),
+        ("concat(a,a)", vec![left, left]),
+        ("array_remove(a,needle)", vec![]),
+        ("array_remove(b,needle)", vec![right]),
+    ] {
+        let typed = compile(sql, &columns, &ctx);
+        let result = evaluate(&typed, &data);
+        assert!(result.batch.errors.is_empty());
+        let array = result
+            .batch
+            .values
+            .as_any()
+            .downcast_ref::<arrow::array::ListArray>()
+            .unwrap();
+        assert_eq!(array.value_offsets(), [0, expected.len() as i32]);
+        assert_eq!(
+            array.values().to_data(),
+            StringViewArray::from(expected).to_data(),
+            "{sql}"
+        );
+    }
+    for (sql, expected) in [
+        ("contains(a,needle)", true),
+        ("contains(b,needle)", false),
+        ("arrays_overlap(a,b)", false),
+        ("arrays_overlap(b,a)", false),
+        ("contains_sequence(a,b)", false),
+        ("contains_sequence(b,a)", false),
+    ] {
+        let typed = compile(sql, &columns, &ctx);
+        let result = evaluate(&typed, &data);
+        assert!(result.batch.errors.is_empty());
+        assert_eq!(
+            result.batch.values.to_data(),
+            arrow::array::BooleanArray::from(vec![expected]).to_data(),
+            "{sql}"
+        );
+    }
+    for (sql, expected) in [
+        ("array_position(a,needle)", 1),
+        ("array_position(b,needle)", 0),
+    ] {
+        let typed = compile(sql, &columns, &ctx);
+        let result = evaluate(&typed, &data);
+        assert!(result.batch.errors.is_empty());
+        assert_eq!(
+            result.batch.values.to_data(),
+            Int64Array::from(vec![expected]).to_data(),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn nested_binary_concat_projects_only_the_offset_leaf() {
+    use arrow::array::{BinaryArray, BinaryViewArray, ListArray};
+    use arrow::buffer::OffsetBuffer;
+    let wrap = |a: ArrayRef| {
+        Arc::new(ListArray::new(
+            Arc::new(arrow::datatypes::Field::new_list_field(
+                a.data_type().clone(),
+                true,
+            )),
+            OffsetBuffer::new(vec![0, 1].into()),
+            a,
+            None,
+        )) as ArrayRef
+    };
+    let x = &b"long binary value one\xff"[..];
+    let y = &b"long binary value two\xfe"[..];
+    let a = wrap(wrap(Arc::new(BinaryArray::from(vec![x]))));
+    let b = wrap(wrap(Arc::new(BinaryViewArray::from(vec![y]))));
+    let columns = [
+        column("a", 1, a.data_type().clone(), false),
+        column("b", 2, b.data_type().clone(), false),
+    ];
+    let data = batch(&columns, vec![a, b]);
+    let functions = fixture();
+    let parameters = parameters();
+    let ctx = context(&functions, &parameters);
+    for (sql, expected) in [("concat(a,b)", [x, y]), ("concat(b,a)", [y, x])] {
+        let typed = compile(sql, &columns, &ctx);
+        let result = evaluate(&typed, &data);
+        assert!(result.batch.errors.is_empty());
+        let outer = result
+            .batch
+            .values
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(outer.value_offsets(), [0, 2]);
+        let inner = outer.values().as_any().downcast_ref::<ListArray>().unwrap();
+        assert_eq!(inner.value_offsets(), [0, 1, 2]);
+        assert_eq!(
+            inner.values().to_data(),
+            BinaryViewArray::from(expected.to_vec()).to_data()
+        );
     }
 }

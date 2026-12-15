@@ -55,7 +55,6 @@ pub fn result_delivery_failed() -> QueryExecutionError {
 pub(crate) enum LogicalRequestFailure {
     StaleAuthority,
     WrongPhase,
-    ReplacementNotReady,
     RootAttemptTerminal,
     ExecutionConcluded,
     ResultDeliveryFailed,
@@ -78,12 +77,6 @@ impl LogicalRequestFailure {
                 53,
                 true,
                 "logical execution operation is not allowed in its current phase",
-            ),
-            Self::ReplacementNotReady => (
-                FailureClass::Control,
-                56,
-                false,
-                "attempt replacement qualification is not ready",
             ),
             Self::RootAttemptTerminal => (
                 FailureClass::Control,

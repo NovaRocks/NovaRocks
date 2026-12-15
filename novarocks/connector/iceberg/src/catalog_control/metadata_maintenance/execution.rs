@@ -229,7 +229,7 @@ impl ConnectorMetadataMaintenanceExecutionSource for MaintenanceExecution {
             Ok(Poll::Ready(result)) => {
                 // Preserve the original terminal outcome before foreign future
                 // destruction. Neither a cancelled waiter nor Drop panic can
-                // erase the original publication facts or permit redispatch.
+                // erase the original publication facts or permit resend.
                 {
                     let mut state = self
                         .state
@@ -311,7 +311,7 @@ impl ConnectorMetadataMaintenanceExecutionSource for MaintenanceExecution {
             return result;
         }
         // This reads the ORIGINAL journal, outside the row lock. It performs no
-        // I/O and never turns failed frame exit into permission to dispatch.
+        // I/O and never turns failed frame exit into permission to send.
         journal.map(|journal| {
             Ok(public_outcome(match operation {
                 Some(operation) => journal.bridge_failure(

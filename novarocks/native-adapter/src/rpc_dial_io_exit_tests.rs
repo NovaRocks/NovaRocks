@@ -274,24 +274,23 @@ async fn reserved_connector_consumes_first_pair_once_then_reconnects_with_origin
     assert_eq!(admission.available_positions(TransportClass::Data), 0);
     assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
     // A reconnect cannot reuse the first qualification while its IO lives.
-    let refused = match bounded(connector.call(uri.clone())).await {
-        Err(error) => error,
-        Ok(io) => {
-            drop(io);
-            panic!("reconnect borrowed an occupied original position");
-        }
-    };
-    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    let reconnect = connector.call(uri);
+    tokio::pin!(reconnect);
+    std::future::poll_fn(|cx| {
+        assert!(reconnect.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert_eq!(admission.available_positions(TransportClass::Data), 0);
     assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
     drop(first);
     assert_eq!(bounded(first_peer.read(&mut [0])).await.unwrap(), 0);
     assert_eq!(admission.available_positions(TransportClass::Data), 1);
     // The same nonClone service now takes a fresh pair from the original
     // author; no new pool/registry or fallback connector exists.
-    let (second, second_peer) =
-        bounded(async { tokio::try_join!(connector.call(uri), listener.accept()) })
-            .await
-            .unwrap();
+    let (second, second_peer) = bounded(async { tokio::try_join!(reconnect, listener.accept()) })
+        .await
+        .unwrap();
     let mut second_peer = second_peer.0;
     assert_eq!(admission.available_positions(TransportClass::Data), 0);
     assert_eq!(admission.available_handshakes(TransportClass::Data), 1);
