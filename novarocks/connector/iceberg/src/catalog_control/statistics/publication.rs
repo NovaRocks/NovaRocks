@@ -278,7 +278,7 @@ impl Projection {
 }
 
 // One bounded first-party encoding buffer. This does not change the evidence
-// format or its existing public limit; refusal still precedes dispatch.
+// format or its existing public limit; refusal still precedes send.
 struct StatisticsEvidenceWriter {
     bytes: Vec<u8>,
     limit_exceeded: bool,
@@ -400,7 +400,7 @@ pub(super) fn publish(
         Ok(operation) => operation,
         Err(error) => {
             return Ok(ExternalMutationOutcome::KnownUncommitted {
-                failure: attempt::before_dispatch_failure(&error),
+                failure: attempt::before_send_failure(&error),
                 cleanup: ExternalMutationFinalization::Complete,
             });
         }
@@ -584,7 +584,7 @@ mod tests {
                 projection: self.projection.clone(),
                 journal: PublicationJournal::new(self.operation.token()),
                 behavior,
-                dispatches: AtomicUsize::new(0),
+                sends: AtomicUsize::new(0),
                 loads: AtomicUsize::new(0),
                 paths: Mutex::new(Vec::new()),
             })
@@ -663,7 +663,7 @@ mod tests {
         projection: Projection,
         journal: PublicationJournal<StatisticsReceipt>,
         behavior: Behavior,
-        dispatches: AtomicUsize,
+        sends: AtomicUsize,
         loads: AtomicUsize,
         paths: Mutex<Vec<String>>,
     }
@@ -705,8 +705,8 @@ mod tests {
             self.projection.preflight(request, operation, &self.journal)
         }
 
-        async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-            let dispatch = self.dispatches.fetch_add(1, Ordering::SeqCst);
+        async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+            let send = self.sends.fetch_add(1, Ordering::SeqCst);
             let [crate::iceberg::TableUpdate::SetStatistics { statistics }] = request.updates()
             else {
                 panic!("expected exact statistics update")
@@ -730,7 +730,7 @@ mod tests {
                         "injected definite statistics rejection",
                     );
                 }
-                Behavior::ConflictThenCommit if dispatch == 0 => {
+                Behavior::ConflictThenCommit if send == 0 => {
                     let metadata = self.metadata.lock().unwrap().clone();
                     *self.metadata.lock().unwrap() = append_snapshot(metadata, 8);
                     return CatalogOutcome::uncommitted(
@@ -799,7 +799,7 @@ mod tests {
             assert!(!publisher.journal.cleanup_inventory_is_disposed());
             assert!(exists(&publisher.paths.lock().unwrap()[0]));
             assert_eq!(source.finish().await.unwrap(), ready);
-            assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
             // This original fixture predates MIO. The new API must refuse its
             // missing source and retain the positive fact; no sync fallback.
             assert!(source.close(rig.operation.request_context()).await.is_err());
@@ -811,7 +811,7 @@ mod tests {
                 .unwrap();
             assert!(publisher.journal.cleanup_inventory_is_disposed());
             assert!(exists(&publisher.paths.lock().unwrap()[0]));
-            assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         });
     }
 
@@ -829,7 +829,7 @@ mod tests {
                     .is_err()
             );
             assert!(source.finish().await.is_err());
-            assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
             let outcome = publisher
                 .journal
                 .recover_bridge_in(
@@ -845,7 +845,7 @@ mod tests {
             assert!(!publisher.journal.cleanup_inventory_is_disposed());
             assert!(exists(&publisher.paths.lock().unwrap()[0]));
             assert!(source.finish().await.is_err());
-            assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+            assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         });
     }
 
@@ -874,7 +874,7 @@ mod tests {
         assert!(exists(&statistics.statistics_path));
         assert_eq!(statistics.blob_metadata[0].snapshot_id, 7);
         assert_eq!(statistics.blob_metadata[0].sequence_number, 1);
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -885,7 +885,7 @@ mod tests {
         assert!(matches!(outcome, ExternalMutationOutcome::KnownCommitted {
             ref finalization, ..
         } if matches!(finalization, ExternalMutationFinalization::Failed(failure) if failure.message().contains("post-proof"))));
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert!(exists(&publisher.paths.lock().unwrap()[0]));
     }
 
@@ -924,7 +924,7 @@ mod tests {
         assert!(
             matches!(rig.run(publisher.clone(), rig.preparer()), ExternalMutationOutcome::KnownUncommitted { ref failure, cleanup: ExternalMutationFinalization::Complete } if failure.kind() == ConnectorMutationFailureKind::Conflict)
         );
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 0);
         assert!(rig.operation.artifacts().unwrap().is_empty());
     }
 
@@ -950,7 +950,7 @@ mod tests {
         assert!(exists(&payload.statistics_path));
         assert_eq!(rig.operation.artifacts().unwrap().len(), 1);
         assert_eq!(publisher.loads.load(Ordering::SeqCst), 1);
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         let round_trip: StatisticsRecovery =
             serde_json::from_slice(&serde_json::to_vec(&payload).unwrap()).unwrap();
         assert_eq!(payload.publication, round_trip.publication);
@@ -968,7 +968,7 @@ mod tests {
         let payload: StatisticsRecovery =
             serde_json::from_slice(evidence.provider_payload()).unwrap();
         assert!(exists(&payload.statistics_path));
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert_eq!(rig.operation.artifacts().unwrap().len(), 1);
     }
 
@@ -983,7 +983,7 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert!(!exists(&publisher.paths.lock().unwrap()[0]));
         assert!(rig.operation.artifacts().unwrap().is_empty());
     }
@@ -1012,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn statistics_oversized_identity_refuses_dispatch_and_cleans() {
+    fn statistics_oversized_identity_refuses_send_and_cleans() {
         let rig = Rig::new();
         let publisher = rig.publisher(rig.metadata.clone(), Behavior::RefuseCapacity);
         let outcome = rig.run(publisher.clone(), rig.preparer());
@@ -1020,7 +1020,7 @@ mod tests {
             matches!(outcome, ExternalMutationOutcome::KnownUncommitted { ref failure, cleanup: ExternalMutationFinalization::Complete } if failure.kind() == ConnectorMutationFailureKind::ResourceExhausted),
             "{outcome:?}"
         );
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 0);
         assert!(rig.operation.artifacts().unwrap().is_empty());
     }
 
@@ -1045,7 +1045,7 @@ mod tests {
             ),
             "{outcome:?}"
         );
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert!(exists(&publisher.paths.lock().unwrap()[0]));
         assert!(rig.operation.artifacts().unwrap().is_empty());
     }
@@ -1092,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn scoped_cpu_refusal_survives_later_stop_and_cleans_without_dispatch() {
+    fn scoped_cpu_refusal_survives_later_stop_and_cleans_without_send() {
         let rig = Rig::new();
         let publisher = rig.publisher(rig.metadata.clone(), Behavior::Commit);
         let refusal = Arc::new(RefuseCpuThenStop {
@@ -1135,7 +1135,7 @@ mod tests {
         );
         assert!(failure.message().contains("original CPU capacity refusal"));
         assert_eq!(refusal.submitted.load(Ordering::SeqCst), 1);
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 0);
         assert!(rig.operation.artifacts().unwrap().is_empty());
         assert!(!exists(path.lock().unwrap().as_ref().unwrap()));
         assert!(
@@ -1404,12 +1404,12 @@ mod tests {
         assert!(
             matches!(rig.run(publisher.clone(), preparer), ExternalMutationOutcome::KnownUncommitted { ref failure, cleanup: ExternalMutationFinalization::Complete } if failure.kind() == ConnectorMutationFailureKind::Unavailable)
         );
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 0);
         assert!(!exists(path.lock().unwrap().as_ref().unwrap()));
     }
 
     #[test]
-    fn statistics_cancellation_after_puffin_close_vetoes_dispatch_and_cleans() {
+    fn statistics_cancellation_after_puffin_close_vetoes_send_and_cleans() {
         let rig = Rig::new();
         let publisher = rig.publisher(rig.metadata.clone(), Behavior::Commit);
         let path = Arc::new(Mutex::new(None));
@@ -1427,7 +1427,7 @@ mod tests {
         assert!(
             matches!(rig.run(publisher.clone(), preparer), ExternalMutationOutcome::KnownUncommitted { ref failure, cleanup: ExternalMutationFinalization::Complete } if failure.kind() == ConnectorMutationFailureKind::Cancelled)
         );
-        assert_eq!(publisher.dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(publisher.sends.load(Ordering::SeqCst), 0);
         assert!(!exists(path.lock().unwrap().as_ref().unwrap()));
     }
 }

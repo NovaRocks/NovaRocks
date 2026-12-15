@@ -195,7 +195,7 @@ fn metadata_delete_creates_the_first_snapshot_in_every_supported_format() {
 
 #[test]
 fn metadata_delete_retries_definite_conflicts_with_a_new_manifest_list() {
-    use crate::catalog::admission_test_support::all_admitted_recording_with_snapshot_trace_and_dispatch_fault;
+    use crate::catalog::admission_test_support::all_admitted_recording_with_snapshot_trace_and_send_fault;
     use crate::catalog_control::data_mutation::tests::exact_provider_with_table;
     use crate::iceberg::spec::{FormatVersion, NestedField, PrimitiveType, Type};
 
@@ -214,9 +214,9 @@ fn metadata_delete_retries_definite_conflicts_with_a_new_manifest_list() {
         let prior = current_delete_test_table(&executor, &base)
             .metadata()
             .current_snapshot_id();
-        let dispatched = Arc::new(Mutex::new(Vec::new()));
-        let recorded = Arc::clone(&dispatched);
-        let catalog = all_admitted_recording_with_snapshot_trace_and_dispatch_fault(
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&sent);
+        let catalog = all_admitted_recording_with_snapshot_trace_and_send_fault(
             Arc::clone(base.runtime().novarocks_catalog()),
             Arc::new(move |_, updates| {
                 for update in updates {
@@ -241,7 +241,7 @@ fn metadata_delete_retries_definite_conflicts_with_a_new_manifest_list() {
             .execute(ConnectorDataMutationExecuteRequest::try_new(plan, table_context()).unwrap())
             .unwrap();
         let after = current_delete_test_table(&executor, &base);
-        let snapshots = dispatched.lock().unwrap();
+        let snapshots = sent.lock().unwrap();
         if retries == 0 {
             let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
                 panic!("expected retry exhaustion: {outcome:?}");
@@ -285,8 +285,8 @@ fn metadata_delete_adjudicates_the_actual_snapshot_count_after_a_lost_reply() {
 
     for (files, expected) in [(vec![3], Some(3)), (vec![i64::MAX as u64, 1], None)] {
         let (executor, _warehouse, base) = exact_provider_with_empty_table();
-        let dispatches = Arc::new(AtomicUsize::new(0));
-        let recorded = Arc::clone(&dispatches);
+        let sends = Arc::new(AtomicUsize::new(0));
+        let recorded = Arc::clone(&sends);
         let catalog = all_admitted_recording_with_lost_reply(
             Arc::clone(base.runtime().novarocks_catalog()),
             Arc::new(move |_, _| {
@@ -355,7 +355,7 @@ fn metadata_delete_adjudicates_the_actual_snapshot_count_after_a_lost_reply() {
             committed_delete_receipt(adapter.execute(request).unwrap()),
             receipt
         );
-        assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
         assert!(
             weak.upgrade().is_none(),
             "retained evidence must not pin the preparation scope"
@@ -364,15 +364,15 @@ fn metadata_delete_adjudicates_the_actual_snapshot_count_after_a_lost_reply() {
 }
 
 #[test]
-fn metadata_delete_refuses_a_replaced_target_before_catalog_dispatch() {
+fn metadata_delete_refuses_a_replaced_target_before_catalog_send() {
     use crate::catalog::admission_test_support::{all_admitted_recording, publish_catalog_fixture};
     use crate::catalog::catalog_request::CatalogPublicationRequest;
     use crate::catalog::{CatalogNamespaceName, CatalogTableName};
 
     let (executor, _warehouse, base) = exact_provider_with_empty_table();
     let source = current_delete_test_table(&executor, &base);
-    let dispatches = Arc::new(AtomicUsize::new(0));
-    let recorded = Arc::clone(&dispatches);
+    let sends = Arc::new(AtomicUsize::new(0));
+    let recorded = Arc::clone(&sends);
     let catalog = all_admitted_recording(
         Arc::clone(base.runtime().novarocks_catalog()),
         Arc::new(move |_, _| {
@@ -426,7 +426,7 @@ fn metadata_delete_refuses_a_replaced_target_before_catalog_dispatch() {
             .unwrap()
             .starts_with("Failed to commit during delete: ")
     );
-    assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+    assert_eq!(sends.load(Ordering::SeqCst), 0);
     let replacement = current_delete_test_table(&executor, &base);
     assert_ne!(source.metadata().uuid(), replacement.metadata().uuid());
     assert!(replacement.metadata().current_snapshot_id().is_none());
@@ -473,11 +473,11 @@ fn metadata_delete_retains_the_predicate_only_for_its_original_request() {
         .unwrap();
 
     let recorded = Arc::new(AtomicUsize::new(0));
-    let dispatches = Arc::clone(&recorded);
+    let sends = Arc::clone(&recorded);
     let catalog = all_admitted_recording(
         Arc::clone(base.runtime().novarocks_catalog()),
         Arc::new(move |_, _| {
-            dispatches.fetch_add(1, Ordering::SeqCst);
+            sends.fetch_add(1, Ordering::SeqCst);
         }),
     );
     let provider = with_delete_test_catalog(&base, catalog);

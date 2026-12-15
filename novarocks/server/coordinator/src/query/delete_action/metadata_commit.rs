@@ -32,8 +32,8 @@ use novarocks_query::session_control::StatementCommandCompletion;
 use novarocks_query::session_error::QueryServiceError;
 
 use crate::connector::data_mutation::{
-    DataMutationDispatchState, DataMutationIntent, DataMutationSession,
-    KnownUncommittedDataMutation, ResolvedDataMutation,
+    DataMutationIntent, DataMutationSendState, DataMutationSession, KnownUncommittedDataMutation,
+    ResolvedDataMutation,
 };
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::attempt::{
@@ -103,7 +103,7 @@ impl DeleteCommitInput {
         self.attempt
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .mark_dispatch_possible()
+            .mark_publication_possible()
             .map_err(|error| crate::query::internal_error(error.to_string()))?;
         let result = session.execute_once();
         match result {
@@ -165,12 +165,12 @@ impl DeleteCommitInput {
                     SharedFailureCause::new(failure),
                 )),
             ),
-            ResolvedDataMutation::ContractFailure { error, dispatch } => (
-                match dispatch {
-                    DataMutationDispatchState::ConfirmedNotDispatched => {
+            ResolvedDataMutation::ContractFailure { error, send_state } => (
+                match send_state {
+                    DataMutationSendState::ConfirmedNotSent => {
                         LakePublicationDisposition::KnownUncommitted
                     }
-                    DataMutationDispatchState::PossiblyDispatched => {
+                    DataMutationSendState::PossiblySent => {
                         LakePublicationDisposition::CommitUnknown
                     }
                 },

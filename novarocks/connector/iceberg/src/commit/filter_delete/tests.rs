@@ -829,7 +829,7 @@ async fn partition_replace_keeps_unselected_files_and_inherits_filtered_totals()
         "6"
     );
     let request = engine.freeze().unwrap();
-    crate::commit::mv_dispatch::FullRefreshStageWitness::verify(&request).unwrap();
+    crate::commit::mv_send::FullRefreshStageWitness::verify(&request).unwrap();
     let entries = raw_entries(&metadata, "main", &attempt).await;
     let remaining: std::collections::BTreeSet<_> = entries
         .iter()
@@ -934,7 +934,7 @@ async fn partition_removal_proof_counts_visible_rows_on_the_original_selection_a
     .await
     .unwrap_err();
     assert_eq!(
-        crate::commit::attempt::before_dispatch_failure(&error)
+        crate::commit::attempt::before_send_failure(&error)
             .failure_fact()
             .reason(),
         ICEBERG_COMMIT_VALIDATION_CONFLICT
@@ -986,7 +986,7 @@ async fn partition_replace_rejects_live_files_with_only_historical_partition_pro
     .await
     .unwrap_err();
     assert_eq!(
-        crate::commit::attempt::before_dispatch_failure(&error)
+        crate::commit::attempt::before_send_failure(&error)
             .failure_fact()
             .reason(),
         ICEBERG_COMMIT_VALIDATION_CONFLICT

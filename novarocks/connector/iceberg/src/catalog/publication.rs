@@ -278,7 +278,7 @@ mod tests {
             assert!(
                 matches!(
                     stage,
-                    crate::rest_protocol::evidence::DispatchStage::Status { code: 200, .. }
+                    crate::rest_protocol::evidence::RestSendStage::Status { code: 200, .. }
                 ),
                 "{name}"
             );
@@ -312,7 +312,7 @@ mod tests {
             .expect("the original transport fixture has no MIO admission source");
         assert!(matches!(
             stage,
-            crate::rest_protocol::evidence::DispatchStage::WrittenNoStatus(_)
+            crate::rest_protocol::evidence::RestSendStage::WrittenNoStatus(_)
         ));
         assert!(body.is_none());
         assert!(started.elapsed() < Duration::from_secs(2));

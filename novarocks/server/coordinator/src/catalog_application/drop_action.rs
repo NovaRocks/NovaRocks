@@ -205,7 +205,9 @@ impl Effects {
                 Some(Effect::KnownUncommitted)
             }
             Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => Some(Effect::CommitUnknown),
-            Some(Err(_)) | None if observed.dispatched() && observed.provider_exited() => {
+            Some(Err(_)) | None
+                if observed.provider_call_started() && observed.provider_exited() =>
+            {
                 Some(Effect::CommitUnknown)
             }
             _ => None,
@@ -218,7 +220,7 @@ impl Effects {
             .chain(&self.reconciliation)
             .any(|receiving| {
                 let observed = receiving.observation();
-                observed.dispatched() && !observed.provider_exited()
+                observed.provider_call_started() && !observed.provider_exited()
             })
     }
 

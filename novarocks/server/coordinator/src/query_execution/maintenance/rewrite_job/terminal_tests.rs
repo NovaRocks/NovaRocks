@@ -516,7 +516,7 @@ async fn originating_mutation_failure_keeps_one_cause_through_product_and_statem
         assert_eq!(error.failure_cause.as_ref(), Some(&cause));
         assert_eq!(error.selected_failure_fact(), Some(expected));
         assert!(error.compile_control.is_none());
-        let mut late = Some(TerminalError::cancelled_before_dispatch("late caller stop"));
+        let mut late = Some(TerminalError::locally_cancelled("late caller stop"));
         let mut stopped = late.clone();
         let error = match select_product_terminal(Err(error), &mut late, &mut stopped, Some(effect))
         {

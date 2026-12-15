@@ -80,9 +80,7 @@ impl AddFilesEngine for RecordingAddFilesEngine {
         let _receipt = byte_author
             .reserve_owned_bytes(8)
             .expect("original statement budget");
-        self.outcome
-            .clone()
-            .expect("test may cross the dispatch edge")
+        self.outcome.clone().expect("test may cross the send edge")
     }
 
     fn adjudicate_add_files(
@@ -162,11 +160,11 @@ fn original_root() -> (
 }
 
 #[test]
-fn planned_add_files_does_not_dispatch_until_the_second_edge() {
+fn planned_add_files_does_not_send_until_the_second_edge() {
     let engine = RecordingAddFilesEngine::default();
     let prepared = DmlService::new()
         .prepare_add_files(&engine, command(), &context(), None)
-        .expect("plan ADD FILES without dispatch");
+        .expect("plan ADD FILES without send");
 
     assert_eq!(engine.plan_calls.load(Ordering::SeqCst), 1);
     assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 0);
@@ -199,7 +197,7 @@ fn add_files_receipts_use_the_same_root_and_release_when_backing_exits() {
 }
 
 #[test]
-fn add_files_original_cause_survives_plan_refusal_and_dispatch_verdicts() {
+fn add_files_original_cause_survives_plan_refusal_and_send_verdicts() {
     use novarocks_connector_types::LakePublicationDisposition;
     use novarocks_failure_types::{FailureClass, FailureProjection};
 
@@ -224,14 +222,14 @@ fn add_files_original_cause_survives_plan_refusal_and_dispatch_verdicts() {
         (
             AddFilesOutcome::ContractFailure {
                 failure: failure.clone(),
-                dispatch: AddFilesDispatchState::ConfirmedNotDispatched,
+                send_state: AddFilesSendState::ConfirmedNotSent,
             },
             LakePublicationDisposition::KnownUncommitted,
         ),
         (
             AddFilesOutcome::ContractFailure {
                 failure,
-                dispatch: AddFilesDispatchState::PossiblyDispatched,
+                send_state: AddFilesSendState::PossiblySent,
             },
             LakePublicationDisposition::CommitUnknown,
         ),
@@ -267,7 +265,7 @@ fn add_files_unknown_adjudication_keeps_one_original_outcome() {
     use novarocks_connector_types::LakePublicationDisposition;
     let failure = AddFilesFailure::from_connector(ConnectorError::new(
         ConnectorErrorKind::Unavailable,
-        "response lost after dispatch",
+        "response lost after send",
     ));
     let evidence = AddFilesEvidence {
         schema_version: 1,

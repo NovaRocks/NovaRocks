@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Dispatch observations and the D13 evidence classification.
+//! Send observations and the D13 evidence classification.
 //!
 //! The observation types below are shared by the HTTP layer, which records
 //! where one send reached, and by the pure classifier, which turns an
@@ -93,7 +93,7 @@ pub(crate) enum NoStatusCause {
 
 /// Where one send of one request reached.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum DispatchStage {
+pub(crate) enum RestSendStage {
     NotWritten(NotWrittenCause),
     WrittenNoStatus(NoStatusCause),
     /// A status line arrived. Only header names are recorded: header values
@@ -170,7 +170,7 @@ impl MutationEndpoint {
         )
     }
 
-    /// The statuses whose body the dispatch hands to the classifier: the
+    /// The statuses whose body the send hands to the classifier: the
     /// primary success status, and a drop's empty-body 200.
     pub(crate) fn success_statuses(self) -> &'static [u16] {
         if self.is_drop() { &[204, 200] } else { &[200] }
@@ -248,7 +248,7 @@ enum ExpectedIdentity {
     Namespace(Vec<String>),
 }
 
-/// Why an attribution expectation cannot be formed. Raised before dispatch.
+/// Why an attribution expectation cannot be formed. Raised before send.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ExpectationError {
     View(ViewRequestError),
@@ -271,7 +271,7 @@ impl From<ViewRequestError> for ExpectationError {
 }
 
 /// What a success response must show to be attributable to this request
-/// (spec 5.7 items 3-6), derived from the request's shape before dispatch.
+/// (spec 5.7 items 3-6), derived from the request's shape before send.
 ///
 /// The endpoint is part of the expectation, so the classifier can never pair
 /// an observation with another endpoint's checks.
@@ -524,12 +524,12 @@ pub(crate) enum BodyReadFailure {
     Scan(ScanError),
 }
 
-/// Why a request was not dispatched.
+/// Why a request was not sent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum NotDispatchedCause {
+pub(crate) enum NotSentCause {
     NotWritten(NotWrittenCause),
     /// A commit to an existing table carried no frozen table UUID (L34); the
-    /// transitional adapter refuses it before dispatch.
+    /// transitional adapter refuses it before send.
     UnfrozenTableUuid,
 }
 
@@ -595,7 +595,7 @@ pub(crate) enum UnknownReason {
     NoStatus(NoStatusCause),
 }
 
-/// Diagnosis of an unknown outcome. Holds only dispatch facts, header names
+/// Diagnosis of an unknown outcome. Holds only send facts, header names
 /// and NovaRocks-owned expectations: never response values.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct UnknownDiagnosis {
@@ -655,9 +655,9 @@ impl fmt::Debug for RestReceipt {
 /// The evidence of one REST mutation request (D13).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum RestEvidence {
-    NotDispatched {
+    NotSent {
         kind: ConnectorMutationFailureKind,
-        cause: NotDispatchedCause,
+        cause: NotSentCause,
     },
     /// 409, 401, 403 or 419: refused before publication.
     Rejected {
@@ -673,31 +673,31 @@ pub(crate) enum RestEvidence {
     },
 }
 
-/// Classify one dispatch of one mutation request (spec 5.7).
+/// Classify one send of one mutation request (spec 5.7).
 ///
 /// `read` is consulted only when the status is the endpoint's success status
 /// and the endpoint has a response body.
 // Design: ADR-0175 (docs/adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)
 // Design: ADR-0224 (docs/adr/ADR-0224-mv-document-capacity-comes-from-real-boundaries.md)
 pub(crate) fn classify(
-    stage: &DispatchStage,
+    stage: &RestSendStage,
     read: BodyRead<MutationView>,
     expect: &AttributionExpectation,
 ) -> RestEvidence {
     let endpoint = expect.endpoint;
     match stage {
-        DispatchStage::NotWritten(cause) => RestEvidence::NotDispatched {
+        RestSendStage::NotWritten(cause) => RestEvidence::NotSent {
             kind: not_written_kind(*cause),
-            cause: NotDispatchedCause::NotWritten(*cause),
+            cause: NotSentCause::NotWritten(*cause),
         },
-        DispatchStage::WrittenNoStatus(cause) => unknown(
+        RestSendStage::WrittenNoStatus(cause) => unknown(
             expect,
             UnknownReason::NoStatus(*cause),
             None,
             &[],
             RefRelation::NotTracked,
         ),
-        DispatchStage::Status { code, header_names } => {
+        RestSendStage::Status { code, header_names } => {
             let code = *code;
             if code == endpoint.success_status() {
                 return attribute(expect, code, header_names, read);
@@ -1046,38 +1046,36 @@ fn attribute_view(
 // Messages and mapping to IRU-5 types
 // ---------------------------------------------------------------------------
 
-fn not_dispatched_message(cause: NotDispatchedCause) -> &'static str {
+fn not_sent_message(cause: NotSentCause) -> &'static str {
     match cause {
-        NotDispatchedCause::NotWritten(NotWrittenCause::Binding(BindingFailure::TokenRejected)) => {
-            "REST catalog request was not dispatched: the token endpoint rejected the token exchange"
+        NotSentCause::NotWritten(NotWrittenCause::Binding(BindingFailure::TokenRejected)) => {
+            "REST catalog request was not sent: the token endpoint rejected the token exchange"
         }
-        NotDispatchedCause::NotWritten(NotWrittenCause::Binding(
-            BindingFailure::TokenUnavailable,
-        )) => "REST catalog request was not dispatched: the token exchange failed",
-        NotDispatchedCause::NotWritten(NotWrittenCause::Binding(BindingFailure::ConfigFetch)) => {
-            "REST catalog request was not dispatched: the catalog session could not be established"
+        NotSentCause::NotWritten(NotWrittenCause::Binding(BindingFailure::TokenUnavailable)) => {
+            "REST catalog request was not sent: the token exchange failed"
         }
-        NotDispatchedCause::NotWritten(NotWrittenCause::Binding(
-            BindingFailure::InvalidServerConfig,
-        )) => {
-            "REST catalog request was not dispatched: the server configuration carries \
+        NotSentCause::NotWritten(NotWrittenCause::Binding(BindingFailure::ConfigFetch)) => {
+            "REST catalog request was not sent: the catalog session could not be established"
+        }
+        NotSentCause::NotWritten(NotWrittenCause::Binding(BindingFailure::InvalidServerConfig)) => {
+            "REST catalog request was not sent: the server configuration carries \
              authentication material; authentication is only accepted through the \
              CatalogControl or DataCredentialVending identity"
         }
-        NotDispatchedCause::NotWritten(NotWrittenCause::Url) => {
-            "REST catalog request was not dispatched: the request URL could not be formed"
+        NotSentCause::NotWritten(NotWrittenCause::Url) => {
+            "REST catalog request was not sent: the request URL could not be formed"
         }
-        NotDispatchedCause::NotWritten(NotWrittenCause::Serialize) => {
-            "REST catalog request was not dispatched: the request body could not be serialized"
+        NotSentCause::NotWritten(NotWrittenCause::Serialize) => {
+            "REST catalog request was not sent: the request body could not be serialized"
         }
-        NotDispatchedCause::NotWritten(NotWrittenCause::Build) => {
-            "REST catalog request was not dispatched: the request could not be built"
+        NotSentCause::NotWritten(NotWrittenCause::Build) => {
+            "REST catalog request was not sent: the request could not be built"
         }
-        NotDispatchedCause::NotWritten(NotWrittenCause::Connect) => {
-            "REST catalog request was not dispatched: the connection could not be established"
+        NotSentCause::NotWritten(NotWrittenCause::Connect) => {
+            "REST catalog request was not sent: the connection could not be established"
         }
-        NotDispatchedCause::UnfrozenTableUuid => {
-            "REST catalog request was not dispatched: a commit to an existing table must \
+        NotSentCause::UnfrozenTableUuid => {
+            "REST catalog request was not sent: a commit to an existing table must \
              freeze the table UUID"
         }
     }
@@ -1117,7 +1115,7 @@ impl RestEvidence {
     /// A fixed, server-text-free message for this evidence.
     pub(crate) fn message(&self) -> String {
         match self {
-            Self::NotDispatched { cause, .. } => not_dispatched_message(*cause).to_owned(),
+            Self::NotSent { cause, .. } => not_sent_message(*cause).to_owned(),
             Self::Rejected { status, .. } => {
                 format!("REST catalog rejected the request with HTTP {status}")
             }
@@ -1173,7 +1171,7 @@ impl RestEvidence {
     /// `Unavailable`, as [`CatalogOutcome::unknown`] does.
     pub(crate) fn failure(&self) -> Option<ConnectorMutationFailure> {
         let kind = match self {
-            Self::NotDispatched { kind, .. } | Self::Rejected { kind, .. } => *kind,
+            Self::NotSent { kind, .. } | Self::Rejected { kind, .. } => *kind,
             Self::RejectedStagedTableExists(table) => {
                 return Some(staged_table_already_exists(table.clone()));
             }
@@ -1200,7 +1198,7 @@ impl RestEvidence {
                 };
                 CatalogOutcome::committed(proof, ExternalMutationEffect::Applied)
             }
-            Self::NotDispatched { kind, .. } | Self::Rejected { kind, .. } => {
+            Self::NotSent { kind, .. } | Self::Rejected { kind, .. } => {
                 CatalogOutcome::uncommitted(kind, message)
             }
             Self::RejectedStagedTableExists(table) => CatalogOutcome::KnownUncommitted {
@@ -1254,7 +1252,7 @@ fn split(evidence: RestEvidence) -> Split {
         RestEvidence::RejectedStagedTableExists(table) => {
             Split::Conflict(staged_table_already_exists(table))
         }
-        RestEvidence::Rejected { kind, .. } | RestEvidence::NotDispatched { kind, .. } => {
+        RestEvidence::Rejected { kind, .. } | RestEvidence::NotSent { kind, .. } => {
             Split::Uncommitted(ConnectorMutationFailure::new(kind, message))
         }
         RestEvidence::Unknown { diagnosis } => Split::Unknown(
@@ -1264,7 +1262,7 @@ fn split(evidence: RestEvidence) -> Split {
     }
 }
 
-/// The saga branch of a stage create (L19): not dispatched and 401/403/419
+/// The saga branch of a stage create (L19): not sent and 401/403/419
 /// are known uncommitted, 409 is a conflict (kind `AlreadyExists`), an
 /// attributable success is staged, everything else -- 400 and 404 included --
 /// is unknown.
@@ -1416,8 +1414,8 @@ mod tests {
         }
     }
 
-    fn status(code: u16) -> DispatchStage {
-        DispatchStage::Status {
+    fn status(code: u16) -> RestSendStage {
+        RestSendStage::Status {
             code,
             header_names: vec![
                 HeaderName::from_static("content-type"),
@@ -1474,7 +1472,7 @@ mod tests {
     }
 
     #[test]
-    fn not_written_is_not_dispatched_on_every_endpoint() {
+    fn not_written_is_not_sent_on_every_endpoint() {
         let causes = [
             (
                 NotWrittenCause::Binding(BindingFailure::TokenRejected),
@@ -1500,15 +1498,15 @@ mod tests {
         for endpoint in E::ALL {
             for (cause, kind) in causes {
                 let evidence = classify(
-                    &DispatchStage::NotWritten(cause),
+                    &RestSendStage::NotWritten(cause),
                     BodyRead::NotRead,
                     &expectation(endpoint),
                 );
                 assert_eq!(
                     evidence,
-                    RestEvidence::NotDispatched {
+                    RestEvidence::NotSent {
                         kind,
-                        cause: NotDispatchedCause::NotWritten(cause)
+                        cause: NotSentCause::NotWritten(cause)
                     },
                     "{endpoint:?} {cause:?}"
                 );
@@ -1646,7 +1644,7 @@ mod tests {
                 NoStatusCause::Other,
             ] {
                 let evidence = classify(
-                    &DispatchStage::WrittenNoStatus(cause),
+                    &RestSendStage::WrittenNoStatus(cause),
                     BodyRead::NotRead,
                     &expectation(endpoint),
                 );
@@ -1753,7 +1751,7 @@ mod tests {
                 body["metadata"]["location"] = location.into();
             }
             let result = classify(
-                &DispatchStage::Status {
+                &RestSendStage::Status {
                     code: 200,
                     header_names: vec![],
                 },
@@ -1778,7 +1776,7 @@ mod tests {
         }
         assert!(matches!(
             classify(
-                &DispatchStage::Status {
+                &RestSendStage::Status {
                     code: 409,
                     header_names: vec![]
                 },
@@ -2092,7 +2090,7 @@ mod tests {
 
         let expect = expectation(E::TableCommit);
         let not_written = classify(
-            &DispatchStage::NotWritten(NotWrittenCause::Connect),
+            &RestSendStage::NotWritten(NotWrittenCause::Connect),
             BodyRead::NotRead,
             &expect,
         );
@@ -2155,7 +2153,7 @@ mod tests {
         }
         assert!(matches!(
             verdict(classify(
-                &DispatchStage::NotWritten(NotWrittenCause::Binding(BindingFailure::TokenRejected)),
+                &RestSendStage::NotWritten(NotWrittenCause::Binding(BindingFailure::TokenRejected)),
                 BodyRead::NotRead,
                 &expect,
             )),
@@ -2173,7 +2171,7 @@ mod tests {
         ));
         assert!(matches!(
             verdict(classify(
-                &DispatchStage::WrittenNoStatus(NoStatusCause::Closed),
+                &RestSendStage::WrittenNoStatus(NoStatusCause::Closed),
                 BodyRead::NotRead,
                 &expect,
             )),

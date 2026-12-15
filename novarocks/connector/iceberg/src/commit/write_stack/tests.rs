@@ -513,12 +513,12 @@ fn compact_receiving_keeps_distinct_vectors_in_the_same_puffin_object() {
 }
 
 #[test]
-fn a_session_dispatches_at_most_one_snapshot_commit() {
+fn a_session_sends_at_most_one_snapshot_commit() {
     let (handle, _adapter) = dv_session();
     handle.begin_commit().expect("first commit attempt");
     let second = handle
         .begin_commit()
-        .expect_err("a second external commit must never be dispatched");
+        .expect_err("a second external commit must never be sent");
     assert!(second.message().contains("already has a commit in flight"));
 
     handle
@@ -2934,7 +2934,7 @@ fn hms_write_admission_refuses_every_flavor_without_catalog_or_filesystem_io() {
             error.message()
         );
         catalog.assert_no_io();
-        file_io.assert_no_dispatch();
+        file_io.assert_no_send();
     }
 }
 
@@ -4203,7 +4203,7 @@ fn async_finish_first_poll_cancellation_is_authoritatively_uncommitted() {
     stop.request_stop();
     let outcome = lake.executor.block_on(future).unwrap();
     let ExternalMutationOutcome::KnownUncommitted { failure, cleanup } = outcome else {
-        panic!("cancelled before the actual Provider poll cannot dispatch publication")
+        panic!("cancelled before the actual Provider poll cannot send publication")
     };
     assert_eq!(
         failure.kind(),
@@ -4228,7 +4228,7 @@ fn async_finish_first_poll_cancellation_is_authoritatively_uncommitted() {
     assert_eq!(
         lake.inventory(),
         inventory,
-        "no metadata object or data deletion was dispatched"
+        "no metadata object or data deletion was sent"
     );
     assert!(lake.rows().is_empty());
     assert_eq!(
@@ -4561,7 +4561,7 @@ fn complete_received_first_poll_refusal_cleans_same_output_without_publication()
     stop.request_stop();
     let outcome = lake.executor.block_on(future).unwrap();
     let ExternalMutationOutcome::KnownUncommitted { failure, cleanup } = outcome else {
-        panic!("negative dispatch proof")
+        panic!("negative send proof")
     };
     assert_eq!(
         failure.connector_source().unwrap().kind(),
@@ -5248,7 +5248,7 @@ fn borrowed_provider_finish_and_abort_preserve_the_winning_terminal_fact() {
                 );
             }
             Ok(ExternalMutationOutcome::CommitUnknown { .. }) => {
-                panic!("empty original finish/abort cannot fabricate an external dispatch")
+                panic!("empty original finish/abort cannot fabricate an external send")
             }
         }
     }

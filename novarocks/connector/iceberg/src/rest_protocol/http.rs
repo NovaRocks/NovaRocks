@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The REST HTTP client (L3), one send of one request with its dispatch
+//! The REST HTTP client (L3), one send of one request with its send
 //! stage (5.5), and chunked reading of a success response body (L8).
 //!
 //! Observation only: this module records where a send reached and never
@@ -30,7 +30,7 @@ use reqwest::header::HeaderMap;
 use reqwest::{Method, Url};
 use tokio::time::Instant;
 
-use super::evidence::{DispatchStage, NoStatusCause, NotWrittenCause};
+use super::evidence::{NoStatusCause, NotWrittenCause, RestSendStage};
 use crate::catalog_runtime::{REST_CONNECT_TIMEOUT, REST_READ_TIMEOUT};
 
 /// The HTTP client every REST request of one role goes through.
@@ -108,21 +108,21 @@ impl RestHttpClient {
         request: Result<RestRequest, NotWrittenCause>,
         success_statuses: &[u16],
         context: &RequestContext,
-    ) -> Result<(DispatchStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
+    ) -> Result<(RestSendStage, Option<ResponseBody>), novarocks_connector_types::ConnectorError>
     {
         let request = match request.and_then(|request| request.build(&self.inner)) {
             Ok(request) => request,
-            Err(cause) => return Ok((DispatchStage::NotWritten(cause), None)),
+            Err(cause) => return Ok((RestSendStage::NotWritten(cause), None)),
         };
         // The route is the exact prepared request, before credentials/wire
-        // dispatch. The same original receipt continues in the raw body.
+        // send. The same original receipt continues in the raw body.
         let io = match &context.original {
             Some(original) => {
                 let fact = match novarocks_resource_api::NetworkServiceOrigin::from_selected_url(
                     request.url(),
                 ) {
                     Ok(origin) => novarocks_resource_api::SharedDependency::Network(origin),
-                    Err(_) => return Ok((DispatchStage::NotWritten(NotWrittenCause::Url), None)),
+                    Err(_) => return Ok((RestSendStage::NotWritten(NotWrittenCause::Url), None)),
                 };
                 original.admit_selected_io(fact).await?
             }
@@ -134,7 +134,7 @@ impl RestHttpClient {
                     Ok(result) => result,
                     Err(_) => {
                         return Ok((
-                            DispatchStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded),
+                            RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded),
                             None,
                         ));
                     }
@@ -151,32 +151,32 @@ impl RestHttpClient {
                     deadline: context.deadline,
                     _io: io,
                 });
-                (DispatchStage::Status { code, header_names }, body)
+                (RestSendStage::Status { code, header_names }, body)
             }
             Err(error) => (classify_send_error(&error), None),
         })
     }
 }
 
-/// Maps a transport error of one send to its dispatch stage (L7).
+/// Maps a transport error of one send to its send stage (L7).
 ///
 /// Only connector errors (DNS, TCP, TLS, proxy tunnel, connect timeout) prove
 /// that nothing was written; every other error happened after the request may
 /// have reached the wire.
-fn classify_send_error(error: &reqwest::Error) -> DispatchStage {
+fn classify_send_error(error: &reqwest::Error) -> RestSendStage {
     if error.is_connect() {
-        return DispatchStage::NotWritten(NotWrittenCause::Connect);
+        return RestSendStage::NotWritten(NotWrittenCause::Connect);
     }
     if error.is_builder() {
-        return DispatchStage::NotWritten(NotWrittenCause::Build);
+        return RestSendStage::NotWritten(NotWrittenCause::Build);
     }
     if error.is_timeout() {
-        return DispatchStage::WrittenNoStatus(NoStatusCause::ReadTimeout);
+        return RestSendStage::WrittenNoStatus(NoStatusCause::ReadTimeout);
     }
     if closed_by_peer(error) {
-        return DispatchStage::WrittenNoStatus(NoStatusCause::Closed);
+        return RestSendStage::WrittenNoStatus(NoStatusCause::Closed);
     }
-    DispatchStage::WrittenNoStatus(NoStatusCause::Other)
+    RestSendStage::WrittenNoStatus(NoStatusCause::Other)
 }
 
 /// Whether the error chain carries an I/O closure of the connection (reset,
@@ -424,7 +424,7 @@ mod not_written {
     use crate::rest_protocol::evidence::BindingFailure;
     use crate::rest_protocol::test_server::{Script, TestServer};
 
-    async fn stage_of(request: Result<RestRequest, NotWrittenCause>) -> DispatchStage {
+    async fn stage_of(request: Result<RestRequest, NotWrittenCause>) -> RestSendStage {
         let (stage, body) = test_client(Duration::from_secs(10))
             .send_once(request, &[200], &RequestContext::default())
             .await
@@ -441,7 +441,7 @@ mod not_written {
         };
         assert_eq!(
             stage_of(get(format!("http://127.0.0.1:{closed_port}/v1/config"))).await,
-            DispatchStage::NotWritten(NotWrittenCause::Connect)
+            RestSendStage::NotWritten(NotWrittenCause::Connect)
         );
     }
 
@@ -452,7 +452,7 @@ mod not_written {
                 "http://novarocks-rest-protocol.invalid/v1/config".to_string()
             ))
             .await,
-            DispatchStage::NotWritten(NotWrittenCause::Connect)
+            RestSendStage::NotWritten(NotWrittenCause::Connect)
         );
     }
 
@@ -462,7 +462,7 @@ mod not_written {
         let url = format!("https://{}/v1/config", server.address());
         assert_eq!(
             stage_of(get(url)).await,
-            DispatchStage::NotWritten(NotWrittenCause::Connect)
+            RestSendStage::NotWritten(NotWrittenCause::Connect)
         );
         assert!(server.requests().is_empty());
     }
@@ -481,7 +481,7 @@ mod not_written {
             .send_once(get(url), &[200], &RequestContext::default())
             .await
             .expect("the original transport fixture has no MIO refusal");
-        assert_eq!(stage, DispatchStage::NotWritten(NotWrittenCause::Connect));
+        assert_eq!(stage, RestSendStage::NotWritten(NotWrittenCause::Connect));
         assert!(body.is_none());
         assert!(started.elapsed() < Duration::from_secs(3));
         drop(listener);
@@ -499,14 +499,14 @@ mod not_written {
     async fn an_unparseable_url_is_not_written() {
         assert_eq!(
             stage_of(get("not a url".to_string())).await,
-            DispatchStage::NotWritten(NotWrittenCause::Url)
+            RestSendStage::NotWritten(NotWrittenCause::Url)
         );
     }
 
     #[tokio::test]
     async fn a_preparation_failure_is_reported_as_given() {
         let cause = NotWrittenCause::Binding(BindingFailure::TokenRejected);
-        assert_eq!(stage_of(Err(cause)).await, DispatchStage::NotWritten(cause));
+        assert_eq!(stage_of(Err(cause)).await, RestSendStage::NotWritten(cause));
     }
 }
 
@@ -536,7 +536,7 @@ mod tests {
             .await
             .expect("the original transport fixture has no MIO refusal");
         assert!(
-            matches!(stage, DispatchStage::Status { code: 307, ref header_names }
+            matches!(stage, RestSendStage::Status { code: 307, ref header_names }
             if header_names.iter().any(|name| name == "location"))
         );
         assert!(body.is_none());
@@ -559,7 +559,7 @@ mod tests {
             .await
             .expect("the original transport fixture has no MIO refusal");
         assert!(
-            matches!(stage, DispatchStage::WrittenNoStatus(_)),
+            matches!(stage, RestSendStage::WrittenNoStatus(_)),
             "{stage:?}"
         );
         assert!(body.is_none());
@@ -584,7 +584,7 @@ mod tests {
             .await
             .expect("the original transport fixture has no MIO refusal");
         assert!(
-            matches!(stage, DispatchStage::WrittenNoStatus(_)),
+            matches!(stage, RestSendStage::WrittenNoStatus(_)),
             "{stage:?}"
         );
     }
@@ -602,7 +602,7 @@ mod tests {
             .expect("the original transport fixture has no MIO refusal");
         assert_eq!(
             stage,
-            DispatchStage::WrittenNoStatus(NoStatusCause::ReadTimeout)
+            RestSendStage::WrittenNoStatus(NoStatusCause::ReadTimeout)
         );
         assert!(body.is_none());
         assert_eq!(server.count("GET", "/v1/config"), 1);
@@ -629,7 +629,7 @@ mod tests {
             )
             .await
             .expect("the original transport fixture has no MIO refusal");
-        assert!(matches!(stage, DispatchStage::Status { code: 503, .. }));
+        assert!(matches!(stage, RestSendStage::Status { code: 503, .. }));
         assert!(body.is_none());
         let outcomes = server.shut_down();
         assert_eq!(outcomes.len(), 1);
@@ -659,7 +659,7 @@ mod tests {
             )
             .await
             .expect("the original transport fixture has no MIO refusal");
-        let DispatchStage::Status { code, header_names } = &stage else {
+        let RestSendStage::Status { code, header_names } = &stage else {
             panic!("{stage:?}");
         };
         assert_eq!(*code, 200);
@@ -695,7 +695,7 @@ mod tests {
             .await
             .expect("the original transport fixture has no MIO refusal");
         assert!(
-            matches!(stage, DispatchStage::Status { code: 200, .. }),
+            matches!(stage, RestSendStage::Status { code: 200, .. }),
             "{stage:?}"
         );
         assert_eq!(
@@ -748,7 +748,7 @@ mod tests {
         drop(client);
         assert_eq!(
             stage,
-            DispatchStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded)
+            RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded)
         );
         assert!(body.is_none());
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -784,7 +784,7 @@ mod tests {
             .await
             .expect("the original transport fixture has no MIO refusal");
         drop(client);
-        assert!(matches!(stage, DispatchStage::Status { code: 200, .. }));
+        assert!(matches!(stage, RestSendStage::Status { code: 200, .. }));
         assert_eq!(
             body.unwrap().read_to_end().await,
             Err(BodyReadError::DeadlineExceeded)
@@ -938,7 +938,7 @@ mod original_admission_tests {
         )
     }
     #[tokio::test]
-    async fn original_admission_error_keeps_exact_url_and_source_before_zero_dispatch() {
+    async fn original_admission_error_keeps_exact_url_and_source_before_zero_send() {
         let server = TestServer::start(Script::new().on("GET", "/views", Reply::status(200)));
         let original = source_error();
         let port = Port::new(Some(original.clone()), true);
@@ -948,7 +948,7 @@ mod original_admission_tests {
             .await;
         let error = match result {
             Err(error) => error,
-            Ok(_) => panic!("unadmitted HTTP cannot dispatch"),
+            Ok(_) => panic!("unadmitted HTTP cannot send"),
         };
         assert_eq!(error, original);
         let selected = novarocks_resource_api::NetworkServiceOrigin::from_selected_url(

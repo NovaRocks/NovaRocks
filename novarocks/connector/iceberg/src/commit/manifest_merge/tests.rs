@@ -763,7 +763,7 @@ async fn merge_reuses_exact_ordered_inputs_but_rewrites_changed_order_or_encodin
     for output in [first, reordered, reencoded] {
         assert!(std::path::Path::new(output.manifest_path.trim_start_matches("file://")).exists());
     }
-    // The test never dispatches a catalog request; its original owner can
+    // The test never sends a catalog request; its original owner can
     // reclaim every actually written input/output after all I/O has exited.
     assert_eq!(
         fixture

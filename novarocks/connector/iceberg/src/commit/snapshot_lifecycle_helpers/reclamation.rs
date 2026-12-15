@@ -1191,7 +1191,7 @@ fn unavailable(message: impl Into<String>) -> ConnectorError {
 }
 fn iceberg_error(error: crate::iceberg::Error) -> ConnectorError {
     use novarocks_connector_api::connector::ConnectorMutationFailureKind as Failure;
-    let failure = crate::commit::attempt::before_dispatch_failure(&error);
+    let failure = crate::commit::attempt::before_send_failure(&error);
     let kind = match failure.kind() {
         Failure::Interrupted => ConnectorErrorKind::Interrupted,
         Failure::Cancelled => ConnectorErrorKind::Cancelled,

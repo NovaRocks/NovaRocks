@@ -664,7 +664,7 @@ impl StepSource {
         *target = Some((body.initial.take().unwrap(), body.assembly.take().unwrap()));
         Ok(())
     }
-    pub(super) fn mark_dispatched(&self) -> Result<(), QueryServiceError> {
+    pub(super) fn mark_send_possible(&self) -> Result<(), QueryServiceError> {
         let mut loan = self.loan()?;
         let body = loan.body.as_mut().unwrap();
         let id = body
@@ -682,7 +682,7 @@ impl StepSource {
             source: self,
             normal: false,
         };
-        let result = admitted.mark_dispatched(id);
+        let result = admitted.mark_send_possible(id);
         guard.normal = true;
         result.map_err(service)
     }
@@ -1471,7 +1471,7 @@ impl Body {
         if !Arc::ptr_eq(current.binding(), planning.binding()) {
             return Err(domain_error(MvApplicationError::new(
                 MvApplicationErrorKind::BindingInvalidated,
-                "MV refresh connector generation changed before provider dispatch",
+                "MV refresh connector generation changed before provider call",
             )));
         }
         match self.kind {
@@ -1712,9 +1712,9 @@ impl Body {
         let admitted = Arc::get_mut(self.admitted.as_mut().unwrap())
             .ok_or_else(|| phase_service("MV retirement admission has an active borrower"))?;
         admitted
-            .mark_dispatched(self.attempt.publication_id)
+            .mark_send_possible(self.attempt.publication_id)
             .map_err(service)?;
-        let call = crate::connector::mutation::dispatch_catalog_mutation_once_with_lease_async_in(
+        let call = crate::connector::mutation::invoke_catalog_mutation_once_with_lease_async_in(
             &mutation,
             operation_id,
             ConnectorCatalogMutationOperation::KeyedDocuments { intent },
@@ -1722,13 +1722,13 @@ impl Body {
             &source.retirement,
         )
         .await;
-        let (outcome, dispatched, finalization) = {
+        let (outcome, provider_call_started, finalization) = {
             let observed = source.retirement.observation();
             (
                 observed
                     .validated_outcome()
                     .map(|outcome| outcome.cloned().map_err(Clone::clone)),
-                observed.dispatched(),
+                observed.provider_call_started(),
                 observed
                     .finalization_context()
                     .and_then(|context| context.as_ref().ok())
@@ -1802,7 +1802,7 @@ impl Body {
                 )))
             }
             _ => {
-                let disposition = if dispatched && outcome.is_none() {
+                let disposition = if provider_call_started && outcome.is_none() {
                     EffectDisposition::CommitUnknown
                 } else {
                     EffectDisposition::KnownUncommitted
@@ -2088,7 +2088,7 @@ impl Body {
             .await
             .map_err(|health| health_error(source, health))?;
         // An unpublished local attempt does not settle the lake obligation:
-        // another deployment may already have dispatched its strict replay.
+        // another deployment may already have issued its strict replay.
         if settle_local_uncommitted
             && source.io.pending_fence().is_some()
             && let Some(admitted) = self.admitted.take()

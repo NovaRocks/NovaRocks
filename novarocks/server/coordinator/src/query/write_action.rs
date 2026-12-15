@@ -150,9 +150,11 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
         initial,
         launcher,
         #[cfg(novarocks_dev_controls)]
-        observation,
+        observation.clone(),
     );
     Box::new(WriteStatementAction::<P> {
+        #[cfg(novarocks_dev_controls)]
+        finish_observer: observation,
         kernel,
         root,
         io: Some(io),
@@ -186,6 +188,8 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
 }
 
 struct WriteStatementAction<P: WriteStatementFamily> {
+    #[cfg(novarocks_dev_controls)]
+    finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     root: WorkScope,
     io: Option<Arc<MetadataIoAdmission>>,
@@ -466,6 +470,10 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             );
         }
         self.publication.as_mut().unwrap().freeze_terminal()?;
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(observer), Some(session)) = (self.finish_observer.take(), session.as_ref()) {
+            observer.observe_finish_invocations(session.finish_invocations());
+        }
         let root_owner = owner.execution_owner_slot().as_ref().unwrap();
         match self.io.as_ref().unwrap().poll_quiescent(root_owner, cx) {
             Poll::Pending => return Poll::Pending,

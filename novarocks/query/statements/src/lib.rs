@@ -74,8 +74,6 @@ pub mod statement_kind;
 pub mod serving_admission;
 /// Session generations, governed statement control, and protocol settlement.
 pub mod session_control;
-/// Statement-local external-effect boundary for safe topology retry.
-pub mod statement_effect;
 
 /// Static system-table registration and statement-scoped snapshot contracts.
 pub mod system_tables;

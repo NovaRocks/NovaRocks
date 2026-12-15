@@ -19,7 +19,7 @@
 //!
 //! Provider and query adapters retain opaque sessions and execute their
 //! physical effects.  This module owns the business ordering around those
-//! effects: target conflict rights, cleanup dispatch, rewrite cohort/commit
+//! effects: target conflict rights, cleanup execution, rewrite cohort/commit
 //! transitions, and the interpretation of terminal provider facts.
 
 #[cfg(test)]
@@ -60,7 +60,7 @@ pub struct RewriteReceiptFacts {
     pub output_rows: Option<u64>,
 }
 
-/// Provider commit fact after a rewrite dispatch.
+/// Provider commit fact after a rewrite call.
 /// A local diagnostic or one immutable originating failure, never a reclassification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RewriteFailure {
@@ -180,8 +180,8 @@ pub trait TableMaintenanceEffectPort: Sync {
     /// Adapters must report the provider's actual terminal classification.
     /// Success is `KnownCommitted` only when the provider proves a commit;
     /// an effect-free action is `NoOpWithoutCommit`.
-    /// A failure before effect dispatch uses `PreDispatchFailed`; a possibly
-    /// dispatched effect must never be represented by that state.
+    /// A failure before any effect uses `PreEffectFailed`; a possible
+    /// effect must never be represented by that state.
     fn execute_metadata_with_id<'a>(
         &'a self,
         _request: MaintenanceActionRequest,
@@ -189,7 +189,7 @@ pub trait TableMaintenanceEffectPort: Sync {
     ) -> crate::product::MaintenanceFuture<'a, Result<AutomaticMaintenanceOutcome, TerminalError>>
     {
         Box::pin(async move {
-            Err(TerminalError::pre_dispatch_failed(
+            Err(TerminalError::pre_effect_failed(
                 "automatic maintenance metadata effect identity is unsupported",
             ))
         })
@@ -203,7 +203,7 @@ pub trait TableMaintenanceEffectPort: Sync {
         Result<Box<dyn DistributedRewriteSession + 'a>, String>,
     >;
     /// Plans one automatic distributed rewrite with the caller-frozen identity.
-    /// Any failure after possible provider dispatch needs its true terminal
+    /// Any failure after a possible provider call needs its true terminal
     /// classification, including `CommitUnknown` when commitment is uncertain.
     fn execute_cleanup<'a>(
         &'a self,
@@ -211,7 +211,7 @@ pub trait TableMaintenanceEffectPort: Sync {
         _older_than_ms: i64,
     ) -> MaintenanceFuture<'a, Result<MaintenanceActionOutcome, TerminalError>> {
         Box::pin(async {
-            Err(TerminalError::pre_dispatch_failed(
+            Err(TerminalError::pre_effect_failed(
                 "cleanup requires its original governed statement source",
             ))
         })
@@ -277,13 +277,13 @@ impl TableMaintenanceProduct {
     ) -> Result<AutomaticMaintenanceOutcome, TerminalError> {
         match request {
             MaintenanceActionRequest::RemoveOrphanFiles { .. } => Err(
-                TerminalError::pre_dispatch_failed("automatic orphan cleanup is unsupported"),
+                TerminalError::pre_effect_failed("automatic orphan cleanup is unsupported"),
             ),
             request => {
                 let target = request.target().clone();
                 let _permit = self
                     .acquire_activity(&target, MaintenanceActivityFamily::Metadata)
-                    .map_err(|error| TerminalError::pre_dispatch_failed(error.to_string()))?;
+                    .map_err(|error| TerminalError::pre_effect_failed(error.to_string()))?;
                 effects.execute_metadata_with_id(request, effect_id).await
             }
         }
@@ -319,14 +319,14 @@ impl TableMaintenanceProduct {
             };
             return rewrite_outcome(receipt, plan)
                 .map(AutomaticMaintenanceOutcome::NoOpWithoutCommit)
-                .map_err(TerminalError::pre_dispatch_failed);
+                .map_err(TerminalError::pre_effect_failed);
         }
         for ordinal in 0..plan.cohort_count {
             if let Err(error) = session.execute_cohort(ordinal).await {
                 return abort_rewrite_terminal(session.as_mut(), error).await;
             }
         }
-        // A plain error cannot prove that a dispatched provider commit was
+        // A plain error cannot prove that a provider commit request was
         // unapplied. Only a typed KnownUncommitted receipt grants that fact.
         match session
             .commit()
@@ -406,7 +406,7 @@ async fn abort_rewrite_terminal(
             // Publication cannot rewrite the original computation cause into a
             // necessary-finalization failure. Preserve the task/control cause.
             let mut error = error.with_effect(effect);
-            if error.state == MaintenanceJobState::PreDispatchFailed {
+            if error.state == MaintenanceJobState::PreEffectFailed {
                 error.state = MaintenanceJobState::Failed;
             }
             Err(error)
@@ -802,7 +802,7 @@ mod tests {
     #[tokio::test]
     async fn optimize_noop_reports_known_zero_without_a_commit() {
         let session = Box::new(AutomaticSession {
-            commit: Err("no-op must not dispatch a commit".into()),
+            commit: Err("no-op must not invoke a commit".into()),
             finalization: Err("no-op must not finalize a commit".into()),
             noop: true,
         });

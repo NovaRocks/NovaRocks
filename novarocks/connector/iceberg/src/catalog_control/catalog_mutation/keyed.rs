@@ -114,7 +114,7 @@ fn validate_fenced_marker_base(
 fn fenced_marker_base_changed() -> crate::iceberg::Error {
     crate::iceberg::Error::new(
         crate::iceberg::ErrorKind::CatalogCommitConflicts,
-        "Fenced marker metadata base or main changed before dispatch",
+        "Fenced marker metadata base or main changed before send",
     )
 }
 
@@ -177,7 +177,7 @@ fn storage_reset_evidence_target(
     {
         return Err(crate::iceberg::Error::new(
             crate::iceberg::ErrorKind::CatalogCommitConflicts,
-            "MV storage reset lost its exact observed base before dispatch",
+            "MV storage reset lost its exact observed base before send",
         ));
     }
     let target = base.admission.target();

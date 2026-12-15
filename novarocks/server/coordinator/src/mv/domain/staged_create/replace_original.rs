@@ -239,7 +239,7 @@ impl Body {
             super::super::now_management_timestamp().map_err(invalid)?,
         );
         self.management_mut()?
-            .mark_dispatched(responsibility)
+            .mark_send_possible(responsibility)
             .map_err(|error| invalid(error.to_string()))?;
         let call = lease
             .execute_operation_async_in(
@@ -249,13 +249,13 @@ impl Body {
                 &state.reset,
             )
             .await;
-        let (outcome, dispatched) = {
+        let (outcome, provider_call_started) = {
             let observation = state.reset.observation();
             (
                 observation
                     .validated_outcome()
                     .map(|result| result.cloned().map_err(Clone::clone)),
-                observation.dispatched(),
+                observation.provider_call_started(),
             )
         };
         match outcome {
@@ -326,7 +326,7 @@ impl Body {
                 }
             }
             _ => {
-                let (disposition, kind) = if dispatched {
+                let (disposition, kind) = if provider_call_started {
                     (
                         EffectDisposition::CommitUnknown,
                         MvApplicationErrorKind::CommitUnknown,
@@ -338,7 +338,7 @@ impl Body {
                     )
                 };
                 self.record_terminal(disposition)?;
-                if !dispatched {
+                if !provider_call_started {
                     self.cleanup_replacement_state(state, replacement, false)
                         .await;
                 }

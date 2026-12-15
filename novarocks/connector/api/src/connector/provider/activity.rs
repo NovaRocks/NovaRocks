@@ -28,10 +28,10 @@ pub enum CatalogActivityPhase {
     MaterializationWaiting,
     MaterializationWorker,
     Bridge,
-    PreDispatch,
+    PublicationPreparation,
     /// Prepared mechanism in flight, including its local filesystem steps.
-    Dispatch,
-    /// Whole evidence interval, overlapping Dispatch; no socket-write completion claim.
+    PublicationExecution,
+    /// Whole evidence interval, overlapping PublicationExecution; no socket-write completion claim.
     Evidence,
     Finalization,
     SessionInitializer,
@@ -42,8 +42,8 @@ impl CatalogActivityPhase {
         Self::MaterializationWaiting,
         Self::MaterializationWorker,
         Self::Bridge,
-        Self::PreDispatch,
-        Self::Dispatch,
+        Self::PublicationPreparation,
+        Self::PublicationExecution,
         Self::Evidence,
         Self::Finalization,
         Self::SessionInitializer,
@@ -63,8 +63,8 @@ pub struct CatalogPhaseActivity {
 }
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct CatalogActivityEvents {
-    pub pre_dispatch_cancelled: u64,
-    pub pre_dispatch_timed_out: u64,
+    pub publication_preparation_cancelled: u64,
+    pub publication_preparation_timed_out: u64,
     pub evidence_expired: u64,
     pub bridge_spawn_failed: u64,
 }

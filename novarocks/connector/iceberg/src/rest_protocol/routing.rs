@@ -125,7 +125,7 @@ pub(crate) fn preflight_route(
 }
 
 /// Form the frozen routing context for one acquisition path, or refuse the
-/// vended read before anything is dispatched (L25).
+/// vended read before anything is sent (L25).
 // Design: ADR-0175 (docs/adr/ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md)
 pub(crate) fn route_for_lease(
     binding: &SessionBinding,

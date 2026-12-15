@@ -448,7 +448,7 @@ impl Storage for IcebergFsStorage {
         if let Some(permit) = &permit {
             permit.check_active()?;
         }
-        // A dispatched single PUT is awaited to actual exit. Cancellation cannot
+        // A sent single PUT is awaited to actual exit. Cancellation cannot
         // drop its future and pretend that its external write stopped.
         let written = bs.len() as u64;
         op.write(&relative_path, bs).await.map_err(|e| {
@@ -857,7 +857,7 @@ fn statistics_storage_failure_retains_typed_classification_and_raw_source() {
             "original backend refusal",
         ),
     );
-    let failure = crate::commit::attempt::before_dispatch_failure(&error);
+    let failure = crate::commit::attempt::before_send_failure(&error);
     assert_eq!(
         failure.kind(),
         novarocks_connector_api::connector::ConnectorMutationFailureKind::PermissionDenied
@@ -1040,7 +1040,7 @@ impl FileWrite for IcebergFsFileWrite {
             Ok(accepted_bytes)
         })
         .await;
-        // The dispatch can succeed while cancellation wins. Preserve the
+        // The send can succeed while cancellation wins. Preserve the
         // physical write even when the original path must abort the object.
         if result.is_ok()
             && let Some(counter) = &self.written_bytes
@@ -1762,7 +1762,7 @@ mod tests {
         ) -> Result<(), ConnectorError> {
             Err(ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "test does not dispatch cleanup",
+                "test does not send cleanup",
             ))
         }
         fn stream_custody_lost(&self) {

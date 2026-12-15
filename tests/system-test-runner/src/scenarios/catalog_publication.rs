@@ -235,21 +235,46 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
         .json::<Value>()?;
     save(context, "catalog-activity-active-source.json", &activity)?;
     ensure!(
-        activity["schema_version"] == 1,
+        activity["schema_version"] == 2,
         "unexpected catalog activity schema"
     );
     let catalogs = activity["catalogs"]
         .as_array()
         .context("catalog activity has no source rows")?;
-    ensure!(
-        catalogs.iter().any(|row| {
+    let scope = &catalogs
+        .iter()
+        .find(|row| {
             row["catalog"] == CATALOG
                 && row["provider_id"] == "iceberg"
                 && row["current"] == true
                 && row["observation"].is_object()
-        }),
-        "active publication catalog has no provider observation: {activity}"
-    );
+        })
+        .with_context(|| {
+            format!("active publication catalog has no provider observation: {activity}")
+        })?["observation"];
+    let generations = scope["generations"]
+        .as_array()
+        .context("missing generations")?;
+    for sample in [&activity, scope].into_iter().chain(generations) {
+        let phases = sample["phases"]
+            .as_array()
+            .context("missing activity phases")?;
+        for name in ["publication_preparation", "publication_execution"] {
+            ensure!(
+                phases.iter().any(|p| p["phase"] == name),
+                "missing phase {name}"
+            );
+        }
+    }
+    for sample in std::iter::once(scope).chain(generations) {
+        let events = &sample["events"];
+        for name in [
+            "publication_preparation_cancelled",
+            "publication_preparation_timed_out",
+        ] {
+            ensure!(events[name].is_u64(), "missing event {name}");
+        }
+    }
     Ok(())
 }
 
@@ -678,7 +703,7 @@ fn late_commit(context: &mut ScenarioContext, fixture: &PublicationFixture) -> R
                     .mutation_counts("ns", "orders")
                     .table_commit_forwarded
                     == counts.table_commit_forwarded + 1,
-                "Unknown dispatched another mutation"
+                "Unknown sent another mutation"
             );
             ensure!(
                 control
@@ -712,7 +737,7 @@ fn late_commit(context: &mut ScenarioContext, fixture: &PublicationFixture) -> R
         "late-commit.json",
         &json!({"before":before,"after":after,"statement":"Unknown","original":"Succeeded","commit_method_actual_exit":true,"sql_actor_actual_exit":true,"evidence_budget_ms":EVIDENCE_MS}),
     )?;
-    context.action("observed server requirements hold, SQL Unknown on old metadata, one dispatch, late success, and actual exit");
+    context.action("observed server requirements hold, SQL Unknown on old metadata, one send, late success, and actual exit");
     post_commit_reload(context, fixture)
 }
 fn post_commit_reload(context: &mut ScenarioContext, fixture: &PublicationFixture) -> Result<()> {
@@ -1605,7 +1630,7 @@ fn expiry_unknown_window(
     fixture: &PublicationFixture,
 ) -> Result<()> {
     // A new local ref can publish after SQL has reported Unknown and before
-    // the already dispatched expiration takes effect.
+    // the already issued expiration takes effect.
     let control = fixture.proxy()?;
     let table = "expiry_unknown_window";
     let before = seed(context, fixture, table, 2)?;

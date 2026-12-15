@@ -69,7 +69,7 @@
 //! attempt or the replay's idempotent answer closes the pre-ready window the
 //! case exists to observe. Both therefore match the arming without consuming
 //! it, and both are scoped to one exact attempt and one exact backend process,
-//! so a replanned attempt is untouched.
+//! so a separately submitted statement is untouched.
 #![expect(
     clippy::result_large_err,
     reason = "The tonic service boundary must preserve Status without changing its generated signature."
@@ -456,12 +456,9 @@ pub fn record_task_execution_failure(
 ///
 /// That replay reaches a process whose participation is already installed, so the
 /// registry answers `Idempotent` -- and `is_applied()` counts `Idempotent`, so
-/// the coordinator would mark the establish acknowledged, `contexts_established()`
-/// would flip, and `close_after_control_ready()` would shut the pre-ready retry
-/// window. The kill that follows would then be a post-ControlReady loss, which
-/// is correctly not replannable. The case asserting the replan would be
-/// asserting the opposite of what it set up, and only when the harness happens
-/// to be slower than 15 s -- a flake, not a failure.
+/// the coordinator would mark the establish acknowledged and leave the
+/// pre-ready window before process replacement. The case must exercise loss
+/// before that acknowledgement. Neither loss permits restarting the attempt.
 ///
 /// So a one-shot claim is the wrong shape here. The arming is matched without
 /// being consumed, and every establish delivery is withheld until the process

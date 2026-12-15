@@ -227,10 +227,10 @@ impl novarocks_connector_api::connector::ConnectorDocumentStorageObservation
     > {
         Box::pin(async move {
             use novarocks_connector_api::connector::UnknownCommitIdentity;
-            let UnknownCommitIdentity::SnapshotDispatch(dispatch) = &evidence.identity else {
-                panic!("original snapshot dispatch")
+            let UnknownCommitIdentity::SnapshotSend(send) = &evidence.identity else {
+                panic!("original snapshot send")
             };
-            assert_eq!(dispatch.target, request.object_id);
+            assert_eq!(send.target, request.object_id);
             assert_eq!(evidence.preselected_snapshot, 20);
             self.resolve_keyed_commit(request, evidence)
         })
@@ -372,14 +372,14 @@ fn unknown_effect(
     effect_byte: u8,
     old_incarnation: &str,
     scope: EffectScope,
-    dispatched_at: u64,
+    send_possible_at: u64,
 ) -> UnsettledEffect {
     match EffectResponsibility::new(
         EffectIdentity::from_bytes([effect_byte; 16]),
         target.clone(),
         incarnation(old_incarnation),
         scope,
-        ManagementTimestamp::from_unix_millis(dispatched_at),
+        ManagementTimestamp::from_unix_millis(send_possible_at),
     )
     .record_terminal(EffectDisposition::CommitUnknown)
     {
@@ -1120,7 +1120,7 @@ fn object_replacement_closes_the_installed_entrance_target() {
     );
     assert_eq!(
         acquired_before_mismatch
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes([49; 16]),
                 target.clone(),
                 incarnation("new"),
@@ -1313,7 +1313,7 @@ async fn single_target_update_cancellation_withdraws_the_waiting_management_turn
 }
 
 #[test]
-fn publication_refused_before_dispatch_releases_only_its_local_activity() {
+fn publication_refused_before_send_releases_only_its_local_activity() {
     let (entrance, target, request) =
         publication_terminal_fixture(ConnectorDocumentManagementOperation::Publication);
     let mut first = entrance.request(request.clone()).unwrap();
@@ -1354,7 +1354,7 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
         let lease = entrance.acquire_immediately(request.clone()).unwrap();
         assert_eq!(
             lease.record_publication_terminal(disposition),
-            Err(ManagementAdmissionError::EffectNotDispatched)
+            Err(ManagementAdmissionError::EffectNotMarked)
         );
         assert!(entrance.unsettled_effects(target.table()).is_empty());
         assert_eq!(
@@ -1367,7 +1367,7 @@ fn local_publication_cannot_claim_an_unissued_commit_or_unknown_effect() {
                 .acquire_immediately(request)
                 .unwrap()
                 .record_terminal(EffectDisposition::KnownUncommitted),
-            Err(ManagementAdmissionError::EffectNotDispatched)
+            Err(ManagementAdmissionError::EffectNotMarked)
         );
     }
     let (entrance, target, request) =
@@ -1424,7 +1424,7 @@ fn named_request(
 async fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_original_barrier() {
     use novarocks_connector_api::connector::{
         CommitConclusion, CommitProof, ConnectorProcessLocalPayload, ExternalMutationEvidence,
-        KeyedDispatchRecord, KeyedSnapshotDispatch, KeyedWriteObservation, UnknownCommitEvidence,
+        KeyedSendRecord, KeyedSnapshotSend, KeyedWriteObservation, UnknownCommitEvidence,
         UnknownCommitIdentity,
     };
     use novarocks_connector_types::{
@@ -1450,7 +1450,7 @@ async fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_origin
         let publication_id = novarocks_connector_types::testkit::lake_publication_id();
         let identity = EffectIdentity::from_bytes(publication_id.to_bytes());
         lease
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 identity,
                 target.clone(),
                 incarnation("inc-a"),
@@ -1483,20 +1483,18 @@ async fn publication_unknown_handoff_keeps_exact_passive_evidence_and_the_origin
             evidence: UnknownCommitEvidence {
                 asserted_parent: Some(10),
                 preselected_snapshot: 20,
-                identity: UnknownCommitIdentity::SnapshotDispatch(Box::new(
-                    KeyedSnapshotDispatch {
-                        target: target.object_id().clone(),
-                        operation_id: session,
-                        delete_stage: None,
-                        records: vec![KeyedDispatchRecord {
-                            owner: "novarocks.mv".to_owned(),
-                            name: "publication".to_owned(),
-                            envelope: bytes::Bytes::from_static(b"2.-.b3JpZ2luYWw"),
-                        }],
-                        repartition_effect: None,
-                        refresh_state_digest: None,
-                    },
-                )),
+                identity: UnknownCommitIdentity::SnapshotSend(Box::new(KeyedSnapshotSend {
+                    target: target.object_id().clone(),
+                    operation_id: session,
+                    delete_stage: None,
+                    records: vec![KeyedSendRecord {
+                        owner: "novarocks.mv".to_owned(),
+                        name: "publication".to_owned(),
+                        envelope: bytes::Bytes::from_static(b"2.-.b3JpZ2luYWw"),
+                    }],
+                    repartition_effect: None,
+                    refresh_state_digest: None,
+                })),
             },
             conclusion,
             observed_current_snapshot: Some(30),
@@ -1582,7 +1580,7 @@ async fn rebinding_a_replacement_cannot_settle_the_original_objects_marker() {
         4,
     );
     let mut turn = entrance.acquire_immediately(request.clone()).unwrap();
-    turn.mark_dispatched(EffectResponsibility::new(
+    turn.mark_send_possible(EffectResponsibility::new(
         EffectIdentity::from_bytes([35; 16]),
         original.clone(),
         incarnation("inc-a"),
@@ -1664,7 +1662,7 @@ async fn rebinding_a_replacement_cannot_settle_the_original_objects_marker() {
 }
 
 #[test]
-fn dispatched_publication_preserves_the_providers_actual_terminal() {
+fn sent_publication_preserves_the_providers_actual_terminal() {
     for (disposition, expected_phase) in [
         (
             EffectDisposition::KnownUncommitted,
@@ -1684,7 +1682,7 @@ fn dispatched_publication_preserves_the_providers_actual_terminal() {
         let mut lease = entrance.acquire_immediately(request.clone()).unwrap();
         let identity = EffectIdentity::from_bytes([19; 16]);
         lease
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 identity,
                 target.clone(),
                 incarnation("inc-a"),
@@ -1713,7 +1711,7 @@ fn dispatched_publication_preserves_the_providers_actual_terminal() {
 }
 
 #[test]
-fn unknown_or_dropped_after_dispatch_keeps_conflicting_management_closed() {
+fn unknown_or_dropped_after_send_keeps_conflicting_management_closed() {
     let target = target("mv", b"object-a");
     let observation = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], Some([3; 32]), runtime_id(4));
@@ -1734,7 +1732,7 @@ fn unknown_or_dropped_after_dispatch_keeps_conflicting_management_closed() {
     };
     let mut lease = entrance.acquire_immediately(request()).unwrap();
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([20; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -1808,7 +1806,7 @@ fn fabricated_empty_readmission_cannot_clear_an_unknown_effect() {
     .unwrap();
     let mut lease = entrance.acquire_immediately(request).unwrap();
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([22; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -1828,7 +1826,7 @@ fn fabricated_empty_readmission_cannot_clear_an_unknown_effect() {
 }
 
 #[test]
-fn dispatched_effect_requires_exact_scope_and_the_current_incarnation() {
+fn sent_effect_requires_exact_scope_and_the_current_incarnation() {
     let target = target("mv", b"object-a");
     let observation = ready_observation_state(target.clone(), "deployment-a", "inc-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
@@ -1848,7 +1846,7 @@ fn dispatched_effect_requires_exact_scope_and_the_current_incarnation() {
     let mut lease = entrance.acquire_immediately(request).unwrap();
     assert_eq!(
         lease
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes([42; 16]),
                 target.clone(),
                 incarnation("foreign-incarnation"),
@@ -1860,7 +1858,7 @@ fn dispatched_effect_requires_exact_scope_and_the_current_incarnation() {
     );
     assert_eq!(
         lease
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes([43; 16]),
                 target.clone(),
                 incarnation("inc-a"),
@@ -1871,7 +1869,7 @@ fn dispatched_effect_requires_exact_scope_and_the_current_incarnation() {
         ManagementAdmissionError::InvalidEffect
     );
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([44; 16]),
             target,
             incarnation("inc-a"),
@@ -1909,7 +1907,7 @@ fn committed_update_stays_closed_until_exact_observation_installs_new_dependenci
         .acquire_immediately(request(old_dependencies.clone()))
         .unwrap();
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([45; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -2006,7 +2004,7 @@ fn abandoned_committed_convergence_preserves_exact_reissue_requirement() {
     };
     let mut lease = entrance.acquire_immediately(request()).unwrap();
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([50; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -2077,7 +2075,7 @@ fn committed_create_reserves_the_target_until_observation_converges() {
         .acquire_immediately(create(EffectIdentity::from_bytes([47; 16])))
         .unwrap();
     lease
-        .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(1_000))
+        .mark_create_intent_send_possible(ManagementTimestamp::from_unix_millis(1_000))
         .unwrap();
     lease.late_bind_create_target(target.clone()).unwrap();
     lease
@@ -2144,7 +2142,7 @@ fn create_terminal_outcomes_release_the_name() {
         .acquire_immediately(create(EffectIdentity::from_bytes([23; 16])))
         .unwrap();
     first
-        .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(1_000))
+        .mark_create_intent_send_possible(ManagementTimestamp::from_unix_millis(1_000))
         .unwrap();
     first.late_bind_create_target(exact_target.clone()).unwrap();
     first
@@ -2154,7 +2152,7 @@ fn create_terminal_outcomes_release_the_name() {
         .acquire_immediately(create(EffectIdentity::from_bytes([24; 16])))
         .unwrap();
     second
-        .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(2_000))
+        .mark_create_intent_send_possible(ManagementTimestamp::from_unix_millis(2_000))
         .unwrap();
     second
         .late_bind_create_target(exact_target.clone())
@@ -2199,7 +2197,7 @@ fn create_intent_marks_before_stage_binds_once_and_blocks_a_lost_response() {
         .unwrap();
     assert_eq!(
         lease
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes([71; 16]),
                 exact.clone(),
                 incarnation("inc-a"),
@@ -2210,7 +2208,7 @@ fn create_intent_marks_before_stage_binds_once_and_blocks_a_lost_response() {
         ManagementAdmissionError::InvalidEffect
     );
     lease
-        .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(1_000))
+        .mark_create_intent_send_possible(ManagementTimestamp::from_unix_millis(1_000))
         .unwrap();
     assert_eq!(
         lease.late_bind_create_target(mismatch).unwrap_err(),
@@ -2331,9 +2329,9 @@ fn drop_request(
     .unwrap()
 }
 
-fn mark_drop_dispatched(lease: &mut ManagementEntranceObligation, target: &ManagedMvTarget) {
+fn mark_drop_send_possible(lease: &mut ManagementEntranceObligation, target: &ManagedMvTarget) {
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([61; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -2367,7 +2365,7 @@ fn committed_drop_retires_only_exact_target_and_allows_same_name_create() {
         entrance.management_phase(old.table()),
         MvManagementPhase::Managing
     );
-    mark_drop_dispatched(&mut lease, &old);
+    mark_drop_send_possible(&mut lease, &old);
     lease
         .record_drop_terminal(EffectDisposition::KnownCommitted)
         .unwrap();
@@ -2399,7 +2397,7 @@ fn unknown_drop_blocks_same_name_create_and_retains_exact_effect() {
     let mut lease = entrance
         .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
-    mark_drop_dispatched(&mut lease, &old);
+    mark_drop_send_possible(&mut lease, &old);
     lease
         .record_drop_terminal(EffectDisposition::CommitUnknown)
         .unwrap();
@@ -2438,7 +2436,7 @@ fn uncommitted_drop_preserves_manageable_target() {
     let mut lease = entrance
         .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
-    mark_drop_dispatched(&mut lease, &old);
+    mark_drop_send_possible(&mut lease, &old);
     lease
         .record_drop_terminal(EffectDisposition::KnownUncommitted)
         .unwrap();
@@ -2454,7 +2452,7 @@ fn uncommitted_drop_preserves_manageable_target() {
 }
 
 #[test]
-fn rejected_drop_dispatch_does_not_retire_or_unsettle_target() {
+fn rejected_drop_send_does_not_retire_or_unsettle_target() {
     let old = target("mv", b"object-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
@@ -2462,7 +2460,7 @@ fn rejected_drop_dispatch_does_not_retire_or_unsettle_target() {
         .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
     assert_eq!(
-        lease.mark_dispatched(EffectResponsibility::new(
+        lease.mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([61; 16]),
             old.clone(),
             incarnation("inc-a"),
@@ -2480,14 +2478,14 @@ fn rejected_drop_dispatch_does_not_retire_or_unsettle_target() {
 }
 
 #[test]
-fn dispatched_drop_without_terminal_result_keeps_new_create_closed() {
+fn sent_drop_without_terminal_result_keeps_new_create_closed() {
     let old = target("mv", b"object-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
         .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
-    mark_drop_dispatched(&mut lease, &old);
+    mark_drop_send_possible(&mut lease, &old);
     drop(lease);
     assert_eq!(
         entrance.management_phase(old.table()),
@@ -2496,14 +2494,14 @@ fn dispatched_drop_without_terminal_result_keeps_new_create_closed() {
 }
 
 #[test]
-fn ordinary_terminal_api_cannot_retire_a_dispatched_drop() {
+fn ordinary_terminal_api_cannot_retire_a_sent_drop() {
     let old = target("mv", b"object-a");
     let dependencies = ManagementDependencySet::new([1; 32], [2; 32], None, runtime_id(4));
     let entrance = installed_entrance(&old, &dependencies);
     let mut lease = entrance
         .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
-    mark_drop_dispatched(&mut lease, &old);
+    mark_drop_send_possible(&mut lease, &old);
     assert_eq!(
         lease.record_terminal(EffectDisposition::KnownCommitted),
         Err(ManagementAdmissionError::InvalidEffect)
@@ -2526,7 +2524,7 @@ fn expired_drop_observation_cannot_retire_management_state() {
     let mut lease = entrance
         .acquire_immediately(drop_request(&old, &dependencies))
         .unwrap();
-    mark_drop_dispatched(&mut lease, &old);
+    mark_drop_send_possible(&mut lease, &old);
     observation.liveness().close();
     assert_eq!(
         lease.record_drop_terminal(EffectDisposition::KnownCommitted),
@@ -2557,7 +2555,7 @@ fn unsettle(
         )
         .unwrap();
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([20; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -2941,7 +2939,7 @@ fn deletion_guarantee() -> RemoteEffectLifetimeGuarantee {
 }
 
 /// One target this process rediscovered from the lake, closed behind the
-/// barrier a previous incarnation's possible dispatch leaves.
+/// barrier a previous incarnation's possible send leaves.
 fn recovered_entrance(target: &ManagedMvTarget, previous: &str) -> ManagementEntrance {
     let entrance = ManagementEntrance::new(owner("deployment-a"), incarnation("inc-new"));
     let responsibility = EffectResponsibility::new(
@@ -3154,7 +3152,7 @@ fn slot_change_unknown_remains_manageable_until_a_terminal_conclusion() {
         };
         let mut lease = entrance.acquire_immediately(request()).unwrap();
         lease
-            .mark_dispatched(EffectResponsibility::new(
+            .mark_send_possible(EffectResponsibility::new(
                 EffectIdentity::from_bytes([31; 16]),
                 target.clone(),
                 incarnation("inc-a"),
@@ -3287,7 +3285,7 @@ fn borrowed_terminal_releases_real_activity_before_the_stable_lease_is_destroyed
     let mut first = entrance.request(request.clone()).unwrap();
     let mut first = first.try_acquire().unwrap().unwrap();
     first
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([91; 16]),
             target.clone(),
             incarnation("inc-a"),
@@ -3812,7 +3810,7 @@ fn a_lost_create_isolates_same_name_through_both_remote_effect_windows() {
     let other = target("else", b"other");
     let mut lease = entrance.acquire_immediately(create_name(&mv, 50)).unwrap();
     lease
-        .mark_create_intent_dispatched(clock.now().unwrap())
+        .mark_create_intent_send_possible(clock.now().unwrap())
         .unwrap();
     clock.set(ManagementTimestamp::from_unix_millis(2_000));
     drop(lease);
@@ -3844,7 +3842,7 @@ fn a_create_publication_receipt_releases_only_its_original_name() {
     let mv = target("mv", b"published-object");
     let mut lease = entrance.acquire_immediately(create_name(&mv, 50)).unwrap();
     lease
-        .mark_create_intent_dispatched(ManagementTimestamp::from_unix_millis(100))
+        .mark_create_intent_send_possible(ManagementTimestamp::from_unix_millis(100))
         .unwrap();
     lease.late_bind_create_target(mv.clone()).unwrap();
     let receipt = |operation| {
@@ -3926,7 +3924,7 @@ fn non_aggregate_readmission_and_unknown_update_do_not_mint_effect_barriers() {
     .unwrap();
     let mut lease = entrance.acquire_immediately(request).unwrap();
     lease
-        .mark_dispatched(EffectResponsibility::new(
+        .mark_send_possible(EffectResponsibility::new(
             EffectIdentity::from_bytes([94; 16]),
             mv.clone(),
             incarnation("inc-a"),

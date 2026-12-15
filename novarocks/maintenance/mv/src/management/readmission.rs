@@ -371,7 +371,7 @@ impl ReadmissionEvaluator {
         if evidence.effect != responsibility.identity()
             || evidence.target != *responsibility.target()
             || !evidence.scope.covers(responsibility.scope())
-            || evidence.completed_at < responsibility.last_possible_dispatch_at()
+            || evidence.completed_at < responsibility.last_possible_send_at()
         {
             return Err(ReadmissionError::EvidenceScopeMismatch);
         }
@@ -405,11 +405,11 @@ impl ReadmissionEvaluator {
             return Err(ReadmissionError::ClockRegressed);
         }
         self.last_clock_reading = Some(now);
-        let conservative_dispatch = effect
+        let conservative_send = effect
             .responsibility()
-            .last_possible_dispatch_at()
+            .last_possible_send_at()
             .max(isolation.isolated_at());
-        let deadline = conservative_dispatch
+        let deadline = conservative_send
             .checked_add(guarantee.lifetime)?
             .checked_add(guarantee.margin)?;
         if now < deadline {
@@ -457,7 +457,7 @@ impl ReadmissionEvaluator {
         let responsibility = effect.responsibility();
         if declaration.effect != responsibility.identity()
             || declaration.target != *responsibility.target()
-            || declaration.old_incarnation != *responsibility.dispatching_incarnation()
+            || declaration.old_incarnation != *responsibility.originating_incarnation()
             || !declaration.scope.covers(responsibility.scope())
             || declaration.declared_at < isolation.isolated_at()
         {
@@ -612,10 +612,10 @@ fn validate_isolation(
     if isolation.target() != effect.responsibility().target() {
         return Err(ReadmissionError::TargetMismatch);
     }
-    if isolation.old_incarnation() != effect.responsibility().dispatching_incarnation() {
+    if isolation.old_incarnation() != effect.responsibility().originating_incarnation() {
         return Err(ReadmissionError::IncarnationMismatch);
     }
-    if isolation.isolated_at() < effect.responsibility().last_possible_dispatch_at() {
+    if isolation.isolated_at() < effect.responsibility().last_possible_send_at() {
         return Err(ReadmissionError::WriterNotIsolated);
     }
     Ok(())

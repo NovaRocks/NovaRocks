@@ -315,7 +315,7 @@ async fn actual_added_coverage_rejects_a_repeated_path() {
     // Actual observation backing still owns the path alias.
     assert!(installed.paid_paths.load(Ordering::SeqCst) > 0);
     drop(observed);
-    // The undispatched stage still holds the original paid inputs.
+    // The unsent stage still holds the original paid inputs.
     assert!(installed.paid_files.load(Ordering::SeqCst) > 0);
     let cleanup = fixture
         .operation

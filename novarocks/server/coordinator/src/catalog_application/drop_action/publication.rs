@@ -21,7 +21,7 @@ use crate::{
         drop_local_table_registration_if_exists, relation::observe_public_view,
     },
     connector::mutation::{
-        CompletedCatalogMutation, MutationDispatchState, ResolvedCatalogMutation,
+        CompletedCatalogMutation, MutationSendState, ResolvedCatalogMutation,
         present_catalog_mutation_command_result,
     },
     mv::domain::iceberg_guard::inventory::{
@@ -171,7 +171,7 @@ async fn drop_private(
         .map_err(command_error_from_connector)?;
     let operation_id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
     let committed =
-        dispatch_identified(input, operation_id, operation, context.clone(), effects).await?;
+        invoke_identified(input, operation_id, operation, context.clone(), effects).await?;
     if retire_projection
         && committed.effect == ExternalMutationEffect::Applied
         && let Some(requests) = requests
@@ -233,7 +233,7 @@ async fn drop_namespace(
                     if view.version.uuid != version.uuid || view.kind != ConnectorObjectKind::View {
                         return Err(changed_child());
                     }
-                    dispatch(
+                    invoke(
                         input,
                         ConnectorCatalogMutationOperation::DropView {
                             view: identity,
@@ -252,7 +252,7 @@ async fn drop_namespace(
                 {
                     continue;
                 }
-                dispatch(
+                invoke(
                     input,
                     ConnectorCatalogMutationOperation::DropTable {
                         table: table.clone(),
@@ -272,7 +272,7 @@ async fn drop_namespace(
             }
         }
     }
-    dispatch_identified(
+    invoke_identified(
         input,
         operation_id,
         ConnectorCatalogMutationOperation::DropNamespace {
@@ -355,7 +355,7 @@ async fn drop_public_view(
             None
         }
     };
-    let committed = dispatch(
+    let committed = invoke(
         input,
         ConnectorCatalogMutationOperation::MaterializedView(
             ConnectorMaterializedViewMutation::Drop {
@@ -414,7 +414,7 @@ async fn drop_public_view(
         let operation = documents
             .prepare_mv_table_purge(table, object, condition)
             .map_err(command_error_from_connector)?;
-        dispatch(input, operation, cleanup_context.clone(), effects).await?;
+        invoke(input, operation, cleanup_context.clone(), effects).await?;
     }
     Ok(())
 }
@@ -424,13 +424,13 @@ struct Committed {
     finalization: Option<Result<ConnectorRequestContext, ConnectorError>>,
 }
 
-async fn dispatch(
+async fn invoke(
     input: &Input,
     operation: ConnectorCatalogMutationOperation,
     context: ConnectorRequestContext,
     effects: &Mutex<Effects>,
 ) -> Result<Committed, CommandError> {
-    dispatch_identified(
+    invoke_identified(
         input,
         ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
         operation,
@@ -440,7 +440,7 @@ async fn dispatch(
     .await
 }
 
-async fn dispatch_identified(
+async fn invoke_identified(
     input: &Input,
     operation_id: ConnectorMutationOperationId,
     operation: ConnectorCatalogMutationOperation,
@@ -456,7 +456,7 @@ async fn dispatch_identified(
         effects.completed = effects.disposition();
         effects.current = Some(receiving.clone());
     }
-    let call = crate::connector::mutation::dispatch_catalog_mutation_once_with_lease_async_in(
+    let call = crate::connector::mutation::invoke_catalog_mutation_once_with_lease_async_in(
         &input.lease,
         operation_id,
         operation,
@@ -465,7 +465,7 @@ async fn dispatch_identified(
     )
     .await;
     let observed = receiving.observation();
-    if observed.dispatched() && !observed.provider_exited() {
+    if observed.provider_call_started() && !observed.provider_exited() {
         return Err(CommandError::new(
             CommandErrorKind::Failed,
             "Original Iceberg DROP provider exit is unproven",
@@ -496,10 +496,10 @@ async fn dispatch_identified(
         }
         Some(Err(error)) => ResolvedCatalogMutation::ContractFailure {
             error: error.clone(),
-            dispatch: if observed.dispatched() {
-                MutationDispatchState::PossiblyDispatched
+            send_state: if observed.provider_call_started() {
+                MutationSendState::PossiblySent
             } else {
-                MutationDispatchState::ConfirmedNotDispatched
+                MutationSendState::ConfirmedNotSent
             },
         },
         None => ResolvedCatalogMutation::ContractFailure {
@@ -509,10 +509,10 @@ async fn dispatch_identified(
                     "Original Iceberg DROP did not return a validated outcome",
                 )
             }),
-            dispatch: if observed.dispatched() {
-                MutationDispatchState::PossiblyDispatched
+            send_state: if observed.provider_call_started() {
+                MutationSendState::PossiblySent
             } else {
-                MutationDispatchState::ConfirmedNotDispatched
+                MutationSendState::ConfirmedNotSent
             },
         },
     };

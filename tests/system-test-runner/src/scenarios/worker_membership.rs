@@ -17,7 +17,9 @@
 
 //! Process-boundary backend self-registration acceptance.
 
-use super::distributed_writer::{assert_commit_never_invoked, publication_terminals};
+use super::distributed_writer::{
+    assert_initial_uncommitted, assert_no_finish, publication_terminals,
+};
 use super::query_lifecycle::single_attempt;
 use super::sql_execution_controls::{SqlIntentOwner, StatementSpec};
 use super::static_catalog_placement::StaticRestCatalogs;
@@ -1515,7 +1517,13 @@ impl Scenario for PreReadyDmlNoRecovery {
                 // KnownUncommitted is a typed publication sidecar, not a suffix of
                 // the canonical public execution error (SEP-1).
                 let publication_after = publication_terminals(context, "write")?;
-                assert_commit_never_invoked(
+                assert_no_finish(
+                    context
+                        .handle()
+                        .statement_finish_invocations(&observation, deadline)?,
+                    "pre-ready DML without recovery",
+                )?;
+                assert_initial_uncommitted(
                     publication_before,
                     publication_after,
                     "pre-ready DML without recovery",

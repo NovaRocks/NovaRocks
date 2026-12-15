@@ -16,28 +16,28 @@
 // under the License.
 
 //! The sole publication executor. Prepared mechanisms report evidence; only
-//! this journal owns the dispatch fact and its independently recorded cleanup.
+//! this journal owns the send fact and its independently recorded cleanup.
 
 use super::*;
 use crate::catalog::publication::CatalogEvidencePolicy;
-use crate::catalog::publication_dispatch::{PreparationResult, PreparedPublication};
+use crate::catalog::publication_send::{PreparationResult, PreparedPublication};
 use crate::commit::publication_descriptor::RecoveryBinding;
 use std::future::Future;
 
-/// Move-only continuation of the original dispatch, before its ready child
+/// Move-only continuation of the original send, before its ready child
 /// and activity guards exit and before necessary finalization starts.
 pub(crate) struct PendingPublicationFinalization<R> {
     journal: PublicationJournal<R>,
     entry: JournalEntryRef,
     policy: CatalogEvidencePolicy,
-    dispatch: Option<ReceivedCatalogDispatch>,
+    send: Option<ReceivedCatalogSend>,
 }
-struct ReceivedCatalogDispatch {
+struct ReceivedCatalogSend {
     future: std::pin::Pin<
-        Box<dyn Future<Output = crate::catalog::publication_dispatch::DispatchCompletion> + Send>,
+        Box<dyn Future<Output = crate::catalog::publication_send::CatalogSendCompletion> + Send>,
     >,
-    finalization: Option<Box<dyn crate::catalog::publication_dispatch::FinalizationWork>>,
-    dispatching: Option<crate::activity::ActivityGuard>,
+    finalization: Option<Box<dyn crate::catalog::publication_send::FinalizationWork>>,
+    sending: Option<crate::activity::ActivityGuard>,
     evidence_wait: Option<crate::activity::ActivityGuard>,
 }
 impl<R: Clone + Send + Sync + 'static> PendingPublicationFinalization<R> {
@@ -50,7 +50,7 @@ impl<R: Clone + Send + Sync + 'static> PendingPublicationFinalization<R> {
             journal,
             entry,
             policy,
-            dispatch: None,
+            send: None,
         }
     }
     pub(crate) fn entry(&self) -> JournalEntryRef {
@@ -59,17 +59,17 @@ impl<R: Clone + Send + Sync + 'static> PendingPublicationFinalization<R> {
     pub(crate) fn evidence_policy(&self) -> CatalogEvidencePolicy {
         self.policy
     }
-    /// Continue only this journal's already-received dispatch. No second
-    /// preparation, dispatch claim, deadline, or finalization grant is minted.
+    /// Continue only this journal's already-received send. No second
+    /// preparation, send claim, deadline, or finalization grant is minted.
     pub(crate) async fn finish(self, policy: CatalogEvidencePolicy) -> Result<JournalEntryRef> {
         let entry_ref = self.entry;
         let journal = self.journal;
-        let Some(ReceivedCatalogDispatch {
+        let Some(ReceivedCatalogSend {
             future,
             finalization,
-            dispatching,
+            sending,
             evidence_wait,
-        }) = self.dispatch
+        }) = self.send
         else {
             return Ok(entry_ref);
         };
@@ -82,14 +82,14 @@ impl<R: Clone + Send + Sync + 'static> PendingPublicationFinalization<R> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if matches!(&state.entries[&entry_ref.0].phase,
-                EntryPhase::Concluded(DispatchEvidence::Unknown { failure, .. } | DispatchEvidence::NotDispatched { failure } | DispatchEvidence::Rejected { failure, .. })
+                EntryPhase::Concluded(CatalogSendEvidence::Unknown { failure, .. } | CatalogSendEvidence::NotSent { failure } | CatalogSendEvidence::Rejected { failure, .. })
                 if failure.kind() == ConnectorMutationFailureKind::DeadlineExceeded)
             {
                 activity.evidence_expired();
             }
         }
         drop(evidence_wait);
-        drop(dispatching);
+        drop(sending);
         if let Some(work) = finalization {
             let finalization = match journal.finalization_context(entry_ref, policy) {
                 Ok(context) => {
@@ -147,9 +147,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         // The claim is acquired before polling any preparation or barrier.
         // A duplicate invocation is an independent call error. It cannot
         // manufacture a rejection or cleanup authority for the live entry.
-        let claim = self.claim_dispatch()?;
+        let claim = self.claim_send()?;
         let preparing = self.activity.as_ref().map(|owner| {
-            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch)
+            owner.enter(
+                novarocks_connector_api::connector::CatalogActivityPhase::PublicationPreparation,
+            )
         });
         let entry_ref = JournalEntryRef(claim.key);
         let (descriptor, generation, recorded_cap) = {
@@ -178,7 +180,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             None => preparation,
         };
         if let Err(error) = preparation.check_active() {
-            let failure = super::super::before_dispatch_failure(
+            let failure = super::super::before_send_failure(
                 &Error::new(ErrorKind::Unexpected, "Publication preparation stopped")
                     .with_source(error),
             );
@@ -210,23 +212,22 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                 ));
             }
         };
-        let (binding, dispatch) = match prepared {
-            PreparedPublication::Mutation { binding, dispatch } => (binding, dispatch),
+        let (binding, send) = match prepared {
+            PreparedPublication::Mutation { binding, send } => (binding, send),
             PreparedPublication::NoOp => {
                 match claim
-                    .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+                    .begin_send(&preparation, &MemoryCatalogSendBarrier)
                     .await
                 {
                     Ok(_) => self.conclude_entry(
                         entry_ref,
-                        DispatchEvidence::Applied {
+                        CatalogSendEvidence::Applied {
                             proof: CommitProof::no_op(),
                         },
                     ),
                     Err(error) => {
                         if let Some(activity) = &self.activity {
-                            activity
-                                .preparation_failed(&super::super::before_dispatch_failure(&error));
+                            activity.preparation_failed(&super::super::before_send_failure(&error));
                         }
                     }
                 }
@@ -238,7 +239,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             }
         };
         if let Err(error) = claim.bind(binding) {
-            claim.refuse(super::super::before_dispatch_failure(&error));
+            claim.refuse(super::super::before_send_failure(&error));
             return Ok(PendingPublicationFinalization::settled(
                 self.clone(),
                 entry_ref,
@@ -246,11 +247,11 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             ));
         }
         if let Err(error) = claim
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
         {
             if let Some(activity) = &self.activity {
-                activity.preparation_failed(&super::super::before_dispatch_failure(&error));
+                activity.preparation_failed(&super::super::before_send_failure(&error));
             }
             return Ok(PendingPublicationFinalization::settled(
                 self.clone(),
@@ -267,13 +268,15 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             ));
         };
         drop(preparing);
-        let dispatching = self.activity.as_ref().map(|owner| {
-            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::Dispatch)
+        let sending = self.activity.as_ref().map(|owner| {
+            owner.enter(
+                novarocks_connector_api::connector::CatalogActivityPhase::PublicationExecution,
+            )
         });
         let evidence_wait = self.activity.as_ref().map(|owner| {
             owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::Evidence)
         });
-        self.mark_dispatch_start(entry_ref);
+        self.mark_send_start(entry_ref);
         // The journal has entered its original non-abortable evidence interval;
         // subsequent real requests continue as existing Settlement obligations.
         preparation
@@ -285,20 +288,20 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                 )
                 .with_source(error)
             })?;
-        // No statement cancellation branch may drop a dispatched mutation.
-        let mut future = dispatch.dispatch_once(evidence_context);
+        // No statement cancellation branch may drop a sent mutation.
+        let mut future = send.send_once(evidence_context);
         let completion = std::future::poll_fn(|cx| future.as_mut().poll(cx)).await;
-        // Receive canonical dispatch evidence before the ready child's Drop.
+        // Receive canonical send evidence before the ready child's Drop.
         // The caller may now preserve Applied without invoking foreign code.
         self.conclude_entry(entry_ref, completion.evidence);
         Ok(PendingPublicationFinalization {
             journal: self.clone(),
             entry: entry_ref,
             policy,
-            dispatch: Some(ReceivedCatalogDispatch {
+            send: Some(ReceivedCatalogSend {
                 future,
                 finalization: completion.finalization,
-                dispatching,
+                sending,
                 evidence_wait,
             }),
         })
@@ -313,13 +316,13 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         match policy.begin_evidence(preparation) {
             Ok(context) => Some(context),
             Err(error) => {
-                let failure = super::super::before_dispatch_failure(
+                let failure = super::super::before_send_failure(
                     &Error::new(ErrorKind::Unexpected, "Publication evidence grant refused")
                         .with_source(error),
                 );
                 self.conclude_entry(
                     entry_ref,
-                    DispatchEvidence::NotDispatched {
+                    CatalogSendEvidence::NotSent {
                         failure: failure.clone(),
                     },
                 );
@@ -331,7 +334,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         }
     }
 
-    pub(super) fn mark_dispatch_start(&self, entry_ref: JournalEntryRef) {
+    pub(super) fn mark_send_start(&self, entry_ref: JournalEntryRef) {
         let mut state = self
             .state
             .lock()
@@ -339,10 +342,10 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         let entry = state
             .entries
             .get_mut(&entry_ref.0)
-            .expect("dispatch entry exists");
-        assert!(matches!(entry.phase, EntryPhase::Dispatching));
-        assert!(entry.checked.descriptor.first_dispatch_ms.is_none());
-        entry.checked.descriptor.first_dispatch_ms = Some(
+            .expect("send entry exists");
+        assert!(matches!(entry.phase, EntryPhase::Sending));
+        assert!(entry.checked.descriptor.first_send_started_ms.is_none());
+        entry.checked.descriptor.first_send_started_ms = Some(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .expect("clock is after Unix epoch")
@@ -367,7 +370,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                     Phase::Unknown(_, failure) => failure,
                     _ => ConnectorMutationFailure::new(
                         ConnectorMutationFailureKind::Unavailable,
-                        "Publication has no dispatch conclusion",
+                        "Publication has no send conclusion",
                     ),
                 };
                 CatalogOutcome::CommitUnknown {
@@ -415,7 +418,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
                         .join(","),
                 ),
             ),
-            Phase::Undispatched => {
+            Phase::Unsent => {
                 CatalogOutcome::uncommitted(ConnectorMutationFailureKind::Internal, message)
             }
         }
@@ -426,9 +429,9 @@ pub(crate) struct PreparedObservedPublisher<R> {
     journal: PublicationJournal<R>,
 }
 impl<R: Clone + Send + Sync + 'static> PreparedObservedPublisher<R> {
-    /// The same preparation and one dispatch, stopping before the ready child
+    /// The same preparation and one send, stopping before the ready child
     /// Drop. Concrete original adapters receive their facts at this cut.
-    pub(crate) async fn dispatch_to_finalization(
+    pub(crate) async fn send_to_finalization(
         &self,
         request: FrozenRequest,
     ) -> Result<PendingPublicationFinalization<R>> {
@@ -449,7 +452,7 @@ impl<R: Clone + Send + Sync + 'static> PreparedObservedPublisher<R> {
                 preparation,
                 policy,
                 move |descriptor, generation, preparation| {
-                    inner.prepare_dispatch(request, descriptor, generation, preparation)
+                    inner.prepare_send(request, descriptor, generation, preparation)
                 },
             )
             .await
@@ -545,8 +548,8 @@ impl Publisher for CatalogReceivingPublisher<'_> {
     ) -> crate::commit::attempt::RecoveryPreflightFuture<'a> {
         self.inner.preflight_recovery_in(request, operation)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
-        let pending = match self.inner.dispatch_to_finalization(request).await {
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+        let pending = match self.inner.send_to_finalization(request).await {
             Ok(pending) => pending,
             Err(_) => return self.inner.journal.invocation_error("Original catalog publication invocation refused; the journal remains authoritative"),
         };
@@ -611,7 +614,7 @@ impl<R: Clone + Send + Sync + 'static> Publisher for PreparedObservedPublisher<R
             .preflight_recovery_in(request, operation)
             .bind_preparation(&self.journal, operation)
     }
-    async fn dispatch_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
+    async fn send_once(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
         if self
             .journal
             .current_checked()
@@ -622,14 +625,14 @@ impl<R: Clone + Send + Sync + 'static> Publisher for PreparedObservedPublisher<R
                 .journal
                 .invocation_error("Publication has no admitted preparation context");
         }
-        match self.dispatch_to_finalization(request).await {
+        match self.send_to_finalization(request).await {
             Ok(pending) => self.finish_pending(pending).await,
             Err(_) => self.journal.invocation_error("Duplicate publication invocation refused; the original journal remains authoritative"),
         }
     }
 }
 
-impl<R> DispatchClaim<R> {
+impl<R> CatalogSendClaim<R> {
     fn bind(&self, binding: Option<RecoveryBinding>) -> Result<()> {
         let mut state = self
             .state
@@ -669,7 +672,7 @@ impl<R> DispatchClaim<R> {
             matches!(entry.phase, EntryPhase::Claimed),
             "Only preparation can refuse a claim"
         );
-        entry.phase = EntryPhase::Concluded(DispatchEvidence::NotDispatched { failure });
+        entry.phase = EntryPhase::Concluded(CatalogSendEvidence::NotSent { failure });
         self.completed = true;
     }
 }
@@ -686,28 +689,28 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 mod tests {
     use super::*;
     use crate::catalog::publication::EvidenceContext;
-    use crate::catalog::publication_dispatch::{
-        DispatchCompletion, FinalizationWork, PreparationFailure, PreparedCatalogDispatch,
+    use crate::catalog::publication_send::{
+        CatalogSendCompletion, FinalizationWork, PreparationFailure, PreparedCatalogSend,
     };
     use crate::commit::publication_descriptor::RecoveryPrincipalScope;
     use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
 
-    struct DelayedDispatch {
+    struct DelayedSend {
         entered: Arc<Notify>,
         exit: Arc<Notify>,
-        dispatches: Arc<AtomicUsize>,
+        sends: Arc<AtomicUsize>,
         journal: PublicationJournal<String>,
     }
     #[async_trait]
-    impl PreparedCatalogDispatch for DelayedDispatch {
-        async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
-            self.dispatches.fetch_add(1, Ordering::SeqCst);
+    impl PreparedCatalogSend for DelayedSend {
+        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+            self.sends.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_one();
             self.exit.notified().await;
-            DispatchCompletion {
-                evidence: DispatchEvidence::Applied {
+            CatalogSendCompletion {
+                evidence: CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(None),
                 },
                 finalization: Some(Box::new(CheckFinalization(self.journal.clone()))),
@@ -748,11 +751,11 @@ mod tests {
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
-        let dispatches = Arc::new(AtomicUsize::new(0));
+        let sends = Arc::new(AtomicUsize::new(0));
         let task_journal = journal.clone();
         let task_entered = entered.clone();
         let task_exit = exit.clone();
-        let task_dispatches = dispatches.clone();
+        let task_sends = sends.clone();
         let duplicate_context = preparation.clone();
         let task = tokio::spawn(async move {
             let finalization_journal = task_journal.clone();
@@ -763,10 +766,10 @@ mod tests {
                     move |_, generation, _| async move {
                         Ok(PreparedPublication::Mutation {
                             binding: Some(binding(generation.to_bytes())),
-                            dispatch: Box::new(DelayedDispatch {
+                            send: Box::new(DelayedSend {
                                 entered: task_entered,
                                 exit: task_exit,
-                                dispatches: task_dispatches,
+                                sends: task_sends,
                                 journal: finalization_journal,
                             }),
                         })
@@ -788,7 +791,13 @@ mod tests {
             .await;
         assert!(duplicate.is_err());
         assert!(matches!(journal.phase(), Phase::Issued(_)));
-        assert!(journal.descriptor().unwrap().first_dispatch_ms.is_some());
+        assert!(
+            journal
+                .descriptor()
+                .unwrap()
+                .first_send_started_ms
+                .is_some()
+        );
         stop.request_stop();
         tokio::task::yield_now().await;
         assert!(
@@ -797,7 +806,7 @@ mod tests {
         );
         exit.notify_one();
         let entry = task.await.unwrap().unwrap();
-        assert_eq!(dispatches.load(Ordering::SeqCst), 1);
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
         assert!(matches!(
             journal.commit_outcome(entry),
             CatalogOutcome::KnownCommitted {
@@ -812,10 +821,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn foreign_generation_is_refused_without_partial_binding_or_dispatch() {
+    async fn foreign_generation_is_refused_without_partial_binding_or_send() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let dispatches = Arc::new(AtomicUsize::new(0));
-        let counter = dispatches.clone();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let counter = sends.clone();
         let observed = journal.clone();
         let entry = journal
             .publish_once(
@@ -824,10 +833,10 @@ mod tests {
                 move |_, _, _| async move {
                     Ok(PreparedPublication::Mutation {
                         binding: Some(binding([9; 16])),
-                        dispatch: Box::new(DelayedDispatch {
+                        send: Box::new(DelayedSend {
                             entered: Arc::new(Notify::new()),
                             exit: Arc::new(Notify::new()),
-                            dispatches: counter,
+                            sends: counter,
                             journal: observed,
                         }),
                     })
@@ -835,17 +844,17 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(dispatches.load(Ordering::SeqCst), 0);
+        assert_eq!(sends.load(Ordering::SeqCst), 0);
         let descriptor = journal.entry_descriptor(entry).unwrap();
         assert!(descriptor.binding.is_none());
-        assert!(descriptor.first_dispatch_ms.is_none());
+        assert!(descriptor.first_send_started_ms.is_none());
         assert!(matches!(
             journal.commit_outcome(entry),
             CatalogOutcome::KnownUncommitted { .. }
         ));
         assert!(matches!(
             journal.state.lock().unwrap().entries[&entry.0].phase,
-            EntryPhase::Concluded(DispatchEvidence::NotDispatched { .. })
+            EntryPhase::Concluded(CatalogSendEvidence::NotSent { .. })
         ));
     }
 
@@ -883,19 +892,19 @@ mod tests {
         exit.notify_one();
         let entry = task.await.unwrap().unwrap();
         let CatalogOutcome::KnownUncommitted { failure } = journal.commit_outcome(entry) else {
-            panic!("preparation cannot dispatch")
+            panic!("preparation cannot send")
         };
         assert_eq!(failure.kind(), ConnectorMutationFailureKind::Cancelled);
         assert!(
             journal
                 .entry_descriptor(entry)
                 .unwrap()
-                .first_dispatch_ms
+                .first_send_started_ms
                 .is_none()
         );
     }
     #[tokio::test]
-    async fn local_noop_concludes_without_a_dispatch_timestamp_or_binding() {
+    async fn local_noop_concludes_without_a_send_timestamp_or_binding() {
         let (journal, preparation) = super::super::tests::catalog_journal();
         let entry = journal
             .publish_once(
@@ -913,7 +922,7 @@ mod tests {
             }
         ));
         let descriptor = journal.entry_descriptor(entry).unwrap();
-        assert!(descriptor.first_dispatch_ms.is_none());
+        assert!(descriptor.first_send_started_ms.is_none());
         assert!(descriptor.binding.is_none());
     }
     #[tokio::test]
@@ -940,14 +949,14 @@ mod tests {
                 preparation.clone(),
             )
             .unwrap();
-        let claim = first.claim_dispatch().unwrap();
+        let claim = first.claim_send().unwrap();
         claim
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         first.conclude_entry(
             first.current_entry().unwrap(),
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: ConnectorMutationFailure::new(
                     ConnectorMutationFailureKind::Unavailable,
                     "injected unknown",
@@ -974,7 +983,7 @@ mod tests {
         assert!(second.current_entry().is_none());
     }
 
-    struct ActivityDispatch {
+    struct ActivitySend {
         entered: Arc<Notify>,
         exit: Arc<Notify>,
         fin_entered: Arc<Notify>,
@@ -985,12 +994,12 @@ mod tests {
         exit: Arc<Notify>,
     }
     #[async_trait]
-    impl PreparedCatalogDispatch for ActivityDispatch {
-        async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
+    impl PreparedCatalogSend for ActivitySend {
+        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
             self.entered.notify_one();
             self.exit.notified().await;
-            DispatchCompletion {
-                evidence: DispatchEvidence::Applied {
+            CatalogSendCompletion {
+                evidence: CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(None),
                 },
                 finalization: Some(Box::new(ActivityFinalization {
@@ -1031,7 +1040,7 @@ mod tests {
         let exit = Arc::new(Notify::new());
         let fin_entered = Arc::new(Notify::new());
         let fin_exit = Arc::new(Notify::new());
-        let dispatch = ActivityDispatch {
+        let send = ActivitySend {
             entered: entered.clone(),
             exit: exit.clone(),
             fin_entered: fin_entered.clone(),
@@ -1047,7 +1056,7 @@ mod tests {
                     |_, _, _| async {
                         Ok(PreparedPublication::Mutation {
                             binding: None,
-                            dispatch: Box::new(dispatch),
+                            send: Box::new(send),
                         })
                     },
                 )
@@ -1056,8 +1065,14 @@ mod tests {
         entered.notified().await;
         stop.request_stop();
         let snapshot = root.snapshot();
-        assert_eq!(snapshot.phases[P::PreDispatch as usize].inflight, 0);
-        assert_eq!(snapshot.phases[P::Dispatch as usize].inflight, 1);
+        assert_eq!(
+            snapshot.phases[P::PublicationPreparation as usize].inflight,
+            0
+        );
+        assert_eq!(
+            snapshot.phases[P::PublicationExecution as usize].inflight,
+            1
+        );
         assert_eq!(snapshot.phases[P::Evidence as usize].inflight, 1);
         assert!(
             journal
@@ -1073,22 +1088,28 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(root.snapshot().phases[P::Dispatch as usize].started, 1);
+        assert_eq!(
+            root.snapshot().phases[P::PublicationExecution as usize].started,
+            1
+        );
         exit.notify_one();
         fin_entered.notified().await;
         assert!(matches!(journal.phase(), Phase::Committed(_, _, _)));
         let snapshot = root.snapshot();
-        assert_eq!(snapshot.phases[P::Dispatch as usize].inflight, 0);
+        assert_eq!(
+            snapshot.phases[P::PublicationExecution as usize].inflight,
+            0
+        );
         assert_eq!(snapshot.phases[P::Evidence as usize].exited, 1);
         assert_eq!(snapshot.phases[P::Finalization as usize].inflight, 1);
         assert!(!task.is_finished());
         fin_exit.notify_one();
         task.await.unwrap().unwrap();
         assert_eq!(root.snapshot().phases[P::Finalization as usize].exited, 1);
-        assert_eq!(root.snapshot().events.pre_dispatch_cancelled, 0);
+        assert_eq!(root.snapshot().events.publication_preparation_cancelled, 0);
     }
     #[tokio::test]
-    async fn activity_noop_and_original_preparation_stop_never_count_dispatch() {
+    async fn activity_noop_and_original_preparation_stop_never_count_send() {
         use novarocks_connector_api::connector::{
             CatalogActivityPhase as P, CatalogActivityReader,
         };
@@ -1110,15 +1131,21 @@ mod tests {
                 .await
                 .unwrap();
             let snapshot = root.snapshot();
-            assert_eq!(snapshot.phases[P::Dispatch as usize].started, 0);
+            assert_eq!(snapshot.phases[P::PublicationExecution as usize].started, 0);
             assert_eq!(snapshot.phases[P::Evidence as usize].started, 0);
-            assert_eq!(snapshot.phases[P::PreDispatch as usize].exited, 1);
-            assert_eq!(snapshot.events.pre_dispatch_cancelled, u64::from(cancelled));
+            assert_eq!(
+                snapshot.phases[P::PublicationPreparation as usize].exited,
+                1
+            );
+            assert_eq!(
+                snapshot.events.publication_preparation_cancelled,
+                u64::from(cancelled)
+            );
         }
     }
 
     #[tokio::test]
-    async fn activity_stop_between_barrier_and_evidence_grant_is_undispatched_and_counted() {
+    async fn activity_stop_between_barrier_and_evidence_grant_is_unsent_and_counted() {
         use novarocks_connector_api::connector::{
             CatalogActivityPhase as P, CatalogActivityReader,
         };
@@ -1127,9 +1154,9 @@ mod tests {
         journal.activity = Some(root.generation());
         let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(stop.view());
-        let claim = journal.claim_dispatch().unwrap();
+        let claim = journal.claim_send().unwrap();
         let entry = claim
-            .begin_dispatch(&preparation, &MemoryDispatchBarrier)
+            .begin_send(&preparation, &MemoryCatalogSendBarrier)
             .await
             .unwrap();
         stop.request_stop();
@@ -1142,32 +1169,32 @@ mod tests {
             matches!(journal.commit_outcome(entry), CatalogOutcome::KnownUncommitted { failure } if failure.kind() == ConnectorMutationFailureKind::Cancelled)
         );
         let snapshot = root.snapshot();
-        assert_eq!(snapshot.events.pre_dispatch_cancelled, 1);
-        assert_eq!(snapshot.phases[P::Dispatch as usize].started, 0);
+        assert_eq!(snapshot.events.publication_preparation_cancelled, 1);
+        assert_eq!(snapshot.phases[P::PublicationExecution as usize].started, 0);
         assert_eq!(snapshot.phases[P::Evidence as usize].started, 0);
         assert!(
             journal
                 .entry_descriptor(entry)
                 .unwrap()
-                .first_dispatch_ms
+                .first_send_started_ms
                 .is_none()
         );
     }
 
-    struct RealRestActivityDispatch(crate::rest_protocol::mutation::prepared::PreparedRestMutation);
+    struct RealRestActivitySend(crate::rest_protocol::mutation::prepared::PreparedRestMutation);
     #[async_trait]
-    impl PreparedCatalogDispatch for RealRestActivityDispatch {
-        async fn dispatch_once(self: Box<Self>, context: EvidenceContext) -> DispatchCompletion {
-            let observed = match self.0.dispatch(context).await {
-                Ok(observed) => observed.dispatch_evidence(),
-                Err(original) => DispatchEvidence::NotDispatched {
+    impl PreparedCatalogSend for RealRestActivitySend {
+        async fn send_once(self: Box<Self>, context: EvidenceContext) -> CatalogSendCompletion {
+            let observed = match self.0.send(context).await {
+                Ok(observed) => observed.send_evidence(),
+                Err(original) => CatalogSendEvidence::NotSent {
                     failure:
                         novarocks_connector_api::connector::ConnectorMutationFailure::from_connector(
                             original,
                         ),
                 },
             };
-            DispatchCompletion::evidence(observed)
+            CatalogSendCompletion::evidence(observed)
         }
     }
     #[tokio::test]
@@ -1231,7 +1258,7 @@ mod tests {
                         .await?;
                         Ok(PreparedPublication::Mutation {
                             binding: Some(prepared.binding().clone()),
-                            dispatch: Box::new(RealRestActivityDispatch(prepared)),
+                            send: Box::new(RealRestActivitySend(prepared)),
                         })
                     },
                 )
@@ -1246,7 +1273,10 @@ mod tests {
         .expect("real mutation arrived");
         stop.request_stop();
         tokio::task::yield_now().await;
-        assert_eq!(root.snapshot().phases[P::Dispatch as usize].inflight, 1);
+        assert_eq!(
+            root.snapshot().phases[P::PublicationExecution as usize].inflight,
+            1
+        );
         assert_eq!(root.snapshot().phases[P::Evidence as usize].inflight, 1);
         assert!(!task.is_finished());
         let entry = tokio::time::timeout(std::time::Duration::from_secs(5), task)
@@ -1262,21 +1292,21 @@ mod tests {
         assert_eq!(snapshot.phases[P::Evidence as usize].inflight, 0);
         assert_eq!(snapshot.phases[P::Evidence as usize].exited, 1);
         assert_eq!(snapshot.events.evidence_expired, 1);
-        assert_eq!(snapshot.events.pre_dispatch_cancelled, 0);
+        assert_eq!(snapshot.events.publication_preparation_cancelled, 0);
         assert_eq!(server.count("POST", "/v1/namespaces/db/tables/t"), 1);
     }
 
-    struct CapturedGrantDispatch {
+    struct CapturedGrantSend {
         journal: PublicationJournal<String>,
         grants: Arc<std::sync::Mutex<Vec<EvidenceContext>>>,
     }
-    struct CapturedGrantFinalization(CapturedGrantDispatch);
+    struct CapturedGrantFinalization(CapturedGrantSend);
     #[async_trait]
-    impl PreparedCatalogDispatch for CapturedGrantDispatch {
-        async fn dispatch_once(self: Box<Self>, context: EvidenceContext) -> DispatchCompletion {
+    impl PreparedCatalogSend for CapturedGrantSend {
+        async fn send_once(self: Box<Self>, context: EvidenceContext) -> CatalogSendCompletion {
             self.grants.lock().unwrap().push(context);
-            DispatchCompletion {
-                evidence: DispatchEvidence::Applied {
+            CatalogSendCompletion {
+                evidence: CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(None),
                 },
                 finalization: Some(Box::new(CapturedGrantFinalization(*self))),
@@ -1298,7 +1328,7 @@ mod tests {
         let business_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
         let preparation = preparation.with_additional_stop(business_stop.view());
         let parent_grants = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let dispatch = CapturedGrantDispatch {
+        let send = CapturedGrantSend {
             journal: parent.clone(),
             grants: parent_grants,
         };
@@ -1309,7 +1339,7 @@ mod tests {
                 move |_, _, _| async move {
                     Ok(PreparedPublication::Mutation {
                         binding: None,
-                        dispatch: Box::new(dispatch),
+                        send: Box::new(send),
                     })
                 },
             )
@@ -1324,7 +1354,7 @@ mod tests {
 
         let (nested, _) = super::super::tests::catalog_journal();
         let grants = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let dispatch = CapturedGrantDispatch {
+        let send = CapturedGrantSend {
             journal: nested.clone(),
             grants: grants.clone(),
         };
@@ -1343,17 +1373,13 @@ mod tests {
                 );
                 Ok(PreparedPublication::Mutation {
                     binding: None,
-                    dispatch: Box::new(dispatch),
+                    send: Box::new(send),
                 })
             })
             .await
             .unwrap();
         let observed = grants.lock().unwrap();
-        assert_eq!(
-            observed.len(),
-            2,
-            "one dispatch and one actual finalization"
-        );
+        assert_eq!(observed.len(), 2, "one send and one actual finalization");
         assert_eq!(observed[0].deadline(), cap);
         assert_eq!(observed[1].deadline(), cap);
         let cached = nested.finalization_context(entry, longer).unwrap();
@@ -1399,12 +1425,12 @@ mod tests {
             journal
                 .entry_descriptor(entry)
                 .unwrap()
-                .first_dispatch_ms
+                .first_send_started_ms
                 .is_none()
         );
     }
 
-    struct BudgetDispatch {
+    struct BudgetSend {
         entered: Arc<Notify>,
         exit: Arc<Notify>,
         grant: Arc<std::sync::Mutex<Option<EvidenceContext>>>,
@@ -1417,14 +1443,14 @@ mod tests {
             ExternalMutationFinalization::Complete
         }
     }
-    struct NonAppliedDispatch {
-        evidence: DispatchEvidence,
+    struct NonAppliedSend {
+        evidence: CatalogSendEvidence,
         polls: Arc<AtomicUsize>,
     }
     #[async_trait]
-    impl PreparedCatalogDispatch for NonAppliedDispatch {
-        async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
-            DispatchCompletion {
+    impl PreparedCatalogSend for NonAppliedSend {
+        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+            CatalogSendCompletion {
                 evidence: self.evidence,
                 finalization: Some(Box::new(UnexpectedFinalization(self.polls))),
             }
@@ -1437,15 +1463,15 @@ mod tests {
             "injected non-applied evidence",
         );
         for evidence in [
-            DispatchEvidence::Unknown {
+            CatalogSendEvidence::Unknown {
                 failure: failure.clone(),
                 observation: Default::default(),
             },
-            DispatchEvidence::Rejected {
+            CatalogSendEvidence::Rejected {
                 failure: failure.clone(),
                 observation: Default::default(),
             },
-            DispatchEvidence::NotDispatched {
+            CatalogSendEvidence::NotSent {
                 failure: failure.clone(),
             },
         ] {
@@ -1459,7 +1485,7 @@ mod tests {
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
             );
             let polls = Arc::new(AtomicUsize::new(0));
-            let dispatch = NonAppliedDispatch {
+            let send = NonAppliedSend {
                 evidence,
                 polls: polls.clone(),
             };
@@ -1470,7 +1496,7 @@ mod tests {
                     move |_, _, _| async move {
                         Ok(PreparedPublication::Mutation {
                             binding: None,
-                            dispatch: Box::new(dispatch),
+                            send: Box::new(send),
                         })
                     },
                 )
@@ -1524,10 +1550,10 @@ mod tests {
         );
     }
     #[async_trait]
-    impl PreparedCatalogDispatch for BudgetDispatch {
-        async fn dispatch_once(self: Box<Self>, _: EvidenceContext) -> DispatchCompletion {
-            DispatchCompletion {
-                evidence: DispatchEvidence::Applied {
+    impl PreparedCatalogSend for BudgetSend {
+        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+            CatalogSendCompletion {
+                evidence: CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(None),
                 },
                 finalization: Some(Box::new(BudgetFinalization {
@@ -1569,7 +1595,7 @@ mod tests {
             ..Default::default()
         };
         let observed = journal.clone();
-        let mechanism = BudgetDispatch {
+        let mechanism = BudgetSend {
             entered: entered.clone(),
             exit: exit.clone(),
             grant: grant.clone(),
@@ -1579,7 +1605,7 @@ mod tests {
                 .publish_once(preparation, policy, move |_, _, _| async move {
                     Ok(PreparedPublication::Mutation {
                         binding: None,
-                        dispatch: Box::new(mechanism),
+                        send: Box::new(mechanism),
                     })
                 })
                 .await
@@ -1624,29 +1650,29 @@ mod tests {
             }
         ));
     }
-    struct CutDispatch {
+    struct CutSend {
         child_drops: Arc<AtomicUsize>,
         finalizations: Arc<AtomicUsize>,
         panic_on_drop: bool,
     }
     struct CutChild {
-        completion: Option<DispatchCompletion>,
+        completion: Option<CatalogSendCompletion>,
         drops: Arc<AtomicUsize>,
         panic_on_drop: bool,
     }
     impl Future for CutChild {
-        type Output = DispatchCompletion;
+        type Output = CatalogSendCompletion;
         fn poll(
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Self::Output> {
-            std::task::Poll::Ready(self.completion.take().expect("one actual dispatch poll"))
+            std::task::Poll::Ready(self.completion.take().expect("one actual send poll"))
         }
     }
     impl Drop for CutChild {
         fn drop(&mut self) {
             self.drops.fetch_add(1, Ordering::SeqCst);
-            assert!(!self.panic_on_drop, "original dispatch child Drop panic");
+            assert!(!self.panic_on_drop, "original send child Drop panic");
         }
     }
     struct CutFinalization(Arc<AtomicUsize>);
@@ -1657,17 +1683,17 @@ mod tests {
             ExternalMutationFinalization::Complete
         }
     }
-    impl PreparedCatalogDispatch for CutDispatch {
-        fn dispatch_once<'async_trait>(
+    impl PreparedCatalogSend for CutSend {
+        fn send_once<'async_trait>(
             self: Box<Self>,
             _: EvidenceContext,
-        ) -> std::pin::Pin<Box<dyn Future<Output = DispatchCompletion> + Send + 'async_trait>>
+        ) -> std::pin::Pin<Box<dyn Future<Output = CatalogSendCompletion> + Send + 'async_trait>>
         where
             Self: 'async_trait,
         {
             Box::pin(CutChild {
-                completion: Some(DispatchCompletion {
-                    evidence: DispatchEvidence::Applied {
+                completion: Some(CatalogSendCompletion {
+                    evidence: CatalogSendEvidence::Applied {
                         proof: CommitProof::applied(None),
                     },
                     finalization: Some(Box::new(CutFinalization(self.finalizations.clone()))),
@@ -1780,7 +1806,7 @@ mod tests {
                             } else {
                                 Ok(PreparedPublication::Mutation {
                                     binding: Some(binding(generation.to_bytes())),
-                                    dispatch: Box::new(CutDispatch {
+                                    send: Box::new(CutSend {
                                         child_drops: self.child_drops.clone(),
                                         finalizations: self.finalizations.clone(),
                                         panic_on_drop: self.panic_on_drop,
@@ -1938,7 +1964,7 @@ mod tests {
                     let panic = joined.unwrap_err().into_panic();
                     assert_eq!(
                         panic.downcast_ref::<&'static str>(),
-                        Some(&"original dispatch child Drop panic")
+                        Some(&"original send child Drop panic")
                     );
                     assert!(observed.raw_outcome().is_none());
                     assert!(observed.needed_committed().is_none());
@@ -1955,7 +1981,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn original_dispatch_cut_keeps_canonical_applied_before_child_drop_and_finalization() {
+    async fn original_send_cut_keeps_canonical_applied_before_child_drop_and_finalization() {
         for panic_on_drop in [false, true] {
             let (journal, preparation) = super::super::tests::catalog_journal();
             let child_drops = Arc::new(AtomicUsize::new(0));
@@ -1970,7 +1996,7 @@ mod tests {
                     move |_, generation, _| async move {
                         Ok(PreparedPublication::Mutation {
                             binding: Some(binding(generation.to_bytes())),
-                            dispatch: Box::new(CutDispatch {
+                            send: Box::new(CutSend {
                                 child_drops: drops,
                                 finalizations: finishes,
                                 panic_on_drop,

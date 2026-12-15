@@ -39,7 +39,7 @@ mod oauth2;
 use self::oauth2::RoleOAuth2;
 use super::attempt::{AttemptCell, AttemptFailure, BindingStepError};
 use super::binding::{is_authentication_header, is_protocol_header, protocol_headers};
-use super::evidence::{BindingFailure, DispatchStage};
+use super::evidence::{BindingFailure, RestSendStage};
 use super::http::{RequestContext, RestHttpClient, RestRequest};
 use crate::access_binding::IcebergRestAuthMaterial;
 use crate::catalog_config::IcebergOAuth2Deployment;
@@ -246,14 +246,14 @@ async fn request_token(
             BindingStepError::from_original(BindingFailure::TokenUnavailable, original)
         })?;
     match (stage, body) {
-        (DispatchStage::Status { .. }, Some(body)) => {
+        (RestSendStage::Status { .. }, Some(body)) => {
             let bytes = body
                 .read_to_end()
                 .await
                 .map_err(|_| BindingFailure::TokenUnavailable)?;
             serde_json::from_slice(&bytes).map_err(|_| BindingFailure::TokenUnavailable.into())
         }
-        (DispatchStage::Status { code, .. }, None) if (400..500).contains(&code) => {
+        (RestSendStage::Status { code, .. }, None) if (400..500).contains(&code) => {
             Err(BindingFailure::TokenRejected.into())
         }
         _ => Err(BindingFailure::TokenUnavailable.into()),

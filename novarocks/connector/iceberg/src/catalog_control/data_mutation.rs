@@ -17,7 +17,7 @@
 
 //! Generation-local Iceberg implementation of the connector data-mutation contract.
 //!
-//! Planning, commit dispatch, and reconciliation use only the exact provider
+//! Planning, commit send, and reconciliation use only the exact provider
 //! runtime supplied by the control factory. No catalog-name registry or
 //! process-global async runtime participates in this path.
 
@@ -68,7 +68,7 @@ mod publication;
 const PLAN_PAYLOAD_VERSION: u16 = 2;
 const DELETE_PLAN_PAYLOAD_VERSION: u16 = 1;
 const RECEIPT_PAYLOAD_VERSION: u16 = 1;
-const EVIDENCE_PAYLOAD_VERSION: u16 = 3;
+const EVIDENCE_PAYLOAD_VERSION: u16 = 4;
 const MARKER_VALUE_VERSION: u16 = 1;
 const TRUNCATE_OPERATION_KIND: &str = "truncate";
 const MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES: usize = 16 * 1024;
@@ -150,7 +150,7 @@ struct IcebergDataMutationReceiptV1 {
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IcebergDataMutationEvidenceV3 {
+struct IcebergDataMutationEvidenceV4 {
     version: u16,
     namespace: String,
     table: String,
@@ -174,7 +174,10 @@ struct IcebergDataMutationEvidenceV3 {
 #[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
 enum RecoveryPublication {
     MarkerOnly {},
-    Dispatched { facts: Box<FrozenPublicationFacts> },
+    #[serde(rename = "with_facts")]
+    WithPublicationFacts {
+        facts: Box<FrozenPublicationFacts>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -512,7 +515,7 @@ impl MutationRecoveryTemplate {
         publication: RecoveryPublication,
     ) -> Result<ExternalMutationEvidence, ConnectorError> {
         let summary = self.summary;
-        let payload = IcebergDataMutationEvidenceV3 {
+        let payload = IcebergDataMutationEvidenceV4 {
             version: EVIDENCE_PAYLOAD_VERSION,
             namespace: self.source.target.namespace.clone(),
             table: self.source.target.table.clone(),
@@ -566,7 +569,7 @@ fn validate_durable_evidence(evidence: &ExternalMutationEvidence) -> Result<(), 
 }
 
 fn validate_recovery_facts(
-    evidence: &IcebergDataMutationEvidenceV3,
+    evidence: &IcebergDataMutationEvidenceV4,
     operation: ConnectorMutationOperationId,
 ) -> Result<(), ConnectorError> {
     let uuid = uuid::Uuid::parse_str(&evidence.table_uuid)
@@ -583,7 +586,7 @@ fn validate_recovery_facts(
             "Iceberg mutation recovery has inconsistent source or target facts",
         ));
     }
-    if let RecoveryPublication::Dispatched { facts } = &evidence.publication {
+    if let RecoveryPublication::WithPublicationFacts { facts } = &evidence.publication {
         let ident = TableIdent::new(
             NamespaceIdent::new(evidence.namespace.clone()),
             evidence.table.clone(),
@@ -1262,7 +1265,7 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
                 Ok(MarkerLookup::Matching { .. }) => ExternalMutationOutcome::CommitUnknown {
                     failure: failure(
                         ConnectorMutationFailureKind::Unavailable,
-                        "An existing data mutation marker has no original local dispatch journal",
+                        "An existing data mutation marker has no original local send journal",
                     ),
                     evidence: template.evidence(RecoveryPublication::MarkerOnly {})?,
                 },
@@ -1286,7 +1289,7 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
                     {
                         validation_failure(operation, "Iceberg commit target table does not exist")
                     } else {
-                        crate::commit::attempt::before_dispatch_failure(&publication::format_error(
+                        crate::commit::attempt::before_send_failure(&publication::format_error(
                             error,
                         ))
                     };
@@ -1323,7 +1326,7 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
         request: ConnectorDataMutationReconcileRequest,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
         self.ensure_owner(&request.owner)?;
-        let evidence: IcebergDataMutationEvidenceV3 = decode_canonical_json(
+        let evidence: IcebergDataMutationEvidenceV4 = decode_canonical_json(
             request.evidence.provider_payload(),
             "Iceberg data mutation evidence",
         )?;
@@ -1523,7 +1526,7 @@ fn validate_evidence_request(
     descriptor: &ConnectorInstanceDescriptor,
     key: &ConnectorProviderBindingKey,
     request: &ConnectorDataMutationReconcileRequest,
-    evidence: &IcebergDataMutationEvidenceV3,
+    evidence: &IcebergDataMutationEvidenceV4,
 ) -> Result<(), ConnectorError> {
     if request.evidence.schema_version() != EVIDENCE_PAYLOAD_VERSION
         || request.evidence.descriptor() != descriptor

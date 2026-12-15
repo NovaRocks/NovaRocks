@@ -26,7 +26,7 @@ use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_connector_api::connector::{
     ConnectorVendedS3CredentialLeaseRefresher, VendedS3CredentialLeaseContribution,
     VendedS3CredentialLeaseEntry, VendedS3CredentialLeaseRefresh,
-    VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
+    VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshSend,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageCredentialScopePrefix};
 use novarocks_fs::{ObjectStoreSecretMaterial, SecretValue};
@@ -637,10 +637,10 @@ fn refresh_deadline_exhausted(operation: &'static str) -> ConnectorError {
     )
 }
 
-fn refresh_dispatch_fenced(operation: &'static str) -> ConnectorError {
+fn refresh_send_fenced(operation: &'static str) -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Cancelled,
-        format!("{operation} retry dispatch was fenced by its terminated attempt"),
+        format!("{operation} retry send was fenced by its terminated attempt"),
     )
 }
 
@@ -1264,8 +1264,8 @@ where
     let deadline = tokio::time::Instant::now() + policy.remaining();
     let mut attempts = 0_u8;
     loop {
-        if policy.provider_dispatch() == VendedS3CredentialRefreshDispatch::Fenced {
-            return Err(refresh_dispatch_fenced(operation));
+        if policy.provider_send() == VendedS3CredentialRefreshSend::Fenced {
+            return Err(refresh_send_fenced(operation));
         }
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {
@@ -1285,8 +1285,8 @@ where
                     return Err(refresh_deadline_exhausted(operation));
                 }
                 tokio::time::sleep(policy.retry_backoff()).await;
-                if policy.provider_dispatch() == VendedS3CredentialRefreshDispatch::Fenced {
-                    return Err(refresh_dispatch_fenced(operation));
+                if policy.provider_send() == VendedS3CredentialRefreshSend::Fenced {
+                    return Err(refresh_send_fenced(operation));
                 }
             }
         }
@@ -1311,8 +1311,8 @@ mod tests {
         run_vended_renewal_with_policy, unavailable,
     };
     use novarocks_connector_api::connector::{
-        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshDispatch,
-        VendedS3CredentialRefreshDispatchGuard,
+        VendedS3CredentialRefreshCallPolicy, VendedS3CredentialRefreshSend,
+        VendedS3CredentialRefreshSendGuard,
     };
     use novarocks_connector_types::ConnectorError;
     use novarocks_connector_types::ConnectorErrorKind;
@@ -1347,22 +1347,22 @@ mod tests {
         })
     }
 
-    struct PermittedDispatch;
+    struct PermittedSend;
 
-    impl VendedS3CredentialRefreshDispatchGuard for PermittedDispatch {
-        fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch {
-            VendedS3CredentialRefreshDispatch::Permitted
+    impl VendedS3CredentialRefreshSendGuard for PermittedSend {
+        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+            VendedS3CredentialRefreshSend::Permitted
         }
     }
 
-    struct ToggleDispatch(Arc<AtomicBool>);
+    struct ToggleSend(Arc<AtomicBool>);
 
-    impl VendedS3CredentialRefreshDispatchGuard for ToggleDispatch {
-        fn provider_dispatch(&self) -> VendedS3CredentialRefreshDispatch {
+    impl VendedS3CredentialRefreshSendGuard for ToggleSend {
+        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
             if self.0.load(Ordering::SeqCst) {
-                VendedS3CredentialRefreshDispatch::Permitted
+                VendedS3CredentialRefreshSend::Permitted
             } else {
-                VendedS3CredentialRefreshDispatch::Fenced
+                VendedS3CredentialRefreshSend::Fenced
             }
         }
     }
@@ -1603,7 +1603,7 @@ mod tests {
             Duration::from_millis(100),
             NonZeroU8::new(2).expect("nonzero attempts"),
             Duration::from_millis(1),
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("bounded policy");
 
@@ -1633,7 +1633,7 @@ mod tests {
             Duration::from_millis(10),
             NonZeroU8::new(1).expect("nonzero attempts"),
             Duration::ZERO,
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("single-attempt policy permits no retry delay");
 
@@ -1666,7 +1666,7 @@ mod tests {
             Duration::from_millis(50),
             NonZeroU8::new(u8::MAX).expect("nonzero attempts"),
             Duration::from_millis(5),
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("bounded policy");
 
@@ -1691,7 +1691,7 @@ mod tests {
             Duration::from_millis(50),
             NonZeroU8::new(1).expect("nonzero attempts"),
             Duration::ZERO,
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("single-attempt policy");
 
@@ -1718,7 +1718,7 @@ mod tests {
             Duration::from_millis(50),
             NonZeroU8::new(u8::MAX).expect("nonzero attempts"),
             Duration::from_millis(5),
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("bounded policy");
 
@@ -1740,7 +1740,7 @@ mod tests {
             Duration::from_millis(100),
             NonZeroU8::new(2).expect("nonzero attempts"),
             Duration::from_millis(1),
-            Arc::new(PermittedDispatch),
+            Arc::new(PermittedSend),
         )
         .expect("bounded policy");
 
@@ -1777,7 +1777,7 @@ mod tests {
             Duration::from_millis(100),
             NonZeroU8::new(2).expect("nonzero attempts"),
             Duration::from_millis(1),
-            Arc::new(ToggleDispatch(Arc::clone(&permit))),
+            Arc::new(ToggleSend(Arc::clone(&permit))),
         )
         .expect("bounded policy");
 
@@ -1802,7 +1802,7 @@ mod tests {
                 }
             },
         )
-        .expect_err("a terminal attempt must fence the retry dispatch");
+        .expect_err("a terminal attempt must fence the retry send");
 
         assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
@@ -2139,7 +2139,7 @@ mod tests {
         };
         use novarocks_connector_types::ConnectorErrorKind;
 
-        use super::PermittedDispatch;
+        use super::PermittedSend;
         use crate::loaded_table::{
             IcebergAccessDelegation, IcebergRestLoadTableVendedS3LeaseRefresher,
             IcebergRestVendedS3LeaseRefresher, parse_rest_delegation,
@@ -2204,7 +2204,7 @@ mod tests {
                 Duration::from_secs(5),
                 NonZeroU8::new(2).expect("nonzero attempts"),
                 Duration::from_millis(1),
-                Arc::new(PermittedDispatch),
+                Arc::new(PermittedSend),
             )
             .expect("bounded policy")
         }

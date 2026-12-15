@@ -69,8 +69,8 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: crate::catalog::catalog_request::CatalogResponseDocument,
         read_binding: crate::access_binding::IcebergReadBinding,
-    ) -> crate::catalog::publication_dispatch::PreparationResult<
-        crate::catalog::publication_dispatch::PreparedPublication,
+    ) -> crate::catalog::publication_send::PreparationResult<
+        crate::catalog::publication_send::PreparedPublication,
     > {
         let _ = (
             request,
@@ -90,8 +90,8 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
         generation: novarocks_connector_types::ProviderBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> crate::catalog::publication_dispatch::PreparationResult<
-        crate::catalog::publication_dispatch::PreparedPublication,
+    ) -> crate::catalog::publication_send::PreparationResult<
+        crate::catalog::publication_send::PreparedPublication,
     > {
         let _ = (
             request,
@@ -194,21 +194,17 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
 /// passing test does not confuse an unpolled request with an external effect.
 #[derive(Default)]
 pub(crate) struct AdmissionFileIoSpy {
-    dispatches: AtomicUsize,
+    sends: AtomicUsize,
 }
 
 impl AdmissionFileIoSpy {
-    pub(crate) fn assert_no_dispatch(&self) {
-        assert_eq!(
-            self.dispatches.load(Ordering::SeqCst),
-            0,
-            "filesystem I/O dispatches"
-        );
+    pub(crate) fn assert_no_send(&self) {
+        assert_eq!(self.sends.load(Ordering::SeqCst), 0, "filesystem I/O sends");
     }
 
     fn unexpected<T>(&self) -> T {
-        self.dispatches.fetch_add(1, Ordering::SeqCst);
-        panic!("unsupported document admission dispatched filesystem I/O");
+        self.sends.fetch_add(1, Ordering::SeqCst);
+        panic!("unsupported document admission sent filesystem I/O");
     }
 }
 

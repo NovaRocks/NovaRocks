@@ -87,8 +87,8 @@ impl Counters {
     }
     fn events(&self) -> CatalogActivityEvents {
         CatalogActivityEvents {
-            pre_dispatch_cancelled: self.cancelled.load(Ordering::Relaxed),
-            pre_dispatch_timed_out: self.timed_out.load(Ordering::Relaxed),
+            publication_preparation_cancelled: self.cancelled.load(Ordering::Relaxed),
+            publication_preparation_timed_out: self.timed_out.load(Ordering::Relaxed),
             evidence_expired: self.expired.load(Ordering::Relaxed),
             bridge_spawn_failed: self.spawn_failed.load(Ordering::Relaxed),
         }
@@ -219,7 +219,9 @@ impl crate::resources::IcebergCatalogRuntime {
         classify: impl FnOnce(&E) -> novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> Result<T, E> {
         let _preparing = self.activity().map(|owner| {
-            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch)
+            owner.enter(
+                novarocks_connector_api::connector::CatalogActivityPhase::PublicationPreparation,
+            )
         });
         let result = prepare();
         if let (Some(owner), Err(error)) = (self.activity(), &result) {
@@ -231,14 +233,16 @@ impl crate::resources::IcebergCatalogRuntime {
     /// The guard lives until the supplied future returns or actually drops.
     /// This does not make non-abortable work cancellation-safe: the existing
     /// I/O owner must still retain and join that work to its actual exit.
-    /// Do not wrap dispatch/finalization/cleanup or a runtime's ordinary reads.
+    /// Do not wrap send/finalization/cleanup or a runtime's ordinary reads.
     pub(crate) async fn observe_preparation_async<T, E>(
         &self,
         preparation: impl std::future::Future<Output = Result<T, E>>,
         classify: impl FnOnce(&E) -> novarocks_connector_api::connector::ConnectorMutationFailure,
     ) -> Result<T, E> {
         let _preparing = self.activity().map(|owner| {
-            owner.enter(novarocks_connector_api::connector::CatalogActivityPhase::PreDispatch)
+            owner.enter(
+                novarocks_connector_api::connector::CatalogActivityPhase::PublicationPreparation,
+            )
         });
         let result = preparation.await;
         if let (Some(owner), Err(error)) = (self.activity(), &result) {

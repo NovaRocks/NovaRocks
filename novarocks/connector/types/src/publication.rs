@@ -27,7 +27,7 @@ use uuid::Uuid;
 use super::{ConnectorError, ConnectorErrorKind};
 
 /// The canonical 128-bit identity frozen before a mutating statement can
-/// dispatch an external request.
+/// send an external request.
 ///
 /// All construction paths validate UUIDv7. A publication identity is never a
 /// compatibility carrier for a legacy operation identifier.
@@ -112,7 +112,7 @@ impl fmt::Display for LakePublicationFamily {
     }
 }
 
-/// The only terminal knowledge states a caller may expose for a dispatched
+/// The only terminal knowledge states a caller may expose for a sent
 /// lake publication. `CommitUnknown` never grants a follow-up mutation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum LakePublicationDisposition {

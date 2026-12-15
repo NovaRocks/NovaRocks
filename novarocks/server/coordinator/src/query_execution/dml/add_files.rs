@@ -37,7 +37,7 @@ use novarocks_failure_types::{
 };
 
 use crate::connector::data_mutation::{
-    CompletedDataMutation, DataMutationDispatchState, DataMutationIntent, DataMutationSession,
+    CompletedDataMutation, DataMutationIntent, DataMutationSendState, DataMutationSession,
     KnownUncommittedDataMutation, ResolvedDataMutation,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
@@ -129,9 +129,9 @@ fn authored_procedure_detail(error: &ConnectorError) -> Option<&str> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AddFilesDispatchState {
-    ConfirmedNotDispatched,
-    PossiblyDispatched,
+pub enum AddFilesSendState {
+    ConfirmedNotSent,
+    PossiblySent,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -139,7 +139,7 @@ pub enum AddFilesPlanError {
     KnownUncommitted(AddFilesFailure),
     ContractFailure {
         failure: AddFilesFailure,
-        dispatch: AddFilesDispatchState,
+        send_state: AddFilesSendState,
     },
 }
 
@@ -229,7 +229,7 @@ pub enum AddFilesOutcome {
     },
     ContractFailure {
         failure: AddFilesFailure,
-        dispatch: AddFilesDispatchState,
+        send_state: AddFilesSendState,
     },
 }
 
@@ -336,7 +336,7 @@ impl AddFilesEngine for DmlExecutionKernel {
             plan.try_to_wire_v1()
                 .map_err(|error| AddFilesPlanError::ContractFailure {
                     failure: AddFilesFailure::from_connector(error),
-                    dispatch: AddFilesDispatchState::ConfirmedNotDispatched,
+                    send_state: AddFilesSendState::ConfirmedNotSent,
                 })?;
         let facts = AddFilesPlanFacts {
             catalog: target.catalog,
@@ -395,7 +395,7 @@ impl AddFilesEngine for DmlExecutionKernel {
                 return contract_outcome(
                     ConnectorErrorKind::CorruptData,
                     "ADD FILES evidence digest or schema version does not match its wire bytes",
-                    AddFilesDispatchState::ConfirmedNotDispatched,
+                    AddFilesSendState::ConfirmedNotSent,
                 );
             }
             Err(error) => return project_contract_error(error, false),
@@ -422,7 +422,7 @@ fn downcast_prepared(
             contract_outcome(
                 ConnectorErrorKind::InvalidRequest,
                 "foreign ADD FILES prepared handle",
-                AddFilesDispatchState::ConfirmedNotDispatched,
+                AddFilesSendState::ConfirmedNotSent,
             )
         })
 }
@@ -431,7 +431,7 @@ fn poisoned_session() -> AddFilesOutcome {
     contract_outcome(
         ConnectorErrorKind::Internal,
         "ADD FILES prepared session lock is poisoned",
-        AddFilesDispatchState::ConfirmedNotDispatched,
+        AddFilesSendState::ConfirmedNotSent,
     )
 }
 
@@ -451,19 +451,19 @@ fn project_plan_error(outcome: ResolvedDataMutation) -> AddFilesPlanError {
         ResolvedDataMutation::KnownUncommitted { failure, cleanup } => {
             AddFilesPlanError::KnownUncommitted(project_uncommitted(failure, cleanup))
         }
-        ResolvedDataMutation::ContractFailure { error, dispatch } => {
+        ResolvedDataMutation::ContractFailure { error, send_state } => {
             AddFilesPlanError::ContractFailure {
                 failure: AddFilesFailure::from_connector(error),
-                dispatch: project_dispatch(dispatch),
+                send_state: project_send_state(send_state),
             }
         }
         ResolvedDataMutation::KnownCommitted(_) | ResolvedDataMutation::CommitUnknown { .. } => {
             AddFilesPlanError::ContractFailure {
                 failure: AddFilesFailure::from_connector(ConnectorError::new(
                     ConnectorErrorKind::Internal,
-                    "ADD FILES planning returned a post-dispatch outcome",
+                    "ADD FILES planning returned a post-send outcome",
                 )),
-                dispatch: AddFilesDispatchState::ConfirmedNotDispatched,
+                send_state: AddFilesSendState::ConfirmedNotSent,
             }
         }
     }
@@ -490,10 +490,10 @@ fn project_outcome(outcome: ResolvedDataMutation) -> AddFilesOutcome {
                 Err(error) => project_contract_error(error, true),
             }
         }
-        ResolvedDataMutation::ContractFailure { error, dispatch } => {
+        ResolvedDataMutation::ContractFailure { error, send_state } => {
             AddFilesOutcome::ContractFailure {
                 failure: AddFilesFailure::from_connector(error),
-                dispatch: project_dispatch(dispatch),
+                send_state: project_send_state(send_state),
             }
         }
     }
@@ -571,22 +571,20 @@ fn project_mutation_failure(failure: ConnectorMutationFailure) -> AddFilesFailur
     AddFilesFailure { cause, interrupted }
 }
 
-fn project_dispatch(dispatch: DataMutationDispatchState) -> AddFilesDispatchState {
-    match dispatch {
-        DataMutationDispatchState::ConfirmedNotDispatched => {
-            AddFilesDispatchState::ConfirmedNotDispatched
-        }
-        DataMutationDispatchState::PossiblyDispatched => AddFilesDispatchState::PossiblyDispatched,
+fn project_send_state(send_state: DataMutationSendState) -> AddFilesSendState {
+    match send_state {
+        DataMutationSendState::ConfirmedNotSent => AddFilesSendState::ConfirmedNotSent,
+        DataMutationSendState::PossiblySent => AddFilesSendState::PossiblySent,
     }
 }
 
-fn project_contract_error(error: ConnectorError, possibly_dispatched: bool) -> AddFilesOutcome {
+fn project_contract_error(error: ConnectorError, possibly_sent: bool) -> AddFilesOutcome {
     AddFilesOutcome::ContractFailure {
         failure: AddFilesFailure::from_connector(error),
-        dispatch: if possibly_dispatched {
-            AddFilesDispatchState::PossiblyDispatched
+        send_state: if possibly_sent {
+            AddFilesSendState::PossiblySent
         } else {
-            AddFilesDispatchState::ConfirmedNotDispatched
+            AddFilesSendState::ConfirmedNotSent
         },
     }
 }
@@ -594,11 +592,11 @@ fn project_contract_error(error: ConnectorError, possibly_dispatched: bool) -> A
 fn contract_outcome(
     kind: ConnectorErrorKind,
     message: impl Into<String>,
-    dispatch: AddFilesDispatchState,
+    send_state: AddFilesSendState,
 ) -> AddFilesOutcome {
     AddFilesOutcome::ContractFailure {
         failure: AddFilesFailure::from_connector(ConnectorError::new(kind, message)),
-        dispatch,
+        send_state,
     }
 }
 
@@ -621,18 +619,18 @@ mod tests {
     }
 
     #[test]
-    fn failed_plan_wire_is_pre_dispatch_contract_failure() {
+    fn failed_plan_wire_is_pre_send_contract_failure() {
         let error = project_plan_error(ResolvedDataMutation::ContractFailure {
             error: ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
                 "ADD FILES plan could not be encoded",
             ),
-            dispatch: DataMutationDispatchState::ConfirmedNotDispatched,
+            send_state: DataMutationSendState::ConfirmedNotSent,
         });
         assert!(matches!(
             error,
             AddFilesPlanError::ContractFailure {
-                dispatch: AddFilesDispatchState::ConfirmedNotDispatched,
+                send_state: AddFilesSendState::ConfirmedNotSent,
                 ..
             }
         ));

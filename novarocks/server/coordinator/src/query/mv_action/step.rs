@@ -979,7 +979,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         );
                         return Poll::Ready(());
                     }
-                    if let Err(error) = source.mark_dispatched() {
+                    if let Err(error) = source.mark_send_possible() {
                         self.execution.reject_execution(error);
                         return Poll::Ready(());
                     }

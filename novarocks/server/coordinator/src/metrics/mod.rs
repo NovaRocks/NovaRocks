@@ -614,7 +614,7 @@ mod tests {
     fn coordinator_registry_renders_dml_publication_collectors() {
         dml_publication::observe_terminal(
             novarocks_connector_types::LakePublicationFamily::Ctas,
-            crate::dml::attempt::DmlPublicationPhase::DispatchPossible,
+            crate::dml::attempt::DmlPublicationPhase::PublicationPossible,
             novarocks_connector_types::LakePublicationDisposition::KnownCommitted,
             crate::dml::attempt::DmlPublicationFinalization::Failed,
         );
@@ -631,7 +631,7 @@ mod tests {
                 line.starts_with("novarocks_dml_publication_terminal_total")
                     && line.contains("family=\"ctas\"")
                     && line.contains("finalization=\"failed\"")
-                    && line.contains("phase=\"dispatch_possible\"")
+                    && line.contains("phase=\"publication_possible\"")
                     && line.contains("disposition=\"known_committed\"")
             })
             .expect("rendered CTAS finalization-failure metric");
