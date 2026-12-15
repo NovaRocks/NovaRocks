@@ -94,7 +94,8 @@ pub trait Output: RowOutput + Sized {
     const TEXT: bool = false;
 
     fn validate_sources(
-        _: &ScalarCallContract,
+        _: &[FunctionArgumentType],
+        _: &FunctionValueType,
         _: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
         Ok(())
@@ -193,6 +194,33 @@ pub(super) fn next_argument<'batch>(
     Ok(next)
 }
 
+pub(super) fn validate_layout<F: Body>(
+    inputs: &[FunctionArgumentType],
+    result: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    let mut types = inputs.iter().filter_map(|ty| match ty {
+        FunctionArgumentType::Value(value) => Some(value),
+        _ => None,
+    });
+    F::Inputs::validate(&mut types, work)?;
+    if types.next().is_some() {
+        return Err(invalid(
+            "row function does not consume every exact argument",
+        ));
+    }
+    F::Output::validate(result)?;
+    F::Output::validate_sources(inputs, result, work)?;
+    if F::PREFLIGHT != TextPreflight::None
+        && (!F::Output::TEXT || !matches!(result.data_type(), DataType::Utf8 | DataType::Utf8View))
+    {
+        return Err(invalid(
+            "row text preflight requires a Utf8 or Utf8View writer",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn prepare<F: Body>(
     body: Arc<F>,
     contract: Arc<ScalarCallContract>,
@@ -213,27 +241,11 @@ pub(super) fn prepare<F: Body>(
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(compile_failure)?;
-    let mut types = contract.value_argument_types();
-    F::Inputs::validate(&mut types, &mut work)?;
-    if types.next().is_some() {
-        return Err(invalid(
-            "row function does not consume every exact argument",
-        ));
-    }
-    drop(types);
-    F::Output::validate(contract.result_type())?;
-    F::Output::validate_sources(&contract, &mut work)?;
-    if F::PREFLIGHT != TextPreflight::None
-        && (!F::Output::TEXT
-            || !matches!(
-                contract.result_type().data_type(),
-                DataType::Utf8 | DataType::Utf8View
-            ))
-    {
-        return Err(invalid(
-            "row text preflight requires a Utf8 or Utf8View writer",
-        ));
-    }
+    validate_layout::<F>(
+        &contract.selected().argument_types[..contract.value_argument_types().len()],
+        contract.result_type(),
+        &mut work,
+    )?;
     work.flush().map_err(compile_failure)?;
     let state = body.prepare(&contract, request, control)?;
     if F::Inputs::COMPARISON != body.comparison(&state).is_some() {

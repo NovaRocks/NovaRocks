@@ -57,6 +57,28 @@ pub(super) fn catalogue(
         row_error,
         FunctionInstanceState::None,
         RowKernelFactory::new(body),
+        None,
+    )
+}
+
+pub(super) fn text_catalogue(
+    null_behavior: FunctionNullBehavior,
+    row_error: FunctionIntrinsicRowError,
+    body: impl RowFunction,
+) -> PureEngineFunctionCatalog {
+    // This fixture explicitly requests the input layout, including offsets.
+    factory_catalogue(
+        Signature::new(vec![TypeSpec::AnyType], TypeSpec::Utf8),
+        null_behavior,
+        row_error,
+        FunctionInstanceState::None,
+        RowKernelFactory::new(body),
+        Some(|_, _, _| {
+            Ok(novarocks_functions::authoring::ScalarResultType::Argument {
+                index: 0,
+                nullable: true,
+            })
+        }),
     )
 }
 
@@ -66,6 +88,7 @@ fn factory_catalogue(
     row_error: FunctionIntrinsicRowError,
     instance_state: FunctionInstanceState,
     factory: RowKernelFactory,
+    result_type: Option<novarocks_functions::authoring::ResultTypeHook>,
 ) -> PureEngineFunctionCatalog {
     let stateful = instance_state == FunctionInstanceState::ScalarInstance;
     let effects = FunctionEffectDeclaration {
@@ -96,7 +119,7 @@ fn factory_catalogue(
             effects,
             implementation_id: PureImplementationId::try_new("test/row-body/v1").unwrap(),
             support_version: "test-v1",
-            result_type: None,
+            result_type,
             static_row_error: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(factory),
@@ -488,6 +511,7 @@ fn counter_catalogue() -> PureEngineFunctionCatalog {
         FunctionIntrinsicRowError::MayRaise,
         FunctionInstanceState::ScalarInstance,
         RowKernelFactory::stateful(Counter),
+        None,
     )
 }
 
@@ -945,6 +969,7 @@ fn pair_catalogue() -> PureEngineFunctionCatalog {
         FunctionIntrinsicRowError::MayRaise,
         FunctionInstanceState::None,
         RowKernelFactory::comparison(PairEquality),
+        None,
     )
 }
 

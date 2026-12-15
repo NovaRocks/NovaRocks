@@ -135,7 +135,15 @@ fn split_selected_compact_and_scalar_origins_use_demanded_addresses_only() {
     let left = Arc::new(StringArray::from(vec![Some("é中"), None])) as ArrayRef;
     let right = Arc::new(StringArray::from(vec![Some("中"), Some("中")])) as ArrayRef;
     let expected = evaluate_required(&left, &right).unwrap();
-    assert_eq!(out.values().to_data(), expected.to_data());
+    let view = DataType::List(Arc::new(arrow_schema::Field::new_list_field(
+        DataType::Utf8View,
+        true,
+    )));
+    assert_eq!(out.values().data_type(), &view);
+    assert_eq!(
+        out.values().to_data(),
+        arrow_cast::cast(&expected, &view).unwrap().to_data()
+    );
     assert!(out.errors().is_empty());
     let source = Arc::new(StringArray::from(vec![
         "inactive", "a:b", "inactive", "c:d",
@@ -159,8 +167,10 @@ fn split_selected_compact_and_scalar_origins_use_demanded_addresses_only() {
     ] {
         let a = list.value(i);
         assert_eq!(
-            a.as_any().downcast_ref::<StringArray>().unwrap(),
-            &StringArray::from(want)
+            a.as_any()
+                .downcast_ref::<arrow_array::StringViewArray>()
+                .unwrap(),
+            &arrow_array::StringViewArray::from(want)
         );
     }
 }

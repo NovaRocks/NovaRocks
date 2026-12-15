@@ -1443,3 +1443,149 @@ fn signed_text_profile_does_not_enable_other_scalar_text_families() {
         ));
     }
 }
+
+#[test]
+fn array_common_projects_sliced_rows_and_only_reachable_leaf_values_across_both_list_widths() {
+    use arrow_array::{LargeListArray, LargeStringArray, StringViewArray, StructArray};
+    let source_field = Arc::new(Field::new("name", DataType::LargeUtf8, true));
+    let target_field = Arc::new(Field::new("name", DataType::Utf8View, true));
+    let source = ty(
+        DataType::Struct(vec![source_field.clone()].into()),
+        true,
+        true,
+        "source",
+    );
+    let target = FunctionValueType::new(
+        DataType::LargeList(Arc::new(Field::new(
+            "element",
+            DataType::Struct(vec![target_field].into()),
+            true,
+        ))),
+        true,
+    );
+    let rows = StructArray::new(
+        vec![source_field].into(),
+        vec![Arc::new(LargeStringArray::from(vec![
+            Some("outside slice"),
+            Some("visible long UTF-8 水"),
+            Some("null struct"),
+            None,
+            Some("null parent"),
+            Some("not selected"),
+            Some("last"),
+        ]))],
+        Some(NullBuffer::from(vec![
+            true, true, false, true, true, true, true,
+        ])),
+    );
+    let input = list(
+        &source,
+        Arc::new(rows),
+        &[0, 1, 4, 5, 6, 7],
+        Some(&[true, true, false, true, true]),
+    )
+    .slice(1, 4);
+    let project = |from, to| {
+        PreparedCastRecipe::prepare_array_common_coercion(from, to, crate::binding_test_control())
+            .unwrap()
+    };
+    let forward = evaluate(
+        &project(&source, &target),
+        &input,
+        Selection::try_sparse(4, &[0, 1, 3]).unwrap(),
+    );
+    assert!(forward.errors().is_empty());
+    assert_eq!(forward.values().data_type(), target.data_type());
+    let list = forward
+        .values()
+        .as_any()
+        .downcast_ref::<LargeListArray>()
+        .unwrap();
+    assert_eq!(list.value_offsets(), &[0, 3, 3, 4]);
+    assert!(list.is_null(1));
+    let rows = list
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    assert!(rows.is_null(1));
+    let strings = rows
+        .column(0)
+        .as_any()
+        .downcast_ref::<StringViewArray>()
+        .unwrap();
+    assert_eq!(strings.value(0), "visible long UTF-8 水");
+    assert!(strings.is_null(2));
+    assert_eq!(strings.value(3), "last");
+    let reverse = evaluate(
+        &project(&target, &source),
+        forward.values(),
+        Selection::all(3),
+    );
+    assert!(reverse.errors().is_empty());
+    assert_eq!(reverse.values().data_type(), source.data_type());
+    let list = reverse
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert_eq!(list.value_offsets(), &[0, 3, 3, 4]);
+    assert!(list.is_null(1));
+    let rows = list
+        .values()
+        .as_any()
+        .downcast_ref::<StructArray>()
+        .unwrap();
+    let strings = rows
+        .column(0)
+        .as_any()
+        .downcast_ref::<LargeStringArray>()
+        .unwrap();
+    assert_eq!(strings.value(0), "visible long UTF-8 水");
+    assert!(rows.is_null(1));
+    assert!(strings.is_null(2));
+    assert_eq!(strings.value(3), "last");
+}
+
+#[test]
+fn narrowing_list_offsets_checks_selected_reachable_geometry_before_child_work() {
+    use arrow_array::{LargeListArray, NullArray};
+    use novarocks_failure_types::RepresentationBoundary;
+    let length = i64::from(i32::MAX) + 1;
+    let field = Arc::new(Field::new("item", DataType::Null, true));
+    let input: ArrayRef = Arc::new(LargeListArray::new(
+        field.clone(),
+        OffsetBuffer::new(ScalarBuffer::from(vec![0i64, length, length, length * 2])),
+        Arc::new(NullArray::new((length * 2) as usize)),
+        Some(NullBuffer::from(vec![false, true, true])),
+    ));
+    let source = FunctionValueType::new(DataType::LargeList(field.clone()), true);
+    let target = FunctionValueType::new(DataType::List(field), true);
+    let r = PreparedCastRecipe::prepare_array_common_coercion(
+        &source,
+        &target,
+        crate::binding_test_control(),
+    )
+    .unwrap();
+    let visible = evaluate(&r, &input, Selection::try_sparse(3, &[0, 1]).unwrap());
+    let result = visible
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert_eq!(result.value_offsets(), &[0, 0, 0]);
+    assert!(result.is_null(0));
+    assert!(result.is_valid(1));
+    let Err(error) = r.evaluate_selected(
+        EvaluatedArgument::Column(&input),
+        Selection::all(3),
+        &[],
+        &Control::default(),
+    ) else {
+        panic!("expected an oversized list element count")
+    };
+    let fact = error.failure_fact();
+    let extent = fact.representation().unwrap();
+    assert_eq!(extent.boundary, RepresentationBoundary::MinimumUnit);
+    assert_eq!(extent.required, Some(length as u64));
+}

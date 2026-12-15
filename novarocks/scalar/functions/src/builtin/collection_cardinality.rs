@@ -24,12 +24,26 @@ use crate::{
     kernel_control::{internal, invalid},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ListArray, MapArray};
+use arrow_array::{Array, LargeListArray, ListArray, MapArray};
 use arrow_schema::DataType;
 use novarocks_scalar_types::ValueLogicalType;
 
+enum Offsets<'a> {
+    Small(&'a [i32]),
+    Large(&'a [i64]),
+}
+
+impl Offsets<'_> {
+    fn get(&self, index: usize) -> Option<i64> {
+        match self {
+            Self::Small(values) => values.get(index).copied().map(i64::from),
+            Self::Large(values) => values.get(index).copied(),
+        }
+    }
+}
+
 struct CollectionOffsets<'a> {
-    offsets: &'a [i32],
+    offsets: Offsets<'a>,
     children: usize,
 }
 
@@ -51,7 +65,19 @@ fn checked_input<'a>(
                 internal("cardinality exact List source has a foreign carrier class")
             })?;
             Ok(CollectionOffsets {
-                offsets: list.value_offsets(),
+                offsets: Offsets::Small(list.value_offsets()),
+                children: list.values().len(),
+            })
+        }
+        DataType::LargeList(_) => {
+            let list = array
+                .as_any()
+                .downcast_ref::<LargeListArray>()
+                .ok_or_else(|| {
+                    internal("cardinality exact LargeList source has a foreign carrier class")
+                })?;
+            Ok(CollectionOffsets {
+                offsets: Offsets::Large(list.value_offsets()),
                 children: list.values().len(),
             })
         }
@@ -60,7 +86,7 @@ fn checked_input<'a>(
                 internal("cardinality exact Map source has a foreign carrier class")
             })?;
             Ok(CollectionOffsets {
-                offsets: map.value_offsets(),
+                offsets: Offsets::Small(map.value_offsets()),
                 children: map.entries().len(),
             })
         }
@@ -125,10 +151,7 @@ pub(super) fn evaluate_collection_cardinality<'a>(
                 if !source_null {
                     let next = row.checked_add(1);
                     let pair = next.and_then(|next| {
-                        Some((
-                            *collection.offsets.get(row)?,
-                            *collection.offsets.get(next)?,
-                        ))
+                        Some((collection.offsets.get(row)?, collection.offsets.get(next)?))
                     });
                     work.borrow_mut().step()?;
                     let (start, end) =
@@ -140,7 +163,7 @@ pub(super) fn evaluate_collection_cardinality<'a>(
                             "cardinality selected offsets violate the collection backing",
                         ));
                     }
-                    // Validated monotone, nonnegative i32 offsets prove the original subtraction is representable.
+                    // Validated monotone, nonnegative offsets prove the original subtraction is representable.
                 }
                 Ok(row)
             },

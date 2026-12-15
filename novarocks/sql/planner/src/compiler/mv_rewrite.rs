@@ -4923,7 +4923,7 @@ mod tests {
                 ],
                 vec![
                     field("sv", Int64, true),
-                    field("month", Utf8, true),
+                    field("month", arrow::datatypes::DataType::Utf8View, true),
                     field("k3", Int64, true),
                 ],
                 "SELECT SUM(a.v1) AS sv,substring(a.k4,1,7) AS month,a.k3 FROM iceberg.db.base a WHERE a.k2 = 'a' GROUP BY a.k3,substring(a.k4,1,7)",

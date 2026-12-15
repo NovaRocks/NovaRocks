@@ -103,7 +103,7 @@ pub fn array_constructor_result_with_construction<E>(
         )?
     };
     item = item.with_nullable_with_construction(true, storage.clone(), creation.observer())?;
-    list_result(&item, false, storage, &mut creation)
+    list_result(&item, false, false, storage, &mut creation)
 }
 
 /// Declare one List from an explicit complete child type. This shares the
@@ -116,7 +116,7 @@ pub fn list_value_type_with_construction<E>(
     observer: Option<&mut dyn FnMut(ValueConstructionRequest) -> Result<(), E>>,
 ) -> Result<FunctionValueType, ArrayCommonTypeFailure<E>> {
     let mut creation = ValueConstruction::new(observer);
-    list_result(child, nullable, storage, &mut creation)
+    list_result(child, nullable, false, storage, &mut creation)
 }
 
 fn pair<E>(
@@ -129,12 +129,6 @@ fn pair<E>(
     check_unknown(left)?;
     check_unknown(right)?;
     let nullable = left.nullable() || right.nullable();
-    if unknown(left) || unknown(right) {
-        let source = if unknown(left) { right } else { left };
-        return source
-            .with_nullable_with_construction(nullable, storage, creation.observer())
-            .map_err(Into::into);
-    }
     // Lists must visit their actual semantic children even when Arrow types
     // compare equal. An explicit JSON/String CAST exception is not a common rule.
     if matches!(
@@ -148,34 +142,35 @@ fn pair<E>(
             .child_at_with_construction(0, storage.clone(), creation.observer())?
             .ok_or_else(|| rule(ArrayCommonRuleFailure::MissingListChild))?;
         let child = pair(&a, &b, storage.clone(), creation)?;
-        if left
-            .same_physical_binding_ignoring_root_nullability_observed(right, || step(creation))?
+        if matches!(left.data_type(), DataType::List(_) | DataType::LargeList(_))
+            && matches!(
+                right.data_type(),
+                DataType::List(_) | DataType::LargeList(_)
+            )
         {
-            return left
-                .with_nullable_with_construction(nullable, storage, creation.observer())
-                .map_err(Into::into);
+            let large = matches!(left.data_type(), DataType::LargeList(_))
+                || matches!(right.data_type(), DataType::LargeList(_));
+            return list_result(&child, nullable, large, storage, creation);
         }
-        let (DataType::List(a_field), DataType::List(b_field)) =
-            (left.data_type(), right.data_type())
-        else {
-            return Err(rule(ArrayCommonRuleFailure::UnreviewedLayoutReconciliation));
-        };
-        // Source fields remain in their original source declarations. A new
-        // common layout has no authority to discard/reinterpret format facts.
-        if !a_field.metadata().is_empty()
-            || !b_field.metadata().is_empty()
-            || a_field.name() != b_field.name()
-        {
-            return Err(rule(ArrayCommonRuleFailure::UnreviewedLayoutReconciliation));
-        }
-        return list_result(&child, nullable, storage, creation);
     }
-    if left.same_physical_binding_ignoring_root_nullability_observed(right, || step(creation))? {
-        // Exact existing identity also preserves homogeneous row/map/temporal
-        // declarations. This is not an unreviewed heterogeneous promotion.
-        return left
-            .with_nullable_with_construction(nullable, storage, creation.observer())
-            .map_err(Into::into);
+    // Preserve the constructor's field-name and domain constraints. Common
+    // layout selection still visits every child, even on a singleton input.
+    if unknown(left)
+        || unknown(right)
+        || crate::function::typed_value::compatible(
+            left.value_type(),
+            right.value_type(),
+            crate::function::typed_value::Nullability::IgnoreAll,
+            &mut || step(creation),
+        )?
+    {
+        return crate::trino_common_type_with_construction(
+            left,
+            right,
+            storage,
+            creation.observer(),
+        )?
+        .ok_or_else(|| rule(ArrayCommonRuleFailure::UnreviewedLayoutReconciliation));
     }
     if [left, right]
         .into_iter()
@@ -195,7 +190,11 @@ fn pair<E>(
     if left.logical_type() != ValueLogicalType::Physical {
         return Err(rule(ArrayCommonRuleFailure::IncompatibleDomains));
     }
-    if varchar_leaf(left.value_type().kind()) && varchar_leaf(right.value_type().kind()) {
+    if varchar_leaf(left.value_type().kind()) && varchar_leaf(right.value_type().kind())
+        || matches!((left.value_type().kind(), right.value_type().kind()),
+            (ValueKind::Temporal(a), ValueKind::Temporal(b))
+                if a.is_lossless_widening_to(*b) || b.is_lossless_widening_to(*a))
+    {
         return crate::trino_common_type_with_construction(
             left,
             right,
@@ -224,6 +223,7 @@ fn pair<E>(
 fn list_result<E>(
     child: &FunctionValueType,
     nullable: bool,
+    large: bool,
     storage: ValueTypeStorageLifetime,
     creation: &mut ValueConstruction<'_, E>,
 ) -> Result<FunctionValueType, ArrayCommonTypeFailure<E>> {
@@ -234,7 +234,12 @@ fn list_result<E>(
     creation.name("item".len())?;
     let field = Field::new("item", child_carrier, child.nullable());
     creation.exact(|| crate::owned_resources::layout::arc_layout(Layout::new::<Field>()))?;
-    let carrier = DataType::List(Arc::new(field));
+    let field = Arc::new(field);
+    let carrier = if large {
+        DataType::LargeList(field)
+    } else {
+        DataType::List(field)
+    };
     let layout =
         ValueLayout::try_new_with_construction(&carrier, storage.clone(), creation.observer())?;
     let value = ValueTypeRef::try_new_with_construction(
@@ -336,9 +341,9 @@ pub fn array_common_coercion_types_valid_observed<E>(
         }
         if let (
             ValueKind::List(source_item),
-            DataType::List(source_field),
+            DataType::List(source_field) | DataType::LargeList(source_field),
             ValueKind::List(target_item),
-            DataType::List(target_field),
+            DataType::List(target_field) | DataType::LargeList(target_field),
         ) = (source.kind(), source_layout, target.kind(), target_layout)
         {
             return visit(
@@ -354,14 +359,17 @@ pub fn array_common_coercion_types_valid_observed<E>(
                 key: source_key,
                 value: source_value,
             },
-            DataType::Map(source_entry, _),
+            DataType::Map(source_entry, source_sorted),
             ValueKind::Map {
                 key: target_key,
                 value: target_value,
             },
-            DataType::Map(target_entry, _),
+            DataType::Map(target_entry, target_sorted),
         ) = (source.kind(), source_layout, target.kind(), target_layout)
         {
+            if source_sorted != target_sorted {
+                return Ok(false);
+            }
             let (DataType::Struct(source_fields), DataType::Struct(target_fields)) =
                 (source_entry.data_type(), target_entry.data_type())
             else {
@@ -429,11 +437,13 @@ pub fn array_common_coercion_types_valid_observed<E>(
         )? {
             return Ok(true);
         }
+        if source.kind().ordinary_byte_execution_layout().is_some()
+            && source.kind() == target.kind()
+        {
+            return Ok(true);
+        }
         if varchar_leaf(source.kind()) && varchar_leaf(target.kind()) {
-            return Ok(matches!(
-                (source_layout, target_layout),
-                (DataType::Utf8, DataType::Utf8) | (DataType::Utf8View, DataType::Utf8View)
-            ) && crate::trino_can_coerce_scalar(source.kind(), target.kind()));
+            return Ok(crate::trino_can_coerce_scalar(source.kind(), target.kind()));
         }
         if let (ValueKind::Temporal(source), ValueKind::Temporal(target)) =
             (source.kind(), target.kind())

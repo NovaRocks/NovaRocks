@@ -19,7 +19,7 @@ use super::super::unit_source::UnitDefinitions;
 use super::*;
 use crate::compiler::SqlFunctionCatalog;
 use arrow::{
-    array::{Array, StringArray},
+    array::{Array, StringViewArray},
     datatypes::{DataType, Field},
 };
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
@@ -311,7 +311,7 @@ fn prefixes(
 fn scalar_requests_actual_lower_coalesce_if_preserve_order_repetition_sparse_ids_and_same_selected_arc()
  {
     let catalog = build_builtin_engine_function_catalog().unwrap();
-    let text = ty(DataType::Utf8, true);
+    let text = ty(DataType::Utf8View, true);
     let boolean = ty(DataType::Boolean, true);
     // The accepted unit contract assigns dense ExprIds. Sparse external value
     // identities remain distinct from those local definition addresses.
@@ -391,12 +391,12 @@ fn scalar_requests_actual_lower_coalesce_if_preserve_order_repetition_sparse_ids
 }
 
 fn string_pool() -> (ConstantPools, ConstantPool, FunctionValueType) {
-    let source_type = ty(DataType::Utf8, true);
+    let source_type = ty(DataType::Utf8View, true);
     let field = Arc::new(
-        Field::new("source text", DataType::Utf8, true)
+        Field::new("source text", DataType::Utf8View, true)
             .with_metadata(HashMap::from([("provider.field-id".into(), "71".into())])),
     );
-    let array = StringArray::from(vec![Some("unused"), Some("Chosen"), None, Some("tail")]);
+    let array = StringViewArray::from(vec![Some("unused"), Some("Chosen"), None, Some("tail")]);
     let pool = ConstantPool::try_new(
         field,
         source_type.clone(),
@@ -464,11 +464,11 @@ fn scalar_requests_checked_constants_keep_nonzero_ordinal_typed_null_original_fi
     prefixes(&fixture, &pools, true, false);
     let wrong = vec![node(
         0,
-        ty(DataType::Utf8, false),
+        ty(DataType::Utf8View, false),
         ExprKind::Constant(reference(2)),
     )];
     let bad = call(
-        binding(&catalog, "lower", &[ty(DataType::Utf8, false)]),
+        binding(&catalog, "lower", &[ty(DataType::Utf8View, false)]),
         &[0],
     );
     let wrong_fixture = RequestFixture::new(&wrong, bad);
@@ -934,9 +934,9 @@ fn scalar_requests_every_small_source_and_installed_owner_callback_preserves_ori
 #[test]
 fn scalar_requests_wide_actual_values_and_exact_4096_boundary_preserve_count_and_source_order() {
     let catalog = build_builtin_engine_function_catalog().unwrap();
-    let text = ty(DataType::Utf8, true);
+    let text = ty(DataType::Utf8View, true);
     let nodes: Vec<_> = (0..320)
-        .map(|id| value(id, ty(DataType::Utf8, id % 2 == 0)))
+        .map(|id| value(id, ty(DataType::Utf8View, id % 2 == 0)))
         .collect();
     let expressions = nodes;
     let ids: Vec<u32> = (0..320).rev().collect();

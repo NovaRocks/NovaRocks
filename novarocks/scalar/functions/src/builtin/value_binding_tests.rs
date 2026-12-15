@@ -703,10 +703,10 @@ fn array_literal_and_sortby_preserve_complete_json_child_identity() {
         value(physical(DataType::Utf8)),
         value(physical(DataType::Utf8)),
     ];
-    let text_literal = resolve("__array_literal", FunctionKind::Scalar, &strings);
+    let text_literal = resolve_with_materialized_assignments("__array_literal", &strings);
     assert_eq!(
         output(&text_literal).data_type(),
-        &DataType::List(Arc::new(Field::new("item", DataType::Utf8, true)))
+        &DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true)))
     );
     assert_eq!(
         output(&text_literal).child_at(0).unwrap().logical_type(),
@@ -718,7 +718,7 @@ fn array_literal_and_sortby_preserve_complete_json_child_identity() {
             .selected
             .argument_types
             .iter()
-            .all(|argument| argument == &FunctionArgumentType::Value(physical(DataType::Utf8)))
+            .all(|argument| argument == &FunctionArgumentType::Value(physical(DataType::Utf8View)))
     );
     assert!(
         catalog

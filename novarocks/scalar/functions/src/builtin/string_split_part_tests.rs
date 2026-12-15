@@ -95,7 +95,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -186,7 +186,7 @@ fn split_part_exact_profile_preserves_empty_delimiter_unicode_and_row_errors() {
     let values = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),
@@ -576,7 +576,7 @@ fn string_split_part_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -696,7 +696,8 @@ fn string_split_part_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_
         );
         assert!(std::ptr::eq(canonical.selected(), selected.as_ref()));
         let mut forged = (*selected).clone();
-        forged.result_type = FunctionResultType::Scalar(source(false));
+        forged.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false));
         assert!(
             owner
                 .validate_selected(&forged, request, crate::binding_test_control())
@@ -954,7 +955,7 @@ fn string_split_part_constant_null_is_deferred_and_no_unrelated_string_size_cap_
     let result = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert!(!result.is_null(0));
     assert_eq!(result.value(0).as_bytes(), large.as_bytes());

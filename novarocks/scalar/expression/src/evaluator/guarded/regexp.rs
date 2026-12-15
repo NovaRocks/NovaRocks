@@ -15,10 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Ordered arguments and original-row attribution for F10.
+//! Ordered arguments and original-row attribution for ordered regexp calls.
 use super::*;
-use arrow::array::{Int32Array, Int64Array, StringArray, StringViewArray};
-use novarocks_functions::{PreparedRegexp, RegexpArgument, ScalarInvocationActivation};
+use novarocks_functions::{PreparedRegexp, RegexpArgument, RegexpText, ScalarInvocationActivation};
 
 pub(super) use novarocks_scalar_types::ORDERED_REGEXP_PATTERN_ORDINAL as PATTERN_ORDINAL;
 
@@ -77,37 +76,6 @@ impl OwnedValue {
     }
 }
 
-fn text(array: &ArrayRef, row: usize) -> Result<&str, KernelFailure> {
-    match array.data_type() {
-        DataType::Utf8 => array
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .map(|values| values.value(row)),
-        DataType::Utf8View => array
-            .as_any()
-            .downcast_ref::<StringViewArray>()
-            .map(|values| values.value(row)),
-        _ => None,
-    }
-    .ok_or_else(|| invalid("ordered regexp text argument differs from its checked carrier"))
-}
-
-fn operand(array: &ArrayRef, row: usize) -> Result<RegexpArgument<'_>, KernelFailure> {
-    match array.data_type() {
-        DataType::Int32 => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .map(|values| RegexpArgument::Integer(values.value(row))),
-        DataType::Int64 => array
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .map(|values| RegexpArgument::Bigint(values.value(row))),
-        DataType::Utf8 | DataType::Utf8View => return text(array, row).map(RegexpArgument::Text),
-        _ => None,
-    }
-    .ok_or_else(|| invalid("ordered regexp late argument differs from its checked carrier"))
-}
-
 pub(super) fn pattern_ordinals<K>(
     frame: &Frame<K>,
     work: &mut Work<'_, '_, impl Sized>,
@@ -162,7 +130,7 @@ impl TreeDriver<'_, '_> {
         for (ordinal, &row) in rows.iter().enumerate() {
             work.flush()?;
             let source = match source.value.selected_cell(ordinal, row)? {
-                Cell::Value(array, index) => text(array, index)?,
+                Cell::Value(array, index) => RegexpText::try_new(array, index)?,
                 cell => {
                     if let Cell::Error(error) = cell {
                         errors.push(error.with_selected_ordinal(ordinal));
@@ -177,7 +145,7 @@ impl TreeDriver<'_, '_> {
             let cell = pattern.value.selected_cell(pattern_index, row)?;
             pattern_index += 1;
             let pattern = match cell {
-                Cell::Value(array, index) => text(array, index)?,
+                Cell::Value(array, index) => RegexpText::try_new(array, index)?,
                 cell => {
                     if let Cell::Error(error) = cell {
                         errors.push(error.with_selected_ordinal(ordinal));
@@ -222,7 +190,7 @@ impl TreeDriver<'_, '_> {
                 }
             }
             if terminal {
-                batch.null(work.control)?;
+                compiled.skip(work.control)?;
                 continue;
             }
             let mut values = [RegexpArgument::Integer(0); 2];
@@ -230,10 +198,10 @@ impl TreeDriver<'_, '_> {
                 let Cell::Value(array, index) = value.selected_cell(0, row)? else {
                     return Err(internal("ordered regexp lost a successful late argument").into());
                 };
-                *slot = operand(array, index)?;
+                *slot = RegexpArgument::try_new(array, index)?;
             }
             work.flush()?;
-            if let Some(error) = compiled.evaluate(ordinal, source, &values[..len], work.control)? {
+            if let Some(error) = compiled.evaluate(source, &values[..len], work.control)? {
                 errors.push(error);
             }
         }

@@ -123,7 +123,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -171,7 +171,10 @@ fn string_url_encode_actual_profiles_preserve_independent_byte_percent_case_and_
             ] {
                 let prepared =
                     prepared_for_test_with_policy(name, &source(nullable), policy).unwrap();
-                assert_eq!(prepared.contract().result_type(), &source(nullable));
+                assert_eq!(
+                    prepared.contract().result_type(),
+                    &FunctionValueType::new(DataType::Utf8View, nullable)
+                );
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
                 let arguments = [EvaluatedArgument::Column(&array)];
@@ -508,7 +511,7 @@ fn string_url_encode_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(false))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -608,7 +611,8 @@ fn string_url_encode_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_
         );
         assert!(std::ptr::eq(canonical.selected(), selected.as_ref()));
         let mut forged = (*selected).clone();
-        forged.result_type = FunctionResultType::Scalar(source(true));
+        forged.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true));
         assert!(
             owner
                 .validate_selected(&forged, request, crate::binding_test_control())
@@ -637,7 +641,11 @@ fn string_url_encode_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_
                 .prepare_scalar(stale, canonical.clone(), crate::binding_test_control())
                 .is_err()
         );
-        assert_eq!(fresh.prepared().instance_retained_upper_bound(), 0);
+        let instance = fresh.prepared().create_instance().unwrap();
+        assert_eq!(
+            fresh.prepared().instance_retained_upper_bound(),
+            instance.retained_bytes()
+        );
         stale = input;
         stale.context = novarocks_scalar_types::ExpressionEffectContext {
             use_id: ExpressionUseId::new(999),

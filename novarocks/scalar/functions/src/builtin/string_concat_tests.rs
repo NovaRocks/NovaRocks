@@ -112,7 +112,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -160,7 +160,10 @@ fn string_concat_variadic_unicode_null_and_policy_oracles_preserve_actual_minimu
                 let array = strings(vec![Some("é👩‍💻\0"), Some("")]);
                 let types = vec![source(nullable); count];
                 let prepared = prepared_for_test_with_policy("concat", &types, policy).unwrap();
-                assert_eq!(prepared.contract().result_type(), &source(true));
+                assert_eq!(
+                    prepared.contract().result_type(),
+                    &FunctionValueType::new(DataType::Utf8View, true)
+                );
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
                 let arguments = vec![EvaluatedArgument::Column(&array); count];
@@ -300,7 +303,7 @@ fn string_concat_raises_typed_row_errors_beyond_the_one_mib_limit() {
     let values = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert_eq!(values.value(0), at);
     assert!(!values.is_null(0));
@@ -503,7 +506,7 @@ fn string_concat_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -615,7 +618,8 @@ fn string_concat_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
         );
         assert!(std::ptr::eq(canonical.selected(), selected.as_ref()));
         let mut forged = (*selected).clone();
-        forged.result_type = FunctionResultType::Scalar(source(false));
+        forged.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false));
         assert!(
             owner
                 .validate_selected(&forged, request, crate::binding_test_control())
@@ -642,7 +646,11 @@ fn string_concat_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stal
                 .validate_selected(&old_selected, request, crate::binding_test_control())
                 .is_err()
         );
-        assert_eq!(fresh.prepared().instance_retained_upper_bound(), 0);
+        let instance = fresh.prepared().create_instance().unwrap();
+        assert_eq!(
+            fresh.prepared().instance_retained_upper_bound(),
+            instance.retained_bytes()
+        );
         let foreign_id = crate::FunctionId::try_new("builtin.scalar/trim/v1").unwrap();
         let mut foreign = input;
         foreign.function_id = &foreign_id;
@@ -790,7 +798,7 @@ fn string_concat_complete_success_traces_and_bounded_all_seven_causes() {
             let actual = result
                 .values()
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<arrow_array::StringViewArray>()
                 .unwrap()
                 .iter()
                 .collect::<Vec<_>>();
@@ -845,17 +853,17 @@ fn string_concat_complete_success_traces_and_bounded_all_seven_causes() {
 #[test]
 fn scalar_broadcast_differential_for_variadic_array_concat() {
     use crate::builtin::array_invocation_test_support::assert_scalar_broadcast_equivalent;
-    use arrow_array::{ListArray, StringArray, StructArray};
+    use arrow_array::{ListArray, StringViewArray, StructArray};
     use arrow_buffer::OffsetBuffer;
 
-    let child: ArrayRef = Arc::new(StringArray::from(vec![
+    let child: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some("a"),
         None,
         Some("中🙂"),
         Some("b"),
     ]));
     let row_child: ArrayRef = Arc::new(StructArray::new(
-        vec![Field::new("label", DataType::Utf8, true)].into(),
+        vec![Field::new("label", DataType::Utf8View, true)].into(),
         vec![child.clone()],
         None,
     ));

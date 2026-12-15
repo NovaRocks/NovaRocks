@@ -23,7 +23,7 @@ use arrow_array::ArrayRef;
 use novarocks_scalar_types::CompileCheckpoints;
 
 use crate::{
-    EvaluatedArgument, FunctionValueType, KernelFailure, RowDataError, ScalarCallContract,
+    EvaluatedArgument, FunctionArgumentType, FunctionValueType, KernelFailure, RowDataError,
     ScalarCallInput,
     control_values::{AssemblyPlan, assemble_values},
     kernel_control::{compile_failure, invalid},
@@ -264,15 +264,18 @@ impl Output for ValueRef {
     }
 
     fn validate_sources(
-        contract: &ScalarCallContract,
+        inputs: &[FunctionArgumentType],
+        result: &FunctionValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure> {
-        for ty in contract.value_argument_types() {
+        for input in inputs {
+            let FunctionArgumentType::Value(ty) = input else {
+                return Err(invalid("selected source is not a value"));
+            };
             work.step().map_err(compile_failure)?;
-            if !ty.same_physical_binding_ignoring_root_nullability_observed(
-                contract.result_type(),
-                || work.step().map_err(compile_failure),
-            )? {
+            if !ty.same_physical_binding_ignoring_root_nullability_observed(result, || {
+                work.step().map_err(compile_failure)
+            })? {
                 return Err(invalid(
                     "selected source differs from the bound result domain",
                 ));

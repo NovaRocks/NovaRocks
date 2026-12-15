@@ -413,9 +413,8 @@ pub(super) fn validate_profile(
     }
     let target = contract.result_type();
     step()?;
-    // Both sources were checked above against the original Physical Utf8
-    // profile. Borrow that complete declaration for the canonical item; do
-    // not allocate a Field/name only to compare the result's immutable layout.
+    // The item has the first argument's VARCHAR width and the ordinary
+    // output layout, independently of the input reader's offset width.
     let FunctionArgumentType::Value(source) = &types[0] else {
         unreachable!("checked split value argument")
     };
@@ -430,12 +429,8 @@ pub(super) fn validate_profile(
                 } else if let Some(child) = target.typed_binding().borrowed().child_at(0) {
                     step()?;
                     child.value_type().nullable()
-                        && source
-                            .typed_binding()
-                            .borrowed()
-                            .same_physical_binding_ignoring_root_nullability_observed(
-                                child, &mut step,
-                            )?
+                        && item.data_type() == &DataType::Utf8View
+                        && source.value_type().kind() == child.value_type().kind()
                 } else {
                     false
                 }

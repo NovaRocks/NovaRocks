@@ -91,7 +91,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -111,7 +111,10 @@ fn url_parameter_selects_raw_keys_and_propagates_null() {
         let prepared =
             prepared_for_test_with_policy("url_extract_parameter", &sources(2), policy).unwrap();
         let contract = prepared.contract();
-        assert_eq!(contract.result_type(), &source(true));
+        assert_eq!(
+            contract.result_type(),
+            &FunctionValueType::new(DataType::Utf8View, true)
+        );
         assert_eq!(
             contract.effects().null_behavior,
             FunctionNullBehavior::Strict
@@ -171,7 +174,7 @@ fn url_decode_keeps_percent_escape_errors_row_local() {
     let values = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),

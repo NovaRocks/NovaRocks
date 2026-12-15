@@ -19,7 +19,7 @@
 //! Only conversion-authored row Data enters this boundary's TRY policy.
 use super::*;
 use crate::{SelectedValues, Selection, opaque_memory::OpaqueRetainedCharge, selected_copy};
-use arrow_array::{ArrayRef, ListArray, new_empty_array, new_null_array};
+use arrow_array::{ArrayRef, LargeListArray, ListArray, new_empty_array, new_null_array};
 use arrow_buffer::{OffsetBuffer, ScalarBuffer};
 use novarocks_scalar_types::{ArrayCastFailureMode, ValueKind};
 use std::{alloc::Layout, sync::Arc};
@@ -116,9 +116,11 @@ pub(super) fn prepare_common(
             None,
         ));
     }
-    if matches!(source.data_type(), DataType::List(_))
-        && source
-            .same_physical_binding_ignoring_root_nullability_observed(result, || work.step())?
+    if matches!(
+        source.data_type(),
+        DataType::List(_) | DataType::LargeList(_)
+    ) && source
+        .same_physical_binding_ignoring_root_nullability_observed(result, || work.step())?
     {
         // This is the original complete List identity, including UNKNOWN
         // children. No generic scalar NULL-to-NULL recipe is required.
@@ -134,11 +136,19 @@ pub(super) fn prepare_common(
     }
     if matches!(
         (source.data_type(), result.data_type()),
-        (DataType::List(_), DataType::List(_))
+        (
+            DataType::List(_) | DataType::LargeList(_),
+            DataType::List(_) | DataType::LargeList(_)
+        )
     ) {
         let from = source.child_at(0).ok_or(CastPrepareError::TypeMismatch)?;
         let to = result.child_at(0).ok_or(CastPrepareError::TypeMismatch)?;
-        let child = prepare_common(&from, &to, work)?;
+        let child = if from.data_type() == &DataType::Null && to.data_type() == &DataType::Null {
+            // A list-width conversion may leave its UNKNOWN element unchanged.
+            recipe(&from, &to, CastBody::ArrayNull, None, policy, false, None)
+        } else {
+            prepare_common(&from, &to, work)?
+        };
         work.flush()?;
         return Ok(recipe(
             source,
@@ -151,6 +161,7 @@ pub(super) fn prepare_common(
         ));
     }
     if result.logical_type() == ValueLogicalType::Number
+        || f3_array::same_byte_layout_family(source.data_type(), result.data_type())
         || matches!(
             (source.value_type().kind(), result.value_type().kind()),
             (ValueKind::Map { .. }, ValueKind::Map { .. })
@@ -158,24 +169,6 @@ pub(super) fn prepare_common(
         )
     {
         return super::trino::prepare_value(source, result, TrinoCastMode::Implicit, work);
-    }
-    if matches!(
-        (source.data_type(), result.data_type()),
-        (DataType::Utf8, DataType::Utf8) | (DataType::Utf8View, DataType::Utf8View)
-    ) && source.logical_type() == ValueLogicalType::Physical
-        && result.logical_type() == ValueLogicalType::Physical
-    {
-        // The checked common relation admits only compatible text. A
-        // widened VARCHAR declaration changes no bytes or row validity.
-        return Ok(recipe(
-            source,
-            result,
-            CastBody::Identity,
-            None,
-            policy,
-            false,
-            None,
-        ));
     }
     if source.logical_type() == ValueLogicalType::Physical
         && result.logical_type() == ValueLogicalType::Physical
@@ -423,6 +416,11 @@ pub(super) fn evaluate<'a>(
             DataType::List(_) if !argument.array().as_any().is::<ListArray>() => {
                 return Err(invalid("array CAST has a foreign concrete List carrier"));
             }
+            DataType::LargeList(_) if !argument.array().as_any().is::<LargeListArray>() => {
+                return Err(invalid(
+                    "array CAST has a foreign concrete LargeList carrier",
+                ));
+            }
             DataType::Null if !argument.array().as_any().is::<arrow_array::NullArray>() => {
                 return Err(invalid("array CAST has a foreign concrete unknown carrier"));
             }
@@ -460,6 +458,7 @@ pub(super) fn evaluate<'a>(
         }
         selected_copy::guarded_result_extent(recipe.result.data_type(), selection.len())
             .map_err(|e| e.into_kernel())?;
+        super::layout::preflight_nested(recipe, argument, selection, inherited, &mut work)?;
         // Staged JSON leaf payloads remain alive while their final Arrow
         // buffers are copied and adopted. Retire the staging charge last.
         let mut json_staging = if matches!(
@@ -559,27 +558,23 @@ pub(super) fn evaluate<'a>(
                         }
                     }
                 } else {
-                    let list = argument
-                        .array()
-                        .as_any()
-                        .downcast_ref::<ListArray>()
-                        .ok_or_else(|| invalid("array CAST has a foreign concrete List carrier"))?;
-                    let offsets = list.value_offsets();
-                    let start = usize::try_from(offsets[row])
-                        .map_err(|_| invalid("array CAST has a negative offset"))?;
-                    let end = usize::try_from(offsets[row + 1])
-                        .map_err(|_| invalid("array CAST has a negative offset"))?;
-                    if start > end || end > list.values().len() {
-                        return Err(invalid("array CAST offsets exceed its child"));
-                    }
+                    work.flush()?;
+                    let input = argument.array().as_any();
+                    let values = if let Some(list) = input.downcast_ref::<ListArray>() {
+                        list.value(row)
+                    } else if let Some(list) = input.downcast_ref::<LargeListArray>() {
+                        list.value(row)
+                    } else {
+                        return Err(invalid("array CAST has a foreign concrete list carrier"));
+                    };
+                    check_list_length(recipe.result.data_type(), values.len())?;
                     let CastChildren::Array(child) = &recipe.children else {
                         return Err(internal("array CAST lost its prepared child"));
                     };
                     work.flush()?;
-                    let values = list.values().slice(start, end - start);
                     let converted = child.evaluate_selected_scoped(
                         EvaluatedArgument::Column(&values),
-                        Selection::all(end - start),
+                        Selection::all(values.len()),
                         &[],
                         control,
                         allocator,
@@ -591,28 +586,8 @@ pub(super) fn evaluate<'a>(
                         }
                         new_null_array(recipe.result.data_type(), 1)
                     } else {
-                        let DataType::List(field) = recipe.result.data_type() else {
-                            return Err(internal("array CAST lost its frozen List target"));
-                        };
-                        let length = i32::try_from(converted.values().len())
-                            .map_err(|_| KernelFailure::ResourceExhausted)?;
                         work.flush()?;
-                        let offsets = OffsetBuffer::new(ScalarBuffer::from(vec![0, length]));
-                        Arc::new(
-                            ListArray::try_new(
-                                Arc::clone(field),
-                                offsets,
-                                Arc::clone(converted.values()),
-                                None,
-                            )
-                            .map_err(|cause| {
-                                crate::control_values::AssemblyFailure::arrow(
-                                    "array CAST child assembly",
-                                    cause,
-                                )
-                                .into_kernel()
-                            })?,
-                        ) as ArrayRef
+                        assemble_list(recipe.result.data_type(), converted.values())?
                     }
                 }
             };
@@ -626,7 +601,9 @@ pub(super) fn evaluate<'a>(
         let out = if arrays.is_empty() {
             work.flush()?;
             new_empty_array(recipe.result.data_type())
-        } else if recipe.uses_hosted_value_conversion() {
+        } else if recipe.requires_hosted_value_conversion()
+            || (allocator.is_some() && recipe.projects_layout())
+        {
             let host = allocator
                 .ok_or_else(|| invalid("CAST requires its original expression allocation scope"))?;
             collect_hosted_cast(&arrays, host, &mut work)?
@@ -661,6 +638,52 @@ pub(super) fn evaluate<'a>(
     work.finish_result(outcome)
 }
 
+fn check_list_length(target: &DataType, length: usize) -> Result<(), KernelFailure> {
+    match target {
+        DataType::List(_) => {
+            crate::aggregate_scalar::checked_list_output_offset(0, length).map(|_| ())
+        }
+        DataType::LargeList(_) => {
+            selected_copy::checked_large_list_output_offset(0, length).map(|_| ())
+        }
+        _ => Err(internal("array CAST lost its frozen list target")),
+    }
+}
+
+fn assemble_list(target: &DataType, values: &ArrayRef) -> Result<ArrayRef, KernelFailure> {
+    let failure = |cause| {
+        crate::control_values::AssemblyFailure::arrow("array CAST child assembly", cause)
+            .into_kernel()
+    };
+    match target {
+        DataType::List(field) => {
+            let count = crate::aggregate_scalar::checked_list_output_offset(0, values.len())?;
+            Ok(Arc::new(
+                ListArray::try_new(
+                    Arc::clone(field),
+                    OffsetBuffer::new(ScalarBuffer::from(vec![0, count])),
+                    Arc::clone(values),
+                    None,
+                )
+                .map_err(failure)?,
+            ))
+        }
+        DataType::LargeList(field) => {
+            let count = selected_copy::checked_large_list_output_offset(0, values.len())?;
+            Ok(Arc::new(
+                LargeListArray::try_new(
+                    Arc::clone(field),
+                    OffsetBuffer::new(ScalarBuffer::from(vec![0, count])),
+                    Arc::clone(values),
+                    None,
+                )
+                .map_err(failure)?,
+            ))
+        }
+        _ => Err(internal("array CAST lost its frozen list target")),
+    }
+}
+
 fn collect_hosted_cast(
     arrays: &[ArrayRef],
     host: &Arc<dyn crate::AggregateStateAllocator>,
@@ -684,7 +707,7 @@ fn collect_hosted_cast(
         work.step()?;
         if array.len() != 1 {
             return Err(internal(
-                "JSON CAST container output lost its selected parent row",
+                "CAST container output lost its selected parent row",
             ));
         }
         segments.push(ExtendSegment {

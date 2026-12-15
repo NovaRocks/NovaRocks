@@ -236,7 +236,7 @@ mod tests {
                                 DataType::Struct(
                                     vec![
                                         Field::new("key", DataType::Int64, false),
-                                        Field::new("value", DataType::Utf8, true),
+                                        Field::new("value", DataType::Utf8View, true),
                                     ]
                                     .into(),
                                 ),
@@ -262,8 +262,13 @@ mod tests {
             );
             if arguments.len() == 3 {
                 assert_eq!(
-                    resolved.argument_types[2], arguments[2],
-                    "independent D domain stays exact"
+                    resolved.argument_types[2],
+                    if arguments[2] == plain {
+                        FunctionValueType::new(DataType::BinaryView, false)
+                    } else {
+                        arguments[2].clone()
+                    },
+                    "independent D retains its domain with the ordinary layout"
                 );
             }
             assert_eq!(
@@ -381,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_upper_returns_utf8() {
+    fn resolve_upper_returns_utf8_view() {
         let source = FunctionValueType::new(DataType::Utf8, false);
         let (_, resolved) = resolve_scalar_value_signature_with_overload(
             "upper",
@@ -391,7 +396,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             resolved.return_type,
-            FunctionValueType::new(DataType::Utf8, true)
+            FunctionValueType::new(DataType::Utf8View, true)
         );
     }
 
@@ -411,7 +416,7 @@ mod tests {
             let args = vec![DataType::Utf8; n];
             assert_eq!(
                 resolve_scalar_function("concat", &args),
-                Ok(DataType::Utf8),
+                Ok(DataType::Utf8View),
                 "concat with {n} args"
             );
         }

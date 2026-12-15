@@ -1646,7 +1646,13 @@ impl<'a> AnalyzerContext<'a> {
                         self.control,
                     )?;
                 } else {
-                    column_types.push(typed.value_type.clone());
+                    // Even a singleton VALUES column has a common SQL layout.
+                    // The original cell is converted only during lowering.
+                    column_types.push(helpers::assignment_common_value_type(
+                        &typed.value_type,
+                        &typed.value_type,
+                        self.control,
+                    )?);
                 }
                 resolved_row.push(typed);
             }

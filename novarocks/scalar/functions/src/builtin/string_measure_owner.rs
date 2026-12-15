@@ -675,7 +675,7 @@ mod tests {
                         .resolve(request(&raw), crate::binding_test_control())
                         .unwrap(),
                 );
-                let canonical_source = FunctionValueType::new(DataType::Utf8, true);
+                let canonical_source = FunctionValueType::new(DataType::Utf8View, true);
                 assert_eq!(
                     selected.argument_types.as_ref(),
                     &[FunctionArgumentType::Value(canonical_source.clone())]

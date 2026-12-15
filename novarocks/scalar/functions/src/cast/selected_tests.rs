@@ -100,7 +100,7 @@ fn ordinary_byte_views_preserve_selected_values_and_nulls_in_trino_cast() {
     for (input, expected) in fixtures {
         let source = ty(input.data_type().clone());
         let target = ty(expected.data_type().clone());
-        let retired = PreparedCastRecipe::try_new(
+        let reverse = PreparedCastRecipe::try_new(
             CastOperation::Carrier,
             &target,
             &source,
@@ -108,8 +108,18 @@ fn ordinary_byte_views_preserve_selected_values_and_nulls_in_trino_cast() {
             false,
             None,
             control,
-        );
-        assert!(matches!(retired, Err(CastPrepareError::Unsupported)));
+        )
+        .unwrap();
+        let restored = reverse
+            .evaluate_selected(
+                EvaluatedArgument::Column(&expected),
+                Selection::all(expected.len()),
+                &[],
+                &Control::default(),
+            )
+            .unwrap();
+        same(&restored, &input.slice(1, 2));
+        assert!(restored.errors().is_empty());
         let rows = [1, 2];
         let selection = Selection::try_sparse(input.len(), &rows).unwrap();
         for mode in [TrinoCastMode::Implicit, TrinoCastMode::Explicit] {

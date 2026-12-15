@@ -72,7 +72,12 @@ fn four_byte_carriers_nested_if_case_coalesce_keep_sparse_sliced_values_and_succ
                 &mut PassThroughCallHost,
             )
             .unwrap();
-        assert_eq!(output.values().data_type(), &ty);
+        let expected = match ty {
+            DataType::Utf8 | DataType::LargeUtf8 => DataType::Utf8View,
+            DataType::Binary | DataType::LargeBinary => DataType::BinaryView,
+            _ => unreachable!(),
+        };
+        assert_eq!(output.values().data_type(), &expected);
         assert_eq!(output.selection(), selection);
         assert_eq!(
             bytes_of(&output),

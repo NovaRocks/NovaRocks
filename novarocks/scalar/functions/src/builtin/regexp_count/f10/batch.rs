@@ -23,9 +23,9 @@ use crate::selected_copy::{
     byte_view_write_failure as view_write_failure, observe_byte_view_work as observe_view_work,
 };
 use crate::{
-    DataFailureReason, FunctionCallContract, FunctionResultType, FunctionSpecializationFailure,
-    KernelEvaluationControl, RowDataError, arrow_result_custody::custody_type_metadata_upper_bound,
-    kernel_control::invalid, opaque_memory::OpaqueRetainedCharge,
+    DataFailureReason, KernelEvaluationControl, RegexpArgument, RowDataError,
+    arrow_result_custody::custody_type_metadata_upper_bound, kernel_control::invalid,
+    opaque_memory::OpaqueRetainedCharge,
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array, ListArray, StringArray};
 use arrow_buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
@@ -71,50 +71,18 @@ impl RegexpOperation {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct PreparedRegexp {
-    call: Arc<FunctionCallContract>,
-    operation: RegexpOperation,
-}
-
-impl PreparedRegexp {
-    pub(crate) fn from_call(
-        call: Arc<FunctionCallContract>,
-    ) -> Result<Self, FunctionSpecializationFailure> {
-        let operation = call
-            .function_id()
-            .as_str()
-            .strip_prefix("builtin.scalar/")
-            .and_then(|key| key.strip_suffix("/v1"))
-            .and_then(RegexpOperation::from_name)
-            .filter(|operation| operation.accepts_arity(call.logical_argument_count()))
-            .ok_or(FunctionSpecializationFailure::InvalidInput(
-                "invalid selected ordered regexp owner",
-            ))?;
-        Ok(Self { call, operation })
-    }
-
-    pub(crate) fn call(&self) -> &FunctionCallContract {
-        &self.call
-    }
-
-    pub fn result_type(&self) -> &DataType {
-        let FunctionResultType::Scalar(result) = &self.call.selected().result_type else {
-            unreachable!("the selected regexp owner is scalar");
-        };
-        result.data_type()
-    }
-
-    pub fn start<'p>(
-        &self,
+impl<'p> RegexpBatch<'p> {
+    pub(crate) fn start(
+        operation: RegexpOperation,
+        result: &DataType,
         allocator: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<RegexpBatch<'p>, KernelFailure> {
         let mut work = EvaluationCheckpoints::new(control);
-        let output = Output::try_new(self.result_type(), Arc::clone(&allocator), &mut work)?;
+        let output = Output::try_new(result, Arc::clone(&allocator), &mut work)?;
         work.finish()?;
         Ok(RegexpBatch {
-            operation: self.operation,
+            operation,
             programs: None,
             output,
             allocator,
@@ -196,14 +164,13 @@ impl<'p> RegexpBatch<'p> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum RegexpArgument<'a> {
-    Integer(i32),
-    Bigint(i64),
-    Text(&'a str),
-}
-
 impl RegexpRow<'_, '_> {
+    pub(crate) fn skip(self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
+        let mut work = EvaluationCheckpoints::new(control);
+        let result = self.output.null(&mut work);
+        work.finish_result(result)
+    }
+
     pub fn evaluate(
         self,
         ordinal: usize,

@@ -57,7 +57,7 @@ fn parameters() -> SemanticParameters {
     SemanticParameters::default()
 }
 
-fn context<'a>(
+pub(super) fn context<'a>(
     functions: &'a novarocks_functions::PureEngineFunctionCatalog,
     parameters: &'a SemanticParameters,
 ) -> TextContext<'a> {
@@ -69,7 +69,7 @@ fn context<'a>(
     }
 }
 
-fn column(name: &str, id: u32, carrier: DataType, nullable: bool) -> TextColumn {
+pub(super) fn column(name: &str, id: u32, carrier: DataType, nullable: bool) -> TextColumn {
     TextColumn {
         name: name.into(),
         value: ValueId::new(id),
@@ -77,7 +77,7 @@ fn column(name: &str, id: u32, carrier: DataType, nullable: bool) -> TextColumn 
     }
 }
 
-fn batch(columns: &[TextColumn], values: Vec<ArrayRef>) -> RecordBatch {
+pub(super) fn batch(columns: &[TextColumn], values: Vec<ArrayRef>) -> RecordBatch {
     if columns.is_empty() {
         return RecordBatch::new_empty(Arc::new(Schema::empty()));
     }
@@ -88,12 +88,16 @@ fn batch(columns: &[TextColumn], values: Vec<ArrayRef>) -> RecordBatch {
     RecordBatch::try_new(Arc::new(Schema::new(fields)), values).unwrap()
 }
 
-fn compile<'a>(text: &str, columns: &[TextColumn], context: &TextContext<'a>) -> TypedText<'a> {
+pub(super) fn compile<'a>(
+    text: &str,
+    columns: &[TextColumn],
+    context: &TextContext<'a>,
+) -> TypedText<'a> {
     type_expression_text(text, columns, context, &HarnessControl)
         .unwrap_or_else(|error| panic!("{text}: {error:?}"))
 }
 
-fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows {
+pub(super) fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows {
     expr.check_rows(batch, &HarnessControl, &HarnessControl)
         .unwrap()
 }
@@ -559,12 +563,15 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
     ));
     let conditional = type_text("CASE WHEN TRUE THEN x ELSE x END").unwrap();
     let values = Arc::new(StringArray::from(vec!["original value"]));
-    let result = evaluate(&conditional, &batch(&columns, vec![values.clone()]));
+    let result = evaluate(&conditional, &batch(&columns, vec![values]));
     assert_eq!(
         result.batch.result_type,
-        columns[0].value_type.with_nullable(true).unwrap()
+        FunctionValueType::new(DataType::Utf8View, true)
     );
-    assert_eq!(result.batch.values.to_data(), values.to_data());
+    assert_eq!(
+        result.batch.values.to_data(),
+        StringViewArray::from(vec!["original value"]).to_data()
+    );
 
     let trim = type_text("TRIM(x)").unwrap();
     let values = Arc::new(StringArray::from(vec!["  original value  "]));
@@ -573,7 +580,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
             .batch
             .values
             .to_data(),
-        StringArray::from(vec!["original value"]).to_data()
+        StringViewArray::from(vec!["original value"]).to_data()
     );
 
     let cast = type_text("CAST(x AS BIGINT)").unwrap();
