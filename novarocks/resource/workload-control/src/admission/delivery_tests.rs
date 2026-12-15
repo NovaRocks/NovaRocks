@@ -32,7 +32,6 @@ fn control(waiting_limit: usize) -> WorkloadControl {
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
         waiting_limit,
         query_concurrency_limit: 1,
-        ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;
@@ -202,7 +201,6 @@ async fn queue_and_receipt_publication_unwind_return_each_original_grant_once() 
         let control = WorkloadControl::try_new_counted(WorkloadConfig {
             waiting_limit: 2,
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;

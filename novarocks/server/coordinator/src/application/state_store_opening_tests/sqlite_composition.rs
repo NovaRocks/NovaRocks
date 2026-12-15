@@ -117,8 +117,7 @@ async fn with_original_progress<F: Future>(
         std::future::poll_fn(|cx| {
             original.poll_progress(cx).unwrap();
             io.poll_progress(root, cx).unwrap();
-            let result = future.as_mut().poll(cx);
-            result
+            future.as_mut().poll(cx)
         }),
     )
     .await
@@ -193,8 +192,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
         Duration::from_secs(5),
         std::future::poll_fn(|cx| {
             io.poll_progress(&root.owner, cx).unwrap();
-            let result = original.poll_closed(cx);
-            result
+            original.poll_closed(cx)
         }),
     )
     .await
@@ -205,10 +203,7 @@ async fn actual_sqlite_original_mv_projection_and_pinned_host_close_share_produc
     drop(original);
     tokio::time::timeout(
         Duration::from_secs(5),
-        std::future::poll_fn(|cx| {
-            let result = io.poll_quiescent(&root.owner, cx);
-            result
-        }),
+        std::future::poll_fn(|cx| io.poll_quiescent(&root.owner, cx)),
     )
     .await
     .expect("same Root metadata source actually quiesced")

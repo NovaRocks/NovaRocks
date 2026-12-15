@@ -1922,7 +1922,7 @@ fn protocol_fixture_material(
                         "protocol fixture placement differs from its actual backend endpoint",
                     ));
                 }
-                // Preserve control endpoint, node version, bounded-root support
+                // Preserve control endpoint, node version, installation identity
                 // and all other actual peer descriptor facts without rebuilding.
                 descriptor.clone()
             } else {
@@ -1932,7 +1932,7 @@ fn protocol_fixture_material(
                 });
                 let control_endpoint = RuntimeEndpoint::new("127.0.0.1", 11000 + index as i32)
                     .expect("declared protocol control endpoint");
-                let descriptor = novarocks_execution_types::WorkerProcessDescriptor::try_new(
+                novarocks_execution_types::WorkerProcessDescriptor::try_new(
                     process,
                     endpoint,
                     control_endpoint.clone(),
@@ -1944,8 +1944,7 @@ fn protocol_fixture_material(
                             .unwrap(),
                     ),
                 )
-                .map_err(|error| contract_error(error.to_string()))?;
-                descriptor
+                .map_err(|error| contract_error(error.to_string()))?
             };
             Ok(LiveWorkerTarget::new(
                 index,

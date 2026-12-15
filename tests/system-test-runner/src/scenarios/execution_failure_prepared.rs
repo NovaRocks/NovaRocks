@@ -116,11 +116,12 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
             "novarocks.runtime.task-dispatch-create-permits",
             "2",
         );
-        for (key, value) in [("novarocks.runtime.task-preparation-max-workers", "1")] {
-            launch
-                .config_overlay
-                .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
-        }
+        launch.config_overlay.set(
+            RoleTarget::AllBe,
+            RoleFile::Sidecar,
+            "novarocks.runtime.task-preparation-max-workers",
+            "1",
+        );
         Ok(launch)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {

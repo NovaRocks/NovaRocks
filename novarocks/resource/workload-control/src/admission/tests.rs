@@ -36,7 +36,6 @@ fn loom_grant_cancellation_and_late_wake_return_one_running_place() {
         let control = WorkloadControl::try_new_counted(WorkloadConfig {
             query_concurrency_limit: 1,
             waiting_limit: 2,
-            ..WorkloadConfig::default()
         })
         .unwrap()
         .owner;

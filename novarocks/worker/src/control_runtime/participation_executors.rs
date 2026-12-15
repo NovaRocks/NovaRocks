@@ -33,6 +33,10 @@ use super::{
 use novarocks_control_runtime::{actor_turn::ActorRuntime, transaction::RuntimeError};
 use novarocks_control_runtime_core::identity::{ActorId, ScopeId, WorkId};
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "A full pool returns the original Participation job for resubmission without allocating a box on every attempt."
+)]
 enum Queued {
     Participation(ParticipationHostJob),
     // Share the physical release workers, independent of Task preparation

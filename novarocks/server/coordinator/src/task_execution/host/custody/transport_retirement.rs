@@ -38,10 +38,6 @@ pub(crate) enum TransportRetirementError {
 }
 
 #[must_use]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "A bounded retirement turn moves the original send report back to its source by value."
-)]
 pub(crate) enum TransportRetirementStep {
     Advanced,
     Scanned,

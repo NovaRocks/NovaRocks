@@ -29,6 +29,10 @@ struct State {
     entries: HashMap<Key, Entry>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Ready is the persistent state. Keep the channel inline to publish into the existing entry without another allocation."
+)]
 enum Phase {
     Connecting,
     Ready(RpcLaneChannel),

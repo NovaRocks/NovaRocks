@@ -110,7 +110,7 @@ pub(super) enum TransportRelease {
 impl TransportRelease {
     pub(super) fn dispose(self) {
         match self {
-            Self::QueuedInput(original) => drop(original),
+            Self::QueuedInput(_original) => {}
             Self::Creation { request, seed } => {
                 drop(request);
                 drop(seed);

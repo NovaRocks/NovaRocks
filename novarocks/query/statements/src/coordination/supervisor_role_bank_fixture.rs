@@ -40,8 +40,7 @@ impl<F: Future> TestGovernance<F> {
             .await
     }
     async fn begin_root_request(&self, request: WorkRequest) -> RootWork {
-        let root = self.try_begin_root(request).unwrap();
-        root
+        self.try_begin_root(request).unwrap()
     }
 
     async fn finish_for_process_exit(&mut self) {

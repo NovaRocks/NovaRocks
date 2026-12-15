@@ -557,10 +557,6 @@ impl SendReportReturn {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Each bounded step can return the original send report directly to the existing owner."
-)]
 pub(crate) enum SendReportRetirementStep {
     Advanced(Option<SendReportReturn>),
     Pending,

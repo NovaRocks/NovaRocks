@@ -305,7 +305,7 @@ mod tests {
         buffer.reserve_exact(&producer, 18).unwrap();
         assert_eq!(window.retained_payload_bytes(), 4096 - 39 + 24);
         assert_eq!(buffer.values.as_slice(), b"abcdef");
-        assert!(host.result_handles().snapshot().peak_retained_bytes >= 4096 + 1);
+        assert!(host.result_handles().snapshot().peak_retained_bytes > 4096);
         drop(extra);
         assert_eq!(window.retained_payload_bytes(), 24);
         let first = buffer.into_arrow(&producer).unwrap();

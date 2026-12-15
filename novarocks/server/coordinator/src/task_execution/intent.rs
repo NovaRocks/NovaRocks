@@ -780,13 +780,12 @@ impl DispatchBatch {
         // no intent, permit or original payload is cloned or replaced.
         let operations = operations.into_boxed_slice().into_vec();
         let queue_permits = queue_permits.into_boxed_slice().into_vec();
-        let batch = Self {
+        Self {
             backend,
             lane,
             operations,
             queue_permits,
-        };
-        batch
+        }
     }
 
     #[cfg(test)]

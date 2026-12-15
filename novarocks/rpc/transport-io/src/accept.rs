@@ -131,7 +131,7 @@ pub mod testkit {
             }
             self.remaining -= 1;
             let index = self.attempts.fetch_add(1, Ordering::SeqCst);
-            let error = self.fault.unwrap_or(if index % 2 == 0 {
+            let error = self.fault.unwrap_or(if index.is_multiple_of(2) {
                 libc::EMFILE
             } else {
                 libc::ENFILE

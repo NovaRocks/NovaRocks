@@ -284,7 +284,6 @@ fn statement_control(running: usize, waiting: usize) -> WorkloadControl {
     let control = WorkloadControl::try_new_counted(WorkloadConfig {
         query_concurrency_limit: running,
         waiting_limit: waiting,
-        ..WorkloadConfig::default()
     })
     .unwrap()
     .owner;

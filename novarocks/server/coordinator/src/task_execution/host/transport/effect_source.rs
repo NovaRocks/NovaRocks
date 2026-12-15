@@ -1204,11 +1204,10 @@ impl EffectSource for AttemptTransportSource {
                                 }
                                 _ => {}
                             }
-                            match preparation {
-                                Some(super::PreparationFailure::WorkloadAdmission(original)) => {
-                                    eprintln!("original AP send governance refusal: {original:?}")
-                                }
-                                _ => {}
+                            if let Some(super::PreparationFailure::WorkloadAdmission(original)) =
+                                preparation
+                            {
+                                eprintln!("original AP send governance refusal: {original:?}")
                             }
                         }
                         let row = self.send_live.remove(&effect).unwrap();
