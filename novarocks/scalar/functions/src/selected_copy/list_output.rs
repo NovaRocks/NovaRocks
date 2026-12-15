@@ -465,47 +465,7 @@ fn copy_segments_in(
             source.slice(start, len)
         }
     } else {
-        let mut data =
-            ChildScratchVec::try_with_capacity(sources.len(), Some(allocator)).map_err(copy)?;
-        for source in sources {
-            work.flush()?;
-            data.try_push(source.to_data()).map_err(copy)?;
-        }
-        work.flush()?;
-        let mut inputs = Vec::new();
-        inputs
-            .try_reserve_exact(data.len())
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        inputs.extend(data.iter());
-        let mut padded = false;
-        for segment in segments {
-            work.step()?;
-            if segment.repeats != 0 && segment.nulls != 0 {
-                padded = true;
-                break;
-            }
-        }
-        work.flush()?;
-        // The original constructor invoice already includes initial validity
-        // for the root and its children. Enable padding even for all-valid inputs.
-        let mut values = MutableArrayData::try_new(inputs, padded, total).map_err(arrow_failure)?;
-        for segment in segments {
-            for _ in 0..segment.repeats {
-                work.step()?;
-                if segment.len != 0 {
-                    values
-                        .try_extend(segment.source, segment.start, segment.start + segment.len)
-                        .map_err(arrow_failure)?;
-                }
-                if segment.nulls != 0 {
-                    values
-                        .try_extend_nulls(segment.nulls)
-                        .map_err(arrow_failure)?;
-                }
-            }
-        }
-        work.flush()?;
-        make_array(values.freeze())
+        expand_segments(sources, segments, total, Some(allocator), work)?
     };
     if child.len() != total {
         return Err(internal("List output differs from selected child length"));
@@ -526,4 +486,87 @@ fn copy_segments_in(
         work,
     )?
     .values)
+}
+
+/// Use the same ordered copy and reachability checks for row adapters with
+/// and without an explicit allocation host.
+pub(crate) fn array_from_segments(
+    sources: &[ArrayRef],
+    segments: &[ExtendSegment],
+    total: usize,
+    host: Option<&Arc<dyn AggregateStateAllocator>>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    if let Some(host) = host {
+        work.flush()?;
+        let allocator = HostAggregateAllocator::try_new_with_journal(host.clone())?;
+        return array_from_segments_in(sources, segments, total, host, &allocator, work);
+    }
+    let mut refs =
+        ChildScratchVec::try_with_capacity(sources.len(), None).map_err(CopyError::into_kernel)?;
+    for source in sources {
+        work.step()?;
+        refs.try_push(source.as_ref())
+            .map_err(CopyError::into_kernel)?;
+    }
+    super::preflight_extend_multi(&refs, segments, total, |boundary| {
+        if boundary { work.flush() } else { work.step() }
+    })
+    .map_err(CopyError::into_kernel)?;
+    expand_segments(sources, segments, total, None, work)
+}
+
+fn expand_segments(
+    sources: &[ArrayRef],
+    segments: &[ExtendSegment],
+    total: usize,
+    allocator: Option<&HostAggregateAllocator>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<ArrayRef, KernelFailure> {
+    let copy = CopyError::into_kernel;
+    let mut data = ChildScratchVec::try_with_capacity(sources.len(), allocator).map_err(copy)?;
+    for source in sources {
+        work.flush()?;
+        data.try_push(source.to_data()).map_err(copy)?;
+    }
+    work.flush()?;
+    let mut inputs = Vec::new();
+    inputs
+        .try_reserve_exact(data.len())
+        .map_err(|_| KernelFailure::ResourceExhausted)?;
+    inputs.extend(data.iter());
+    let mut padded = false;
+    for segment in segments {
+        work.step()?;
+        if segment.repeats != 0 && segment.nulls != 0 {
+            padded = true;
+            break;
+        }
+    }
+    work.flush()?;
+    // The original constructor invoice already includes initial validity
+    // for the root and its children. Enable padding even for all-valid inputs.
+    let mut values = MutableArrayData::try_new(inputs, padded, total).map_err(arrow_failure)?;
+    for segment in segments {
+        for _ in 0..segment.repeats {
+            work.advance(
+                segment
+                    .len
+                    .checked_add(segment.nulls)
+                    .ok_or(KernelFailure::ResourceExhausted)?,
+            )?;
+            if segment.len != 0 {
+                values
+                    .try_extend(segment.source, segment.start, segment.start + segment.len)
+                    .map_err(arrow_failure)?;
+            }
+            if segment.nulls != 0 {
+                values
+                    .try_extend_nulls(segment.nulls)
+                    .map_err(arrow_failure)?;
+            }
+        }
+    }
+    work.flush()?;
+    Ok(make_array(values.freeze()))
 }

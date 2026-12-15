@@ -34,9 +34,8 @@ use super::{
 use crate::binding_control::{self, ScalarTypes};
 use crate::kernel_control::{compile_failure, invalid};
 use crate::overload_selection::{
-    OverloadCandidate, ResolvedScalarValueSignature, binding_resolution_error,
-    returns_null_on_unknown, scalar_value_decision_at_overload,
-    scalar_value_decision_at_overload_with_creator_in, select_authored_overload_observed,
+    OverloadCandidate, ResolvedScalarValueSignature, authored_decision_at_overload,
+    returns_null_on_unknown, select_authored_overload_observed,
 };
 use crate::{
     CallEffectInput, CheckedCallEffectInput, CheckedOwnerFailure, CheckedPureRoute,
@@ -306,7 +305,12 @@ impl AuthoredScalar {
         let ScalarPattern::Ordinary(signature) = &overload.definition.signature else {
             return Err(invalid_selection());
         };
-        signature.require_operations(&resolved.argument_types, &resolved.return_type, work)?;
+        signature.require_operations(
+            &overload.identity,
+            &resolved.argument_types,
+            &resolved.return_type,
+            work,
+        )?;
         let mut argument_types = Vec::with_capacity(resolved.argument_types.len());
         for value in resolved.argument_types {
             work.step()?;
@@ -361,22 +365,17 @@ impl AuthoredScalar {
                     return Ok(());
                 }
             };
-            let signature = || Ok(declared);
-            let mut decision = match crate::scalar_construction::borrow_creator(&mut creation) {
-                Some(creation) => scalar_value_decision_at_overload_with_creator_in(
-                    signature,
-                    arguments,
-                    creation,
-                    work.control(),
-                )
-                .map_err(crate::scalar_construction::into_binding_creation)?,
-                None => scalar_value_decision_at_overload(signature, arguments, work.control())
-                    .map_err(binding_resolution_error)?,
-            };
+            let mut decision = authored_decision_at_overload(
+                declared,
+                &overload.identity,
+                arguments,
+                crate::scalar_construction::borrow_creator(&mut creation),
+                work,
+            )?;
             decision.finish_authored_in(
                 arguments,
                 overload.definition.result_type,
-                creation,
+                crate::scalar_construction::borrow_creator(&mut creation),
                 work,
             )?;
             let resolved = decision.into_signature();
@@ -400,7 +399,13 @@ impl AuthoredScalar {
             if !binding_control::exact_type(&resolved.return_type, actual, work)? {
                 return Err(invalid_selection().into());
             }
-            declared.require_operations(&resolved.argument_types, &resolved.return_type, work)?;
+            declared.require_operations_in(
+                &overload.identity,
+                &resolved.argument_types,
+                &resolved.return_type,
+                creation,
+                work,
+            )?;
             Ok(())
         })
     }
@@ -503,8 +508,12 @@ impl FunctionBindingResolver for AuthoredScalar {
             if candidates.is_empty() {
                 return Err(FunctionBindingError::NoMatchingOverload);
             }
-            let (index, resolved) =
-                select_authored_overload_observed(&candidates, arguments, work)?;
+            let (index, resolved) = select_authored_overload_observed(
+                |index| &self.overloads[index].identity,
+                &candidates,
+                arguments,
+                work,
+            )?;
             Self::selection(&self.overloads[index], resolved, work)
         })
     }
@@ -527,9 +536,14 @@ impl FunctionBindingResolver for AuthoredScalar {
                         .ok_or(FunctionBindingError::NoMatchingOverload);
                 }
             };
-            let mut decision =
-                scalar_value_decision_at_overload(|| Ok(declared), arguments, work.control())
-                    .map_err(binding_resolution_error)?;
+            let mut decision = authored_decision_at_overload::<std::convert::Infallible>(
+                declared,
+                &overload.identity,
+                arguments,
+                None,
+                work,
+            )
+            .map_err(FunctionBindingCreationFailure::into_pure)?;
             decision.finish_authored(arguments, overload.definition.result_type, work)?;
             Self::selection(overload, decision.into_signature(), work)
         })
@@ -604,12 +618,14 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
                     }
                 }
                 ScalarPattern::Ordinary(signature) => {
-                    let mut decision = scalar_value_decision_at_overload(
-                        || Ok(signature),
+                    let mut decision = authored_decision_at_overload::<std::convert::Infallible>(
+                        signature,
+                        &overload.identity,
                         arguments,
-                        work.control(),
+                        None,
+                        work,
                     )
-                    .map_err(binding_resolution_error)
+                    .map_err(FunctionBindingCreationFailure::into_pure)
                     .map_err(|err| match err {
                         FunctionBindingError::NoMatchingOverload => unavailable(),
                         other => other,
@@ -626,7 +642,7 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
                             return Err(unavailable());
                         }
                     }
-                    signature.require_operations(&values, result, work)?;
+                    signature.require_operations(&overload.identity, &values, result, work)?;
                 }
             }
             if let ScalarImplementation::Row(factory) = &overload.definition.implementation {

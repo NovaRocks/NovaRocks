@@ -237,6 +237,15 @@ impl<'a, E> ScalarConstruction<'a, E> {
         let storage = self.storage();
         source.with_nullable_with_construction(nullable, storage, self.observer())
     }
+    pub(crate) fn ordinary_layout(
+        &mut self,
+        source: &FunctionValueType,
+    ) -> Result<FunctionValueType, Failure<E>> {
+        let binding = source
+            .typed_binding()
+            .with_ordinary_execution_layout_with_construction(self.storage(), self.observer())?;
+        Ok(FunctionValueType::try_from_typed_binding(binding)?)
+    }
     pub(crate) fn child(
         &mut self,
         source: &FunctionValueType,

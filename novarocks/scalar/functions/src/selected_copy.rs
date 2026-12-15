@@ -58,8 +58,8 @@ mod copy_buffer_peak;
 #[path = "selected_copy/list_output.rs"]
 mod list_output;
 pub(crate) use list_output::{
-    array_from_segments_in, empty_array_in, list_child_count, list_from_segments_in,
-    list_from_struct_children_in, map_from_struct_children_in,
+    array_from_segments, array_from_segments_in, empty_array_in, list_child_count,
+    list_from_segments_in, list_from_struct_children_in, map_from_struct_children_in,
 };
 #[path = "selected_copy/slice_host.rs"]
 mod slice_host;
@@ -274,11 +274,50 @@ pub(crate) fn checked_large_list_output_offset(
     current: i64,
     additional: usize,
 ) -> Result<i64, KernelFailure> {
-    let current = usize::try_from(current)
+    let current = u64::try_from(current)
         .map_err(|_| crate::kernel_control::internal("invalid LargeList output offset"))?;
-    let next = add(current, additional).map_err(CopyError::into_kernel)?;
-    limit(next, offset_max(true), CopyLayout::list(true)).map_err(CopyError::into_kernel)?;
+    let next = u128::from(current) + additional as u128;
+    check_list_geometry(CopyLayout::List64, additional, next, i64::MAX as usize)?;
     Ok(next as i64)
+}
+
+fn check_list_geometry(
+    layout: CopyLayout,
+    unit: usize,
+    total: u128,
+    maximum: usize,
+) -> Result<(), KernelFailure> {
+    use novarocks_failure_types::RepresentationBoundary;
+    if unit > maximum {
+        return Err(CopyError::format_boundary(
+            layout,
+            Some(unit as u128),
+            maximum,
+            RepresentationBoundary::MinimumUnit,
+        )
+        .into_kernel());
+    }
+    if total > maximum as u128 {
+        return Err(CopyError::format_extent(layout, Some(total), maximum).into_kernel());
+    }
+    Ok(())
+}
+
+/// Called-on-NULL constructors contribute one slot per argument, even for UNKNOWN.
+pub(crate) fn checked_list_geometry(rows: usize, arity: usize) -> Result<(), KernelFailure> {
+    let total = rows as u128 * arity as u128;
+    check_list_geometry(CopyLayout::List32, arity, total, i32::MAX as usize)?;
+    for required in [
+        (rows as u128 + 1) * size_of::<i32>() as u128,
+        arity as u128 * size_of::<ArrayRef>() as u128,
+        arity as u128 * size_of::<ArrayData>() as u128,
+        arity as u128 * size_of::<&ArrayData>() as u128,
+    ] {
+        if required > isize::MAX as u128 {
+            return Err(CopyError::backing_bytes(required).into_kernel());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {

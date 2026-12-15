@@ -906,3 +906,303 @@ fn row_without_fields_still_has_one_slot_per_selected_row() {
     assert_eq!(output.num_columns(), 0);
     assert!(output.is_null(0) && output.is_valid(1));
 }
+
+struct NullRepeat;
+writer!(NullRepeat, Nested => ArrayArg<Nested>, |_, value, out| {
+    out.repeat(value, 100_000)?;
+    Ok(RowResult::Value(()))
+});
+
+#[test]
+fn deferred_null_repeat_rejects_the_complete_list_before_expansion() {
+    use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+    let catalog = catalogue(
+        Signature::new(vec![TypeSpec::Int64], array_of(TypeSpec::Int64)),
+        FunctionNullBehavior::CalledOnNull,
+        FunctionIntrinsicRowError::NoRowError,
+        NullRepeat,
+    );
+    let value: ArrayRef = Arc::new(Int64Array::from(vec![None]));
+    let args = [EvaluatedArgument::Scalar(&value)];
+    for capacity in [0, 8 * 1024 * 1024] {
+        let host = Arc::new(CountingAllocator::new(capacity));
+        let mut instance = instantiate(
+            &catalog,
+            &[FunctionValueType::new(DataType::Int64, true)],
+            Some(host.clone()),
+        );
+        let failure = instance
+            .evaluate(Selection::all(21_475), &args, &Control)
+            .unwrap_err();
+        if capacity == 0 {
+            assert!(matches!(failure, KernelFailure::ResourceExhausted));
+        } else {
+            let detail = failure.failure_fact().representation().unwrap();
+            assert_eq!(detail.layout.code.get(), 63);
+            assert_eq!(detail.boundary, RepresentationBoundary::SingleOutput);
+            assert_eq!(detail.required, Some(2_147_500_000));
+            assert_eq!(detail.extent_limit, Some(i32::MAX as u64));
+            assert_eq!(detail.representable_prefix, None);
+        }
+        assert_eq!(host.outstanding(), 0);
+    }
+}
+
+struct SpanRows {
+    fail: bool,
+    padding: bool,
+}
+writer!(SpanRows, (Integer, (ArrayArg<Nested>, ArrayArg<Nested>)) => ArrayArg<Nested>, |body, (mode, (left, right)), out| {
+    let mode = mode.unwrap();
+    let left = left.unwrap();
+    let right = right.unwrap();
+    if body.padding {
+        out.nulls(1)?;
+    } else {
+        out.span(&left, 0..1)?;
+    }
+    if mode == 1 {
+        out.span(&right, 0..1)?;
+        out.repeat(right.get(0)?, 3)?;
+        return if body.fail { Err(rejected()) } else { Ok(RowResult::Null) };
+    }
+    if mode == 2 {
+        out.repeat(left.get(0)?, 2)?;
+    }
+    Ok(RowResult::Value(()))
+});
+
+#[test]
+fn deferred_ranges_never_grow_the_previous_row_or_retain_abandoned_sources() {
+    for fail in [false, true] {
+        for padding in [false, true] {
+            let item = array_of(TypeSpec::Utf8);
+            let catalog = strict(
+                Signature::new(vec![TypeSpec::Int32, item.clone(), item.clone()], item),
+                SpanRows { fail, padding },
+            );
+            let modes: ArrayRef = Arc::new(Int32Array::from(vec![0, 1, 2]));
+            let texts = [
+                "prefix borrowed text",
+                "abandoned text value",
+                "final borrowed text",
+            ];
+            let left = list(
+                Arc::new(StringViewArray::from(texts.to_vec())),
+                vec![0, 1, 2, 3],
+                None,
+            );
+            let right = list(
+                Arc::new(StringViewArray::from(vec!["only on abandoned row"])),
+                vec![0, 1],
+                None,
+            );
+            let abandoned = Arc::downgrade(column::<ListArray>(&right).values());
+            let host = Arc::new(CountingAllocator::new(512 * 1024));
+            let mut instance = instantiate(
+                &catalog,
+                &[
+                    FunctionValueType::new(DataType::Int32, false),
+                    FunctionValueType::new(left.data_type().clone(), false),
+                    FunctionValueType::new(right.data_type().clone(), false),
+                ],
+                Some(host.clone()),
+            );
+            let args = [
+                EvaluatedArgument::Column(&modes),
+                EvaluatedArgument::Column(&left),
+                EvaluatedArgument::Scalar(&right),
+            ];
+            let empty = instance
+                .evaluate(Selection::try_sparse(3, &[]).unwrap(), &args, &Control)
+                .unwrap();
+            assert!(empty.values().is_empty() && empty.errors().is_empty());
+            drop(empty);
+            let rows = instance
+                .evaluate(Selection::all(3), &args, &Control)
+                .unwrap();
+            assert_eq!(rows.errors().len(), usize::from(fail));
+            if fail {
+                assert_eq!(rows.errors()[0].selected_ordinal(), 1);
+                assert_eq!(rows.errors()[0].message(), "rejected nested row");
+            }
+            let lists = column::<ListArray>(rows.values());
+            assert_eq!(lists.value_offsets(), [0, 1, 1, 4]);
+            assert!(lists.is_valid(0) && lists.is_null(1) && lists.is_valid(2));
+            let alias = lists.values().clone();
+            let values = column::<StringViewArray>(&alias);
+            assert_eq!(
+                values.iter().collect::<Vec<_>>(),
+                [
+                    (!padding).then_some(texts[0]),
+                    (!padding).then_some(texts[2]),
+                    Some(texts[2]),
+                    Some(texts[2])
+                ]
+            );
+            let original = column::<StringViewArray>(column::<ListArray>(&left).values());
+            assert_eq!(values.value(2).as_ptr(), original.value(2).as_ptr());
+            assert_eq!(values.value(2).as_ptr(), values.value(3).as_ptr());
+            drop(rows);
+            drop(right);
+            assert!(abandoned.upgrade().is_none());
+            drop(left);
+            assert!(host.outstanding() > 0);
+            drop(alias);
+            assert_eq!(host.outstanding(), 0);
+        }
+    }
+}
+
+struct Generate;
+writer!(Generate, BigInt => ArrayArg<Nested>, |_, start, out| {
+    use novarocks_functions::authoring::row::SeriesValue;
+    let start = start.unwrap();
+    out.series(SeriesValue::BigInt(start), 3, 2, |start, step, i, _| {
+        let SeriesValue::BigInt(start) = start else { panic!("BIGINT start") };
+        assert_ne!(start, -1, "abandoned row reached the generator");
+        Ok(SeriesValue::BigInt(start + step as i64 * i as i64))
+    })?;
+    if start == -1 { return Err(rejected()); }
+    Ok(RowResult::Value(()))
+});
+
+#[test]
+fn delayed_series_expands_only_successful_rows_after_geometry_checks() {
+    let catalog = strict(
+        Signature::new(vec![TypeSpec::Int64], array_of(TypeSpec::Int64)),
+        Generate,
+    );
+    let input: ArrayRef = Arc::new(Int64Array::from(vec![Some(2), Some(-1), None, Some(4)]));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Int64, true)],
+        None,
+    );
+    let args = [EvaluatedArgument::Column(&input)];
+    let rows = instance
+        .evaluate(Selection::all(4), &args, &Control)
+        .unwrap();
+    assert_eq!(rows.errors()[0].selected_ordinal(), 1);
+    let lists = column::<ListArray>(rows.values());
+    assert_eq!(lists.value_offsets(), [0, 2, 2, 2, 4]);
+    assert_eq!(
+        column::<Int64Array>(lists.values()).values().as_ref(),
+        &[2, 5, 4, 7]
+    );
+}
+
+struct MeasuredItems(Arc<AtomicUsize>);
+impl RowFunction for MeasuredItems {
+    type Inputs = Integer;
+    type Output = ArrayArg<Integer>;
+    type State = ();
+    const ARRAY_PREFLIGHT: novarocks_functions::authoring::row::ArrayPreflight =
+        novarocks_functions::authoring::row::ArrayPreflight::Measure;
+
+    fn prepare(
+        &self,
+        _: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
+
+    fn measure<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: Option<i32>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<usize>, RowFailure> {
+        match input.unwrap() {
+            -1 => Err(rejected()),
+            -2 => Ok(RowResult::Null),
+            count => Ok(RowResult::Value(count as usize)),
+        }
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        _: &(),
+        input: Option<i32>,
+        out: &mut <Self::Output as RowOutput>::Writer<'row, 'control>,
+        work: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let count = input.unwrap() as usize;
+        let item = out.binding().child_at(0).unwrap();
+        out.check_append(count)?;
+        work.with_temporary_column::<Integer, _>(
+            item,
+            count,
+            |i, slot| slot.write(i as i32),
+            |column| {
+                work.with_scratch(
+                    count,
+                    |i| i,
+                    |indices| {
+                        for &i in indices.iter().rev() {
+                            out.element(|slot| slot.copy_from(column.get(i)?))?;
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        )?;
+        Ok(RowResult::Value(()))
+    }
+}
+
+#[test]
+fn measured_arrays_check_total_before_children_and_reuse_temporary_values() {
+    use novarocks_failure_types::{FailureProjection, RepresentationBoundary};
+    let writes = Arc::new(AtomicUsize::new(0));
+    let catalog = strict(
+        Signature::new(vec![TypeSpec::Int32], array_of(TypeSpec::Int32)),
+        MeasuredItems(writes.clone()),
+    );
+    let host = Arc::new(CountingAllocator::new(128 * 1024));
+    let mut instance = instantiate(
+        &catalog,
+        &[FunctionValueType::new(DataType::Int32, true)],
+        Some(host.clone()),
+    );
+    let input: ArrayRef = Arc::new(Int32Array::from(vec![
+        Some(i32::MAX),
+        Some(1),
+        Some(-1),
+        None,
+        Some(-2),
+        Some(0),
+        Some(3),
+    ]));
+    let args = [EvaluatedArgument::Column(&input)];
+    let rows = instance
+        .evaluate(
+            Selection::try_sparse(7, &[1, 2, 3, 4, 5, 6]).unwrap(),
+            &args,
+            &Control,
+        )
+        .unwrap();
+    assert_eq!(rows.errors().len(), 1);
+    assert_eq!(rows.errors()[0].selected_ordinal(), 1);
+    let lists = column::<ListArray>(rows.values());
+    assert_eq!(lists.value_offsets(), [0, 1, 1, 1, 1, 1, 4]);
+    assert!(lists.is_valid(4));
+    assert_eq!(lists.null_count(), 3);
+    assert_eq!(
+        column::<Int32Array>(lists.values()).values().as_ref(),
+        &[0, 2, 1, 0]
+    );
+    assert_eq!(writes.load(Ordering::Relaxed), 3);
+    drop(rows);
+    let failure = instance
+        .evaluate(Selection::all(7), &args, &Control)
+        .unwrap_err();
+    let detail = failure.failure_fact().representation().unwrap();
+    assert_eq!(detail.boundary, RepresentationBoundary::SingleOutput);
+    assert_eq!(detail.required, Some(1 << 31));
+    assert_eq!(writes.load(Ordering::Relaxed), 3);
+    assert_eq!(host.outstanding(), 0);
+}

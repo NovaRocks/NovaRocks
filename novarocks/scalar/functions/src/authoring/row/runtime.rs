@@ -43,8 +43,8 @@ use crate::{
 };
 
 use super::{
-    Boolean, Primitive, RowFailure, RowInputs, RowOutput, RowResult, RowWork, TemporalEndpoint,
-    TextPreflight, body::Body,
+    ArrayPreflight, Boolean, Primitive, RowFailure, RowInputs, RowOutput, RowResult, RowWork,
+    TemporalEndpoint, TextPreflight, body::Body,
 };
 
 /// Arguments and immutable declarations are borrowed for this call only.
@@ -247,6 +247,11 @@ pub(super) fn validate_layout<F: Body>(
             "row byte preflight requires a text or binary writer",
         ));
     }
+    if F::ARRAY_PREFLIGHT != ArrayPreflight::None
+        && !matches!(result.data_type(), DataType::List(_))
+    {
+        return Err(invalid("array preflight requires a List result"));
+    }
     Ok(storage)
 }
 
@@ -267,6 +272,11 @@ pub(super) fn prepare<F: Body>(
         return Err(invalid(
             "row adapter differs from the selected control or instance contract",
         ));
+    }
+    if F::ARRAY_PREFLIGHT == ArrayPreflight::Arguments
+        && contract.effects().null_behavior != FunctionNullBehavior::CalledOnNull
+    {
+        return Err(invalid("fixed array geometry requires every argument slot"));
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
         .map_err(compile_failure)?;
@@ -617,6 +627,9 @@ impl<F: Body> Instance<F> {
         let contract = input.contract();
         let selection = input.selection();
         let result_type = contract.result_type();
+        if F::ARRAY_PREFLIGHT == ArrayPreflight::Arguments {
+            crate::selected_copy::checked_list_geometry(selection.len(), input.arguments().len())?;
+        }
         let mut args = Arguments {
             values: input.arguments(),
             types: &contract.selected().argument_types,
@@ -642,6 +655,38 @@ impl<F: Body> Instance<F> {
         };
         let strict = StrictInputs::bind(input, work)?;
         let mut errors = Vec::new();
+        let array_lengths = if F::ARRAY_PREFLIGHT == ArrayPreflight::Measure {
+            let charge = crate::selected_copy::ByteViewOutputCharge::new(work.host)?;
+            let mut lengths = super::values::scratch(selection.len(), &charge, work)?;
+            let mut total = 0;
+            for (ordinal, row) in selection.iter().enumerate() {
+                work.charge(1)?;
+                if strict.is_null(ordinal, row, work)? {
+                    lengths.push(None);
+                    continue;
+                }
+                let values = F::Inputs::read(&bound, ordinal, row, work)?;
+                let (extent, failure) =
+                    fixed_result(body.measure(state, values, work), ordinal, work)?;
+                if let Some(error) = failure {
+                    record_error(
+                        &mut errors,
+                        error,
+                        false,
+                        selection.len(),
+                        &mut journal,
+                        work,
+                    )?;
+                }
+                if let Some(count) = extent {
+                    total = crate::aggregate_scalar::checked_list_output_offset(total, count)?;
+                }
+                lengths.push(extent);
+            }
+            Some((lengths, charge))
+        } else {
+            None
+        };
         let plan = if matches!(F::PREFLIGHT, TextPreflight::Batch | TextPreflight::Total)
             && let Some(layout) =
                 novarocks_value_arrays::ByteLayout::from_data_type(result_type.data_type())
@@ -704,7 +749,13 @@ impl<F: Body> Instance<F> {
             .peekable();
         for (ordinal, row) in selection.iter().enumerate() {
             work.charge(1)?;
-            let measured = if let Some(rows) = plan.as_ref().and_then(|plan| plan.rows.as_ref()) {
+            let measured = if F::ARRAY_PREFLIGHT == ArrayPreflight::Arguments {
+                Some(input.arguments().len())
+            } else if let Some(rows) = array_lengths
+                .as_ref()
+                .map(|(lengths, _)| lengths)
+                .or_else(|| plan.as_ref().and_then(|plan| plan.rows.as_ref()))
+            {
                 let Some(bytes) = rows[ordinal] else {
                     F::Output::null(&mut output, work)?;
                     continue;

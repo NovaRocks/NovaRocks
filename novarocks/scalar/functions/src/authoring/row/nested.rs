@@ -30,7 +30,7 @@ mod fixed;
 mod input;
 mod output;
 use input::{Column, Element, Fields, Node};
-pub use output::NestedWriter;
+pub use output::{NestedWriter, SeriesValue, TemporaryColumn};
 
 /// A single ARRAY argument. Its elements may themselves be containers.
 pub struct Array<T>(PhantomData<T>);
@@ -67,6 +67,7 @@ pub struct NestedValue<'row, 'control> {
     children: &'row [Node<'row>],
     position: usize,
     null: bool,
+    temporary: bool,
     work: &'row RowWork<'control>,
 }
 
@@ -95,7 +96,9 @@ impl<'row, 'control> NestedValue<'row, 'control> {
             .children
             .get(index)
             .ok_or_else(|| invalid("nested field index out of bounds"))?;
-        child.column.at(&child.children, position, self.work)
+        let mut value = child.column.at(&child.children, position, self.work)?;
+        value.temporary = self.temporary;
+        Ok(value)
     }
 }
 

@@ -35,6 +35,7 @@ pub(super) trait Body: Send + Sync + 'static {
     type State: Send + Sync + 'static;
     type Instance: Default + Send + 'static;
     const INSTANCE: FunctionInstanceState;
+    const ARRAY_PREFLIGHT: super::ArrayPreflight = super::ArrayPreflight::None;
     const PREFLIGHT: TextPreflight;
 
     fn prepare(
@@ -89,6 +90,7 @@ where
     type State = F::State;
     type Instance = ();
     const INSTANCE: FunctionInstanceState = FunctionInstanceState::None;
+    const ARRAY_PREFLIGHT: super::ArrayPreflight = F::ARRAY_PREFLIGHT;
     const PREFLIGHT: TextPreflight = F::TEXT_PREFLIGHT;
 
     fn prepare(

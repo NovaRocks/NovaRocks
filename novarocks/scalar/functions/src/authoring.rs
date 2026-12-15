@@ -25,8 +25,8 @@ use crate::{
 };
 
 pub use crate::signature::{
-    CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, Signature, TypeSpec,
-    render_value_type, write_type_name,
+    CharacterWidth, ComparisonDomain, DecimalResult, IntervalPattern, NestedOperation, Signature,
+    TypePath, TypeSpec, TypeStep, render_value_type, write_type_name,
 };
 pub use arrow_buffer::i256;
 pub use arrow_schema::DataType;
@@ -87,6 +87,22 @@ pub enum ScalarResultType {
     },
     Argument {
         index: usize,
+        nullable: bool,
+    },
+    /// Take an exact nested declaration and change only its root nullability.
+    Child {
+        path: TypePath,
+        nullable: bool,
+    },
+    /// Wrap an exact declaration in a List, retaining the element's nullability.
+    Array {
+        element: TypePath,
+        nullable: bool,
+    },
+    /// Construct an unordered MAP with required keys and nullable values.
+    Map {
+        key: TypePath,
+        value: TypePath,
         nullable: bool,
     },
     Temporal {

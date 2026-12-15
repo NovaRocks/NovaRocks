@@ -30,7 +30,7 @@ use super::{
 use crate::{KernelFailure, kernel_control::invalid};
 
 impl Column {
-    fn check_source(
+    pub(super) fn check_source(
         &mut self,
         binding: Binding<'_>,
         source: NestedValue<'_, '_>,
@@ -42,10 +42,12 @@ impl Column {
             return Err(invalid("nested source belongs to another call"));
         }
         let address = std::ptr::from_ref(source.column).addr();
-        for &known in &self.sources {
-            ctx.work.charge(1)?;
-            if known == address {
-                return Ok(());
+        if !source.temporary {
+            for &known in &self.sources {
+                ctx.work.charge(1)?;
+                if known == address {
+                    return Ok(());
+                }
             }
         }
         if !source
@@ -55,6 +57,10 @@ impl Column {
             })?
         {
             return Err(invalid("copy requires identical nested value bindings"));
+        }
+        // A temporary column may reuse a previous row's address.
+        if source.temporary {
+            return Ok(());
         }
         if self.sources.len() == self.sources.capacity() {
             let next = self

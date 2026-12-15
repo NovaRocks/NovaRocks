@@ -114,7 +114,7 @@ fn child_count(binding: Binding<'_>) -> usize {
 }
 
 impl<'a> Column<'a> {
-    fn bind(
+    pub(super) fn bind(
         binding: Binding<'a>,
         array: &'a ArrayRef,
         work: &RowWork<'_>,
@@ -188,7 +188,7 @@ impl<'a> Column<'a> {
         Ok(Node { column, children })
     }
 
-    fn bind_children(
+    pub(super) fn bind_children(
         &self,
         charge: &mut Option<ByteViewOutputCharge>,
         work: &RowWork<'_>,
@@ -230,6 +230,7 @@ impl<'a> Column<'a> {
             children,
             position,
             null,
+            temporary: false,
             work,
         })
     }
