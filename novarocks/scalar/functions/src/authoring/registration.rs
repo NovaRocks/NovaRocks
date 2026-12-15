@@ -494,15 +494,78 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         })
     }
 
-    #[cfg(any(test, novarocks_dev_controls))]
     fn admit_selected_profile_observed(
         &self,
         selected: &FunctionBindingSelection,
-        _: usize,
+        logical_count: usize,
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
-        self.check_fixture_support(selected)
+        let unavailable =
+            || FunctionBindingError::UnavailableImplementation(selected.overload.clone());
+        binding_scope(control, |work| {
+            #[cfg(any(test, novarocks_dev_controls))]
+            self.check_fixture_support(selected)?;
+            let overload = self.overload(&selected.overload, work)?;
+            let FunctionResultType::Scalar(result) = &selected.result_type else {
+                return Err(unavailable());
+            };
+            if selected.aggregate.is_some() || selected.argument_types.len() != logical_count {
+                return Err(unavailable());
+            }
+            // Admission has the selected formals, not the SQL source expressions.
+            // Replay only this signature. Never compete with another overload.
+            let mut values = Vec::with_capacity(logical_count);
+            for ty in &selected.argument_types {
+                work.step()?;
+                let FunctionArgumentType::Value(value) = ty else {
+                    return Err(unavailable());
+                };
+                values.push(value.clone());
+            }
+            let arguments = ScalarTypes::from_values(&values);
+            work.flush()?;
+            let mut decision = scalar_value_decision_at_overload(
+                || Ok(&overload.definition.signature),
+                arguments,
+                work.control(),
+            )
+            .map_err(binding_resolution_error)
+            .map_err(|err| match err {
+                FunctionBindingError::NoMatchingOverload => unavailable(),
+                other => other,
+            })?;
+            decision.finish_authored(arguments, overload.definition.result_type, work)?;
+            let resolved = decision.into_signature();
+            if values.len() != resolved.argument_types.len()
+                || !binding_control::exact_type(result, &resolved.return_type, work)?
+            {
+                return Err(unavailable());
+            }
+            for (actual, declared) in values.iter().zip(&resolved.argument_types) {
+                if !binding_control::exact_type(actual, declared, work)? {
+                    return Err(unavailable());
+                }
+            }
+            overload
+                .definition
+                .signature
+                .require_operations(&values, result, work)?;
+            if let ScalarImplementation::Row(factory) = &overload.definition.implementation {
+                let inputs = if matches!(
+                    overload.definition.effects.argument_control,
+                    super::ArgumentControl::NoArguments | super::ArgumentControl::TypeOnly
+                ) {
+                    &[][..]
+                } else {
+                    &selected.argument_types[..]
+                };
+                (factory.validate_layout)(inputs, result, work).map_err(|err| match err {
+                    KernelFailure::CompileControl(error) => FunctionBindingError::Control(error),
+                    _ => unavailable(),
+                })?;
+            }
+            Ok(())
+        })
     }
 
     fn binding_resolver_owner(self: Arc<Self>) -> FunctionBindingResolverOwner {

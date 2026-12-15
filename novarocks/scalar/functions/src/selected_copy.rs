@@ -270,6 +270,17 @@ fn limit(value: usize, maximum: usize, layout: CopyLayout) -> Result<(), CopyErr
         Ok(())
     }
 }
+pub(crate) fn checked_large_list_output_offset(
+    current: i64,
+    additional: usize,
+) -> Result<i64, KernelFailure> {
+    let current = usize::try_from(current)
+        .map_err(|_| crate::kernel_control::internal("invalid LargeList output offset"))?;
+    let next = add(current, additional).map_err(CopyError::into_kernel)?;
+    limit(next, offset_max(true), CopyLayout::list(true)).map_err(CopyError::into_kernel)?;
+    Ok(next as i64)
+}
+
 pub(crate) fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
     limit(bytes, offset_max(false), CopyLayout::Byte32).map_err(CopyError::into_kernel)?;
     Ok(bytes as i32)
@@ -2545,6 +2556,7 @@ pub fn preflight_guarded_interleave(
     if matches!(
         ty,
         DataType::List(_)
+            | DataType::LargeList(_)
             | DataType::Map(_, _)
             | DataType::Struct(_)
             | DataType::Utf8View

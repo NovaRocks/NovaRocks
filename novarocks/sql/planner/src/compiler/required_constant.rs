@@ -52,7 +52,7 @@ impl RequiredConstantTarget {
             Self::Integer => Some(DataType::Int32),
             Self::Bigint | Self::PreparedRowCount => Some(DataType::Int64),
             Self::Double => Some(DataType::Float64),
-            Self::Varchar => Some(DataType::Utf8),
+            Self::Varchar => Some(DataType::Utf8View),
             Self::ArrayVarchar
             | Self::MapVarcharVarchar
             | Self::Timestamp

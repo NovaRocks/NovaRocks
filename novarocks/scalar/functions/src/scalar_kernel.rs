@@ -162,7 +162,9 @@ pub trait PreparedScalarKernel: Send + Sync + fmt::Debug {
     /// Each demanded row depends only on its selected arguments and the
     /// frozen call environment. Equal rows may share a result or row
     /// diagnostic. The implementation observes no selection-wide semantics
-    /// and has no input-dependent whole-invocation failure.
+    /// and has no input-dependent whole-invocation data failure. Row errors
+    /// are replayable. Physical representation and funding are checked on
+    /// the actual materialized output, including repeated dictionary values.
     ///
     /// This is a local implementation proof. The caller must still check the
     /// bound effects, control domain, and equivalence of every argument.

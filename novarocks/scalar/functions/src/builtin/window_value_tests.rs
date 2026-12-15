@@ -19,7 +19,7 @@ use crate::kernel_control::{internal, invalid};
 use crate::*;
 use arrow_array::{
     Array, ArrayRef, DictionaryArray, Float64Array, Int8Array, Int32Array, StringArray,
-    StructArray, types::Int8Type,
+    StringViewArray, StructArray, types::Int8Type,
 };
 use arrow_buffer::NullBuffer;
 use arrow_schema::{DataType, Field};
@@ -391,17 +391,13 @@ fn ignore_nulls_follows_dictionary_selected_values_after_explicit_plain_ingress(
         .unwrap(),
     );
     assert!(!dictionary.is_null(0));
-    let plain = arrow_cast::cast(dictionary.as_ref(), &DataType::Utf8).unwrap();
+    let plain = arrow_cast::cast(dictionary.as_ref(), &DataType::Utf8View).unwrap();
     assert!(plain.is_null(0));
     let arguments = [EvaluatedArgument::Column(&plain)];
     let peers = [WindowRowRange { start: 0, end: 3 }];
     let frames = [WindowRowRange { start: 0, end: 3 }; 3];
     for name in NAMES {
-        let fixture = Fixture::new(
-            name,
-            ty(&dictionary, true),
-            DecimalOverflowPolicy::OutputNull,
-        );
+        let fixture = Fixture::new(name, ty(&plain, true), DecimalOverflowPolicy::OutputNull);
         let prepared = fixture
             .prepare(options(true), &CompileControl::default())
             .unwrap();
@@ -417,7 +413,7 @@ fn ignore_nulls_follows_dictionary_selected_values_after_explicit_plain_ingress(
         let output = output
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap();
         assert_eq!(output.iter().collect::<Vec<_>>(), vec![Some("visible"); 3]);
     }

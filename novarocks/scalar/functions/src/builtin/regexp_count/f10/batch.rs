@@ -399,6 +399,10 @@ impl OffsetStrings {
     }
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "One builder per batch stays on the stack to avoid another host-funded allocation."
+)]
 enum Strings {
     Offset(OffsetStrings),
     View {

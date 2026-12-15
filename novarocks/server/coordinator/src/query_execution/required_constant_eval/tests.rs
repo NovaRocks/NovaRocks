@@ -467,7 +467,7 @@ fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
         // This is the independent declared SQL target, including both NULL
         // layers; no expected type is copied from the evaluated Arrow carrier.
         let expected_type = FunctionValueType::new(
-            DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+            DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
             expected.is_none(),
         );
         assert_eq!(prepared.value_type(), &expected_type, "{sql}");
@@ -476,8 +476,7 @@ fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
             .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
             .unwrap_or_else(|cause| panic!("{sql}: {cause}"));
         assert_eq!(value.value_type(), &expected_type, "{sql}");
-        // Semantic admission precedes the borrowed carrier accessor. A List
-        // of nominal JSON can have the same Utf8 storage and is not String.
+        // Check semantic admission separately from the physical string layout.
         let ValueKind::List(child) = value.value_type().value_type().kind() else {
             panic!("{sql}: expected a semantic List")
         };
@@ -512,7 +511,7 @@ fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
 #[test]
 fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal() {
     use arrow::{
-        array::{ListArray, StringArray},
+        array::{ListArray, StringViewArray},
         buffer::OffsetBuffer,
     };
     use novarocks_scalar_types::ValueKind;
@@ -521,13 +520,13 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
     let control = SqlCompileControl::unbounded();
     for nullable in [false, true] {
         let child_field = Arc::new(
-            Field::new("authored_items", DataType::Utf8, nullable)
+            Field::new("authored_items", DataType::Utf8View, nullable)
                 .with_metadata(HashMap::from([("child-owned".into(), "original".into())])),
         );
         let children = if nullable {
-            StringArray::from(vec![Some("prefix"), Some("selected"), None])
+            StringViewArray::from(vec![Some("prefix"), Some("selected"), None])
         } else {
-            StringArray::from(vec![Some("prefix"), Some("selected")])
+            StringViewArray::from(vec![Some("prefix"), Some("selected")])
         };
         let end = if nullable { 3 } else { 2 };
         let array = ListArray::try_new(
@@ -647,6 +646,85 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
 }
 
 #[test]
+fn required_offset_array_converts_the_selected_row_without_retagging_the_input() {
+    use arrow::{
+        array::{ListArray, StringArray},
+        buffer::OffsetBuffer,
+    };
+    let fixture = Fixture::new();
+    let control = SqlCompileControl::unbounded();
+    for nullable in [false, true] {
+        let item = Arc::new(Field::new("source_item", DataType::Utf8, nullable));
+        let array = ListArray::try_new(
+            item.clone(),
+            OffsetBuffer::new(vec![0_i32, 1, 2].into()),
+            Arc::new(StringArray::from(vec!["ignored", "an offset-backed input"])),
+            None,
+        )
+        .unwrap();
+        let field = Arc::new(Field::new(
+            "source_array",
+            array.data_type().clone(),
+            nullable,
+        ));
+        let pool = ConstantPool::try_new(
+            field.clone(),
+            FunctionValueType::try_from_field(&field).unwrap(),
+            array.to_data(),
+            crate::application::test_constant_policy(),
+            CompilePhase::FunctionSpecialization,
+            &control,
+        )
+        .unwrap();
+        let original = pool.value(1).unwrap();
+        let functions: Arc<dyn SqlFunctionCatalog> = fixture.metadata.clone();
+        let prepared = prepare_required_constant(RequiredConstantRequest {
+            input: RequiredConstantInput::Materialized(original.clone()),
+            target: RequiredConstantTarget::ArrayVarchar,
+            catalog: &fixture.catalog,
+            current_database: "db",
+            functions,
+            sealed_functions: fixture.interpreter.sealed_functions(),
+            sql_semantics: &novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            constant_policy: crate::application::test_constant_policy(),
+            control: &control,
+        })
+        .unwrap();
+        assert!(prepared.original_value().is_none());
+        let expected = FunctionValueType::new(
+            DataType::List(Arc::new(Field::new_list_field(
+                DataType::Utf8View,
+                nullable,
+            ))),
+            nullable,
+        );
+        assert_eq!(prepared.value_type(), &expected);
+        let converted = fixture
+            .interpreter
+            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .unwrap();
+        assert_eq!(converted.value_type(), &expected);
+        assert_ne!(converted.pool().backing_identity(), pool.backing_identity());
+        let selected = converted
+            .utf8_list_observed(CompilePhase::Validate, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(
+            selected.item(0, CompilePhase::Validate, &control).unwrap(),
+            Some("an offset-backed input")
+        );
+        assert_eq!(original.ordinal(), 1);
+        assert_eq!(original.pool().backing_identity(), pool.backing_identity());
+        assert!(Arc::ptr_eq(original.pool().field_ref(), &field));
+        assert_eq!(original.field().data_type(), &DataType::List(item));
+        drop(converted);
+        assert_eq!(fixture.window.retained_payload_bytes(), 0);
+    }
+    fixture.close();
+}
+
+#[test]
 fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_pool() {
     use arrow::{
         array::{ListArray, NullArray},
@@ -706,7 +784,7 @@ fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_po
         "conversion is not an identity CV"
     );
     let expected_type = FunctionValueType::new(
-        DataType::List(Arc::new(Field::new("item", DataType::Utf8, true))),
+        DataType::List(Arc::new(Field::new("item", DataType::Utf8View, true))),
         false,
     );
     assert_eq!(prepared.value_type(), &expected_type);
@@ -973,7 +1051,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
 
 #[test]
 fn required_array_child_buffers_keep_original_result_custody_until_last_alias_exits() {
-    use arrow::array::{ListArray, StringArray};
+    use arrow::array::{ListArray, StringViewArray};
     let fixture = Fixture::new();
     for sql in [
         "ARRAY['selected child', NULL]",
@@ -996,7 +1074,7 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
             let items = array
                 .values()
                 .as_any()
-                .downcast_ref::<StringArray>()
+                .downcast_ref::<StringViewArray>()
                 .unwrap();
             assert_eq!(items.value(0), "selected child");
             assert!(items.is_null(1));

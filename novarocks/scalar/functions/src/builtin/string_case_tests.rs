@@ -26,6 +26,7 @@ use crate::{
     PureFunctionMetadataOwner, PureScalarImplementation, ScalarEvaluationInstance,
     ScopedExpressionEffects, Selection, specialize_frozen_scalar, specialize_scalar,
 };
+use arrow_array::StringViewArray;
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionInstanceState,
@@ -108,7 +109,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -150,7 +151,10 @@ fn string_case_actual_profiles_preserve_independent_unicode_context_and_expansio
                 let prepared =
                     prepared_for_test_with_policy(name, &source(nullable), policy).unwrap();
                 assert!(prepared.permits_selected_row_reuse());
-                assert_eq!(prepared.contract().result_type(), &source(nullable));
+                assert_eq!(
+                    prepared.contract().result_type(),
+                    &FunctionValueType::new(DataType::Utf8View, nullable)
+                );
                 assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
                 let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
                 assert!(kernel.permits_selected_row_reuse());
@@ -461,7 +465,7 @@ fn string_case_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_stale_
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(false))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),

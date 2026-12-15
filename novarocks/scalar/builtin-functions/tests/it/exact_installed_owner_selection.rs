@@ -270,7 +270,7 @@ fn installed_exact_scalar_owners_reauthor_nullable_numeric_text_calendar_and_col
     let catalog = catalog();
     for (name, input, carrier) in [
         ("abs", DataType::Int64, DataType::Int64),
-        ("upper", DataType::Utf8, DataType::Utf8),
+        ("upper", DataType::Utf8, DataType::Utf8View),
         ("year", DataType::Date32, DataType::Int64),
     ] {
         let selected = canonical(
@@ -418,8 +418,8 @@ fn installed_exact_window_owners_keep_ranking_offset_value_and_ntile_declaration
     }
     let count = ordinal_i64();
     for name in ["lead", "lag"] {
-        let initial = [value(DataType::Utf8, false), constant(&count)];
-        let late = [value(DataType::Utf8, true), constant(&count)];
+        let initial = [value(DataType::Utf8View, false), constant(&count)];
+        let late = [value(DataType::Utf8View, true), constant(&count)];
         let selected = canonical(
             &catalog,
             name,
@@ -428,7 +428,7 @@ fn installed_exact_window_owners_keep_ranking_offset_value_and_ntile_declaration
             &late,
             PureKernelAbi::WindowV1,
         );
-        assert_eq!(scalar_carrier(&selected), &DataType::Utf8);
+        assert_eq!(scalar_carrier(&selected), &DataType::Utf8View);
         assert_eq!(
             selected.argument_types.as_ref(),
             &[late[0].argument_type(), late[1].argument_type()]
@@ -655,7 +655,7 @@ fn installed_exact_actual_small_prefixes_and_wide_collection_quantum_preserve_fi
         (
             "lead",
             FunctionKind::Window,
-            vec![value(DataType::Utf8, true), constant(&count)],
+            vec![value(DataType::Utf8View, true), constant(&count)],
         ),
         (
             "first_value",

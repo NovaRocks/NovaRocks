@@ -55,19 +55,6 @@ impl KernelEvaluationControl for Control {
     }
 }
 
-pub(super) fn prepare(name: &str, arguments: &[FunctionArgument]) -> ScalarEvaluationInstance {
-    let catalog = build_builtin_engine_function_catalog().unwrap();
-    let request = FunctionBindingRequest {
-        expected_result_type: None,
-        arguments,
-        logical_argument_count: arguments.len(),
-    };
-    let bound = catalog
-        .resolve_bound_user(name, FunctionKind::Scalar, request, &Control)
-        .unwrap();
-    prepare_bound(&catalog, bound, request)
-}
-
 pub(super) fn prepare_bound(
     catalog: &EngineFunctionCatalog,
     bound: ResolvedFunctionBinding,
@@ -112,7 +99,7 @@ pub(super) fn prepare_bound(
 
 #[test]
 fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
-    use arrow_array::{Array, ArrayRef, Int64Array, ListArray, StringArray};
+    use arrow_array::{Array, ArrayRef, Int64Array, ListArray, StringViewArray};
     use arrow_buffer::OffsetBuffer;
     use arrow_schema::Field;
     use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
@@ -121,7 +108,7 @@ fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
     };
     use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
 
-    let values: ArrayRef = Arc::new(StringArray::from(vec![
+    let values: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some(r#""first""#),
         Some("unused"),
         Some("out of range"),
@@ -192,7 +179,7 @@ fn array_subscript_keeps_sparse_errors_and_original_element_bytes() {
         result
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .iter()
             .collect::<Vec<_>>(),

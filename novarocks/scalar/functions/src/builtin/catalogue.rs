@@ -1222,19 +1222,7 @@ fn scalar_result_nullable_from_types(
 /// wrong about a name that is *absent* costs only an optimization. The
 /// aggregate side already defaults the same way.
 const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
-    // Sign manipulation answers for every number it accepts; overflow is an
-    // error here, not a null.
-    "euclidean_distance",
-    // Measuring a string cannot fail.
-    "length",
-    "strpos",
-    // Case folding is defined for every string.
-    "lcase",
-    "lower",
-    "ucase",
-    "upper",
-    // A null test is the one thing that is never null.
-    "isnull",
+    "length", "strpos", "lcase", "lower", "ucase", "upper", "isnull",
 ];
 
 fn builtin_fixed_result_domain(function_id: &FunctionId) -> Option<ValueLogicalType> {
@@ -1469,29 +1457,6 @@ impl BuiltinScalarResolver {
                 overload.clone(),
             ));
         }
-        match name {
-            "contains" | "array_position" | "array_remove" | "contains_sequence"
-            | "arrays_overlap" | "concat"
-                if name != "concat"
-                    || argument_types
-                        .iter()
-                        .any(|value| matches!(value.data_type(), DataType::List(_))) =>
-            {
-                for (original, selected) in request.arguments.iter().zip(argument_types.iter()) {
-                    let FunctionArgument::Value { value_type, .. } = original else {
-                        return Err(FunctionBindingError::NoMatchingOverload);
-                    };
-                    if !novarocks_scalar_types::array_common_coercion_types_valid_observed(
-                        value_type,
-                        selected,
-                        || work.step(),
-                    )? {
-                        return Err(FunctionBindingError::NoMatchingOverload);
-                    }
-                }
-            }
-            _ => {}
-        }
         if matches!(
             self.function_id.as_str(),
             "builtin.scalar/get_json_bool/v1"
@@ -1535,23 +1500,40 @@ impl BuiltinScalarResolver {
             else {
                 return Err(FunctionBindingError::NoMatchingOverload);
             };
-            // Each sole List/Map signature has independent unconstrained child
-            // variables. Counting offsets needs no conversion of those values.
-            // Preserve the actual fields and sorted-map fact instead of adding
-            // a nested cast merely to regenerate TypeSpec's field template.
-            let same_container = value_type.logical_type() == ValueLogicalType::Physical
-                && target.logical_type() == ValueLogicalType::Physical
-                && matches!(
-                    (value_type.data_type(), target.data_type()),
-                    (DataType::List(_), DataType::List(_))
-                        | (DataType::Map(_, _), DataType::Map(_, _))
-                );
+            // Counting inspects only parent offsets. Projection copies the selected
+            // child directly and must keep its canonical output layout.
+            let keep_source = match (value_type.data_type(), target.data_type()) {
+                (DataType::List(_), DataType::List(_))
+                | (DataType::LargeList(_), DataType::LargeList(_)) => name == "cardinality",
+                (DataType::Map(source, source_sorted), DataType::Map(result, result_sorted))
+                    if source_sorted == result_sorted =>
+                {
+                    if name == "cardinality" {
+                        true
+                    } else {
+                        let (DataType::Struct(source), DataType::Struct(result)) =
+                            (source.data_type(), result.data_type())
+                        else {
+                            return Err(FunctionBindingError::NoMatchingOverload);
+                        };
+                        let index = usize::from(name == "map_values");
+                        novarocks_scalar_types::arrow_data_types_exact_observed::<
+                            FunctionBindingError,
+                        >(
+                            source[index].data_type(),
+                            result[index].data_type(),
+                            || work.step().map_err(FunctionBindingError::from),
+                        )?
+                    }
+                }
+                _ => false,
+            };
             work.step()?;
-            if same_container {
-                // These two root DataType variants clone one FieldRef Arc;
-                // they do not clone the nested field/metadata tree.
+            if keep_source
+                && value_type.logical_type() == ValueLogicalType::Physical
+                && target.logical_type() == ValueLogicalType::Physical
+            {
                 *target = value_type.clone();
-                work.step()?;
             }
         }
         Ok(())
@@ -3291,7 +3273,6 @@ fn scalar_overload_effects(
         name if super::string_concat_ws_owner::operation(name).is_some() => {
             Some(super::string_concat_ws_owner::trino_effects(signature))
         }
-        "split" => Some(super::string_split_owner::trino_effects()),
         "slice" => Some(super::array_slice_owner::effects()),
         "repeat" => Some(super::array_generation_owner::effects(name)),
         name if let Some(op) = super::array_relation_owner::operation(name) => {
@@ -3790,7 +3771,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::string_concat_ws_owner::operation(name).is_some() => {
                 super::string_concat_ws_owner::definition(name, declaration, resolver)?
             }
-            "split" => super::string_split_owner::definition(&name, declaration, resolver)?,
             "slice" => super::array_slice_owner::definition(&name, declaration, resolver)?,
             "repeat" => {
                 super::array_generation_owner::repeat_definition(&name, declaration, resolver)?

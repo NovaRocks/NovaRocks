@@ -265,12 +265,20 @@ pub(super) fn check_argument(
         return Err(StaticProfileFailure::Value);
     };
     if ty.logical_type() != ValueLogicalType::Physical
-        || ty.data_type()
-            != if index != 1 {
-                value_carrier
-            } else {
-                &DataType::Int64
-            }
+        || if index == 1 {
+            ty.data_type() != &DataType::Int64
+        } else {
+            !matches!(
+                (ty.data_type(), value_carrier),
+                (
+                    DataType::Utf8 | DataType::Utf8View,
+                    DataType::Utf8 | DataType::Utf8View
+                ) | (
+                    DataType::Binary | DataType::BinaryView,
+                    DataType::Binary | DataType::BinaryView
+                )
+            )
+        }
     {
         return Err(StaticProfileFailure::Source);
     }
@@ -416,10 +424,17 @@ pub(super) fn evaluate_string_pad<'a>(
             .as_any()
             .downcast_ref::<Int64Array>()
             .ok_or_else(|| internal("lpad/rpad selected length is not Int64"))?;
-        let source = ByteSource::parse(arguments[0].array(), layout, None)
-            .map_err(KernelFailure::from_domain)?;
-        let fill = ByteSource::parse(arguments[2].array(), layout, None)
-            .map_err(KernelFailure::from_domain)?;
+        let read = |index: usize| {
+            let FunctionArgumentType::Value(ty) = &types[index] else {
+                return Err(invalid("pad requires value arguments"));
+            };
+            let source_layout = ByteLayout::from_data_type(ty.data_type())
+                .ok_or_else(|| invalid("invalid pad input layout"))?;
+            ByteSource::parse(arguments[index].array(), source_layout, None)
+                .map_err(KernelFailure::from_domain)
+        };
+        let source = read(0)?;
+        let fill = read(2)?;
         if binary && !trino {
             return Err(internal(
                 "lpad/rpad selected carriers differ from their checked types",

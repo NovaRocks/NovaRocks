@@ -133,6 +133,8 @@ mod comparison;
 pub use comparison::ComparisonPair;
 mod bytes;
 mod fixed;
+mod nested;
+pub use nested::{Array, ArrayView, Map, MapView, Nested, NestedValue, NestedWriter, Row, RowView};
 mod runtime;
 mod values;
 
@@ -236,7 +238,16 @@ type PrepareRowKernel = dyn Fn(
 
 /// Type-erased at registration and preparation. The selected body keeps its
 /// concrete input, output and state types during execution.
-pub struct RowKernelFactory(Box<PrepareRowKernel>);
+type ValidateRowLayout = fn(
+    &[crate::FunctionArgumentType],
+    &crate::FunctionValueType,
+    &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), KernelFailure>;
+
+pub struct RowKernelFactory {
+    prepare: Box<PrepareRowKernel>,
+    pub(super) validate_layout: ValidateRowLayout,
+}
 
 impl RowKernelFactory {
     pub fn new<F: RowFunction>(body: F) -> Self {
@@ -262,7 +273,7 @@ impl RowKernelFactory {
         request: FunctionBindingRequest<'_>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        (self.0)(contract, request, control)
+        (self.prepare)(contract, request, control)
     }
 }
 

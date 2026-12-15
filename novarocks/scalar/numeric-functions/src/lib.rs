@@ -104,10 +104,12 @@ mod numeric_text;
 mod primitive;
 mod random;
 mod rounding;
+mod vector_distance;
 
 fn contribute_ordinary(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
+    vector_distance::contribute(builder)?;
     math::contribute(builder)?;
     numeric_text::contribute(builder)?;
     bitwise::contribute(builder)?;

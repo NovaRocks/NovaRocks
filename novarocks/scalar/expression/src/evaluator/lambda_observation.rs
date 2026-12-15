@@ -730,3 +730,155 @@ fn numeric_rows_replay_equal_addresses_and_broadcast_only_wide_mapped_values() {
         assert_eq!(grouped_errors, errors);
     }
 }
+
+#[test]
+fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
+    use arrow::array::{Int64Array, StringViewArray};
+    use novarocks_functions::{
+        FunctionArgument, PreparedPureKernel, ScalarInvocationActivation,
+        testkit::{CallBinding, CallCase, CompileRecorder},
+    };
+    use scalar_invocation::{LeafCallObservation, PreparedCall, observe_calls};
+    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let wide = format!("{},x", "a".repeat(128));
+    let texts = [wide.as_str(), "bad", "a:b"];
+    let separators = [",", "", ":"];
+    let indices = [0, 1, 0, 1, 2];
+    let selection = Selection::try_sparse(12, &[0, 2, 4, 8, 11]).unwrap();
+    let allocator: Arc<dyn novarocks_functions::AggregateStateAllocator> =
+        Arc::new(CountingAllocator::new(usize::MAX));
+    for limited in [false, true] {
+        let mut types = vec![DataType::Utf8View; 2];
+        if limited {
+            types.push(DataType::Int64);
+        }
+        let arguments = types
+            .iter()
+            .map(|t| FunctionArgument::Value {
+                value_type: FunctionValueType::new(t.clone(), true),
+                constant: None,
+            })
+            .collect::<Vec<_>>();
+        let control = CompileRecorder::new(None);
+        let case = CallCase::scalar("split", &catalog, CallBinding::User("split"), &arguments);
+        let bound = case.bind(&control).unwrap();
+        let call = case.prepare_fresh(&bound, &control).unwrap();
+        let PreparedPureKernel::Scalar(kernel) = call.prepared() else {
+            panic!()
+        };
+        assert!(kernel.permits_selected_row_reuse());
+        for i in 0..types.len() {
+            assert!(kernel.supports_scalar_broadcast(i));
+        }
+        let run = |mapped_input: bool, grouped: bool| {
+            let mut children = Vec::new();
+            for (i, ty) in types.iter().enumerate() {
+                let input = |source: &[usize]| -> ArrayRef {
+                    if i == 2 {
+                        Arc::new(Int64Array::from(vec![2; source.len()]))
+                    } else {
+                        let values = if i == 0 { texts } else { separators };
+                        Arc::new(StringViewArray::from_iter_values(
+                            source.iter().map(|&j| values[j]),
+                        ))
+                    }
+                };
+                children.push(if mapped_input {
+                    let mut mapped =
+                        mapped::MappedValues::new(ty, 1, indices.len(), Some(&allocator)).unwrap();
+                    let slot = mapped.push_source(input(&[0, 1, 2])).unwrap();
+                    for index in indices {
+                        mapped.push(Some((slot, index))).unwrap();
+                    }
+                    Value::Mapped(mapped)
+                } else {
+                    Value::Selected(
+                        SelectedValues::try_new(selection, ty, input(&indices), Box::new([]))
+                            .unwrap(),
+                    )
+                });
+            }
+            let mut host = PassThroughCallHost;
+
+            let observed = ObservedControl {
+                original: &crate::testkit::rng_fixture::RuntimeControl,
+                refused: AtomicBool::new(false),
+                operation_aborted: AtomicBool::new(false),
+            };
+            let mut work = Work {
+                control: &observed,
+                pending: 0,
+                scalar_host: Some(&mut host),
+            };
+            let parent = |row: usize| Ok(usize::from(row == 11));
+            let ((result, calls), events) = observe(|| {
+                observe_calls(|| {
+                    evaluate_scalar(
+                        0,
+                        PreparedCall::Kernel(kernel),
+                        &children,
+                        selection,
+                        ScalarInvocationActivation::Activated,
+                        if grouped { Some(&parent) } else { None },
+                        &mut BTreeMap::new(),
+                        Some(&allocator),
+                        &mut work,
+                    )
+                    .unwrap()
+                })
+            });
+            let rows = calls
+                .into_iter()
+                .filter_map(|call| match call {
+                    LeafCallObservation::Rows { actual, .. } => Some(actual),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let groups = events
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::ScalarLeaf { rows, broadcast } => Some((rows, broadcast)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+
+            let lists = result
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            assert_eq!(lists.value_offsets(), [0, 2, 2, 4, 4, 6]);
+            assert_eq!(
+                result
+                    .errors()
+                    .iter()
+                    .map(|error| error.selected_ordinal())
+                    .collect::<Vec<_>>(),
+                [1, 3]
+            );
+            (
+                rows,
+                groups,
+                result.values().to_data(),
+                result.errors().to_vec(),
+            )
+        };
+        let (all, none, expected, errors) = run(false, false);
+        assert_eq!(all, [vec![0, 2, 4, 8, 11]]);
+        assert!(none.is_empty());
+        for grouped in [false, true] {
+            let (actual, groups, replayed, repeated) = run(true, grouped);
+            assert_eq!(replayed, expected);
+            assert_eq!(repeated, errors);
+            if grouped {
+                assert_eq!(actual, [vec![0, 4], vec![2, 8], vec![11]]);
+                // Both mapped View columns repeat within a parent. The
+                // fixed-width limit stays in the selected column.
+                assert_eq!(groups, [(2, vec![0, 1]), (2, vec![0, 1]), (1, vec![0, 1])]);
+            } else {
+                assert_eq!(actual, [vec![0, 2, 11]]);
+                assert!(groups.is_empty());
+            }
+        }
+    }
+}

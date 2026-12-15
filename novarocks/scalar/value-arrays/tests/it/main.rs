@@ -15,5 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod hydrate;
 mod measure;
 mod reachability;

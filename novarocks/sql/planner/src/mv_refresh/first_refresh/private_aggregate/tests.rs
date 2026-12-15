@@ -51,7 +51,7 @@ impl Catalog {
                 field("flag", DataType::Boolean, true),
                 field("precise", DataType::Decimal128(10, 2), false),
                 field("floating_key", DataType::Float64, true),
-                field("region", DataType::Utf8, true),
+                field("region", DataType::Utf8View, true),
             ],
             "state" => self.state.clone(),
             _ => panic!("unexpected relation in private aggregate artifact: {table}"),

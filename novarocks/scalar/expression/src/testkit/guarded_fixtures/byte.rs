@@ -22,8 +22,8 @@ use super::{
 use crate::testkit::add_call;
 use arrow::{
     array::{
-        Array, ArrayRef, BinaryArray, BooleanArray, Decimal128Array, LargeBinaryArray,
-        LargeStringArray, StringArray,
+        Array, ArrayRef, BinaryArray, BinaryViewArray, BooleanArray, Decimal128Array,
+        LargeBinaryArray, LargeStringArray, StringArray, StringViewArray,
     },
     datatypes::DataType,
     record_batch::RecordBatch,
@@ -91,6 +91,27 @@ pub fn byte_program(carrier: DataType, required_error: bool) -> Fixture {
         let flag = builder
             .add(None, boolean.clone(), ExprKind::input(columns[0].0))
             .unwrap();
+        // IF and COALESCE bind a common byte layout. Keep the original
+        // offset inputs and bind the calls against the converted arguments.
+        let target = bytes
+            .value_type()
+            .kind()
+            .ordinary_byte_execution_layout()
+            .unwrap();
+        let [left, right] = [left, right].map(|expr| {
+            builder
+                .add(
+                    None,
+                    FunctionValueType::new(target.clone(), true),
+                    ExprKind::Cast {
+                        expr,
+                        target: target.clone(),
+                        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
+                    },
+                )
+                .unwrap()
+        });
+        let bytes = FunctionValueType::new(target, true);
         let matched = add_call(
             &mut builder,
             &mut authors,
@@ -119,10 +140,11 @@ pub fn byte_program(carrier: DataType, required_error: bool) -> Fixture {
         );
         (flag, matched, otherwise)
     };
+    let output = builder.definition(matched).unwrap().ty.clone();
     let expr = builder
         .add(
             None,
-            bytes.clone(),
+            output,
             ExprKind::Case {
                 ieee_float_equality: false,
                 operand: None,
@@ -218,7 +240,18 @@ pub fn bytes_of(output: &novarocks_functions::SelectedValues<'_>) -> Vec<Option<
                     .downcast_ref::<LargeBinaryArray>()
                     .unwrap()
                     .value(row),
-                _ => unreachable!("four offset carriers only"),
+                DataType::Utf8View => array
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap()
+                    .value(row)
+                    .as_bytes(),
+                DataType::BinaryView => array
+                    .as_any()
+                    .downcast_ref::<BinaryViewArray>()
+                    .unwrap()
+                    .value(row),
+                _ => unreachable!("expected an offset or view byte carrier"),
             };
             Some(value.to_vec())
         })

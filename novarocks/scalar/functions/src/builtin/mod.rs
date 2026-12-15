@@ -136,8 +136,6 @@ mod string_pad;
 mod string_pad_owner;
 mod string_replace;
 mod string_replace_owner;
-pub mod string_split;
-mod string_split_owner;
 mod string_split_part;
 mod string_split_part_owner;
 mod string_substring;
@@ -215,7 +213,6 @@ pub mod collection_offset_count;
 mod assert_true_owner;
 mod scalar_rows_owner;
 mod split_to_map;
-mod vector_distance_owner;
 
 pub mod aggregate_map_core;
 mod aggregate_map_source_failure;

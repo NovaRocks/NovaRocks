@@ -266,7 +266,11 @@ pub(super) fn evaluate_string_substring<'a>(
         }
         let target = input.contract().result_type();
         if target.logical_type() != ValueLogicalType::Physical
-            || target.data_type() != source.data_type()
+            || !matches!(
+                (binary, target.data_type()),
+                (false, DataType::Utf8 | DataType::Utf8View)
+                    | (true, DataType::Binary | DataType::BinaryView)
+            )
             || match char_width {
                 Some(width) => !matches!(
                     target.value_type().kind(),
@@ -340,8 +344,10 @@ pub(super) fn evaluate_string_substring<'a>(
             }
         };
         let selection = input.selection();
-        if source_layout.is_view() {
-            let mut output = ValueBuilder::new(source_layout);
+        let target_layout = ByteLayout::from_data_type(target.data_type())
+            .ok_or_else(|| invalid("invalid substring target layout"))?;
+        if target_layout.is_view() {
+            let mut output = ValueBuilder::new(target_layout);
             let charge = ByteViewOutputCharge::new(host)?;
             let mut grow = |layout| charge.grow(layout);
             for (ordinal, batch) in selection.iter().enumerate() {

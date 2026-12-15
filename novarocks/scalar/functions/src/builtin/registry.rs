@@ -304,16 +304,6 @@ fn register_string_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             TypeSpec::Utf8,
         ),
         (
-            "split",
-            vec![varchar.clone(), varchar_y.clone()],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
-            "split",
-            vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
-            TypeSpec::List(Box::new(varchar.clone())),
-        ),
-        (
             "split_part",
             vec![varchar.clone(), varchar_y.clone(), TypeSpec::Int64],
             varchar.clone(),
@@ -505,16 +495,6 @@ fn register_numeric_fns(m: &mut HashMap<String, Vec<LegacySignature>>) {
             m,
             name,
             LegacySignature::new(vec![TypeSpec::Float64], TypeSpec::Float64)
-                .with_argument_coercion(),
-        );
-    }
-
-    let vector = TypeSpec::List(Box::new(TypeSpec::Float64));
-    for name in ["cosine_similarity", "euclidean_distance"] {
-        add(
-            m,
-            name,
-            LegacySignature::new(vec![vector.clone(), vector.clone()], TypeSpec::Float64)
                 .with_argument_coercion(),
         );
     }

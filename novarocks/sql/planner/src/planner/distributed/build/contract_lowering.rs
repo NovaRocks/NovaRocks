@@ -18278,9 +18278,9 @@ mod tests {
     #[test]
     fn table_function_separates_outer_passthrough_from_relation_results() {
         let outer = column(1, "outer", DataType::Int64, false);
-        let result = column(2, "item", DataType::Utf8, true);
+        let result = column(2, "item", DataType::Utf8View, true);
         let result_types = [novarocks_functions::FunctionValueType::new(
-            DataType::Utf8,
+            DataType::Utf8View,
             true,
         )];
         // Use the installed UNNEST owner and a real List input. An empty
@@ -18289,7 +18289,7 @@ mod tests {
             "__array_literal",
             vec![TypedExpr {
                 kind: ExprKind::Literal(LiteralValue::String("item".into())),
-                value_type: ValueType::new(DataType::Utf8, false),
+                value_type: ValueType::new(DataType::Utf8View, false),
             }],
         )];
         let control = crate::compiler::SqlCompileControl::unbounded();

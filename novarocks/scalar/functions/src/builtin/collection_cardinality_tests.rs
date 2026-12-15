@@ -813,7 +813,7 @@ fn cardinality_complete_dictionary_field_identity_and_unknown_metadata_are_not_a
 }
 
 #[test]
-fn cardinality_large_list_is_a_binding_coercion_not_a_raw_prepared_profile() {
+fn cardinality_preserves_large_list_width_and_rejects_mismatched_carriers() {
     let array = list(false);
     let item = match array.data_type() {
         DataType::List(field) => field.clone(),
@@ -834,12 +834,10 @@ fn cardinality_large_list_is_a_binding_coercion_not_a_raw_prepared_profile() {
         .resolve(request, crate::binding_test_control())
         .unwrap();
     assert!(
-        matches!(&selected.argument_types[0], FunctionArgumentType::Value(actual) if matches!(actual.data_type(), DataType::List(_)))
+        matches!(&selected.argument_types[0], FunctionArgumentType::Value(actual) if actual == &raw)
     );
-    assert!(
-        prepared_for_test_with_policy("cardinality", &[raw], DecimalOverflowPolicy::OutputNull)
-            .is_err()
-    );
+    prepared_for_test_with_policy("cardinality", &[raw], DecimalOverflowPolicy::OutputNull)
+        .unwrap();
     for raw in [
         FunctionValueType::new(DataType::Int64, true),
         FunctionValueType::new(DataType::Null, true),
@@ -869,6 +867,11 @@ fn cardinality_large_list_is_a_binding_coercion_not_a_raw_prepared_profile() {
         )
         .unwrap(),
     );
+    let arguments = [EvaluatedArgument::Column(&large)];
+    let counts = instance(&ty(&large, false))
+        .evaluate(Selection::all(1), &arguments, &Control::default())
+        .unwrap();
+    assert_eq!(output(&counts), [Some(3)]);
     assert!(matches!(
         instance(&ty(&array, true)).evaluate(
             Selection::all(1),

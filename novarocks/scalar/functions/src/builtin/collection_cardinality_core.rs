@@ -38,5 +38,14 @@ pub fn count_observed<E>(
     row: impl FnMut(usize, usize) -> Result<usize, E>,
     observer: &mut dyn FnMut(CollectionObservation) -> Result<(), E>,
 ) -> Result<ArrayRef, OffsetCountFailure<E>> {
+    if let Some(list) = array.as_any().downcast_ref::<arrow_array::LargeListArray>() {
+        return collection_offset_count::count_observed(
+            array,
+            || Ok(list.value_offsets()),
+            selection,
+            row,
+            observer,
+        );
+    }
     collection_offset_count::count_observed(array, || offsets(array), selection, row, observer)
 }

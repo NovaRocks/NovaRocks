@@ -654,6 +654,7 @@ fn required_target_value_type(
             .map_err(AnalyzeError::control),
         RequiredConstantTarget::ArrayVarchar => {
             if matches!(source.value_type().kind(), ValueKind::List(child) if matches!(child.kind(), ValueKind::String))
+                && matches!(source.data_type(), DataType::List(field) if field.data_type() == &DataType::Utf8View)
             {
                 // Exact identity keeps the original complete semantic/layout
                 // binding and allows the admitted CV's pool/ordinal to survive.
@@ -681,7 +682,7 @@ fn required_target_value_type(
             };
             let storage = ValueTypeStorageLifetime::pure();
             let child = FunctionValueType::try_with_logical_type_with_construction(
-                DataType::Utf8,
+                DataType::Utf8View,
                 child_nullable,
                 ValueLogicalType::Physical,
                 storage.clone(),

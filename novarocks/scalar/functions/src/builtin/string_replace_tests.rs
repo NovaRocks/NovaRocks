@@ -93,7 +93,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -161,7 +161,7 @@ fn string_replace_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_sta
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -281,7 +281,8 @@ fn string_replace_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_sta
         );
         assert!(std::ptr::eq(canonical.selected(), selected.as_ref()));
         let mut forged = (*selected).clone();
-        forged.result_type = FunctionResultType::Scalar(source(false));
+        forged.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false));
         assert!(
             owner
                 .validate_selected(&forged, request, crate::binding_test_control())
@@ -469,7 +470,10 @@ fn string_replace_actual_profile_preserves_independent_nonoverlap_and_unicode_bo
                     .expect("valid function nullability declaration");
             }
             let prepared = prepared_for_test_with_policy("replace", &types, policy).unwrap();
-            assert_eq!(prepared.contract().result_type(), &source(true));
+            assert_eq!(
+                prepared.contract().result_type(),
+                &FunctionValueType::new(DataType::Utf8View, true)
+            );
             assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
             let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
             let result = kernel
@@ -871,7 +875,7 @@ fn string_replace_output_over_one_mib_is_not_null_or_capped_and_batch_partitioni
     let values = result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap();
     assert_eq!(values.value(0), source_text);
     assert_eq!(values.value(1), "Xba");
@@ -885,7 +889,7 @@ fn string_replace_output_over_one_mib_is_not_null_or_capped_and_batch_partitioni
         let single = single
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<arrow_array::StringViewArray>()
             .unwrap();
         assert_eq!(single.is_null(0), values.is_null(row));
         if !values.is_null(row) {

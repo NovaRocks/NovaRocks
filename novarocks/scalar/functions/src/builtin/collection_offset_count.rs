@@ -14,7 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! ONE original root-NULL and i32-offset counting body shared by CARDINALITY and MAP_SIZE.
+//! Root NULL and checked offset counting shared by CARDINALITY and MAP_SIZE.
 use super::array_literal_core::CollectionObservation;
 use arrow_array::{Array, ArrayRef, Int64Array};
 use std::sync::Arc;
@@ -25,9 +25,9 @@ pub enum OffsetCountFailure<E> {
 }
 /// The offset supplier preserves each raw shell's original classification/allocation order.
 /// Arrays and offsets are exact borrowed facts; this function does not decode children.
-pub(super) fn count_observed<'a, E>(
+pub(super) fn count_observed<'a, E, O: Copy + Into<i64> + 'a>(
     array: &dyn Array,
-    offsets: impl FnOnce() -> Result<&'a [i32], crate::KernelFailure>,
+    offsets: impl FnOnce() -> Result<&'a [O], crate::KernelFailure>,
     selection: crate::Selection<'_>,
     mut row: impl FnMut(usize, usize) -> Result<usize, E>,
     observer: &mut dyn FnMut(CollectionObservation) -> Result<(), E>,
@@ -56,14 +56,15 @@ pub(super) fn count_observed<'a, E>(
             out.push(None);
         } else {
             let count = offsets[row + 1]
-                .checked_sub(offsets[row])
+                .into()
+                .checked_sub(offsets[row].into())
                 .filter(|n| *n >= 0)
                 .ok_or_else(|| {
                     OffsetCountFailure::Operation(super::collection_arrow::contract(
                         "collection offset count requires monotone representable offsets",
                     ))
                 })?;
-            out.push(Some(i64::from(count)));
+            out.push(Some(count));
         }
     }
     observer(CollectionObservation::OpaqueBoundary).map_err(OffsetCountFailure::Control)?;

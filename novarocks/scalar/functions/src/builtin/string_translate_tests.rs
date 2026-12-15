@@ -93,7 +93,7 @@ fn output(result: &SelectedValues<'_>) -> Vec<Option<String>> {
     result
         .values()
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<arrow_array::StringViewArray>()
         .unwrap()
         .iter()
         .map(|v| v.map(str::to_owned))
@@ -161,7 +161,7 @@ fn string_translate_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_s
         );
         assert_eq!(
             selected.result_type,
-            FunctionResultType::Scalar(source(true))
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, true))
         );
         let context = ExpressionEffectContext {
             use_id: ExpressionUseId::new(41),
@@ -285,7 +285,8 @@ fn string_translate_owner_preserves_exact_fresh_frozen_arc_effects_and_rejects_s
         );
         assert!(std::ptr::eq(canonical.selected(), selected.as_ref()));
         let mut forged = (*selected).clone();
-        forged.result_type = FunctionResultType::Scalar(source(false));
+        forged.result_type =
+            FunctionResultType::Scalar(FunctionValueType::new(DataType::Utf8View, false));
         assert!(
             owner
                 .validate_selected(&forged, request, crate::binding_test_control())
@@ -474,7 +475,10 @@ fn string_translate_actual_profile_preserves_independent_first_duplicate_delete_
                     .expect("valid function nullability declaration");
             }
             let prepared = prepared_for_test_with_policy("translate", &types, policy).unwrap();
-            assert_eq!(prepared.contract().result_type(), &source(true));
+            assert_eq!(
+                prepared.contract().result_type(),
+                &FunctionValueType::new(DataType::Utf8View, true)
+            );
             assert_eq!(prepared.contract().decimal_overflow_policy(), policy);
             let mut kernel = ScalarEvaluationInstance::instantiate(prepared).unwrap();
             let result = kernel
@@ -945,7 +949,7 @@ fn string_translate_expands_unicode_and_retains_partitioning_above_one_mebibyte(
         result
             .values()
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<arrow_array::StringViewArray>()
             .unwrap()
             .value(0)
             .len(),

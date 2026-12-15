@@ -76,7 +76,7 @@ fn evaluate_text(name: &str, arrays: Vec<ArrayRef>) -> Vec<Option<String>> {
     assert!(errors.is_empty());
     values
         .as_any()
-        .downcast_ref::<StringArray>()
+        .downcast_ref::<StringViewArray>()
         .unwrap()
         .iter()
         .map(|value| value.map(str::to_owned))
@@ -198,7 +198,7 @@ fn trino_byte_overloads_preserve_raw_bytes_and_typed_selected_errors() {
 
     let text = StringArray::from(vec![Some("/wA="), Some("=a"), None, Some("")]);
     let (values, errors) = evaluate_call("from_base64", vec![Arc::new(text)]);
-    let values = values.as_any().downcast_ref::<BinaryArray>().unwrap();
+    let values = values.as_any().downcast_ref::<BinaryViewArray>().unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),
         [Some(&[0xff, 0x00][..]), None, None, Some(&[][..])]
@@ -593,7 +593,7 @@ fn trino_uri_overloads_decode_values_after_matching_raw_parameter_names() {
     let keys = Arc::new(StringArray::from(vec![Some("q"), Some("%71"), Some("q")]));
     let (values, errors) = evaluate_call("url_extract_parameter", vec![sources, keys]);
     assert!(errors.is_empty());
-    let values = values.as_any().downcast_ref::<StringArray>().unwrap();
+    let values = values.as_any().downcast_ref::<StringViewArray>().unwrap();
     assert_eq!(
         values.iter().collect::<Vec<_>>(),
         [Some("second&name"), Some("first name"), None]
@@ -605,7 +605,7 @@ fn trino_uri_overloads_decode_values_after_matching_raw_parameter_names() {
     assert_eq!(
         values
             .as_any()
-            .downcast_ref::<StringArray>()
+            .downcast_ref::<StringViewArray>()
             .unwrap()
             .value(0),
         "a+%7E"
@@ -816,7 +816,7 @@ fn assert_byte_decoder(
     };
     for input in offset_inputs {
         let (values, errors) = evaluate_call(operation, vec![input]);
-        let output = values.as_any().downcast_ref::<BinaryArray>().unwrap();
+        let output = values.as_any().downcast_ref::<BinaryViewArray>().unwrap();
         assert_eq!(output.iter().collect::<Vec<_>>(), expected);
         assert_errors(errors);
     }
@@ -869,7 +869,7 @@ fn byte_encoders_use_the_requested_alphabet_and_padded_tail() {
         let (values, errors) =
             evaluate_call(operation, vec![Arc::new(BinaryArray::from(input.clone()))]);
         assert!(errors.is_empty());
-        let output = values.as_any().downcast_ref::<StringArray>().unwrap();
+        let output = values.as_any().downcast_ref::<StringViewArray>().unwrap();
         assert_eq!(output.iter().collect::<Vec<_>>(), expected);
 
         let (values, errors) =

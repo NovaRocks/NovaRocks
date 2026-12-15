@@ -525,7 +525,7 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
 /// letting a later position decide it.
 fn bind_nothing_with_construction<E>(
     spec: &TypeSpec,
-    bindings: &mut Bindings,
+    bindings: &mut Bindings<'_>,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<(), ConstructionFailure<E>> {
     match spec {
@@ -576,7 +576,7 @@ pub(crate) fn integral_decimal_precision(precision: u8, scale: i8) -> Option<u8>
 /// Returns `Err` if the spec references an unbound type variable, which is
 /// a bug in the registry (return type referencing a name that does not
 /// appear in `args`).
-pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, String> {
+pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataType, String> {
     Ok(match spec {
         TypeSpec::Boolean => DataType::Boolean,
         TypeSpec::Int8 => DataType::Int8,
@@ -585,14 +585,14 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         TypeSpec::Int64 => DataType::Int64,
         TypeSpec::Float32 => DataType::Float32,
         TypeSpec::Float64 => DataType::Float64,
-        TypeSpec::Utf8 => bindings.ordinary_string_layout(),
+        TypeSpec::Utf8 => DataType::Utf8View,
         TypeSpec::Json | TypeSpec::Variant => DataType::LargeBinary,
         TypeSpec::Uuid => DataType::FixedSizeBinary(16),
         TypeSpec::Character(..) => {
             return Err("character declarations require complete SQL value types".into());
         }
-        TypeSpec::Binary if bindings.ordinary_views => DataType::BinaryView,
-        TypeSpec::Binary | TypeSpec::Bitmap => DataType::Binary,
+        TypeSpec::Binary => DataType::BinaryView,
+        TypeSpec::Bitmap => DataType::Binary,
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
         TypeSpec::Time(_)
@@ -640,7 +640,10 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
         }
         TypeSpec::List(inner) => {
             let item = realize(inner, bindings)?;
-            DataType::List(Arc::new(Field::new("item", item, true)))
+            list_layout(
+                Arc::new(Field::new("item", item, true)),
+                bindings.is_large_list(spec),
+            )
         }
         TypeSpec::Map(key, value) => {
             let k = realize(key, bindings)?;
@@ -657,7 +660,7 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings) -> Result<DataType, 
                     ),
                     false,
                 )),
-                false,
+                bindings.is_sorted_map(spec),
             )
         }
         TypeSpec::Any(name) => bindings
@@ -679,47 +682,25 @@ pub(crate) enum BindMode {
 
 /// Type-variable bindings produced by polymorphic matching.
 #[derive(Default, Debug)]
-pub(crate) struct Bindings {
+pub(crate) struct Bindings<'sig> {
     entries: Vec<(&'static str, FunctionValueType)>,
     character_widths: Vec<(&'static str, Option<u32>)>,
     temporal_precisions: Vec<(&'static str, TemporalPrecision)>,
-    ordinary_views: bool,
-    ordinary_offsets: bool,
+    // Structural specifications use their own offsets/order. An unrelated
+    // argument (or an expected result) cannot choose a collection's layout.
+    large_lists: Vec<&'sig TypeSpec>,
+    map_order: Vec<(&'sig TypeSpec, bool)>,
 }
 
-impl Bindings {
-    pub(crate) fn observe_ordinary_view(&mut self, value: &FunctionValueType) {
-        // Explicit input binding keeps a real retained declaration. A type
-        // variable keeps its complete signature separately from this hint.
-        let data_type = value.data_type();
-        match (value.value_type().kind(), data_type) {
-            (
-                ValueKind::String | ValueKind::BoundedCharacter(_),
-                DataType::Utf8 | DataType::LargeUtf8,
-            )
-            | (ValueKind::Binary, DataType::Binary | DataType::LargeBinary) => {
-                self.ordinary_offsets = true;
-            }
-            (_, DataType::Utf8View | DataType::BinaryView) => self.ordinary_views = true,
-            (_, DataType::List(item)) => match item.data_type() {
-                DataType::Utf8View | DataType::BinaryView => self.ordinary_views = true,
-                DataType::Utf8 | DataType::Binary => self.ordinary_offsets = true,
-                _ => {}
-            },
-            _ => {}
-        }
+impl Bindings<'_> {
+    pub(crate) fn is_large_list(&self, spec: &TypeSpec) -> bool {
+        self.large_lists.contains(&spec)
     }
 
-    pub(crate) fn default_ordinary_views(&mut self) {
-        self.ordinary_views |= !self.ordinary_offsets;
-    }
-
-    pub(crate) fn ordinary_string_layout(&self) -> DataType {
-        if self.ordinary_views {
-            DataType::Utf8View
-        } else {
-            DataType::Utf8
-        }
+    pub(crate) fn is_sorted_map(&self, spec: &TypeSpec) -> bool {
+        self.map_order
+            .iter()
+            .any(|(key, sorted)| *key == spec && *sorted)
     }
 
     fn bind_temporal_precision<E>(
@@ -833,8 +814,27 @@ impl Bindings {
                 entry.1 = merged;
             }
         } else {
+            // A lone occurrence also decides an ordinary SQL type. Wildcard
+            // inputs and explicit result hooks retain their exact declarations.
+            let value = match ty.data_type() {
+                DataType::Utf8
+                | DataType::LargeUtf8
+                | DataType::Binary
+                | DataType::LargeBinary
+                | DataType::List(_)
+                | DataType::LargeList(_)
+                | DataType::Struct(_)
+                | DataType::Map(_, _) => FunctionValueType::try_from_typed_binding(
+                    ty.typed_binding()
+                        .with_ordinary_execution_layout_with_construction(
+                            creation.storage(),
+                            creation.observer(),
+                        )?,
+                )?,
+                _ => ty.clone(),
+            };
             creation.push(&self.entries)?;
-            self.entries.push((name, ty.clone()));
+            self.entries.push((name, value));
         }
         Ok(true)
     }
@@ -903,7 +903,9 @@ fn merge_undecided_types_with_construction<E>(
         (DataType::List(a), DataType::List(b)) => {
             merge_undecided_fields_with_construction(a, b, creation)?.map(DataType::List)
         }
-        (DataType::LargeList(a), DataType::LargeList(b)) => {
+        (DataType::LargeList(a), DataType::LargeList(b))
+        | (DataType::List(a), DataType::LargeList(b))
+        | (DataType::LargeList(a), DataType::List(b)) => {
             merge_undecided_fields_with_construction(a, b, creation)?.map(DataType::LargeList)
         }
         (DataType::Map(a, ao), DataType::Map(b, bo)) if ao == bo => {
@@ -973,11 +975,17 @@ fn merge_value_types_with_construction<E>(
     if left.validate().is_err() || right.validate().is_err() {
         return Ok(None);
     }
-    if left.data_type() == &DataType::Null {
-        return semantic_option(creation.nullable(right, right.nullable() || left.nullable()));
-    }
-    if right.data_type() == &DataType::Null {
-        return semantic_option(creation.nullable(left, left.nullable() || right.nullable()));
+    if left.data_type() == &DataType::Null
+        || right.data_type() == &DataType::Null
+        || left.same_semantics_ignoring_nullability_observed(right, || {
+            if let Some(observe) = creation.observer() {
+                observe(novarocks_scalar_types::ValueConstructionRequest::Work(1))
+                    .map_err(ConstructionFailure::Observer)?;
+            }
+            Ok::<_, ConstructionFailure<E>>(())
+        })?
+    {
+        return creation.trino_common(left, right);
     }
     let logical_type = left.logical_type();
     if logical_type != right.logical_type()
@@ -1075,9 +1083,28 @@ pub(crate) fn declared_list_exact_with_construction<E>(
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
+    declared_list_layout_with_construction(item, nullable, false, creation)
+}
+
+fn list_layout(field: Arc<Field>, large: bool) -> DataType {
+    if large {
+        DataType::LargeList(field)
+    } else {
+        DataType::List(field)
+    }
+}
+
+pub(crate) fn declared_list_layout_with_construction<E>(
+    item: &FunctionValueType,
+    nullable: bool,
+    large: bool,
+    creation: &mut ScalarConstruction<'_, E>,
+) -> Result<FunctionValueType, ConstructionFailure<E>> {
     let kind = novarocks_scalar_types::ValueKind::List(item.value_type().clone());
-    let layout =
-        DataType::List(creation.field("item", item.data_type().clone(), item.nullable())?);
+    let layout = list_layout(
+        creation.field("item", item.data_type().clone(), item.nullable())?,
+        large,
+    );
     declared_collection_with_construction(kind, layout, nullable, creation)
 }
 #[cfg(test)]
@@ -1113,6 +1140,16 @@ pub(crate) fn declared_map_exact_values_with_construction<E>(
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
+    declared_map_layout_with_construction(key, value, nullable, false, creation)
+}
+
+pub(crate) fn declared_map_layout_with_construction<E>(
+    key: &FunctionValueType,
+    value: &FunctionValueType,
+    nullable: bool,
+    sorted: bool,
+    creation: &mut ScalarConstruction<'_, E>,
+) -> Result<FunctionValueType, ConstructionFailure<E>> {
     let key = creation.nullable(key, false)?;
     let kind = novarocks_scalar_types::ValueKind::Map {
         key: key.value_type().clone(),
@@ -1126,7 +1163,7 @@ pub(crate) fn declared_map_exact_values_with_construction<E>(
     let fields = vec![key_field, value_field];
     creation.fields_from_values(fields.len())?;
     let fields = DataType::Struct(fields.into());
-    let layout = DataType::Map(creation.field("entries", fields, false)?, false);
+    let layout = DataType::Map(creation.field("entries", fields, false)?, sorted);
     declared_collection_with_construction(kind, layout, nullable, creation)
 }
 #[cfg(test)]
@@ -1193,10 +1230,10 @@ pub(crate) fn declared_struct_fields_with_construction<E>(
 /// Bind one actual argument against the existing declaration vocabulary.
 /// Coercion targets were admitted by the carrier resolver; logical identities
 /// are checked independently and never inferred from those target carriers.
-pub(crate) fn unify_value_with_construction<E>(
-    spec: &TypeSpec,
+pub(crate) fn unify_value_with_construction<'sig, E>(
+    spec: &'sig TypeSpec,
     ty: &FunctionValueType,
-    bindings: &mut Bindings,
+    bindings: &mut Bindings<'sig>,
     mode: BindMode,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<bool, ConstructionFailure<E>> {
@@ -1327,12 +1364,18 @@ pub(crate) fn unify_value_with_construction<E>(
                 return Ok(false);
             }
             match ty.data_type() {
-                DataType::List(_) | DataType::LargeList(_) => match creation.child(ty, 0)? {
-                    Some(item) => {
-                        unify_value_with_construction(inner, &item, bindings, mode, creation)?
+                DataType::List(_) | DataType::LargeList(_) => {
+                    if matches!(ty.data_type(), DataType::LargeList(_))
+                        && !bindings.is_large_list(spec)
+                    {
+                        creation.push(&bindings.large_lists)?;
+                        bindings.large_lists.push(spec);
                     }
-                    None => false,
-                },
+                    let Some(item) = creation.child(ty, 0)? else {
+                        return Ok(false);
+                    };
+                    unify_value_with_construction(inner, &item, bindings, mode, creation)?
+                }
                 _ => false,
             }
         }
@@ -1340,9 +1383,17 @@ pub(crate) fn unify_value_with_construction<E>(
             if ty.logical_type() != ValueLogicalType::Physical {
                 return Ok(false);
             }
-            let DataType::Map(entries, _) = ty.data_type() else {
+            let DataType::Map(entries, sorted) = ty.data_type() else {
                 return Ok(false);
             };
+            if let Some((_, previous)) = bindings.map_order.iter().find(|(key, _)| *key == spec) {
+                if previous != sorted {
+                    return Ok(false);
+                }
+            } else {
+                creation.push(&bindings.map_order)?;
+                bindings.map_order.push((spec, *sorted));
+            }
             let DataType::Struct(fields) = entries.data_type() else {
                 return Ok(false);
             };
@@ -1391,7 +1442,7 @@ pub(crate) fn unify_value_with_construction<E>(
 }
 pub(crate) fn realize_value_with_construction<E>(
     spec: &TypeSpec,
-    bindings: &Bindings,
+    bindings: &Bindings<'_>,
     nullable: bool,
     creation: &mut ScalarConstruction<'_, E>,
 ) -> Result<FunctionValueType, ConstructionFailure<E>> {
@@ -1446,7 +1497,12 @@ mod tests {
     use super::*;
     use arrow_schema::TimeUnit;
 
-    fn unify(spec: &TypeSpec, ty: &DataType, bindings: &mut Bindings, mode: BindMode) -> bool {
+    fn unify<'sig>(
+        spec: &'sig TypeSpec,
+        ty: &DataType,
+        bindings: &mut Bindings<'sig>,
+        mode: BindMode,
+    ) -> bool {
         unify_value_with_construction(
             spec,
             &FunctionValueType::new(ty.clone(), true),
@@ -1575,7 +1631,7 @@ mod tests {
     fn realize_returns_concrete_type_for_anchor() {
         let b = Bindings::default();
         assert_eq!(realize(&TypeSpec::Int64, &b).unwrap(), DataType::Int64);
-        assert_eq!(realize(&TypeSpec::Utf8, &b).unwrap(), DataType::Utf8);
+        assert_eq!(realize(&TypeSpec::Utf8, &b).unwrap(), DataType::Utf8View);
         assert_eq!(
             realize(&TypeSpec::Datetime, &b).unwrap(),
             DataType::Timestamp(TimeUnit::Microsecond, None)

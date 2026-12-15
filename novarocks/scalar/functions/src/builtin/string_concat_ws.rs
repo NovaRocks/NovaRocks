@@ -28,7 +28,9 @@ use crate::{
     kernel_control::{internal, invalid},
     kernel_input::EvaluationCheckpoints,
 };
-use arrow_array::{Array, ArrayRef, ListArray, StringArray};
+use arrow_array::{
+    Array, ArrayRef, GenericListArray, LargeListArray, ListArray, OffsetSizeTrait, StringArray,
+};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{FunctionIntrinsicRowError, ValueLogicalType};
@@ -138,10 +140,22 @@ impl<'a> Pieces<'a> {
         let [_, argument] = input.arguments() else {
             return Ok(Some(Self::Arguments));
         };
-        let Some(list) = argument.array().as_any().downcast_ref::<ListArray>() else {
-            return Ok(Some(Self::Arguments));
-        };
         let row = argument.value_row(ordinal, batch_row);
+        match argument.array().data_type() {
+            DataType::List(_) => Self::from_list::<i32>(argument.array(), row),
+            DataType::LargeList(_) => Self::from_list::<i64>(argument.array(), row),
+            _ => Ok(Some(Self::Arguments)),
+        }
+    }
+
+    fn from_list<O: OffsetSizeTrait>(
+        array: &'a ArrayRef,
+        row: usize,
+    ) -> Result<Option<Self>, KernelFailure> {
+        let list = array
+            .as_any()
+            .downcast_ref::<GenericListArray<O>>()
+            .ok_or_else(|| internal("concat_ws list width changed"))?;
         if row >= list.len() {
             return Err(internal("concat_ws selected list row is out of bounds"));
         }
@@ -151,8 +165,12 @@ impl<'a> Pieces<'a> {
         let values = SelectedStrings::bind(list.values())
             .map_err(|_| internal("concat_ws selected list elements are not Utf8"))?;
         let offsets = list.value_offsets();
-        let start = offsets[row] as usize;
-        let end = offsets[row + 1] as usize;
+        let start = offsets[row]
+            .to_usize()
+            .ok_or_else(|| internal("concat_ws invalid start offset"))?;
+        let end = offsets[row + 1]
+            .to_usize()
+            .ok_or_else(|| internal("concat_ws invalid end offset"))?;
         if start > end || end > values.len() {
             return Err(internal("concat_ws selected list range is out of bounds"));
         }
@@ -234,7 +252,7 @@ pub(super) fn evaluate_string_concat_ws<'a>(
             let list = trino
                 && index == 1
                 && input.arguments().len() == 2
-                && matches!(source.data_type(), DataType::List(child) if matches!(child.data_type(), DataType::Utf8 | DataType::Utf8View));
+                && matches!(source.data_type(), DataType::List(child) | DataType::LargeList(child) if matches!(child.data_type(), DataType::Utf8 | DataType::Utf8View));
             let exact = source.logical_type() == ValueLogicalType::Physical
                 && (matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View) || list);
             work.step()?;
@@ -249,11 +267,9 @@ pub(super) fn evaluate_string_concat_ws<'a>(
                 ));
             }
             let checked = if list {
-                argument
-                    .array()
-                    .as_any()
-                    .downcast_ref::<ListArray>()
-                    .map(|_| ())
+                let array = argument.array().as_any();
+                (array.is::<ListArray>() || array.is::<LargeListArray>())
+                    .then_some(())
                     .ok_or_else(|| internal("concat_ws selected carrier is not a List"))
             } else {
                 carrier(*argument).map(|_| ())

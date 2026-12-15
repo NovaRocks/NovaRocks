@@ -1036,9 +1036,10 @@ fn type_selected_call(
             | "builtin.scalar/array_intersect/v1"
             | "builtin.scalar/flatten/v1"
             | "builtin.scalar/zip/v1"
+            | "builtin.scalar/concat_ws/v1"
     ) || binding.function_id.as_str() == "builtin.scalar/concat/v1"
         && matches!(&binding.selected.result_type, FunctionResultType::Scalar(result)
-            if matches!(result.data_type(), DataType::List(_)));
+            if matches!(result.data_type(), DataType::List(_) | DataType::LargeList(_)));
     let conversions = binding
         .selected
         .argument_types
@@ -1050,7 +1051,12 @@ fn type_selected_call(
                     "selected scalar expects a lambda argument",
                 ));
             };
-            if array_common && matches!(target.data_type(), DataType::List(_)) {
+            if array_common
+                && matches!(
+                    target.data_type(),
+                    DataType::List(_) | DataType::LargeList(_)
+                )
+            {
                 return conversion::array_common(context, child, target, work);
             }
             if arithmetic

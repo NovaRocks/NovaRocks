@@ -23,7 +23,7 @@ use crate::{
     SelectedValues, Selection,
 };
 use arrow_array::{
-    Array, ArrayRef, Int32Array, ListArray, MapArray, StringArray, StructArray, UInt32Array,
+    Array, ArrayRef, Int32Array, ListArray, MapArray, StringViewArray, StructArray, UInt32Array,
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
@@ -84,7 +84,7 @@ fn fixture(unsupported: bool) -> ArrayRef {
     } else {
         Arc::new(Int32Array::from(vec![2, 1, 3, 2, 1]))
     };
-    let vals: ArrayRef = Arc::new(StringArray::from(vec![
+    let vals: ArrayRef = Arc::new(StringViewArray::from(vec![
         Some("two"),
         Some("one"),
         None,
@@ -94,7 +94,7 @@ fn fixture(unsupported: bool) -> ArrayRef {
     let entries = StructArray::new(
         vec![
             Arc::new(Field::new("key", keys.data_type().clone(), false)),
-            Arc::new(Field::new("value", DataType::Utf8, true)),
+            Arc::new(Field::new("value", DataType::Utf8View, true)),
         ]
         .into(),
         vec![keys, vals],

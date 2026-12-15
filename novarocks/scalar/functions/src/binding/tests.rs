@@ -785,6 +785,7 @@ fn selected_overload_semantics_are_exact_with_conservative_name_metadata() {
     volatile.semantics.intrinsic_row_error =
         novarocks_scalar_types::FunctionIntrinsicRowError::MayRaise;
     volatile.semantics.argument_evaluation = FunctionArgumentEvaluation::ShortCircuit;
+    volatile.semantics.failure_behavior = FunctionFailureBehavior::ReturnsNull;
     for (chosen, data_type) in [(&stable, DataType::Int32), (&volatile, DataType::Int64)] {
         let declaration = declaration(FunctionKind::Scalar, vec![stable.clone(), volatile.clone()]);
         assert_eq!(declaration.volatility(), FunctionVolatility::Volatile);

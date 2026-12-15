@@ -36,6 +36,8 @@ use novarocks_sql_parser::{Span, ast, canonical_call};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct TextTyping<'a> {
+    #[cfg(test)]
+    pub(super) bigint: Option<(&'static str, i64)>,
     columns: &'a [TextColumn],
     by_name: BTreeMap<String, usize>,
     used: BTreeSet<usize>,
@@ -66,6 +68,8 @@ impl<'a> TextTyping<'a> {
         }
         let functions = context.functions.metadata();
         Ok(Self {
+            #[cfg(test)]
+            bigint: None,
             columns,
             by_name,
             used: BTreeSet::new(),
@@ -161,6 +165,22 @@ impl<'a> TextTyping<'a> {
                             ));
                         }
                     }
+                }
+                #[cfg(test)]
+                if let Some((name, value)) = self.bigint
+                    && identifier.value.eq_ignore_ascii_case(name)
+                {
+                    let value_type = FunctionValueType::new(DataType::Int64, false);
+                    let constant = crate::testkit::checked_constants::i64(
+                        &value_type,
+                        value,
+                        self.context.constant_policy,
+                    );
+                    return Ok(TextNode::literal(TypedLiteral {
+                        value: LiteralValue::Int(value),
+                        value_type,
+                        constant,
+                    }));
                 }
                 let Some(&ordinal) = self.by_name.get(&identifier.value.to_ascii_lowercase())
                 else {

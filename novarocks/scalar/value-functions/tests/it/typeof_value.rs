@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use arrow_array::{ArrayRef, StringArray, StringViewArray, new_null_array};
+use arrow_array::{ArrayRef, StringViewArray, new_null_array};
 use arrow_schema::{DataType, Field};
 use novarocks_functions::{
     EvaluatedArgument, FunctionValueType,
@@ -29,7 +29,7 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::ValueLogicalType;
 
-fn check(ty: FunctionValueType, name: &str, view: bool) {
+fn check(ty: FunctionValueType, name: &str) {
     let input = new_null_array(ty.data_type(), 5);
     let arguments = [super::value(ty)];
     let mut call = CallCase::scalar(
@@ -38,11 +38,7 @@ fn check(ty: FunctionValueType, name: &str, view: bool) {
         CallBinding::User("typeof"),
         &arguments,
     );
-    let expected: ArrayRef = if view {
-        Arc::new(StringViewArray::from(vec![name; 5]))
-    } else {
-        Arc::new(StringArray::from(vec![name; 5]))
-    };
+    let expected: ArrayRef = Arc::new(StringViewArray::from(vec![name; 5]));
     let result = FunctionValueType::new(expected.data_type().clone(), false);
     call.request.expected_result_type = Some(&result);
     let kernel = super::prepare(&call);
@@ -85,21 +81,12 @@ fn null_values_keep_their_nested_declaration_and_input_demand() {
             ]
             .into(),
         );
-        check(
-            FunctionValueType::new(list.clone(), true),
-            "array(varchar)",
-            view,
-        );
+        check(FunctionValueType::new(list.clone(), true), "array(varchar)");
         check(
             FunctionValueType::new(row.clone(), true),
             r#"row("x""y" array(varchar), decimal(9,2))"#,
-            view,
         );
-        check(
-            FunctionValueType::new(DataType::Null, true),
-            "unknown",
-            view,
-        );
+        check(FunctionValueType::new(DataType::Null, true), "unknown");
         check(
             FunctionValueType::try_with_logical_type(
                 DataType::LargeBinary,
@@ -108,7 +95,6 @@ fn null_values_keep_their_nested_declaration_and_input_demand() {
             )
             .unwrap(),
             "variant",
-            view,
         );
     }
 }

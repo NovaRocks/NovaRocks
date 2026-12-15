@@ -55,6 +55,7 @@ mod array_mode;
 mod array_text;
 mod json_input;
 mod json_mode;
+mod layout;
 mod number;
 
 /// Cast the actual typed scalar reached by a SQL/JSON value operation.
@@ -1394,7 +1395,29 @@ impl PreparedCastRecipe {
         }
     }
 
+    fn projects_layout(&self) -> bool {
+        match &self.children {
+            CastChildren::None => matches!(
+                self.body,
+                CastBody::SelectedArray(f3_array::Body::ByteLayout)
+            ),
+            CastChildren::Array(child) => {
+                matches!(
+                    (self.source.data_type(), self.result.data_type()),
+                    (DataType::List(_), DataType::LargeList(_))
+                        | (DataType::LargeList(_), DataType::List(_))
+                ) || child.projects_layout()
+            }
+            CastChildren::Map(children) => children.iter().any(Self::projects_layout),
+            CastChildren::Row(children) => children.iter().any(Self::projects_layout),
+        }
+    }
+
     pub(crate) fn uses_hosted_value_conversion(&self) -> bool {
+        self.requires_hosted_value_conversion() || self.projects_layout()
+    }
+
+    fn requires_hosted_value_conversion(&self) -> bool {
         match &self.children {
             CastChildren::None => {
                 matches!(
@@ -1405,9 +1428,13 @@ impl PreparedCastRecipe {
                         | CastBody::Number(_)
                 )
             }
-            CastChildren::Array(child) => child.uses_hosted_value_conversion(),
-            CastChildren::Map(children) => children.iter().any(Self::uses_hosted_value_conversion),
-            CastChildren::Row(children) => children.iter().any(Self::uses_hosted_value_conversion),
+            CastChildren::Array(child) => child.requires_hosted_value_conversion(),
+            CastChildren::Map(children) => {
+                children.iter().any(Self::requires_hosted_value_conversion)
+            }
+            CastChildren::Row(children) => {
+                children.iter().any(Self::requires_hosted_value_conversion)
+            }
         }
     }
 
@@ -1430,7 +1457,7 @@ impl PreparedCastRecipe {
             CastBody::SelectedArray(f3_array::Body::ArrowScalar) => self.trino_mode.is_none(),
             CastBody::SelectedArray(
                 f3_array::Body::Structure
-                | f3_array::Body::ByteToView
+                | f3_array::Body::ByteLayout
                 | f3_array::Body::TrinoCharBinary(_),
             ) => false,
             CastBody::Trino(trino::Scalar::Render { .. })

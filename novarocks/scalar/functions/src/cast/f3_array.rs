@@ -30,7 +30,7 @@ use std::{alloc::Layout, cell::RefCell, sync::Arc};
 pub(super) enum Body {
     ArrowScalar,
     Structure,
-    ByteToView,
+    ByteLayout,
     TrinoCharBinary(u32),
 }
 
@@ -130,10 +130,33 @@ pub(super) fn arrow_profile(source: &DataType, result: &DataType) -> bool {
                 || (source == &DataType::Boolean && matches!(result, DataType::Decimal256(..)))))
 }
 
-/// Offset widening preserves the source validity bitmap exactly. Other
-/// admitted Arrow bodies retain their existing conservative NULL contract.
+/// Byte projection changes only the carrier. Check the semantic binding too:
+/// nominal values may share a byte carrier without being SQL VARBINARY.
+pub(super) fn same_byte_layout_family(source: &DataType, result: &DataType) -> bool {
+    use novarocks_value_arrays::ByteLayout;
+    matches!((ByteLayout::from_data_type(source), ByteLayout::from_data_type(result)),
+        (Some(from), Some(to)) if from.is_utf8() == to.is_utf8())
+}
+
+pub(super) fn byte_projection(
+    source: &FunctionValueType,
+    result: &FunctionValueType,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<bool, CastPrepareError> {
+    use novarocks_scalar_types::ValueKind;
+    Ok(matches!(
+        source.value_type().kind(),
+        ValueKind::String | ValueKind::BoundedCharacter(_) | ValueKind::Binary
+    ) && same_byte_layout_family(source.data_type(), result.data_type())
+        && source
+            .same_semantics_ignoring_nullability_observed(result, || {
+                work.step().map_err(KernelFailure::CompileControl)
+            })
+            .map_err(CastPrepareError::Kernel)?)
+}
+
 pub(super) fn can_produce_null(source: &DataType, result: &DataType) -> bool {
-    !matches!((source, result), (DataType::Utf8, DataType::LargeUtf8))
+    !same_byte_layout_family(source, result)
 }
 
 pub(super) fn prepare(
@@ -145,6 +168,12 @@ pub(super) fn prepare(
         || result.logical_type() != ValueLogicalType::Physical
     {
         return Ok(None);
+    }
+    if source.data_type() != result.data_type() && byte_projection(source, result, work)? {
+        if source.nullable() && !result.nullable() {
+            return Err(CastPrepareError::TypeMismatch);
+        }
+        return Ok(Some(Body::ByteLayout));
     }
     if arrow_profile(source.data_type(), result.data_type()) {
         if (source.nullable() || can_produce_null(source.data_type(), result.data_type()))
@@ -427,7 +456,7 @@ pub(super) fn evaluate<'a>(
             (Body::TrinoCharBinary(length), DataType::BinaryView) => Some(length),
             _ => None,
         };
-        if body == Body::ByteToView || char_width.is_some() {
+        if body == Body::ByteLayout || char_width.is_some() {
             use crate::selected_copy::{
                 ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
             };
@@ -437,8 +466,7 @@ pub(super) fn evaluate<'a>(
                 build::{ValueBuilder, check_value_extent},
             };
             let layout = ByteLayout::from_data_type(recipe.result.data_type())
-                .filter(|layout| layout.is_view())
-                .ok_or_else(|| internal("CAST layout projection requires an exact view"))?;
+                .ok_or_else(|| internal("CAST layout projection requires a byte carrier"))?;
             let input = argument.array().as_ref();
             let binary;
             let binary_view;
@@ -446,7 +474,7 @@ pub(super) fn evaluate<'a>(
                 // The selected VARCHAR author shares UTF-8 bytes. Retag only
                 // the checked carrier wrapper; value and validity backing
                 // remain with the actual input.
-                (Body::ByteToView, ByteLayout::BinaryView, DataType::Utf8) => {
+                (Body::ByteLayout, ByteLayout::BinaryView, DataType::Utf8) => {
                     let text = input
                         .as_any()
                         .downcast_ref::<StringArray>()
@@ -456,7 +484,7 @@ pub(super) fn evaluate<'a>(
                     binary = BinaryArray::from(text.clone());
                     &binary
                 }
-                (Body::ByteToView, ByteLayout::BinaryView, DataType::Utf8View) => {
+                (Body::ByteLayout, ByteLayout::BinaryView, DataType::Utf8View) => {
                     let text = input
                         .as_any()
                         .downcast_ref::<StringViewArray>()
@@ -471,6 +499,26 @@ pub(super) fn evaluate<'a>(
             let charge = ByteViewOutputCharge::new(allocator)?;
             let mut growth = |layout| charge.grow(layout);
             let mut output = ValueBuilder::new(layout);
+            if !layout.is_view() {
+                let mut work = work.borrow_mut();
+                let payload = super::layout::payload(
+                    argument,
+                    selection,
+                    inherited,
+                    recipe.source.nullable(),
+                    layout,
+                    &mut work,
+                )?;
+                output
+                    .reserve_planned_observed(
+                        selection.len(),
+                        payload,
+                        0,
+                        &mut growth,
+                        &mut |units| observe_byte_view_work(&mut work, units),
+                    )
+                    .map_err(super::layout::failure)?;
+            }
             let mut journal = inherited.iter().peekable();
             for (ordinal, logical_row) in selection.iter().enumerate() {
                 let mut work = work.borrow_mut();

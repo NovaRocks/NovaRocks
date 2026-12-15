@@ -43,14 +43,13 @@ use crate::{
 pub(super) enum Operation {
     AssertTrue,
     SplitToMap,
-    Vector(super::vector_distance_owner::Operation),
 }
 
 pub(super) fn operation(name: &str) -> Option<Operation> {
     Some(match name {
         "assert_true" => Operation::AssertTrue,
         "split_to_map" => Operation::SplitToMap,
-        name => Operation::Vector(super::vector_distance_owner::operation(name)?),
+        _ => return None,
     })
 }
 
@@ -60,7 +59,7 @@ pub(super) fn effects(operation: Operation) -> FunctionEffectDeclaration {
         own_row_error: FunctionIntrinsicRowError::MayRaise,
         failure_behavior: FunctionFailureBehavior::Propagate,
         null_behavior: match operation {
-            Operation::Vector(_) | Operation::SplitToMap => FunctionNullBehavior::Strict,
+            Operation::SplitToMap => FunctionNullBehavior::Strict,
             Operation::AssertTrue => FunctionNullBehavior::CalledOnNull,
         },
         argument_control: ArgumentControl::OrderedNull,
@@ -302,12 +301,8 @@ impl ScalarKernelInstance for ScalarRowsInstance {
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        use super::{assert_true_owner, vector_distance_owner};
         match self.0 {
-            Operation::AssertTrue => assert_true_owner::evaluate(input, control),
-            Operation::Vector(operation) => {
-                vector_distance_owner::evaluate(operation, input, control)
-            }
+            Operation::AssertTrue => super::assert_true_owner::evaluate(input, control),
             Operation::SplitToMap => {
                 Err(invalid("scalar row operation does not match its instance"))
             }
@@ -394,7 +389,6 @@ impl ScalarRowsOwner {
                     super::split_to_map::result_fields(contract.result_type().data_type())?;
                     contract.result_type().data_type().clone()
                 }
-                Operation::Vector(_) => DataType::Float64,
             };
             let result_domain = novarocks_scalar_types::ValueLogicalType::Physical;
             if contract.result_type().logical_type() != result_domain
