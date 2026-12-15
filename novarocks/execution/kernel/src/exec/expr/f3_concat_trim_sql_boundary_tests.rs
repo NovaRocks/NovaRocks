@@ -75,7 +75,7 @@ fn c12_p2_concat_real_sql_calls_keep_ordered_child_type_correspondence_for_compi
                         assert_eq!(&child.ty, selected);
                         assert!(!matches!(child.kind, ExprKind::Constant(_)));
                     }
-                    assert_eq!(node.ty, FunctionValueType::new(DataType::Utf8, true));
+                    assert_eq!(node.ty, FunctionValueType::new(DataType::Utf8View, true));
                     println!(
                         "C12-P2 retained compiled/{name} definition={id:?} children={args:?} request={request:?}"
                     );
@@ -131,7 +131,7 @@ fn c12_p1_trim_real_sql_column_calls_keep_ordered_requests_for_compiled() {
                         !matches!(child.kind, ExprKind::Constant(_)),
                         "column call must not become a constant"
                     );
-                    assert_eq!(node.ty, FunctionValueType::new(DataType::Utf8, true));
+                    assert_eq!(node.ty, FunctionValueType::new(DataType::Utf8View, true));
                     println!(
                         "C12-P1 retained compiled/{name} definition={id:?} child={child:?} request={request:?}"
                     );

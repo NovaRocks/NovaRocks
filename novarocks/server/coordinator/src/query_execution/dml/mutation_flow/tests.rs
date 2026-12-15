@@ -658,6 +658,7 @@ fn merge_match_query_projects_nullable_target_columns() {
             .any(|item| matches!(item, ast::SelectItem::AllColumns(_)))
     );
     for (alias, expected) in [
+        ("__nr_file", r#"t."_file""#),
         (
             "id",
             r#"CASE WHEN t."_file" IS NOT NULL THEN t."id" ELSE NULL END"#,

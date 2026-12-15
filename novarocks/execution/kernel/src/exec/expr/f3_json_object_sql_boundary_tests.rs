@@ -144,8 +144,9 @@ fn json_object_sql_metadata_and_error_preservation() {
                     let FunctionArgumentType::Value(key) = key else {
                         panic!("expected character key value");
                     };
-                    // The explicit column fixture uses offsets; later keys are SQL literals.
-                    let expected = if ordinal == 0 {
+                    // Direct column keys retain offsets. IF results and literals
+                    // use the ordinary string layout.
+                    let expected = if ordinal == 0 && matches!(query, 4..=8) {
                         DataType::Utf8
                     } else {
                         DataType::Utf8View
