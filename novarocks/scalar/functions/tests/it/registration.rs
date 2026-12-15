@@ -512,6 +512,27 @@ fn authored_candidate_order_is_bundle_order_then_author_order() {
 }
 
 #[test]
+fn hidden_scalar_installs_without_public_forms_and_requires_trusted_access() {
+    let mut hidden = part(vec![batch_overload(fixed(TypeSpec::Int64, TypeSpec::Int64))]);
+    hidden.facts.visibility = FunctionVisibility::Hidden;
+    let metadata = bound([("private", hidden)]);
+    let catalog = installed(&metadata);
+    assert!(catalog.public_function_overloads().next().is_none());
+
+    let args = [argument(FunctionValueType::new(DataType::Int64, false))];
+    let public = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args);
+    assert!(public.bind(&Control).is_err());
+    let declaration = metadata.definitions()[0].binding_declaration().unwrap();
+    let trusted = CallCase::scalar(
+        NAME,
+        &catalog,
+        CallBinding::Trusted(declaration.function_id()),
+        &args,
+    );
+    certify_pair(&trusted, &declaration.overloads()[0].identity);
+}
+
+#[test]
 fn partial_registration_reports_conflicting_bundles_and_complete_definitions() {
     let mut builder = EngineFunctionCatalogBuilder::new();
     let bigint = fixed(TypeSpec::Int64, TypeSpec::Int64);
@@ -528,10 +549,13 @@ fn partial_registration_reports_conflicting_bundles_and_complete_definitions() {
             name, first_bundle: "first", second_bundle: "second",
         }) if name.as_ref() == NAME
     ));
+    let mut duplicate = batch_overload(bigint.clone());
+    duplicate.effects.value_stability = FunctionVolatility::Volatile;
+    duplicate.effects.own_row_error = FunctionIntrinsicRowError::NoRowError;
     assert!(matches!(
         builder.register_partial_scalar(
             "second",
-            part(vec![batch_overload(double.clone()), batch_overload(bigint.clone())]),
+            part(vec![batch_overload(double.clone()), duplicate]),
         ),
         Err(FunctionCatalogError::DuplicateScalarPartSignature {
             name, signature, first_bundle: "first", second_bundle: "second",
