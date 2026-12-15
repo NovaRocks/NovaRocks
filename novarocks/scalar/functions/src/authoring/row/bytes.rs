@@ -27,6 +27,7 @@ use novarocks_value_arrays::{
 
 use crate::{
     FunctionValueType, KernelFailure, RowDataError, ScalarCallInput,
+    aggregate_scalar::{checked_binary_output_offset, checked_utf8_output_offset},
     kernel_control::invalid,
     selected_copy::{ByteViewOutputCharge, byte_view_write_failure},
 };
@@ -551,6 +552,7 @@ struct ValueWriter<'row, 'control> {
     row: RowWriter<'row>,
     layout: ByteLayout,
     offset: usize,
+    nested: bool,
     expected: Option<usize>,
     measured: bool,
     written: usize,
@@ -568,7 +570,22 @@ fn observe(work: &RowWork<'_>, units: usize) -> Result<(), KernelFailure> {
 
 // An unfinished value is one unit, even when the author sends fragments.
 // Keep the committed prefix separate from the row's preflight cursor.
-pub(super) fn check_append(
+pub(super) fn check_child_append(
+    layout: ByteLayout,
+    base: usize,
+    written: usize,
+) -> Result<usize, KernelFailure> {
+    // Nested children report the scalar offset layout alongside List and Map.
+    let checked = match layout {
+        ByteLayout::Utf8 => checked_utf8_output_offset,
+        ByteLayout::Binary => checked_binary_output_offset,
+        _ => return check_column_append(layout, base, written),
+    };
+    let current = i32::try_from(base).map_err(|_| invalid("invalid committed child offset"))?;
+    Ok(checked(current, written)? as usize)
+}
+
+fn check_column_append(
     layout: ByteLayout,
     base: usize,
     written: usize,
@@ -584,6 +601,15 @@ pub(super) fn check_append(
 }
 
 impl ValueWriter<'_, '_> {
+    fn checked_offset(&self, written: usize) -> Result<usize, KernelFailure> {
+        if self.nested {
+            check_child_append(self.layout, self.offset, written)
+        } else {
+            check_column_append(self.layout, self.offset, written)
+        }
+        .map_err(|error| self.work.checkpoints.borrow_mut().refuse(error))
+    }
+
     fn write(
         &mut self,
         bytes: usize,
@@ -605,8 +631,7 @@ impl ValueWriter<'_, '_> {
                 .borrow_mut()
                 .refuse(invalid("row writer exceeded its measured payload")));
         }
-        check_append(self.layout, self.offset, written)
-            .map_err(|error| self.work.checkpoints.borrow_mut().refuse(error))?;
+        self.checked_offset(written)?;
         self.written = written;
         f(
             &mut self.row,
@@ -651,7 +676,8 @@ macro_rules! byte_preflight {
                 self.0.layout.is_view()
             }
             pub fn check_lower_bound(&self, bytes: usize) -> Result<(), KernelFailure> {
-                self.0.check_extent(bytes as u128)
+                self.0.work.charge(0)?;
+                self.0.checked_offset(bytes).map(|_| ())
             }
             pub fn preflight(&mut self, additional: usize) -> Result<(), KernelFailure> {
                 self.0.preflight(additional)
@@ -801,6 +827,7 @@ impl ByteBuffer {
         let value = ValueWriter {
             layout: self.values.layout(),
             offset: self.offset,
+            nested: true,
             expected: None,
             measured: false,
             written: 0,
@@ -810,7 +837,7 @@ impl ByteBuffer {
         };
         let writer = write(value)?;
         work.charge(0)?;
-        self.offset = check_append(writer.layout, writer.offset, writer.written)?;
+        self.offset = writer.checked_offset(writer.written)?;
         writer
             .row
             .commit(&mut |layout| writer.charge.grow(layout), &mut |n| {
@@ -897,7 +924,7 @@ fn complete(
             if writer.expected.is_some_and(|bytes| writer.written != bytes) {
                 return Err(invalid("text writer did not consume its measured payload"));
             }
-            *committed = check_append(writer.layout, writer.offset, writer.written)?;
+            *committed = writer.checked_offset(writer.written)?;
             writer
                 .row
                 .commit(&mut |layout| writer.charge.grow(layout), &mut |n| {
@@ -954,6 +981,7 @@ macro_rules! byte_output {
                     let mut writer = $writer(ValueWriter {
                         layout: output.values.layout(),
                         offset: output.offset,
+                        nested: false,
                         expected: run
                             .measured()
                             .or_else(|| (run.preflight() == TextPreflight::Row).then_some(0)),
