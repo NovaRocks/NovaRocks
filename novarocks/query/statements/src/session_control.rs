@@ -45,6 +45,7 @@ use tokio::time::Instant;
 use crate::cancellation::{
     QueryCancellationReason, QueryCancellationSource, QueryCancellationView, governed_timeout_ms,
 };
+use crate::identity::StatementIdentity;
 use crate::query_control::{
     ClientQueryCancellation, ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion,
     ClientQueryDetailLookup, ClientQueryEvent, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
@@ -113,25 +114,21 @@ pub enum SessionOrigin {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionIdentity {
     origin: SessionOrigin,
-    principal: Arc<str>,
+    statement: Arc<StatementIdentity>,
 }
 
 impl SessionIdentity {
-    pub fn client_statement(query: ClientQueryId, principal: impl Into<Arc<str>>) -> Self {
+    pub fn client_statement(query: ClientQueryId, statement: Arc<StatementIdentity>) -> Self {
         Self {
             origin: SessionOrigin::ClientStatement(query),
-            principal: principal.into(),
+            statement,
         }
     }
     pub fn origin(&self) -> &SessionOrigin {
         &self.origin
     }
-    pub fn principal(&self) -> &str {
-        &self.principal
-    }
-
-    pub(crate) fn principal_handle(&self) -> Arc<str> {
-        Arc::clone(&self.principal)
+    pub fn statement(&self) -> &Arc<StatementIdentity> {
+        &self.statement
     }
 }
 
@@ -517,13 +514,13 @@ impl QueryControlService {
     pub fn register_client_query(
         &self,
         id: ClientQueryId,
-        principal: Arc<str>,
+        statement: Arc<StatementIdentity>,
         source: Option<Arc<str>>,
         text: Option<&ClientQueryText>,
         time: ClientQueryTime,
     ) -> Result<ClientQueryRegistration, QueryControlError> {
         self.client_query_lifecycle()?
-            .register_client_query(id, principal, source, text, time)
+            .register_client_query(id, statement, source, text, time)
     }
 
     pub fn withdraw_client_query(&self, registration: &ClientQueryRegistration) -> bool {
@@ -1311,6 +1308,18 @@ impl<'a> GovernedActionContext<'a> {
                 port: Arc::downgrade(&visibility.service.port()),
                 statement: visibility.token,
             })
+    }
+
+    /// Freeze the effective user and groups of this exact statement.
+    pub fn statement_connector_identity(
+        &self,
+    ) -> Option<novarocks_connector_types::ConnectorIdentity> {
+        let visibility = self.visibility.as_ref()?;
+        visibility
+            .service
+            .port()
+            .client_query_lifecycle()?
+            .statement_connector_identity(visibility.token)
     }
 
     /// Borrow observation from the original action and its exact statement.

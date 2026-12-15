@@ -2629,6 +2629,7 @@ mod tests {
                 stop.view(),
                 64 * 1024,
                 1024 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
         }

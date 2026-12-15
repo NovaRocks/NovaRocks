@@ -1593,6 +1593,7 @@ mod tests {
             crate::connector::ConnectorStopOwner::new().view(),
             1024,
             1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context");
         let result = lease.begin_collection(StatisticsCollectionStartRequest {

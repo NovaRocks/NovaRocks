@@ -41,7 +41,7 @@ async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_e
     assert!(
         fixture
             .registry
-            .lookup(entry.id.as_str(), "wrong-slug")
+            .lookup(entry.id.as_str(), "wrong-slug", 0)
             .is_none()
     );
     assert_eq!(
@@ -129,5 +129,50 @@ async fn final_data_page_retains_original_scope_until_ack_and_terminal_replays_e
     assert_eq!(terminal_data.as_ref(), expected.as_slice());
     assert_eq!(fixture.state.capacity.snapshot().held_positions, [0; 4]);
     drop(terminal_data);
+    fixture.registry.finalize().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_public_base_survives_control_data_replay_terminal_and_refusal() {
+    let fixture = Fixture::new(true, false, Duration::from_secs(60));
+    let base = format!("https://gateway.example:8443/{}", "p".repeat(32 * 1024));
+    let denied = json(&fixture.registry.denied(&base));
+    let denied_id = denied["id"].as_str().unwrap();
+    assert_eq!(denied["error"]["errorName"], "PERMISSION_DENIED");
+    assert_eq!(denied["infoUri"], format!("{base}/v1/query/{denied_id}"));
+    assert!(denied.get("nextUri").is_none());
+    assert!(fixture.observe(denied_id, true).is_none());
+    assert_eq!(fixture.protocol_metrics(), (0, 0));
+
+    let (entry, queued) = fixture.register_at(&base, "SELECT fixture".into(), None);
+    let info = format!("{base}/v1/query/{}", entry.id);
+    let next_uri = |token| {
+        format!(
+            "{base}/v1/statement/executing/{}/{}/{token}",
+            entry.id,
+            entry.uris.slug(token)
+        )
+    };
+    assert_eq!(queued["infoUri"], info);
+    assert_eq!(queued["nextUri"], next_uri(0));
+    let heartbeat = get(&fixture.registry, &entry, 0).await;
+    assert_eq!(json(&heartbeat)["infoUri"], info);
+    assert_eq!(json(&heartbeat)["nextUri"], next_uri(1));
+    assert!(json(&heartbeat).get("data").is_none());
+    fixture.release_execute();
+    let data = get(&fixture.registry, &entry, 1).await;
+    assert_eq!(json(&data)["infoUri"], info);
+    assert_eq!(json(&data)["nextUri"], next_uri(2));
+    assert!(json(&data).get("data").is_some());
+    let replay = get(&fixture.registry, &entry, 1).await;
+    assert!(Arc::ptr_eq(&replay, &data));
+    drop((data, replay));
+    let terminal = get(&fixture.registry, &entry, 2).await;
+    let wire = json(&terminal);
+    assert_eq!(wire["infoUri"], info);
+    assert!(wire.get("nextUri").is_none());
+    assert_eq!(wire["stats"]["state"], "FINISHED");
+    assert_eq!(fixture.protocol_metrics(), (0, 1));
+    fixture.assert_released().await;
     fixture.registry.finalize().await;
 }

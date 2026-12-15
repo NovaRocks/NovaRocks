@@ -85,7 +85,7 @@ impl QueryControlState {
 
 struct SessionEntry {
     origin: SessionOrigin,
-    principal: Arc<str>,
+    identity: Arc<crate::identity::StatementIdentity>,
     claimed_client_query: bool,
     next_statement_generation: u64,
     active: Option<ActiveStatement>,
@@ -331,7 +331,7 @@ impl QueryApplicationControl {
             key,
             SessionEntry {
                 origin: identity.origin().clone(),
-                principal: identity.principal_handle(),
+                identity: Arc::clone(identity.statement()),
                 claimed_client_query: claim.is_some(),
                 next_statement_generation: 0,
                 active: None,
@@ -908,7 +908,7 @@ mod tests {
         control
             .register_session(SessionIdentity::client_statement(
                 control.mint_client_query_id(),
-                principal,
+                crate::identity::StatementIdentity::declared(principal).unwrap(),
             ))
             .expect("register original statement session")
     }
@@ -919,7 +919,10 @@ mod tests {
         let peer = register(&control, "root");
         let query_id = control.mint_client_query_id();
         let client = control
-            .register_session(SessionIdentity::client_statement(query_id, "root"))
+            .register_session(SessionIdentity::client_statement(
+                query_id,
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
             .unwrap();
         let statement = control.begin_statement(client).unwrap();
         assert_ne!(client.key(), peer.key());
@@ -932,7 +935,7 @@ mod tests {
         let successor = control
             .register_session(SessionIdentity::client_statement(
                 control.mint_client_query_id(),
-                "root",
+                crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .unwrap();
         assert!(successor.key() > client.key());
@@ -952,14 +955,20 @@ mod tests {
                 .is_none()
         );
         let token = control
-            .register_session(SessionIdentity::client_statement(query.clone(), "root"))
+            .register_session(SessionIdentity::client_statement(
+                query.clone(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
             .unwrap();
         assert_eq!(
             control.current_session_for_client_query(query.as_str()),
             Some(token)
         );
         assert_eq!(
-            control.register_session(SessionIdentity::client_statement(query.clone(), "root")),
+            control.register_session(SessionIdentity::client_statement(
+                query.clone(),
+                crate::identity::StatementIdentity::declared("root").unwrap()
+            )),
             Err(QueryControlError::ClientQueryIdInUse)
         );
         let statement = control.begin_statement(token).unwrap();
@@ -994,7 +1003,10 @@ mod tests {
             .unwrap();
         let query = control.mint_client_query_id();
         let token = control
-            .register_session(SessionIdentity::client_statement(query.clone(), "root"))
+            .register_session(SessionIdentity::client_statement(
+                query.clone(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
             .unwrap();
         assert_eq!(*observed.lock().unwrap(), Some((query, token)));
         control.unregister_session(token);
@@ -1007,7 +1019,7 @@ mod tests {
         assert_eq!(
             control.register_session(SessionIdentity::client_statement(
                 control.mint_client_query_id(),
-                "root"
+                crate::identity::StatementIdentity::declared("root").unwrap()
             )),
             Err(QueryControlError::SessionIdentityExhausted)
         );
@@ -1019,12 +1031,18 @@ mod tests {
         let control = QueryApplicationControl::default();
         let query = control.mint_client_query_id();
         let first = control
-            .register_session(SessionIdentity::client_statement(query.clone(), "root"))
+            .register_session(SessionIdentity::client_statement(
+                query.clone(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
             .unwrap();
         let old = control.begin_statement(first).expect("begin old");
         control.unregister_session(first);
         assert_eq!(
-            control.register_session(SessionIdentity::client_statement(query, "root")),
+            control.register_session(SessionIdentity::client_statement(
+                query,
+                crate::identity::StatementIdentity::declared("root").unwrap()
+            )),
             Err(QueryControlError::ClientQueryIdInUse)
         );
         assert_eq!(
@@ -1581,7 +1599,7 @@ mod tests {
         let session_lease = service
             .register_session(SessionIdentity::client_statement(
                 service.mint_client_query_id(),
-                "root",
+                crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .expect("register second session");
         let session = session_lease.token();
@@ -1809,7 +1827,10 @@ mod tests {
         let (control, service, workload) = governed_control();
         let query = control.mint_client_query_id();
         let session = service
-            .register_session(SessionIdentity::client_statement(query.clone(), "root"))
+            .register_session(SessionIdentity::client_statement(
+                query.clone(),
+                crate::identity::StatementIdentity::declared("root").unwrap(),
+            ))
             .expect("register session");
         let token = session.token();
         let statement = service
@@ -1819,7 +1840,10 @@ mod tests {
         drop(session);
         assert!(
             matches!(
-                service.register_session(SessionIdentity::client_statement(query.clone(), "root")),
+                service.register_session(SessionIdentity::client_statement(
+                    query.clone(),
+                    crate::identity::StatementIdentity::declared("root").unwrap()
+                )),
                 Err(QueryControlError::ClientQueryIdInUse)
             ),
             "the registry retains the deferred unregister owner"
@@ -1831,7 +1855,7 @@ mod tests {
         let successor = service
             .register_session(SessionIdentity::client_statement(
                 control.mint_client_query_id(),
-                "root",
+                crate::identity::StatementIdentity::declared("root").unwrap(),
             ))
             .expect("settlement completes deferred unregister");
         assert_ne!(successor.token().key(), token.key());

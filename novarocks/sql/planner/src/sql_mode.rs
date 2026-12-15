@@ -110,22 +110,30 @@ pub const DEFAULT_RECURSIVE_CTE_MAX_DEPTH: i32 = 10;
 /// against a stored view's namespace.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StatementSessionEnvironment {
-    principal: Arc<str>,
+    identity: novarocks_connector_types::ConnectorIdentity,
     catalog: Option<String>,
     schema: Option<String>,
 }
 
 impl StatementSessionEnvironment {
-    pub fn new(principal: Arc<str>, catalog: Option<String>, schema: Option<String>) -> Self {
+    pub fn new(
+        identity: novarocks_connector_types::ConnectorIdentity,
+        catalog: Option<String>,
+        schema: Option<String>,
+    ) -> Self {
         Self {
-            principal,
+            identity,
             catalog,
             schema,
         }
     }
 
     pub fn principal(&self) -> &str {
-        &self.principal
+        self.identity.user()
+    }
+
+    pub fn connector_identity(&self) -> &novarocks_connector_types::ConnectorIdentity {
+        &self.identity
     }
 
     pub fn catalog(&self) -> Option<&str> {
@@ -435,7 +443,7 @@ mod tests {
         use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 
         let session = StatementSessionEnvironment::new(
-            Arc::from("mv-reader"),
+            novarocks_connector_types::ConnectorIdentity::new("mv-reader", vec![]).unwrap(),
             Some("ice".into()),
             Some("analytics".into()),
         );

@@ -197,7 +197,9 @@ impl CoordinatorQueryCompiler {
                     unreachable!("table_changes returned the same EXPLAIN state");
                 };
                 logical = prepared;
-                let session = match crate::query_execution::compiler::typed_connector_session() {
+                let session = match crate::query_execution::compiler::typed_connector_session(
+                    connector_context,
+                ) {
                     Ok(session) => session,
                     Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
                 };
@@ -304,7 +306,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::typed_connector_session()
+                crate::query_execution::compiler::typed_connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
@@ -420,8 +422,10 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::typed_connector_session()
-                    .map_err(CoordinatorQueryCompilerError::Engine)?,
+                crate::query_execution::compiler::typed_connector_session(
+                    connector_planning_context.request(),
+                )
+                .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
             .map_err(CoordinatorQueryCompilerError::Engine)?;

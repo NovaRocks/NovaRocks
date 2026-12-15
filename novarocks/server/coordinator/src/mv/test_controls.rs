@@ -1969,6 +1969,7 @@ pub(crate) mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
@@ -2157,9 +2158,14 @@ pub(crate) mod tests {
                 .claim_document_expiry("ice", "sales", "orders", token)
                 .unwrap();
             let stop = ConnectorStopOwner::new();
-            let context =
-                ConnectorRequestContext::try_new(Instant::now() + budget, stop.view(), 1024, 4096)
-                    .unwrap();
+            let context = ConnectorRequestContext::try_new(
+                Instant::now() + budget,
+                stop.view(),
+                1024,
+                4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap();
             let waiting = claim.after_planning(&context);
             tokio::pin!(waiting);
             assert!(futures::poll!(&mut waiting).is_pending());

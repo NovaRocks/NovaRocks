@@ -32,6 +32,7 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::{Router, routing::get};
+use novarocks_http_security::transport::ListenerOptions;
 use tokio::net::TcpListener as TokioTcpListener;
 use tokio::sync::watch;
 
@@ -75,6 +76,32 @@ impl MetricsHttpServer {
             novarocks_dev_controls::scope::SessionScope,
         >,
     ) -> Result<Self, String> {
+        Self::start_with_options(
+            bind_addr,
+            access,
+            metrics,
+            additional_routes,
+            work,
+            #[cfg(novarocks_dev_controls)]
+            observation,
+            #[cfg(novarocks_dev_controls)]
+            test_scope,
+            ListenerOptions::default(),
+        )
+    }
+
+    pub fn start_with_options(
+        bind_addr: SocketAddr,
+        access: novarocks_http_access::HttpAccess,
+        metrics: Arc<dyn RoleMetricsRenderer>,
+        additional_routes: Router,
+        work: ManagementWork,
+        #[cfg(novarocks_dev_controls)] observation: Option<ManagementResponseObservation>,
+        #[cfg(novarocks_dev_controls)] test_scope: Option<
+            novarocks_dev_controls::scope::SessionScope,
+        >,
+        options: ListenerOptions,
+    ) -> Result<Self, String> {
         #[cfg(novarocks_dev_controls)]
         let work = work.with_test_scope(test_scope);
         let app = access
@@ -88,18 +115,40 @@ impl MetricsHttpServer {
         let app = access.finish(app.merge(additional_routes));
         #[cfg(novarocks_dev_controls)]
         let app = ManagementResponseObservation::install(observation, app);
-        Self::start_router_with_work("backend-management-http", bind_addr, app, work)
+        Self::start_router_with_work_and_options(
+            "backend-management-http",
+            bind_addr,
+            app,
+            work,
+            options,
+        )
+    }
+
+    pub fn start_router_with_work(
+        thread_name: &'static str,
+        bind_addr: SocketAddr,
+        app: Router,
+        work: ManagementWork,
+    ) -> Result<Self, String> {
+        Self::start_router_with_work_and_options(
+            thread_name,
+            bind_addr,
+            app,
+            work,
+            ListenerOptions::default(),
+        )
     }
 
     #[expect(
         clippy::disallowed_methods,
         reason = "The management listener joins its dedicated service worker."
     )]
-    pub fn start_router_with_work(
+    pub fn start_router_with_work_and_options(
         thread_name: &'static str,
         bind_addr: SocketAddr,
         app: Router,
         work: ManagementWork,
+        options: ListenerOptions,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(bind_addr).map_err(|error| {
             format!("bind metrics HTTP listener on {bind_addr} failed: {error}")
@@ -141,7 +190,7 @@ impl MetricsHttpServer {
                             format!("create Tokio backend management HTTP listener: {error}")
                         })?;
                         let _ = ready_success_tx.send(Ok(()));
-                        let serve = transport::serve(listener, app, shutdown_rx);
+                        let serve = transport::serve(listener, app, shutdown_rx, options);
                         tokio::pin!(serve);
                         let result = tokio::select! {
                             biased;

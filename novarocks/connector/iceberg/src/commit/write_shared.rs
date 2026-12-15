@@ -804,6 +804,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024 * 1024,
             4 * 1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("original fixture request context")
     }
@@ -1257,6 +1258,7 @@ mod tests {
             stop.view(),
             1024 * 1024,
             4 * 1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let error = crate::metadata::with_pure_schema_creation::<()>(&context, |_| {

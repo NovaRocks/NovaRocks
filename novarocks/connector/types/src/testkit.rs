@@ -20,6 +20,13 @@ use arrow_schema::{DataType, Field, Schema};
 use novarocks_scalar_types::ValueLogicalType;
 use uuid::Uuid;
 
+/// A nonempty group snapshot makes lost identity visible in request fixtures.
+pub fn statement_operation_identity() -> OperationIdentity {
+    OperationIdentity::Statement(
+        ConnectorIdentity::new("test-user", vec!["test-group".into()]).unwrap(),
+    )
+}
+
 pub fn source() -> ConnectorReadStaticFacts<ScanColumnId> {
     ConnectorReadStaticFacts::try_new(
         ConnectorReadInputVersion::try_new([9]).unwrap(),

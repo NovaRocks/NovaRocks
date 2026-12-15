@@ -10,7 +10,6 @@ workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
-base64.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]

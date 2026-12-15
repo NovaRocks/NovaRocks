@@ -685,6 +685,7 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
         stop.view(),
         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     assert!(

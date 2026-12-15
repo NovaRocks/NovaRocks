@@ -25,10 +25,7 @@ use novarocks_sql::{
     compiler::SessionOptimizerSettings,
     sql_mode::{SqlSemanticSettings, StatementSessionEnvironment},
 };
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 #[test]
 fn statement_environment_survives_initial_admission_and_later_topology_rounds() {
@@ -38,7 +35,15 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
     };
     let cancellation = QueryCancellationSource::new();
     let deadline = Some(Instant::now() + Duration::from_secs(30));
-    let caller = StatementSessionEnvironment::new(Arc::from("alice"), Some("iceberg".into()), None);
+    let caller = StatementSessionEnvironment::new(
+        novarocks_connector_types::ConnectorIdentity::new(
+            "alice",
+            vec!["admin".into(), "engineer".into()],
+        )
+        .unwrap(),
+        Some("iceberg".into()),
+        None,
+    );
     let settings = SqlSemanticSettings::default()
         .with_statement_time(environment)
         .with_statement_session(Some(caller.clone()));
@@ -69,6 +74,14 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
         .for_topology(WorkerTopologySnapshot::empty(9));
     cancellation.request(QueryCancellationReason::ClientDisconnected);
     for (context, revision) in [(initial, 7), (round, 8), (derived_round, 9)] {
+        assert_eq!(
+            context.connector_identity(),
+            Some(caller.connector_identity())
+        );
+        assert_eq!(
+            context.execution().connector_identity(),
+            context.connector_identity()
+        );
         assert_eq!(context.execution().topology().revision(), revision);
         assert_eq!(context.execution().deadline(), deadline);
         assert!(context.execution().cancellation().is_cancelled());

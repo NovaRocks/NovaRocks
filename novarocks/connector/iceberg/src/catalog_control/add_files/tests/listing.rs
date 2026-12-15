@@ -79,6 +79,7 @@ fn binding(config: Option<ObjectStoreConfig>, stop: &ConnectorStopOwner) -> Iceb
             stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
     )

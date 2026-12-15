@@ -79,6 +79,9 @@ fn core() -> ParticipationCore {
                 requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([40; 16]),
                 shared_filter: ContentFingerprint::from_bytes([41; 16]),
+                identity: novarocks_execution_types::operation_identity_fingerprint(
+                    &novarocks_execution_types::OperationIdentity::Background,
+                ),
                 query_options: ContentFingerprint::from_bytes([42; 16]),
                 credential_domain_id: CredentialDomainId::new(43),
                 credential_epoch: CredentialEpoch::FIRST,

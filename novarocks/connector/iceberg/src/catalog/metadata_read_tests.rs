@@ -28,7 +28,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn request_context(budget: Duration, stop: &ConnectorStopOwner) -> ConnectorRequestContext {
-    ConnectorRequestContext::try_new(Instant::now() + budget, stop.view(), 65536, 262144).unwrap()
+    ConnectorRequestContext::try_new(
+        Instant::now() + budget,
+        stop.view(),
+        65536,
+        262144,
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
 }
 fn binding(context: ConnectorRequestContext) -> IcebergReadBinding {
     let handle = tokio::runtime::Handle::current();

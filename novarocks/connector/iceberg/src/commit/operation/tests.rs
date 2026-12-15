@@ -47,6 +47,7 @@ fn operation(
             stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
         IcebergCatalogRuntime::new(runtime),
@@ -495,6 +496,7 @@ async fn cleanup_deletes_concurrently_inside_its_original_io_window() {
             stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
         IcebergCatalogRuntime::new(runtime),
@@ -637,6 +639,7 @@ async fn cleanup_delete_timeout_keeps_unknown_object_without_background_work() {
             stop.view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
         IcebergCatalogRuntime::new(runtime),

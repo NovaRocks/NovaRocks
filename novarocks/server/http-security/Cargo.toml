@@ -8,32 +8,34 @@ license.workspace = true
 workspace = true
 
 [dependencies]
-novarocks-http-access.workspace = true
-novarocks-rpc-trust.workspace = true
-novarocks-secret.workspace = true
 async-trait.workspace = true
+axum.workspace = true
 base64.workspace = true
 bcrypt = "0.17"
 futures.workspace = true
 hex.workspace = true
-hmac.workspace = true
 http.workspace = true
-libc.workspace = true
 lru = "0.18"
+novarocks-cluster-types.workspace = true
+novarocks-http-access.workspace = true
+novarocks-memory.workspace = true
+novarocks-rpc-trust.workspace = true
+novarocks-secret.workspace = true
 rand.workspace = true
-rcgen.workspace = true
 regex.workspace = true
 ring = "0.17"
 rustls = { workspace = true, features = ["tls12", "ring"] }
+rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "net", "macros", "io-util"] }
-tokio-util.workspace = true
 tokio-rustls.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+rcgen.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
 [package.metadata.novarocks.test]

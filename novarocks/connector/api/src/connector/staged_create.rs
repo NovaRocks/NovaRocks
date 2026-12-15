@@ -4015,6 +4015,7 @@ mod tests {
             crate::connector::ConnectorStopOwner::new().view(),
             super::super::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             super::super::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
@@ -5340,6 +5341,7 @@ mod tests {
                 stop.view(),
                 crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             stop.request_stop();

@@ -334,6 +334,7 @@ impl RewriteDomain {
                 runtime,
                 self.context.deadline(),
                 cancellation,
+                self.context.identity().clone(),
             )
             .map_err(service)?
             .with_io_admission(self.io.clone());

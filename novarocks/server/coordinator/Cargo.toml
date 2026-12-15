@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+tower = { workspace = true, features = ["util"] }
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
@@ -96,7 +97,6 @@ novarocks-state-store-testkit.workspace = true
 novarocks-sql = { workspace = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
-tower = { workspace = true, features = ["util"] }
 url.workspace = true
 
 [package.metadata.novarocks.test]

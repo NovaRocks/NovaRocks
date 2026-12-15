@@ -358,6 +358,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             1024,
             2048,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
         .with_storage_resolver(resolver)

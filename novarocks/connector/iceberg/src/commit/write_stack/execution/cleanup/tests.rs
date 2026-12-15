@@ -18,8 +18,8 @@ use super::*;
 use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard,
-    ConnectorRequestInitiation, ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink,
-    ResolvedVendedS3Access, StorageAccessRequest, VendedS3CredentialLeaseContribution,
+    ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, ResolvedVendedS3Access,
+    StorageAccessRequest, VendedS3CredentialLeaseContribution,
 };
 use novarocks_connector_types::{
     CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
@@ -44,7 +44,14 @@ fn binding(config: Option<ObjectStoreConfig>) -> IcebergReadBinding {
     )
 }
 fn request(deadline: Instant, stop: &ConnectorStopOwner) -> ConnectorRequestContext {
-    ConnectorRequestContext::try_new(deadline, stop.view(), 1024, 2048).unwrap()
+    ConnectorRequestContext::try_new(
+        deadline,
+        stop.view(),
+        1024,
+        2048,
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
 }
 fn object_store() -> ObjectStoreConfig {
     ObjectStoreConfig {
@@ -280,8 +287,7 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
         .with_execution_source(
             novarocks_connector_api::connector::ConnectorScanBinding::for_test(range),
         )
-        .with_necessary_finalization_deadline_cap(cap)
-        .with_initiation(ConnectorRequestInitiation::Statement);
+        .with_necessary_finalization_deadline_cap(cap);
     let marker = original.request_scope_extension_or_insert_with(|| String::from("same scope"));
     let mut cleanup = UnsealedWriterCleanup::new(binding(None), original.clone(), "file:///owned");
     let journal = StagedPathJournal::default();
@@ -307,6 +313,7 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
     assert_eq!(projected.necessary_finalization_deadline_cap(), Some(cap));
     assert!(projected.deadline() > cap);
     assert_eq!(projected.initiation(), original.initiation());
+    assert_eq!(projected.identity(), original.identity());
     assert_eq!(
         projected.max_handle_payload_bytes(),
         original.max_handle_payload_bytes()

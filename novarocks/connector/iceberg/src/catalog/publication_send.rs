@@ -136,8 +136,8 @@ impl EvidenceContext {
                 stop,
                 original.max_handle_payload_bytes(),
                 original.max_total_payload_bytes(),
+                original.identity().clone(),
             )?
-            .with_initiation(original.initiation())
             .after_external_effect();
             if let Some(resolver) = original.storage_resolver() {
                 request = request.with_storage_resolver(std::sync::Arc::clone(resolver));
@@ -160,9 +160,11 @@ impl EvidenceContext {
 mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use novarocks_connector_api::connector::{
-        ConnectorOperationControl, ConnectorRequestContext, ConnectorStopOwner,
+        ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorOperationControl,
+        ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner,
+        ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
     };
-    use novarocks_connector_types::{ConnectorErrorKind, ConnectorRangeScope};
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorRangeScope};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -179,22 +181,71 @@ mod tests {
         }
     }
 
+    // Only capability identity is being projected. No operation should be issued.
+    struct OriginalResolver;
+
+    impl ConnectorStorageResolver for OriginalResolver {
+        fn resolve_vended_s3(
+            &self,
+            _: &StorageAccessRequest,
+        ) -> Result<ResolvedVendedS3Access, ConnectorError> {
+            panic!("phase projection must not resolve storage")
+        }
+    }
+
+    struct OriginalAdmission;
+
+    impl ConnectorIoAdmissionPort for OriginalAdmission {
+        fn request_owned(
+            &self,
+            _: std::num::NonZeroU64,
+        ) -> Result<ConnectorIoRequest, ConnectorError> {
+            panic!("phase projection must not issue new I/O")
+        }
+
+        fn request(
+            &self,
+            _: novarocks_resource_api::SharedDependency,
+        ) -> Result<ConnectorIoRequest, ConnectorError> {
+            panic!("phase projection must not issue new I/O")
+        }
+
+        fn publication_obligation_started(&self) {
+            panic!("phase projection must not start another obligation")
+        }
+
+        fn retain_payload(&self) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
+            panic!("phase projection must not retain new payload")
+        }
+    }
+
     #[test]
-    fn necessary_control_is_inherited_without_reauthorizing_no_mio_capabilities() {
+    fn necessary_control_keeps_the_original_identity_and_only_admitted_capabilities() {
+        check_phase_projection(None);
+        check_phase_projection(Some(Arc::new(OriginalAdmission)));
+    }
+
+    fn check_phase_projection(admission: Option<Arc<dyn ConnectorIoAdmissionPort>>) {
         let business_stop = ConnectorStopOwner::new();
         let original = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             business_stop.view(),
             64,
             128,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
+        .with_storage_resolver(Arc::new(OriginalResolver))
         .with_vended_credential_lease_sink(Arc::new(OriginalCredentialSink))
         .with_execution_source(
             novarocks_connector_api::connector::ConnectorScanBinding::for_test(
                 ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap(),
             ),
         );
+        let original = match &admission {
+            Some(port) => original.with_io_admission(Arc::clone(port)),
+            None => original,
+        };
         let marker = original.request_scope_extension_or_insert_with(|| 42_u64);
         let policy = CatalogEvidencePolicy::default();
         let grant = policy.begin_finalization().unwrap();
@@ -206,13 +257,7 @@ mod tests {
             necessary.necessary_finalization_deadline_cap(),
             Some(grant.deadline())
         );
-        assert!(necessary.range_scope().is_none());
-        assert!(necessary.scan_binding().is_none());
-        assert!(necessary.vended_credential_lease_sink().is_none());
-        assert!(!Arc::ptr_eq(
-            &marker,
-            &necessary.request_scope_extension_or_insert_with(|| 42_u64),
-        ));
+
         assert_eq!(necessary.max_handle_payload_bytes(), 64);
         assert_eq!(necessary.max_total_payload_bytes(), 128);
 
@@ -233,6 +278,34 @@ mod tests {
             .unwrap()
             .for_io(&necessary)
             .unwrap();
+        for context in [&necessary, &nested_io, &final_io, &cleanup] {
+            assert_eq!(context.identity(), original.identity());
+            assert_eq!(context.initiation(), original.initiation());
+            assert!(Arc::ptr_eq(
+                context.storage_resolver().unwrap(),
+                original.storage_resolver().unwrap()
+            ));
+            assert!(context.fresh_catalog_observation_required());
+            assert!(!Arc::ptr_eq(
+                &marker,
+                &context.request_scope_extension_or_insert_with(|| 42_u64)
+            ));
+            if let Some(port) = &admission {
+                assert!(std::sync::Weak::ptr_eq(
+                    context.io_admission().unwrap(),
+                    &Arc::downgrade(port)
+                ));
+                assert_eq!(context.range_scope(), original.range_scope());
+                assert!(Arc::ptr_eq(
+                    context.vended_credential_lease_sink().unwrap(),
+                    original.vended_credential_lease_sink().unwrap()
+                ));
+            } else {
+                assert!(context.vended_credential_lease_sink().is_none());
+                assert!(context.scan_binding().is_none());
+                assert!(context.io_admission().is_none());
+            }
+        }
         phase_stop.request_stop();
         for context in [&nested_io, &final_io] {
             assert_eq!(context.deadline(), grant.deadline());

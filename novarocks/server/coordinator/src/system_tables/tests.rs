@@ -332,6 +332,7 @@ fn context() -> ConnectorRequestContext {
         ConnectorStopOwner::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
 }
@@ -1002,6 +1003,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
         stop.view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     stop.request_stop();
@@ -1010,6 +1012,7 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
         ConnectorStopOwner::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     for (context, kind) in [
@@ -1042,6 +1045,7 @@ async fn original_view_provider_failure_precedes_a_concurrent_stop() {
         stop.view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let original = ConnectorError::new(

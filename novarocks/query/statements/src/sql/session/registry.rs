@@ -479,6 +479,7 @@ impl ValidatedSessionProperty {
 
 // Design: ADR-0222 (docs/adr/ADR-0222-session-property-declarations-and-required-constant-evaluation.md)
 pub struct SessionPropertyRegistry {
+    forced_time_zone: Option<novarocks_scalar_types::TimeZoneKey>,
     system: BTreeMap<String, Arc<PropertyDeclaration>>,
     catalog_sources: BTreeMap<String, CatalogPropertySources>,
     baseline: Option<Arc<SessionPropertyBaseline>>,
@@ -505,8 +506,17 @@ impl SessionPropertyRegistry {
         registry.baseline = Some(Arc::new(baseline));
         Ok(registry)
     }
+    pub fn with_forced_time_zone(
+        mut self,
+        zone: Option<novarocks_scalar_types::TimeZoneKey>,
+    ) -> Self {
+        self.forced_time_zone = zone;
+        self
+    }
     pub fn new_session_sql_state(&self) -> SessionSqlState {
-        SessionSqlState::with_property_baseline(self.baseline.clone())
+        let mut state = SessionSqlState::with_property_baseline(self.baseline.clone());
+        state.forced_time_zone = self.forced_time_zone;
+        state
     }
     fn compose(
         system: Vec<PropertyDeclaration>,
@@ -528,6 +538,7 @@ impl SessionPropertyRegistry {
             system,
             catalog_sources,
             baseline: None,
+            forced_time_zone: None,
         })
     }
 

@@ -1901,6 +1901,7 @@ mod tests {
                 ConnectorStopOwner::new().view(),
                 1024,
                 4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let request = ConnectorCatalogMutationRequest {

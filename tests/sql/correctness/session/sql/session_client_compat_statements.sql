@@ -110,3 +110,17 @@ SET SESSION autocommit = ON;
 -- @expect_trino_error=SYNTAX_ERROR,USER_ERROR
 -- @skip_result_check=true
 SET @@session.autocommit = TRUE;
+
+-- query 20
+-- @skip_result_check=true
+PREPARE session_identity FROM
+SELECT n, CURRENT_USER IS NOT NULL AS has_user, current_groups() AS caller_groups
+FROM (VALUES 1, 2) AS t(n) ORDER BY n;
+
+-- query 21
+-- The default self-reported caller has no group provider.
+EXECUTE session_identity;
+
+-- query 22
+-- @skip_result_check=true
+DEALLOCATE PREPARE session_identity;

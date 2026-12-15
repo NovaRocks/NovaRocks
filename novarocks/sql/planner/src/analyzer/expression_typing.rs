@@ -334,14 +334,58 @@ impl AnalyzerContext<'_> {
         &self,
         expression: &ast::Expr,
     ) -> Result<TypedExpr, AnalyzeError> {
-        let span = expression.span();
+        let value_type = FunctionValueType::new(
+            arrow::datatypes::DataType::Utf8View,
+            !matches!(expression, ast::Expr::CurrentUser(_)),
+        );
+        self.type_caller_value(
+            expression.span(),
+            value_type,
+            |session, ty, policy, control| {
+                let value = match expression {
+                    ast::Expr::CurrentUser(_) => Some(session.principal()),
+                    ast::Expr::CurrentCatalog(_) => session.catalog(),
+                    ast::Expr::CurrentSchema(_) => session.schema(),
+                    _ => unreachable!("session expression dispatched by the original syntax"),
+                };
+                let literal =
+                    value.map_or(LiteralValue::Null, |text| LiteralValue::String(text.into()));
+                typing::admit_syntax_constant(&literal, ty, policy, control)
+            },
+        )
+    }
+
+    pub(super) fn type_session_scalar(
+        &self,
+        scalar: &novarocks_functions::SessionScalar,
+        span: Span,
+    ) -> Result<TypedExpr, AnalyzeError> {
+        self.type_caller_value(
+            span,
+            scalar.result().clone(),
+            |session, _, policy, control| {
+                scalar.evaluate(session.connector_identity().groups(), policy, control)
+            },
+        )
+    }
+
+    fn type_caller_value(
+        &self,
+        span: Span,
+        value_type: FunctionValueType,
+        evaluate: impl FnOnce(
+            &crate::sql_mode::StatementSessionEnvironment,
+            &FunctionValueType,
+            ConstantValidation,
+            &dyn PureCompileControl,
+        ) -> Result<
+            novarocks_functions::ConstantValue,
+            novarocks_functions::ConstantError,
+        >,
+    ) -> Result<TypedExpr, AnalyzeError> {
         if self.effects.observe_caller_session(span)? {
             // This declaration can guide scope selection without projecting a
             // caller value. An adopted attempt is refused before it escapes.
-            let value_type = FunctionValueType::new(
-                arrow::datatypes::DataType::Utf8View,
-                !matches!(expression, ast::Expr::CurrentUser(_)),
-            );
             let name = "<caller session>";
             return Ok(TypedExpr {
                 kind: ExprKind::ColumnRef {
@@ -358,19 +402,10 @@ impl AnalyzerContext<'_> {
                 span,
             )
         })?;
-        let (value, nullable) = match expression {
-            ast::Expr::CurrentUser(_) => (Some(session.principal()), false),
-            ast::Expr::CurrentCatalog(_) => (session.catalog(), true),
-            ast::Expr::CurrentSchema(_) => (session.schema(), true),
-            _ => unreachable!("session expression dispatched by the original syntax"),
-        };
         self.with_typing(span, |context, work| {
-            let value_type = FunctionValueType::new(arrow::datatypes::DataType::Utf8View, nullable);
-            let literal =
-                value.map_or(LiteralValue::Null, |text| LiteralValue::String(text.into()));
             work.flush()?;
-            let constant = typing::admit_syntax_constant(
-                &literal,
+            let constant = evaluate(
+                session,
                 &value_type,
                 context.constant_policy,
                 work.control(),

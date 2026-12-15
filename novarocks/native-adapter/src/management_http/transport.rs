@@ -15,19 +15,29 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::convert::Infallible;
-use std::io;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-use std::time::Instant;
+//! Both role listeners use one HTTP/1 transport. TLS and the HTTP service
+//! share a socket idle timer, while individual responses own their deadlines.
 
-use axum::{Router, body::Body};
+use std::{
+    io,
+    net::SocketAddr,
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context, Poll},
+    time::{Duration, Instant},
+};
+
+use axum::{Router, body::Body, response::Response};
 use hyper::{server::conn::http1, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use novarocks_http_access::ConnectionFacts;
+use novarocks_http_security::transport::{
+    AcceptedSocket, HttpStream, ListenerOptions, ResponsePolicy, ResponseWrites,
+};
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    net::{TcpListener, TcpStream},
-    sync::watch,
+    net::TcpListener,
+    sync::{Notify, watch},
     task::JoinSet,
 };
 use tower::ServiceExt;
@@ -36,6 +46,46 @@ use tower::ServiceExt;
 pub(super) struct Stop {
     pub(super) write_deadline: Option<Instant>,
     pub(super) closing: bool,
+}
+
+// Match the RPC listener's response to transient resource pressure. A
+// descriptor shortage doesn't invalidate an already bound listener.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
+
+fn retryable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::OutOfMemory
+    ) || matches!(
+        error.raw_os_error(),
+        Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::EPROTO)
+    )
+}
+
+async fn accept_with_backoff<T, F: Future<Output = io::Result<T>>>(
+    retry_at: &mut Option<tokio::time::Instant>,
+    mut accept: impl FnMut() -> F,
+) -> io::Result<T> {
+    loop {
+        // The listener may reap a completed connection while this sleep is
+        // pending. Keep its original deadline across select! cancellation.
+        if let Some(at) = *retry_at {
+            tokio::time::sleep_until(at).await;
+        }
+        *retry_at = None;
+        match accept().await {
+            Err(error) if retryable(&error) => {
+                tracing::warn!(%error, "Transient HTTP accept error; retrying");
+                *retry_at = Some(tokio::time::Instant::now() + ACCEPT_ERROR_BACKOFF);
+            }
+            result => return result,
+        }
+    }
 }
 
 #[cfg_attr(
@@ -49,34 +99,39 @@ pub(super) async fn serve(
     listener: TcpListener,
     router: Router,
     mut stop: watch::Receiver<Stop>,
+    options: ListenerOptions,
 ) -> io::Result<()> {
     let mut connections = JoinSet::new();
     let mut result = Ok(());
+    let mut retry_at = None;
     while !stop.borrow().closing {
         tokio::select! {
             biased;
-            _ = stop.changed() => {}
+            changed = stop.changed() => {
+                if changed.is_err() { break; }
+            }
             joined = connections.join_next(), if !connections.is_empty() => {
                 if let Some(Err(error)) = joined {
                     result = Err(io::Error::other(error));
                     break;
                 }
             }
-            accepted = listener.accept() => match accepted {
-                Ok((socket, _peer)) => {
+            accepted = accept_with_backoff(&mut retry_at, || listener.accept()) => match accepted {
+                Ok((socket, peer)) => {
+                    let socket = AcceptedSocket::new(socket);
                     let accepted_after_deadline = stop.borrow().write_deadline
                         .is_some_and(|deadline| deadline <= Instant::now());
                     let connection = serve_connection(
-                        socket, router.clone(), stop.clone(), accepted_after_deadline,
+                        socket, peer, router.clone(), stop.clone(), accepted_after_deadline, options.clone(),
                     );
                     connections.spawn(async move {
-                        let _deadline_expired = connection.await;
+                        let _exit = connection.await;
                         #[cfg(novarocks_dev_controls)]
-                        if _deadline_expired {
+                        if _exit == Exit::WriteDeadline {
                             println!(
                                 "{} peer_port={} pid={}",
                                 novarocks_observation_markers::MANAGEMENT_HTTP_WRITE_EXPIRED,
-                                _peer.port(),
+                                peer.port(),
                                 std::process::id(),
                             );
                         }
@@ -103,63 +158,162 @@ pub(super) async fn serve(
     result
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum Exit {
+    Finished,
+    HandshakeFailed,
+    Shutdown,
+    Idle,
+    WriteDeadline,
+    ResponseTimeout,
+    Interrupted,
+}
+
 async fn serve_connection(
-    socket: TcpStream,
+    socket: AcceptedSocket,
+    peer: SocketAddr,
     router: Router,
     mut stop: watch::Receiver<Stop>,
     accepted_after_deadline: bool,
-) -> bool {
-    let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
+    options: ListenerOptions,
+) -> Exit {
+    let facts = ConnectionFacts {
+        peer,
+        tls: options.tls.is_some(),
+    };
+    let idle = socket.idle(options.max_idle_time);
+    tokio::pin!(idle);
+    let handshake = socket.clone().handshake(options.tls);
+    tokio::pin!(handshake);
+    let stream = loop {
+        let state = *stop.borrow_and_update();
+        if state.closing {
+            return Exit::Shutdown;
+        }
+        tokio::select! {
+            biased;
+            _ = &mut idle => return Exit::Idle,
+            _ = write_deadline(state, accepted_after_deadline) => return Exit::WriteDeadline,
+            changed = stop.changed() => if changed.is_err() { return Exit::Shutdown; },
+            result = &mut handshake => match result {
+                Ok(stream) => break stream,
+                Err(_) => return Exit::HandshakeFailed,
+            }
+        }
+    };
+
+    let writes = Arc::new(ConnectionWrites::default());
+    let response_writes = writes.clone();
+    let monitor = socket.clone();
+    let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
         let router = router.clone();
+        let writes = response_writes.clone();
+        let monitor = monitor.clone();
+        request.extensions_mut().insert(facts);
         async move {
-            let response = router
-                .oneshot(request.map(Body::new))
-                .await
-                .expect("management router is infallible");
-            Ok::<_, Infallible>(response)
+            tokio::select! {
+                biased;
+                _ = monitor.disconnected() => Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+                result = router.oneshot(request.map(Body::new)) => {
+                    Ok(writes.wrap(result.expect("HTTP router is infallible")))
+                }
+            }
         }
     });
     let socket = ManagedSocket {
-        socket,
+        stream,
+        writes: writes.clone(),
         accepted_after_deadline,
     };
-    let mut connection =
-        std::pin::pin!(http1::Builder::new().serve_connection(TokioIo::new(socket), service));
+    let mut connection = std::pin::pin!(
+        http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(30))
+            .serve_connection(TokioIo::new(socket), service)
+    );
     let mut closing = false;
-    loop {
+    let exit = loop {
         let state = *stop.borrow_and_update();
         if state.closing && !closing {
             closing = true;
             connection.as_mut().graceful_shutdown();
         }
-        let deadline = if closing || !accepted_after_deadline {
-            state.write_deadline
-        } else {
-            None
-        };
         tokio::select! {
             biased;
-            _ = async {
-                match deadline {
-                    Some(deadline) => tokio::time::sleep_until(deadline.into()).await,
-                    None => std::future::pending().await,
-                }
-            } => return true,
-            _ = &mut connection => return false,
-            changed = stop.changed() => {
-                if changed.is_err() {
-                    return false;
-                }
+            _ = write_deadline(state, accepted_after_deadline) => break Exit::WriteDeadline,
+            _ = &mut idle => break Exit::Idle,
+            _ = writes.expired() => break Exit::ResponseTimeout,
+            result = &mut connection => break if result.is_ok() { Exit::Finished } else { Exit::Interrupted },
+            changed = stop.changed() => if changed.is_err() { break Exit::Shutdown; }
+        }
+    };
+    if exit != Exit::ResponseTimeout
+        && let Some(observer) = writes.observer.get()
+    {
+        observer.interrupted();
+    }
+    exit
+}
+
+async fn write_deadline(state: Stop, accepted_after_deadline: bool) {
+    if (state.closing || !accepted_after_deadline)
+        && let Some(deadline) = state.write_deadline
+    {
+        tokio::time::sleep_until(deadline.into()).await;
+    } else {
+        std::future::pending().await
+    }
+}
+
+/// Only the responses bearing a policy are wrapped. Multiple responses on
+/// the connection share one observer; a management GET never starts a SQL timer.
+#[derive(Default)]
+struct ConnectionWrites {
+    observer: OnceLock<Box<dyn ResponseWrites>>,
+    installed: Notify,
+}
+
+impl ConnectionWrites {
+    fn wrap(&self, mut response: Response) -> Response {
+        let Some(policy) = response.extensions_mut().remove::<ResponsePolicy>() else {
+            return response;
+        };
+        let writes = self.observer.get_or_init(|| {
+            let observer = (policy.0)();
+            self.installed.notify_one();
+            observer
+        });
+        writes.wrap(response)
+    }
+
+    async fn expired(&self) {
+        loop {
+            if let Some(writes) = self.observer.get() {
+                return writes.expired().await;
             }
+            self.installed.notified().await;
         }
     }
 }
 
-/// After the write deadline, new connections may still complete immediate
+/// After the write deadline new connections may still complete immediate
 /// reads. A full socket does not grant another interval to finish a response.
 struct ManagedSocket {
-    socket: TcpStream,
+    stream: Box<dyn HttpStream>,
+    writes: Arc<ConnectionWrites>,
     accepted_after_deadline: bool,
+}
+
+impl ManagedSocket {
+    fn check_write<T>(&self, result: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if self.accepted_after_deadline && result.is_pending() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "management HTTP write deadline elapsed",
+            )));
+        }
+        result
+    }
 }
 
 impl AsyncRead for ManagedSocket {
@@ -168,7 +322,7 @@ impl AsyncRead for ManagedSocket {
         cx: &mut Context<'_>,
         buffer: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.socket).poll_read(cx, buffer)
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
     }
 }
 
@@ -178,21 +332,37 @@ impl AsyncWrite for ManagedSocket {
         cx: &mut Context<'_>,
         bytes: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let result = Pin::new(&mut self.socket).poll_write(cx, bytes);
-        if self.accepted_after_deadline && result.is_pending() {
-            return Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "management HTTP write deadline elapsed",
-            )));
-        }
-        result
+        let result = Pin::new(&mut self.stream).poll_write(cx, bytes);
+        self.check_write(result)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.stream).poll_write_vectored(cx, bytes);
+        self.check_write(result)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.stream.is_write_vectored()
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.socket).poll_flush(cx)
+        let result = Pin::new(&mut self.stream).poll_flush(cx);
+        if matches!(result, Poll::Ready(Ok(())))
+            && let Some(writes) = self.writes.observer.get()
+        {
+            writes.flushed();
+        }
+        self.check_write(result)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.socket).poll_shutdown(cx)
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
+
+#[cfg(test)]
+mod tests;

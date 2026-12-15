@@ -217,10 +217,7 @@ impl RpcTrust {
         transport_mode: RpcTransportMode,
         clock: Arc<dyn RpcTrustClock>,
     ) -> Self {
-        let prk = hmac_sha256(
-            deployment_id.as_str().as_bytes(),
-            shared_secret.expose_for_kdf(),
-        );
+        let prk = deployment_prk(&deployment_id, &shared_secret);
         Self {
             inner: Arc::new(RpcTrustInner {
                 deployment_id,
@@ -751,6 +748,17 @@ fn is_unpadded_base64url_byte(byte: u8) -> bool {
         || byte.is_ascii_lowercase()
         || byte.is_ascii_digit()
         || matches!(byte, b'-' | b'_')
+}
+
+fn deployment_prk(domain: &DeploymentId, secret: &ValidatedSharedSecret) -> [u8; 32] {
+    hmac_sha256(domain.as_str().as_bytes(), secret.expose_for_kdf())
+}
+
+pub(crate) fn deployment_tls_seed(
+    domain: &DeploymentId,
+    secret: &ValidatedSharedSecret,
+) -> [u8; 32] {
+    hkdf_expand_32(&deployment_prk(domain, secret), AUTOMATIC_TLS_KEY_INFO)
 }
 
 fn hmac_sha256(key: &[u8], input: &[u8]) -> [u8; 32] {

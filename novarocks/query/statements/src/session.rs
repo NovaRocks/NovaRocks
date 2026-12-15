@@ -20,6 +20,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::cancellation::QueryCancellationReason;
+use crate::identity::StatementIdentity;
 use crate::protocol_delivery::QuerySessionOutput;
 use crate::query_control::ClientQueryClaim;
 use crate::session_control::ClientQueryId;
@@ -163,7 +164,7 @@ impl StatementAdmissionPublisher {
 /// One client statement supplies its whole session, independent of a connection.
 pub struct StatementSessionRequest {
     client_query_id: ClientQueryId,
-    principal: Arc<str>,
+    identity: Arc<StatementIdentity>,
     session: SessionValue,
     admission: StatementAdmissionPublisher,
     client_query_claim: Option<ClientQueryClaim>,
@@ -171,12 +172,12 @@ pub struct StatementSessionRequest {
 impl StatementSessionRequest {
     pub fn new(
         client_query_id: ClientQueryId,
-        principal: impl Into<Arc<str>>,
+        identity: Arc<StatementIdentity>,
         session: SessionValue,
     ) -> Self {
         Self {
             client_query_id,
-            principal: principal.into(),
+            identity,
             session,
             admission: StatementAdmissionPublisher::default(),
             client_query_claim: None,
@@ -189,20 +190,20 @@ impl StatementSessionRequest {
     pub fn admission(&self) -> StatementAdmissionPublisher {
         self.admission.clone()
     }
-    pub fn into_parts(self) -> (ClientQueryId, Arc<str>, SessionValue) {
-        (self.client_query_id, self.principal, self.session)
+    pub fn into_parts(self) -> (ClientQueryId, Arc<StatementIdentity>, SessionValue) {
+        (self.client_query_id, self.identity, self.session)
     }
     pub fn into_parts_with_client_query_claim(
         self,
     ) -> (
         ClientQueryId,
-        Arc<str>,
+        Arc<StatementIdentity>,
         SessionValue,
         Option<ClientQueryClaim>,
     ) {
         (
             self.client_query_id,
-            self.principal,
+            self.identity,
             self.session,
             self.client_query_claim,
         )

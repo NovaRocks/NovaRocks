@@ -36,6 +36,19 @@ pub struct StatementIdentity {
 }
 
 impl StatementIdentity {
+    /// An explicit HTTP self-report without mapping or a configured group provider.
+    pub fn declared(user: impl Into<Arc<str>>) -> Result<Arc<Self>, &'static str> {
+        let user = user.into();
+        Ok(Arc::new(Self {
+            principal: Arc::clone(&user),
+            mapped_user: Arc::clone(&user),
+            original_user: Arc::clone(&user),
+            method: AuthenticationMethod::Insecure,
+            secure: false,
+            effective: ConnectorIdentity::new(user, vec![])?,
+        }))
+    }
+
     pub fn user(&self) -> &Arc<str> {
         self.effective.user()
     }

@@ -17,4 +17,13 @@
 
 //! Per-role inbound HTTP security and transport.
 
+mod auth;
+pub mod compute;
 pub mod config;
+pub mod files;
+mod mapping;
+mod snapshot;
+mod store;
+pub mod tls;
+pub mod transport;
+pub use auth::{AuthenticationSource, PreparedAuthentication, RoleAuthentication};

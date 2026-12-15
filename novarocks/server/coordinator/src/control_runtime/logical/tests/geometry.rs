@@ -161,6 +161,7 @@ fn original_establish(
             Arc::new(Secret),
         ),
         LeaseValidFor::new(Duration::from_secs(1)).unwrap(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
     );
     AttemptAuthorization::Establish {
         participation,

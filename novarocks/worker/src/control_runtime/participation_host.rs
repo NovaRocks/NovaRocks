@@ -1852,6 +1852,9 @@ mod tests {
                         requires_task_catalogs: false,
                         catalog: ContentFingerprint::from_bytes([1; 16]),
                         shared_filter: ContentFingerprint::from_bytes([2; 16]),
+                        identity: novarocks_execution_types::operation_identity_fingerprint(
+                            &novarocks_execution_types::OperationIdentity::Background,
+                        ),
                         query_options: ContentFingerprint::from_bytes([3; 16]),
                         credential_domain_id: CredentialDomainId::new(1),
                         credential_epoch: CredentialEpoch::new(1).unwrap(),

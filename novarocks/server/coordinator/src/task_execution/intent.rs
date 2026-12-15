@@ -303,10 +303,17 @@ impl OperationIntent {
         let payload = match self {
             Self::AcquireParticipationAdmissionTicket(_) => 0,
             Self::EstablishParticipation(request) => {
-                request.catalog_binding().encoded_len()
-                    + request.initial_runtime_filter().encoded_len()
-                    + request.query_options().encoded_len()
-                    + request.initial_credential().material().encoded_len()
+                let identity_bytes = novarocks_rpc_codec::operation::wire_size::operation_identity(
+                    request.identity(),
+                )
+                .unwrap_or(usize::MAX);
+                request
+                    .catalog_binding()
+                    .encoded_len()
+                    .saturating_add(request.initial_runtime_filter().encoded_len())
+                    .saturating_add(request.query_options().encoded_len())
+                    .saturating_add(request.initial_credential().material().encoded_len())
+                    .saturating_add(identity_bytes)
             }
             // Exact: the create's own encoded length, computed from its two
             // frozen carriers, already includes its fixed allowance.

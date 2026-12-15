@@ -31,8 +31,8 @@ pub mod fixture;
 pub mod scan_model;
 
 pub use application::{
-    acquire_metadata_planning_pin, connector_request_context,
-    connector_request_context_for_execution, connector_write_default_at, validate_request_context,
+    acquire_metadata_planning_pin, connector_request_context_for_execution,
+    connector_write_default_at, validate_request_context,
 };
 pub(crate) use application::{
     connector_request_context_for_execution_on_runtime,
@@ -47,6 +47,8 @@ pub(crate) use application::{
 pub use unified_statistics::UnifiedStatisticsResolver;
 
 #[cfg(test)]
-pub use application::test_request_context;
+pub(crate) use application::test_statement_settings;
+#[cfg(test)]
+pub use application::{connector_request_context, test_request_context};
 #[cfg(test)]
 pub use fixture::{FixtureConnectorRegistry, FixtureControlResolver};

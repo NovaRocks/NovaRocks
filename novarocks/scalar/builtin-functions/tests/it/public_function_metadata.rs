@@ -83,6 +83,49 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
 }
 
 #[test]
+fn current_groups_uses_the_installed_signature_and_the_current_statement() {
+    use arrow_array::{Array, ListArray, StringViewArray};
+    use novarocks_functions::ConstantValidation;
+
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let scalar = catalog.metadata().session_scalar("CURRENT_GROUPS").unwrap();
+    let mut rows = catalog
+        .public_function_overloads()
+        .filter(|row| row.name == "current_groups");
+    let row = rows.next().unwrap();
+    assert_eq!(scalar.bind(0).unwrap(), scalar.result());
+    assert!(scalar.bind(1).is_err());
+    assert!(rows.next().is_none());
+    assert_eq!(row.overload_id, scalar.public_overload().overload_id);
+    assert_eq!(row.kind, FunctionKind::Scalar);
+    assert_eq!(row.argument_types, "");
+    assert_eq!(row.return_type, "array(varchar)");
+    assert!(row.deterministic);
+    let control = CompileRecorder::new(None);
+    for groups in [vec!["read".to_owned(), "write".to_owned()], vec![]] {
+        let value = scalar
+            .evaluate(&groups, ConstantValidation::INPUT_DERIVED, &control)
+            .unwrap();
+        assert_eq!(value.value_type(), scalar.result());
+        let list = value
+            .pool()
+            .array()
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(!list.is_null(0));
+        let values = list.value(0);
+        let strings = values.as_any().downcast_ref::<StringViewArray>().unwrap();
+        assert!(
+            strings
+                .iter()
+                .eq(groups.iter().map(|group| Some(group.as_str())))
+        );
+    }
+}
+
+#[test]
 fn public_aliases_resolve_to_the_overload_that_supplied_the_metadata() {
     let catalog = shared_installed_builtin_owner_catalogue();
     for alias in ["rand", "random"] {

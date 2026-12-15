@@ -27,21 +27,33 @@ use prometheus::{
 pub struct TrinoProtocolObservation {
     active: IntGauge,
     unclaimed: IntGauge,
-    original_text: OriginalTextMetrics,
+    original_requests: OriginalRequestMetrics,
     settled: IntCounterVec,
     write_failures: IntCounterVec,
 }
 #[derive(Clone)]
-struct OriginalTextMetrics {
+struct OriginalRequestMetrics {
     tracker: ClientQueryTextTracker,
+    identities: novarocks_connector_types::IdentitySnapshotTracker,
+    identity_bytes: IntGauge,
+    identity_snapshots: IntGauge,
     backing_bytes: IntGauge,
     backings: IntGauge,
 }
 
-impl OriginalTextMetrics {
+impl OriginalRequestMetrics {
     fn new() -> Result<Self, prometheus::Error> {
         Ok(Self {
             tracker: ClientQueryTextTracker::default(),
+            identities: novarocks_connector_types::IdentitySnapshotTracker::default(),
+            identity_bytes: IntGauge::new(
+                "novarocks_trino_identity_snapshot_bytes",
+                "Requested backing bytes of effective users and groups through the last snapshot alias.",
+            )?,
+            identity_snapshots: IntGauge::new(
+                "novarocks_trino_identity_snapshots",
+                "Original effective user and group snapshots still retained by the coordinator.",
+            )?,
             backing_bytes: IntGauge::new(
                 "novarocks_trino_original_query_text_backing_bytes",
                 "Requested backing bytes of original accepted SQL text, through its last alias.",
@@ -54,10 +66,12 @@ impl OriginalTextMetrics {
     }
 }
 
-impl Collector for OriginalTextMetrics {
+impl Collector for OriginalRequestMetrics {
     fn desc(&self) -> Vec<&Desc> {
         let mut values = self.backing_bytes.desc();
         values.extend(self.backings.desc());
+        values.extend(self.identity_bytes.desc());
+        values.extend(self.identity_snapshots.desc());
         values
     }
 
@@ -65,10 +79,15 @@ impl Collector for OriginalTextMetrics {
         let status = self.tracker.status();
         let mut values = self.backing_bytes.collect();
         values.extend(self.backings.collect());
-        for (family, value) in values
-            .iter_mut()
-            .zip([status.requested_bytes, status.backings])
-        {
+        values.extend(self.identity_bytes.collect());
+        values.extend(self.identity_snapshots.collect());
+        let identities = self.identities.status();
+        for (family, value) in values.iter_mut().zip([
+            status.requested_bytes,
+            status.backings,
+            identities.requested_bytes,
+            identities.snapshots,
+        ]) {
             family.mut_metric()[0].mut_gauge().set_value(value as f64);
         }
         values
@@ -99,7 +118,7 @@ impl TrinoProtocolObservation {
                 "novarocks_trino_queries_unclaimed",
                 "Accepted Trino requests whose original statement request is still in the POST queue.",
             )?,
-            original_text: OriginalTextMetrics::new()?,
+            original_requests: OriginalRequestMetrics::new()?,
             settled: IntCounterVec::new(
                 Opts::new(
                     "novarocks_trino_query_settlements_total",
@@ -132,13 +151,17 @@ impl TrinoProtocolObservation {
     pub fn register(&self, registry: &Registry) -> Result<(), prometheus::Error> {
         registry.register(Box::new(self.active.clone()))?;
         registry.register(Box::new(self.unclaimed.clone()))?;
-        registry.register(Box::new(self.original_text.clone()))?;
+        registry.register(Box::new(self.original_requests.clone()))?;
         registry.register(Box::new(self.settled.clone()))?;
         registry.register(Box::new(self.write_failures.clone()))?;
         Ok(())
     }
+    pub(crate) fn observe_identity(&self, identity: &novarocks_connector_types::ConnectorIdentity) {
+        identity.observe_snapshot(&self.original_requests.identities);
+    }
+
     pub(crate) fn observe_original_text(&self, text: &ClientQueryText) {
-        text.observe_original_backing(&self.original_text.tracker);
+        text.observe_original_backing(&self.original_requests.tracker);
     }
 
     pub(crate) fn unclaimed(&self) -> UnclaimedQueryObservation {
@@ -204,7 +227,7 @@ mod tests {
         let observation = TrinoProtocolObservation::new().unwrap();
         let registry = Registry::new();
         observation.register(&registry).unwrap();
-        assert_eq!(registry.gather().len(), 6);
+        assert_eq!(registry.gather().len(), 8);
         assert_eq!(observation.active.get(), 0);
         assert_eq!(
             counters(
@@ -227,6 +250,43 @@ mod tests {
             ),
             vec![("interrupted".into(), 0), ("timeout".into(), 0)]
         );
+    }
+
+    #[test]
+    fn identity_metrics_follow_the_last_operation_alias_without_changing_semantics() {
+        use novarocks_connector_types::ConnectorIdentity;
+        use std::hash::{BuildHasher, RandomState};
+        let observation = TrinoProtocolObservation::new().unwrap();
+        let registry = Registry::new();
+        observation.register(&registry).unwrap();
+        let sample = |name| {
+            let families = registry.gather();
+            let metric = &families
+                .iter()
+                .find(|family| family.get_name() == name)
+                .unwrap()
+                .get_metric()[0];
+            assert!(metric.get_label().is_empty());
+            metric.get_gauge().get_value()
+        };
+        let identity =
+            ConnectorIdentity::new("alice", vec!["writers".into(), "readers".into()]).unwrap();
+        let operation = identity.clone();
+        let fresh =
+            ConnectorIdentity::new("alice", vec!["readers".into(), "writers".into()]).unwrap();
+        observation.observe_identity(&identity);
+        observation.observe_identity(&operation);
+        assert_eq!(identity, fresh);
+        let state = RandomState::new();
+        assert_eq!(state.hash_one(&identity), state.hash_one(&fresh));
+        let bytes = sample("novarocks_trino_identity_snapshot_bytes");
+        assert!(bytes >= ("alice".len() + "writers".len() + "readers".len()) as f64);
+        assert_eq!(sample("novarocks_trino_identity_snapshots"), 1.0);
+        drop(identity);
+        assert_eq!(sample("novarocks_trino_identity_snapshot_bytes"), bytes);
+        drop(operation);
+        assert_eq!(sample("novarocks_trino_identity_snapshot_bytes"), 0.0);
+        assert_eq!(sample("novarocks_trino_identity_snapshots"), 0.0);
     }
 
     #[test]

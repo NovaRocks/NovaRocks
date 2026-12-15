@@ -2050,7 +2050,14 @@ mod tests {
             }
         }
         let established = instance.materialize(
-            SharedFactsRequest::new(participation, &catalogs, &filter, &options, &credential),
+            SharedFactsRequest::new(
+                participation,
+                &catalogs,
+                &filter,
+                &options,
+                &credential,
+                &crate::typed_connector_test_support::test_support::operation_identity(),
+            ),
             &Active,
         );
 

@@ -977,6 +977,7 @@ mod tests {
             stop.view(),
             1024,
             8192,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let fields = target_write_fields();
@@ -1170,6 +1171,7 @@ mod tests {
                 stop.view(),
                 1024,
                 8192,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let marker = context.request_scope_extension_or_insert_with(|| AtomicUsize::new(0));

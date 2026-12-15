@@ -32,11 +32,14 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
         sql_state: None,
         failure_info: None,
     };
+    let id = "99991231_235959_99999_zzzzz";
+    let base = "http://localhost:65535";
+    let uris = PageUris::new(base, id);
+    let slug = uris.slug(u64::MAX);
     let mut value = envelope(
-        "99991231_235959_99999_zzzzz",
-        "http://localhost:65535",
-        "ffffffffffffffffffffffffffffffff",
-        Some(u64::MAX),
+        id,
+        &uris.info,
+        Some((&uris, u64::MAX)),
         "FINISHED",
         Some(&error),
         Some("ALTER MATERIALIZED VIEW REFRESH"),
@@ -81,8 +84,12 @@ fn maximal_frozen_envelope_fits_reserve_without_geometric_growth_or_message_tree
         .iter()
         .flat_map(|chunk| chunk.iter().copied())
         .collect::<Vec<_>>();
-    assert_eq!(actual, expected);
+    let mut expected: serde_json::Value = serde_json::from_slice(&expected).unwrap();
+    expected["infoUri"] = format!("{base}/v1/query/{id}").into();
+    expected["nextUri"] = format!("{base}/v1/statement/executing/{id}/{slug}/{}", u64::MAX).into();
     let decoded: serde_json::Value = serde_json::from_slice(&actual).unwrap();
+    assert_eq!(decoded, expected);
+    assert!(actual.len() as u64 <= uris.continuing_bytes);
     assert_eq!(decoded["stats"]["peakMemoryBytes"], u64::MAX);
     assert!(decoded.get("partialCancelUri").is_none());
 }
@@ -99,12 +106,12 @@ fn unknown_envelope_growth_is_refused_before_payload_allocation() {
 fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page() {
     let tree =
         Bytes::from_static(br#"{"stageId":"1.7","state":"RUNNING","done":false,"subStages":[]}"#);
+    let uris = PageUris::new("http://localhost:80", "query");
     let build = |tree| {
         let mut page = envelope(
             "query",
-            "http://localhost:80",
-            "slug",
-            Some(12),
+            &uris.info,
+            Some((&uris, 12)),
             "RUNNING",
             None,
             Some("INSERT"),
@@ -145,4 +152,38 @@ fn admitted_tree_uses_its_original_chunk_and_omission_preserves_the_minimum_page
     assert_eq!(with_tree["updateCount"], 5);
     assert_eq!(with_tree["data"], serde_json::json!([[5]]));
     assert!(with_tree["stats"].get("processedRows").is_none());
+}
+
+#[test]
+fn uri_budget_counts_json_escaping_and_the_widest_successor() {
+    let base = "https://public.example/quote\"\\\t";
+    let uris = PageUris::new(base, "query");
+    let info = format!("{base}/v1/query/query");
+    let next = format!(
+        "{base}/v1/statement/executing/query/{}/{}",
+        uris.slug(u64::MAX),
+        u64::MAX
+    );
+    let info_len = serde_json::to_vec(&info).unwrap().len();
+    let next_len = serde_json::to_vec(&next).unwrap().len();
+    assert_eq!(
+        uris.terminal_bytes() as usize,
+        PAGE_ENVELOPE_RESERVE_BYTES + info_len
+    );
+    assert_eq!(
+        uris.continuing_bytes as usize,
+        PAGE_ENVELOPE_RESERVE_BYTES + info_len + next_len
+    );
+    let value = envelope(
+        "query",
+        &uris.info,
+        Some((&uris, u64::MAX)),
+        "RUNNING",
+        None,
+        None,
+    );
+    let chunks = page_chunks(value, None, None, None, PageEnvelopeStorage::Control);
+    let decoded: serde_json::Value = serde_json::from_slice(&chunks.concat()).unwrap();
+    assert_eq!(decoded["infoUri"], info);
+    assert_eq!(decoded["nextUri"], next);
 }

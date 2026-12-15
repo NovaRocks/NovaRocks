@@ -664,8 +664,12 @@ mod tests {
             }
             async fn open_writer(
                 &self,
-                _: ConnectorOpenWriterRequest,
+                request: ConnectorOpenWriterRequest,
             ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
+                assert_eq!(
+                    request.context.identity(),
+                    &crate::typed_connector_test_support::test_support::operation_identity()
+                );
                 Ok(Box::new(InnerWriter(self.0.clone())))
             }
         }
@@ -718,6 +722,7 @@ mod tests {
                         stop.view(),
                         novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                         novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+                        crate::typed_connector_test_support::test_support::operation_identity(),
                     )
                     .unwrap(),
                 })

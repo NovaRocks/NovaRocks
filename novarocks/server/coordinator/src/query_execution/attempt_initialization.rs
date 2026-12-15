@@ -1053,8 +1053,10 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         &mut self,
     ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
         if self.session.is_none() {
-            self.session =
-                Some(crate::query_execution::compiler::typed_connector_session().map_err(failed)?);
+            self.session = Some(
+                crate::query_execution::compiler::typed_connector_session(&self.connector_context)
+                    .map_err(failed)?,
+            );
         }
         let Some(&(fragment_id, plan_node_id)) = self.scan_keys.get(self.next_scan) else {
             return Ok(None);
@@ -2064,6 +2066,7 @@ mod tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid test Connector context")
     }

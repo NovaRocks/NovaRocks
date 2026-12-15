@@ -79,6 +79,7 @@ pub(crate) enum TrinoErrorSource<'a> {
         message: &'a str,
     },
     CoordinatorDraining,
+    ImpersonationDenied,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -545,6 +546,11 @@ fn project_source(
         TrinoErrorSource::RowTooLarge { message } => (
             Code::InsufficientResources,
             PublicMessage::Borrowed(message),
+            None,
+        ),
+        TrinoErrorSource::ImpersonationDenied => (
+            Code::PermissionDenied,
+            PublicMessage::Borrowed("Access Denied: Cannot impersonate another user"),
             None,
         ),
         TrinoErrorSource::CoordinatorDraining => (

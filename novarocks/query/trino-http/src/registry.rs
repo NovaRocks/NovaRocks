@@ -19,12 +19,12 @@
 //! Request serialization decides protocol ownership; socket writes never settle statements.
 use crate::{
     entry::{EntryState, Outcome, Page, Phase, Production, QueryEntry, RegisteredQueryRequest},
-    envelope::{PageEnvelopeStorage, encode_root_stage, envelope, page_chunks},
+    envelope::{PageEnvelopeStorage, PageUris, encode_root_stage, envelope, page_chunks},
     error_mapping::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
     },
     json_bytes::BoundedJsonBytes,
-    paging::{DataPage, PIPELINE_ENVELOPE_HEADROOM, PublishedPages},
+    paging::{DataPage, PublishedPages},
     request::{ParsedStatementRequest, session_effect_headers},
     settlement::Disposition,
     update_type::update_type,
@@ -43,7 +43,6 @@ use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_workload_control::{ResultReplayBudget, ResultWindowAlias};
-use rand::RngCore;
 use std::{
     collections::HashMap,
     sync::{
@@ -60,7 +59,6 @@ pub(crate) struct TrinoQueryRegistry {
     sessions: Arc<dyn QuerySessionFactory>,
     control: QueryControlService,
     pub(crate) draining: AtomicBool,
-    pub(crate) user: String,
     timeout: Duration,
     stopped: AtomicBool,
     shutdown: Notify,
@@ -71,7 +69,6 @@ impl TrinoQueryRegistry {
         runtime: tokio::runtime::Handle,
         sessions: Arc<dyn QuerySessionFactory>,
         control: QueryControlService,
-        user: String,
         timeout: Duration,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -80,7 +77,6 @@ impl TrinoQueryRegistry {
             sessions,
             control,
             draining: AtomicBool::new(false),
-            user,
             timeout,
             stopped: AtomicBool::new(false),
             shutdown: Notify::new(),
@@ -88,15 +84,30 @@ impl TrinoQueryRegistry {
                 .expect("fixed protocol metric descriptors"),
         })
     }
+    /// Identity refusal is a QueryResults response with no query lifecycle.
+    pub(crate) fn denied(&self, base: &str) -> Arc<Page> {
+        let id = self.control.mint_client_query_id();
+        let error = query_error_for_query(id.as_str(), TrinoErrorSource::ImpersonationDenied);
+        let info = PageUris::info(base, id.as_str());
+        let mut rejected = envelope(id.as_str(), &info, None, "FAILED", Some(&error), None);
+        rejected
+            .stats
+            .apply_execution(&StatementExecutionSnapshot::no_work());
+        Arc::new(Page {
+            chunks: page_chunks(rejected, None, None, None, PageEnvelopeStorage::Control),
+            headers: HeaderMap::new(),
+            status: StatusCode::OK,
+            _window: None,
+        })
+    }
+
     pub(crate) fn register(
         self: &Arc<Self>,
         request: ParsedStatementRequest,
         base: String,
     ) -> Arc<Page> {
         let id = self.control.mint_client_query_id();
-        let mut random = [0u8; 16];
-        rand::rngs::OsRng.fill_bytes(&mut random);
-        let slug = random.iter().map(|v| format!("{v:02x}")).collect();
+        let uris = PageUris::new(&base, id.as_str());
         let (command, _) = watch::channel(None);
         let mut entries = self.entries.lock().expect("query registry");
         let (registration, rejection) = if self.draining.load(Ordering::Acquire) {
@@ -118,7 +129,7 @@ impl TrinoQueryRegistry {
         } else {
             match self.control.register_client_query(
                 id.clone(),
-                request.principal(),
+                request.identity(),
                 request.observation().source.as_deref().map(Arc::from),
                 request.original_text(),
                 ClientQueryTime::now(),
@@ -148,8 +159,7 @@ impl TrinoQueryRegistry {
         });
         let entry = Arc::new(QueryEntry {
             id,
-            slug,
-            base,
+            uris,
             request: Mutex::new(request),
             registration,
             original_text: Mutex::new(original_text),
@@ -277,14 +287,14 @@ impl TrinoQueryRegistry {
         entries.insert(entry.id.to_string(), Arc::clone(&entry));
         page
     }
-    pub(crate) fn lookup(&self, id: &str, slug: &str) -> Option<Arc<QueryEntry>> {
+    pub(crate) fn lookup(&self, id: &str, slug: &str, token: u64) -> Option<Arc<QueryEntry>> {
         let entry = self
             .entries
             .lock()
             .expect("query registry")
             .get(id)
             .cloned()?;
-        if entry.slug != slug {
+        if !entry.uris.matches(slug, token) {
             return None;
         }
         Some(entry)
@@ -874,9 +884,8 @@ fn timed_envelope<'a>(
 ) -> crate::envelope::Envelope<'a> {
     let mut value = envelope(
         entry.id.as_str(),
-        &entry.base,
-        &entry.slug,
-        next,
+        &entry.uris.info,
+        next.map(|token| (&entry.uris, token)),
         state,
         error,
         update,
@@ -1010,13 +1019,18 @@ impl TerminalPage {
         );
         envelope.update_count = self.count;
         envelope.stats.apply_execution(snapshot);
-        // Keep the existing fixed protection for preceding frame backing.
+        // A preceding response may still be in flight. The terminal page
+        // itself carries only infoUri, even when reporting a failure.
+        let headroom = entry
+            .uris
+            .continuing_bytes
+            .saturating_add(entry.uris.terminal_bytes());
         let tree = root_stage(
             entry,
             snapshot,
             self.replay_budget
                 .as_ref()
-                .map(|budget| (budget, PIPELINE_ENVELOPE_HEADROOM, None)),
+                .map(|budget| (budget, headroom, None)),
         );
         let storage = self
             .minimum

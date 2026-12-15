@@ -176,7 +176,7 @@ impl CoordinatorQueryCompiler {
                 provider_source,
                 self.completion_fact_owners(),
                 facts,
-                crate::query_execution::compiler::typed_connector_session()
+                crate::query_execution::compiler::typed_connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )

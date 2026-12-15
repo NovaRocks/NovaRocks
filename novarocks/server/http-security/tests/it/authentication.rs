@@ -1,0 +1,309 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+use http::HeaderMap;
+use novarocks_http_access::{
+    AuthenticationError as Error, Authenticator,
+    IdentityUse::{ManagementRead, Statement},
+    Method,
+};
+use novarocks_http_security::{PreparedAuthentication, config::*};
+use std::{fs::write, time::Duration};
+
+// Trino 484 TestPasswordStore vectors.
+const BCRYPT: &str = "$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa";
+const PBKDF: &str = "1000:5b4240333032306164:f38d165fce8ce42f59d366139ef5d9e1ca1247f0e06e503ee1a611dd9ec40876bb5edb8409f5abe5504aab6628e70cfb3d3a18e99d70357d295002c3d0a308a0";
+
+fn config() -> AuthenticationConfig {
+    AuthenticationConfig {
+        https_methods: vec![Method::Insecure],
+        allow_insecure_http: true,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        passwords: vec![],
+        groups: None,
+    }
+}
+fn basic(value: &[u8]) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        "authorization",
+        format!("Basic {}", STANDARD.encode(value)).parse().unwrap(),
+    );
+    headers
+}
+
+#[tokio::test]
+async fn plaintext_and_fixed_management_never_grant_password_identity() {
+    let mut cfg = config();
+    cfg.management_user = Some("monitor".into());
+    let prepared = PreparedAuthentication::prepare(cfg.clone()).unwrap();
+    let role = prepared.start(0).unwrap();
+    let empty = HeaderMap::new();
+    assert_eq!(
+        role.authenticate(&empty, false, Statement).await,
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        role.authenticate(&empty, false, ManagementRead)
+            .await
+            .unwrap()
+            .method,
+        Method::FixedManagement
+    );
+    assert_eq!(
+        role.authenticate(&empty, true, ManagementRead).await,
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"alice:pw"), false, Statement)
+            .await,
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"jos\xe9:"), true, Statement)
+            .await
+            .unwrap()
+            .user,
+        "josé"
+    );
+    let mut headers = basic(b"alice");
+    headers.insert("x-trino-original-user", "bob".parse().unwrap());
+    headers.insert("x-trino-user", "alice".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, false, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    role.shutdown().await;
+    cfg.allow_insecure_http = false;
+    cfg.management_https = true;
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    assert_eq!(
+        role.authenticate(&empty, false, Statement).await,
+        Err(Error::Disabled)
+    );
+    assert_eq!(
+        role.authenticate(&empty, true, ManagementRead)
+            .await
+            .unwrap()
+            .user,
+        "monitor"
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("password.db");
+    let map = dir.path().join("mapping.json");
+    write(&path, format!("ALICE@acme:{BCRYPT}\nbob:{PBKDF}\n")).unwrap();
+    write(&map,r#"{"rules":[{"pattern":"admin","allow":false},{"pattern":"(.*?)@acme","user":" $1_ops ","case":"LOWER"},{"pattern":"(.*)"}]}"#).unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Password, Method::Insecure];
+    cfg.password_mapping = Mapping::File(map);
+    cfg.passwords.push(PasswordFile {
+        path,
+        refresh: Duration::from_secs(30),
+        cache_size: 10,
+    });
+    let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+    assert!(!format!("{prepared:?}").contains("acme"));
+    let role = prepared.start(1).unwrap();
+    let mut headers = basic(b"ALICE@acme:user123");
+    headers.insert("x-trino-user", "ALICE@acme".parse().unwrap());
+    let alice = role.authenticate(&headers, true, Statement).await.unwrap();
+    assert_eq!(alice.user, "alice_ops");
+    assert_eq!(alice.principal, "ALICE@acme");
+    assert_eq!(alice.method, Method::Password);
+    assert_eq!(
+        role.authenticate(&headers, false, Statement).await,
+        Err(Error::Unauthorized)
+    );
+    headers.insert("x-trino-original-user", "ALICE@acme".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, true, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    headers.insert("x-trino-user", "alice_ops".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, true, Statement).await.unwrap(),
+        alice
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"bob:password"), true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Password
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"bob:wrong"), true, Statement)
+            .await,
+        Err(Error::Unauthorized)
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"bob:"), true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Insecure
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn expired_security_files_fail_closed_and_recover_without_changing_admitted_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("password.db");
+    let group = dir.path().join("groups");
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Password];
+    let refresh = Duration::from_millis(1);
+    cfg.passwords.push(PasswordFile {
+        path: path.clone(),
+        refresh,
+        cache_size: 3,
+    });
+    cfg.groups = Some(GroupFile {
+        path: group.clone(),
+        refresh,
+        case: GroupCase::Lower,
+    });
+    write(&group, "# users\nStaff: a, b\nstaff:b\nOther:b").unwrap();
+    for invalid in [
+        format!("b:{PBKDF}\nb:{PBKDF}"),
+        "b:999:11:22".into(),
+        format!("b:{}", BCRYPT.replace("$10$", "$07$")),
+    ] {
+        write(&path, invalid).unwrap();
+        assert!(PreparedAuthentication::prepare(cfg.clone()).is_err());
+    }
+    write(&path, format!("b:{PBKDF}")).unwrap();
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(1)
+        .unwrap();
+    let login = basic(b"b:password");
+    let old = role.authenticate(&login, true, Statement).await.unwrap();
+    assert_eq!(old.groups, ["other", "staff"]);
+    write(&path, "broken").unwrap();
+    tokio::time::sleep(refresh).await;
+    assert_eq!(
+        role.authenticate(&login, true, Statement).await,
+        Err(Error::Unavailable)
+    );
+    write(&path, format!("b:{PBKDF}")).unwrap();
+    write(&group, "broken").unwrap();
+    assert_eq!(
+        role.authenticate(&login, true, Statement).await,
+        Err(Error::Unavailable)
+    );
+    write(&group, "Staff:a").unwrap();
+    assert!(
+        role.authenticate(&login, true, Statement)
+            .await
+            .unwrap()
+            .groups
+            .is_empty()
+    );
+    assert_eq!(old.groups, ["other", "staff"]);
+    write(&path, "").unwrap();
+    tokio::time::sleep(refresh).await;
+    assert_eq!(
+        role.authenticate(&login, true, Statement).await,
+        Err(Error::Unauthorized)
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn ordered_files_distinguish_rejection_from_a_service_failure() {
+    use novarocks_http_security::AuthenticationSource;
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("a");
+    let second = dir.path().join("b");
+    write(&first, "").unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Insecure, Method::Password];
+    cfg.passwords = [first.clone(), second.clone()]
+        .into_iter()
+        .map(|path| PasswordFile {
+            path,
+            refresh: Duration::from_millis(1),
+            cache_size: 0,
+        })
+        .collect();
+    let (source, _) = PreparedAuthentication::prepare_with_source(cfg.clone()).unwrap_err();
+    assert_eq!(source, AuthenticationSource::Password(1));
+    write(second, format!("alice:{PBKDF}")).unwrap();
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(1)
+        .unwrap();
+    let headers = basic(b"alice:password");
+    assert_eq!(
+        role.authenticate(&headers, true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Password
+    );
+    write(&first, "bad file").unwrap();
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    assert_eq!(
+        role.authenticate(&headers, true, Statement).await,
+        Err(Error::Unavailable)
+    );
+    assert_eq!(
+        role.authenticate(&basic(b"alice"), true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Insecure
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn insecure_mapping_preserves_original_header_and_rejects_unsupported_patterns() {
+    let mut cfg = config();
+    cfg.insecure_mapping = Mapping::Pattern(r"([a-z]+)@corp\.org".into());
+    let role = PreparedAuthentication::prepare(cfg.clone())
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let mut headers = basic(b"alice@corp.org");
+    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    assert_eq!(identity.user, "alice");
+    headers.insert("x-trino-user", "alice@corp.org".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&headers, false, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    role.shutdown().await;
+    for pattern in ["(?=foo)(.*)", "(.*)++", "no-capture", "(?P<name>.+)"] {
+        cfg.insecure_mapping = Mapping::Pattern(pattern.into());
+        assert!(PreparedAuthentication::prepare(cfg.clone()).is_err());
+    }
+}

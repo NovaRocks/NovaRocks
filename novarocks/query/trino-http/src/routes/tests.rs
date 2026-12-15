@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observes body polling and the original query registry across local and primary HTTP dispatch.
+//! Observes body polling and the original query registry across shared HTTP and HTTPS dispatch.
 
 use super::*;
 use axum::{
@@ -144,6 +144,26 @@ impl QuerySessionFactory for RefuseWorkFactory {
     }
     fn cancel_all(&self, _: QueryCancellationReason) {}
 }
+pub(crate) fn auth() -> Arc<dyn novarocks_http_access::Authenticator> {
+    use novarocks_http_security::{
+        PreparedAuthentication,
+        config::{AuthenticationConfig, Mapping},
+    };
+    PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![novarocks_http_access::Method::Insecure],
+        allow_insecure_http: true,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        passwords: vec![],
+        groups: None,
+    })
+    .unwrap()
+    .start(1)
+    .unwrap()
+}
+
 fn registry(opened: Arc<AtomicUsize>) -> Arc<TrinoQueryRegistry> {
     prepared_registry(Arc::new(RefuseWorkFactory(opened)), Duration::from_secs(60))
 }
@@ -157,13 +177,7 @@ fn prepared_registry(
             novarocks_cluster_types::testkit::coordinator_process_id(),
         ),
     ));
-    TrinoQueryRegistry::new(
-        tokio::runtime::Handle::current(),
-        factory,
-        control,
-        "root".into(),
-        timeout,
-    )
+    TrinoQueryRegistry::new(tokio::runtime::Handle::current(), factory, control, timeout)
 }
 async fn json(response: Response) -> serde_json::Value {
     assert_eq!(response.status(), StatusCode::OK);
@@ -176,8 +190,10 @@ fn queued_sql(entry: &crate::entry::QueryEntry, name: &str) -> std::sync::Weak<s
 }
 
 async fn submit_for_test(state: &StatementState, headers: HeaderMap, body: Body) -> Response {
-    let access = HttpAccess::local_client(ForwardedPolicy::Reject);
-    let router = access.finish(routes(Arc::clone(&state.registry), state.limit, access));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let router = access
+        .finish(routes(Arc::clone(&state.registry), state.limit, access))
+        .layer(Extension(auth()));
     let mut request = Request::post(STATEMENT).body(body).unwrap();
     *request.headers_mut() = headers;
     router.oneshot(request).await.unwrap()
@@ -200,17 +216,17 @@ fn endpoint(page: &serde_json::Value) -> (String, String, String) {
 }
 
 #[tokio::test]
-async fn primary_refuses_live_cursor_without_consuming_touching_or_cancelling_it() {
+async fn https_continuation_uses_the_original_capability_and_frozen_http_origin() {
     let opened = Arc::new(AtomicUsize::new(0));
     let registry = registry(Arc::clone(&opened));
-    let local_access = HttpAccess::local_client(ForwardedPolicy::Reject);
-    let local = local_access.finish(routes(
-        Arc::clone(&registry),
-        QueryTextLimit::default(),
-        local_access,
-    ));
-    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
-    let primary = primary_access.finish(primary_statement_refusals(primary_access));
+    let local_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let local = local_access
+        .finish(routes(
+            Arc::clone(&registry),
+            QueryTextLimit::default(),
+            local_access,
+        ))
+        .layer(Extension(auth()));
     let submission = Request::post(STATEMENT)
         .header(HOST, "localhost:18080")
         .header("x-trino-user", "root")
@@ -223,29 +239,45 @@ async fn primary_refuses_live_cursor_without_consuming_touching_or_cancelling_it
         page["nextUri"].as_str().unwrap(),
         format!("http://localhost:18080{cursor}")
     );
-    let entry = registry.lookup(&id, &slug).unwrap();
-    let last_activity = *entry.touched.lock().unwrap();
-
+    let entry = registry.lookup(&id, &slug, token.parse().unwrap()).unwrap();
+    let https = local.layer(Extension(novarocks_http_access::ConnectionFacts {
+        peer: "127.0.0.1:4141".parse().unwrap(),
+        tls: true,
+    }));
     for method in [Method::GET, Method::HEAD, Method::DELETE] {
         let request = Request::builder()
             .method(method)
-            .uri(&cursor)
-            .header(HOST, "localhost:18080")
-            .header("x-trino-user", "root")
+            .uri(cursor.replace(&slug, "unknown"))
+            .header(HOST, "example.org")
             .body(Body::empty())
             .unwrap();
-        let response = primary.clone().oneshot(request).await.unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert_eq!(*entry.touched.lock().unwrap(), last_activity);
+        assert_eq!(
+            https.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
         assert!(entry.request.lock().unwrap().is_some());
-        assert_eq!(entry.state.lock().await.next_token, 0);
-        assert_eq!(opened.load(Ordering::SeqCst), 0);
+    }
+    let touched = *entry.touched.lock().unwrap();
+    for method in [Method::GET, Method::HEAD, Method::DELETE] {
+        let wrong_token = Request::builder()
+            .method(method)
+            .uri(format!("/v1/statement/executing/{id}/{slug}/1"))
+            .header(HOST, "example.org")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            https.clone().oneshot(wrong_token).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(entry.request.lock().unwrap().is_some());
+        assert_eq!(*entry.touched.lock().unwrap(), touched);
     }
     let request = Request::get(cursor)
         .header(HOST, "localhost:18080")
         .body(Body::empty())
         .unwrap();
-    let result = json(local.oneshot(request).await.unwrap()).await;
+    let result = json(https.oneshot(request).await.unwrap()).await;
+    assert_eq!(result["infoUri"], page["infoUri"]);
     assert_eq!(result["id"], id);
     assert!(result.get("error").is_some()); // The test factory refuses Work after claiming it.
     assert_eq!(opened.load(Ordering::SeqCst), 1);
@@ -255,24 +287,18 @@ async fn primary_refuses_live_cursor_without_consuming_touching_or_cancelling_it
 #[tokio::test]
 async fn submission_access_is_decided_without_polling_a_denied_body() {
     let registry = registry(Arc::new(AtomicUsize::new(0)));
-    let local_access = HttpAccess::local_client(ForwardedPolicy::Reject);
-    let local = local_access.finish(routes(
-        Arc::clone(&registry),
-        QueryTextLimit::default(),
-        local_access,
-    ));
-    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
-    let primary = primary_access.finish(primary_statement_refusals(primary_access));
+    let local_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let local = local_access
+        .finish(routes(
+            Arc::clone(&registry),
+            QueryTextLimit::default(),
+            local_access,
+        ))
+        .layer(Extension(auth()));
 
     for (router, authority, user, expected) in [
-        (local.clone(), "bad.example", "root", StatusCode::FORBIDDEN),
-        (
-            local.clone(),
-            "localhost",
-            "other",
-            StatusCode::UNAUTHORIZED,
-        ),
-        (primary, "localhost", "root", StatusCode::FORBIDDEN),
+        (local.clone(), "bad@host", "root", StatusCode::BAD_REQUEST),
+        (local.clone(), "localhost", "", StatusCode::UNAUTHORIZED),
     ] {
         let polls = Arc::new(AtomicUsize::new(0));
         let dropped = Arc::new(AtomicBool::new(false));
@@ -320,7 +346,7 @@ async fn prepared_post_rejects_bad_syntax_and_cancellation_releases_queued_sql()
 
     let queued = json(submit_prepared(&state, "p=SELECT+1").await).await;
     let (id, slug, token) = endpoint(&queued);
-    let entry = registry.lookup(&id, &slug).unwrap();
+    let entry = registry.lookup(&id, &slug, token.parse().unwrap()).unwrap();
     let sql = queued_sql(&entry, "p");
     assert_eq!(sql.upgrade().unwrap().as_ref(), "SELECT 1");
     assert_eq!(opened.load(Ordering::SeqCst), 0);
@@ -364,7 +390,7 @@ async fn prepared_first_get_preserves_the_original_sql_until_its_last_alias_drop
     };
     let queued = json(submit_prepared(&state, "p=SELECT+1,other=SELECT+2").await).await;
     let (id, slug, token) = endpoint(&queued);
-    let entry = registry.lookup(&id, &slug).unwrap();
+    let entry = registry.lookup(&id, &slug, token.parse().unwrap()).unwrap();
     let sql = queued_sql(&entry, "p");
     let other_sql = queued_sql(&entry, "other");
     assert!(observer.0.lock().unwrap().is_none());
@@ -390,8 +416,8 @@ async fn prepared_post_expiry_releases_queued_sql_with_an_old_lookup() {
         limit: QueryTextLimit::default(),
     };
     let queued = json(submit_prepared(&state, "p=SELECT+1").await).await;
-    let (id, slug, _) = endpoint(&queued);
-    let entry = registry.lookup(&id, &slug).unwrap();
+    let (id, slug, token) = endpoint(&queued);
+    let entry = registry.lookup(&id, &slug, token.parse().unwrap()).unwrap();
     let sql = queued_sql(&entry, "p");
     *entry.touched.lock().unwrap() = std::time::Instant::now() - 2 * timeout;
     entry.requests.notify_one();
@@ -463,7 +489,7 @@ async fn logical_and_byte_oversize_share_registered_error_35_without_opening_a_s
 }
 
 #[tokio::test]
-async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
+async fn original_info_uri_uses_current_authenticated_viewer() {
     use novarocks_query::query_control::{
         ClientQueryHistoryConfig, ClientQueryTime, QueryApplicationControl,
     };
@@ -479,13 +505,12 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
         tokio::runtime::Handle::current(),
         Arc::new(RefuseWorkFactory(Arc::clone(&opened))),
         control.clone(),
-        "root".into(),
         Duration::from_secs(60),
     );
-    let local_access = HttpAccess::local_client(ForwardedPolicy::Reject);
-    let local = local_access.finish(routes(registry, QueryTextLimit::default(), local_access));
-    let primary_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject, true);
-    let primary = primary_access.finish(primary_statement_refusals(primary_access));
+    let local_access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let local = local_access
+        .finish(routes(registry, QueryTextLimit::default(), local_access))
+        .layer(Extension(auth()));
 
     let submitted = Request::post(STATEMENT)
         .header(HOST, "localhost:18080")
@@ -503,9 +528,13 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
         request.body(Body::empty()).unwrap()
     };
 
-    let response = primary.oneshot(request(uri, Some("root"))).await.unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    for principal in [None, Some("wrong")] {
+    let response = local
+        .clone()
+        .oneshot(request(uri, Some("another")))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    for principal in [None, Some("")] {
         let response = local
             .clone()
             .oneshot(request(uri, principal))
@@ -513,12 +542,12 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
-    let forbidden = control.mint_client_query_id();
-    let hidden_uri = format!("/v1/query/{}", forbidden.as_str());
+    let other = control.mint_client_query_id();
+    let other_uri = format!("/v1/query/{}", other.as_str());
     control
         .register_client_query(
-            forbidden,
-            "another".into(),
+            other,
+            novarocks_query::identity::StatementIdentity::declared("another").unwrap(),
             None,
             None,
             ClientQueryTime::now(),
@@ -526,10 +555,10 @@ async fn original_info_uri_is_local_and_uses_authenticated_owner_lookup() {
         .unwrap();
     let response = local
         .clone()
-        .oneshot(request(&hidden_uri, Some("root")))
+        .oneshot(request(&other_uri, Some("root")))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.status(), StatusCode::OK);
     let missing = format!("/v1/query/{}", control.mint_client_query_id().as_str());
     let response = local
         .clone()
@@ -572,12 +601,20 @@ async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
 
     let registry = registry(Arc::new(AtomicUsize::new(0)));
     let control = registry.control().clone();
-    let access = HttpAccess::local_client(ForwardedPolicy::Reject);
-    let local = access.finish(routes(registry, QueryTextLimit::default(), access));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let local = access
+        .finish(routes(registry, QueryTextLimit::default(), access))
+        .layer(Extension(auth()));
     let id = control.mint_client_query_id();
     let uri = format!("/v1/query/{}", id.as_str());
     let registration = control
-        .register_client_query(id, "root".into(), None, None, ClientQueryTime::now())
+        .register_client_query(
+            id,
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            None,
+            None,
+            ClientQueryTime::now(),
+        )
         .unwrap();
     let request = Request::get(&uri)
         .header(HOST, "localhost:18080")
@@ -590,4 +627,168 @@ async fn detail_encoding_does_not_require_funding_or_withdraw_the_statement() {
     assert_eq!(detail["queryId"], registration.id().as_str());
     assert_eq!(detail["state"], "QUEUED");
     assert!(control.withdraw_client_query(&registration));
+}
+
+#[tokio::test]
+async fn head_and_submit_select_the_transport_and_denials_never_register() {
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = registry(Arc::clone(&opened));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth()));
+    for (user, status) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some("alice"), StatusCode::OK),
+    ] {
+        let mut request = Request::head(STATEMENT).header(HOST, "db.example");
+        if let Some(name) = user {
+            request = request.header("x-trino-user", name);
+        }
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        assert!(to_bytes(response.into_body(), 0).await.unwrap().is_empty());
+    }
+    let request = Request::post(STATEMENT)
+        .header(HOST, "internal:8080")
+        .header("x-forwarded-proto", "https")
+        .header("x-forwarded-host", "db.example")
+        .header("x-forwarded-prefix", "/lake")
+        .header("x-trino-original-user", "alice")
+        .header("x-trino-user", "bob")
+        .body(Body::from("SELECT 1"))
+        .unwrap();
+    let result = json(router.clone().oneshot(request).await.unwrap()).await;
+    assert_eq!(result["error"]["errorName"], "PERMISSION_DENIED");
+    assert!(result.get("nextUri").is_none());
+    let info = result["infoUri"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("https://db.example/lake")
+        .unwrap();
+    let detail = Request::get(info)
+        .header(HOST, "db.example")
+        .header("x-trino-user", "bob")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        router.oneshot(detail).await.unwrap().status(),
+        StatusCode::GONE
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}
+
+#[tokio::test]
+async fn submitting_with_password_freezes_groups_before_the_first_claim() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use novarocks_http_access::Authenticator;
+    use novarocks_http_security::{PreparedAuthentication, config::*};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("users");
+    let group_path = dir.path().join("groups");
+    std::fs::write(
+        &path,
+        "alice:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n",
+    )
+    .unwrap();
+    std::fs::write(&group_path, "analysts:alice\n").unwrap();
+    let role = PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![novarocks_http_access::Method::Password],
+        allow_insecure_http: false,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        passwords: vec![PasswordFile {
+            path,
+            refresh: Duration::from_secs(60),
+            cache_size: 1,
+        }],
+        groups: Some(GroupFile {
+            path: group_path.clone(),
+            refresh: Duration::from_millis(1),
+            case: GroupCase::Keep,
+        }),
+    })
+    .unwrap()
+    .start(1)
+    .unwrap();
+    let auth: Arc<dyn Authenticator> = role.clone();
+    let registry = registry(Arc::new(AtomicUsize::new(0)));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Accept);
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth));
+    let request = |method, scheme: &str| {
+        Request::builder()
+            .method(method)
+            .uri(STATEMENT)
+            .header(HOST, "internal:8080")
+            .header("x-forwarded-proto", scheme)
+            .header("x-forwarded-host", "gateway.example")
+            .header(
+                "authorization",
+                format!("Basic {}", STANDARD.encode("alice:user123")),
+            )
+            .body(Body::from("SELECT current_groups()"))
+            .unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(Method::HEAD, "http"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(Method::HEAD, "https"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    let mut admitted = vec![];
+    for group in ["analysts", "operators"] {
+        std::fs::write(&group_path, format!("{group}:alice\n")).unwrap();
+        tokio::time::sleep(Duration::from_millis(4)).await;
+        let result = json(
+            router
+                .clone()
+                .oneshot(request(Method::POST, "https"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            result["nextUri"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://gateway.example/")
+        );
+        let (id, slug, token) = endpoint(&result);
+        admitted.push(registry.lookup(&id, &slug, token.parse().unwrap()).unwrap());
+    }
+    for (entry, expected) in admitted.iter().zip(["analysts", "operators"]) {
+        let identity = entry
+            .request
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .request
+            .identity();
+        assert!(identity.credentials_verified() && identity.secure);
+        assert_eq!(identity.groups(), [expected]);
+    }
+    registry.finalize().await;
+    role.shutdown().await;
 }

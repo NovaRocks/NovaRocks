@@ -800,6 +800,16 @@
     },
     {
       "binding": {
+        "line": 120,
+        "path": "http-server/src/main/java/io/airlift/http/server/HttpServerModule.java",
+        "project": "airlift"
+      },
+      "binding_class": "io.airlift.http.server.HttpsConfig",
+      "domain": "server",
+      "scope": "server-https"
+    },
+    {
+      "binding": {
         "line": 42,
         "path": "jmx/src/main/java/io/airlift/jmx/JmxModule.java",
         "project": "airlift"
@@ -1505,6 +1515,12 @@
       "role": "coordinator",
       "selectors": {
         "catalog.management": "dynamic"
+      }
+    },
+    "server-https": {
+      "domain": "server",
+      "selectors": {
+        "http-server.https.enabled": "true"
       }
     },
     "server-password-authenticator": {

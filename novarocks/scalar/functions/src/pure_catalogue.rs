@@ -3027,6 +3027,12 @@ impl PureEngineFunctionCatalog {
                         description: &signature.description,
                     })
             })
+            .chain(
+                self.catalog
+                    .session_scalar
+                    .iter()
+                    .map(SessionScalar::public_overload),
+            )
     }
 
     pub fn metadata(&self) -> &EngineFunctionCatalog {

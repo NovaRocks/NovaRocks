@@ -213,6 +213,7 @@ fn local_row_storage_waits_only_for_actual_published_exits() {
             window.clone(),
             ResultSourceBacking::Local,
             std::sync::Arc::new(tokio::sync::Notify::new()),
+            PAGE_ENVELOPE_RESERVE_BYTES as u64,
         )
         .unwrap();
         let limit = (budget - own_source.bytes() - PIPELINE_ENVELOPE_HEADROOM) as usize;
@@ -270,6 +271,7 @@ fn local_page_needs_the_complete_row_before_its_first_span() {
             window.clone(),
             ResultSourceBacking::Local,
             std::sync::Arc::new(tokio::sync::Notify::new()),
+            PAGE_ENVELOPE_RESERVE_BYTES as u64,
         )
         .unwrap();
         let fits = (budget - source.bytes() - PIPELINE_ENVELOPE_HEADROOM) as usize;

@@ -31,6 +31,7 @@ use novarocks_rpc_codec::operation::ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG;
 
 #[derive(Clone, Debug)]
 pub struct EstablishedQueryOptions {
+    identity: novarocks_connector_types::OperationIdentity,
     runtime: Arc<QueryOptions>,
     fingerprint: ContentFingerprint,
 }
@@ -43,11 +44,21 @@ pub fn query_options_fingerprint(
 }
 
 impl EstablishedQueryOptions {
-    pub const fn new(runtime: Arc<QueryOptions>, fingerprint: ContentFingerprint) -> Self {
+    pub const fn new(
+        runtime: Arc<QueryOptions>,
+        fingerprint: ContentFingerprint,
+        identity: novarocks_connector_types::OperationIdentity,
+    ) -> Self {
         Self {
+            identity,
             runtime,
             fingerprint,
         }
+    }
+
+    /// Operation subject frozen by the same Establish as these options.
+    pub fn identity(&self) -> &novarocks_connector_types::OperationIdentity {
+        &self.identity
     }
 
     pub fn runtime(&self) -> &Arc<QueryOptions> {

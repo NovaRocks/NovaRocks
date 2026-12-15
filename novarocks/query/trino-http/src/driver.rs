@@ -175,9 +175,8 @@ pub(crate) async fn run(
             return;
         }
     };
-    let session_request =
-        StatementSessionRequest::new(entry.id.clone(), request.principal(), value)
-            .with_client_query_claim(claim);
+    let session_request = StatementSessionRequest::new(entry.id.clone(), request.identity(), value)
+        .with_client_query_claim(claim);
     let mut admission = session_request.admission().subscribe();
     let mut session = match sessions.open_statement_session(session_request) {
         Ok(session) => SessionClose(Some(session)),
@@ -503,8 +502,13 @@ fn initialize(
             .map_err(|_| resource_error("Column metadata serialization failed"))?,
     );
     drop(projected);
-    let pipeline = PagePipeline::new(window, source, Arc::clone(&entry.progress))
-        .map_err(|_| resource_error("Original result window cannot hold a page"))?;
+    let pipeline = PagePipeline::new(
+        window,
+        source,
+        Arc::clone(&entry.progress),
+        entry.uris.continuing_bytes,
+    )
+    .map_err(|_| resource_error("Original result window cannot hold a page"))?;
     let mut production = entry.production.lock().expect("query pipeline");
     if production
         .columns

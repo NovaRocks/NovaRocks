@@ -4672,6 +4672,7 @@ mod eager_attempt_io_tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             self.commit_with_context(&context).await
@@ -5108,6 +5109,7 @@ mod eager_attempt_io_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             64 * 1024,
             1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("expired context");
 
@@ -5302,6 +5304,7 @@ mod terminal_finalization_tests {
             business_stop.view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let runtime = tokio::runtime::Handle::current();
@@ -5568,6 +5571,7 @@ mod terminal_finalization_tests {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             65536,
             262144,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let evidence = ExternalMutationEvidence::try_new(

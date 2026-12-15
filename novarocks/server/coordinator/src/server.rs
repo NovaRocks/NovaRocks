@@ -1556,7 +1556,7 @@ mod tests {
         .unwrap();
         let request = StatementSessionRequest::new(
             products.query_control.mint_client_query_id(),
-            "root",
+            novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
             SessionValue::try_new(
                 None,
                 None,
@@ -1611,7 +1611,7 @@ mod tests {
     ) -> StatementSessionRequest {
         StatementSessionRequest::new(
             control.mint_client_query_id(),
-            principal,
+            novarocks_query::identity::StatementIdentity::declared(principal).unwrap(),
             novarocks_query::session_value::SessionValue::try_new(
                 None,
                 None,
@@ -1850,7 +1850,7 @@ mod tests {
         let property_probe = || {
             StatementSessionRequest::new(
                 products.query_control.mint_client_query_id(),
-                "cp2-cutover",
+                novarocks_query::identity::StatementIdentity::declared("cp2-cutover").unwrap(),
                 novarocks_query::session_value::SessionValue::try_new(
                     None,
                     None,
@@ -2884,7 +2884,7 @@ mod tests {
         ) -> StatementSessionRequest {
             StatementSessionRequest::new(
                 query,
-                principal,
+                novarocks_query::identity::StatementIdentity::declared(principal).unwrap(),
                 novarocks_query::session_value::SessionValue::try_new(
                     None,
                     None,

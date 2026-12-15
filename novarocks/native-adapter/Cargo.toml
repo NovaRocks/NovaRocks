@@ -11,6 +11,7 @@ workspace = true
 [features]
 
 [dependencies]
+futures.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
 novarocks-http-security.workspace = true
@@ -80,7 +81,6 @@ novarocks-worker-decisions.workspace = true
 tempfile.workspace = true
 novarocks-execution = { workspace = true }
 novarocks-plan-codec = { workspace = true }
-futures.workspace = true
 h2.workspace = true
 novarocks-sql.workspace = true
 novarocks-worker = { workspace = true }

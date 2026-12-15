@@ -373,6 +373,7 @@ fn execute_iceberg_table_comment(
         executor.mv_readiness.as_ref(),
         &target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
+        connector_context.clone(),
     )?;
     if target.provider_id.as_str() != "iceberg" {
         return Err(

@@ -1550,7 +1550,8 @@ mod session_owner_tests {
             .register_session(
                 novarocks_query::session_control::SessionIdentity::client_statement(
                     query,
-                    "observer-test",
+                    novarocks_query::identity::StatementIdentity::declared("observer-test")
+                        .unwrap(),
                 ),
             )
             .unwrap();
@@ -1656,7 +1657,8 @@ mod session_owner_tests {
                 .register_session(
                     novarocks_query::session_control::SessionIdentity::client_statement(
                         query.clone(),
-                        "observer-only",
+                        novarocks_query::identity::StatementIdentity::declared("observer-only")
+                            .unwrap(),
                     ),
                 )
                 .unwrap()
@@ -1726,7 +1728,8 @@ mod session_owner_tests {
             .register_session(
                 novarocks_query::session_control::SessionIdentity::client_statement(
                     fixture.service.mint_client_query_id(),
-                    "observer-only",
+                    novarocks_query::identity::StatementIdentity::declared("observer-only")
+                        .unwrap(),
                 ),
             )
             .unwrap();
@@ -1737,7 +1740,8 @@ mod session_owner_tests {
             .register_session(
                 novarocks_query::session_control::SessionIdentity::client_statement(
                     query.clone(),
-                    "observer-only",
+                    novarocks_query::identity::StatementIdentity::declared("observer-only")
+                        .unwrap(),
                 ),
             )
             .unwrap();
@@ -1798,7 +1802,8 @@ mod session_owner_tests {
             .register_session(
                 novarocks_query::session_control::SessionIdentity::client_statement(
                     query,
-                    "observer-only",
+                    novarocks_query::identity::StatementIdentity::declared("observer-only")
+                        .unwrap(),
                 ),
             )
             .unwrap();

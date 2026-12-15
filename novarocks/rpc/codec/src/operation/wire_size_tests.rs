@@ -146,6 +146,7 @@ fn establish_request(
         options,
         credential,
         LeaseValidFor::new(Duration::from_millis(wait)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     )
 }
 fn encoded_establish(value: &EstablishParticipation, now: Instant) -> novarocks::TaskOperation {
@@ -893,4 +894,125 @@ fn a_numeric_length_or_foreign_type_is_not_a_codec_produced_source() {
         size::task_domain(&wrong),
         Err(size::WireSizeError::NotCodecProduced)
     );
+}
+
+/// Observe the borrowed size projection before the codec creates any DTO.
+#[test]
+fn establish_identity_is_mandatory_canonical_and_fully_invoiced() {
+    use crate::ProtocolErrorKind;
+    use novarocks::establish_participation_request::Identity;
+    use novarocks::task_operation::Operation;
+    use novarocks::update_participation_request::Command;
+    let (participation, _) = pair(1);
+    let now = Instant::now();
+    let build = |identity| {
+        EstablishParticipation::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            participation,
+            AdmissionTicketId::try_from_bytes([0x61; 16]).unwrap(),
+            Arc::new(WireContent::new(MANAGED_CATALOG_DOMAIN_TAG, catalog(0))),
+            Arc::new(WireContent::new(
+                ESTABLISH_FILTER_DOMAIN_TAG,
+                contribution(1),
+            )),
+            Arc::new(WireContent::new(
+                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                novarocks::QueryOptions::default(),
+            )),
+            credential(1, false),
+            LeaseValidFor::new(Duration::from_millis(30_000)).unwrap(),
+            identity,
+        )
+    };
+    let subject = |name: &str, groups| {
+        OperationIdentity::Statement(ConnectorIdentity::new(name, groups).unwrap())
+    };
+    let alice = build(subject("alice", vec!["beta".into(), "alpha".into()]));
+    let replay = build(subject(
+        "alice",
+        vec!["alpha".into(), "beta".into(), "alpha".into()],
+    ));
+    assert_eq!(alice.semantic_identity(), replay.semantic_identity());
+    for other in [
+        build(subject("alice", vec!["beta".into()])),
+        build(subject("bob", vec!["alpha".into(), "beta".into()])),
+        build(OperationIdentity::Background),
+    ] {
+        assert_ne!(alice.semantic_identity(), other.semantic_identity());
+    }
+    let decode = |batch: &novarocks::ApplyTaskOperationsRequest| {
+        decode_ordinary_operation_batch(
+            batch,
+            TransportBudget::DEFAULT,
+            FieldPath::root("batch"),
+            now,
+        )
+    };
+    for width in [0, 1, 126, 127, 128, 16_383, 16_384] {
+        let groups = if width == 0 {
+            Vec::new()
+        } else {
+            vec!["z".repeat(width), "alpha".into()]
+        };
+        let request = build(subject("álîce", groups));
+        let encoded = encoded_establish(&request, now);
+        assert_eq!(size::establish(&request).unwrap(), encoded.encoded_len());
+        let mut batch = encode_operation_batch(vec![encoded], TransportBudget::DEFAULT).unwrap();
+        {
+            let Some(Operation::UpdateParticipation(update)) = &mut batch.operations[0].operation
+            else {
+                panic!()
+            };
+            let Some(Command::Establish(wire)) = &mut update.command else {
+                panic!()
+            };
+            let Some(Identity::Statement(statement)) = &mut wire.identity else {
+                panic!()
+            };
+            if width > 0 {
+                assert_eq!(statement.groups, ["alpha", "z".repeat(width).as_str()]);
+                statement.groups.reverse();
+            }
+        }
+        let decoded = decode(&batch).unwrap();
+        let DecodedOperation::UpdateParticipation(operation) = &decoded[0] else {
+            panic!()
+        };
+        let Some(UpdateParticipation::Establish(actual)) = operation.as_neutral() else {
+            panic!()
+        };
+        assert_eq!(actual.identity(), request.identity());
+        assert_eq!(
+            actual.semantic_identity().identity(),
+            request.semantic_identity().identity()
+        );
+        for (identity, kind) in [
+            (None, ProtocolErrorKind::MissingField),
+            (
+                Some(Identity::Statement(
+                    novarocks::ParticipationStatementIdentity::default(),
+                )),
+                ProtocolErrorKind::InvalidValue,
+            ),
+            (
+                Some(Identity::Statement(
+                    novarocks::ParticipationStatementIdentity {
+                        user: "alice".into(),
+                        groups: vec![String::new()],
+                    },
+                )),
+                ProtocolErrorKind::InvalidValue,
+            ),
+        ] {
+            let Some(Operation::UpdateParticipation(update)) = &mut batch.operations[0].operation
+            else {
+                panic!()
+            };
+            let Some(Command::Establish(wire)) = &mut update.command else {
+                panic!()
+            };
+            wire.identity = identity;
+            assert_eq!(decode(&batch).unwrap_err().kind(), &kind);
+        }
+    }
 }

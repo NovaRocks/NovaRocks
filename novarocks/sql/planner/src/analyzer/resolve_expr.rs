@@ -233,6 +233,11 @@ impl<'a> super::AnalyzerContext<'a> {
             .materialized_values
             .and_then(|source| source.constant_at(expr))
         {
+            Some(_) if matches!(expr, ast::Expr::FunctionCall(call) if self.function_catalog.session_scalar(&print_object_name(&call.name)).is_some()) =>
+            {
+                // A materialized scalar must never replace the current caller.
+                self.analyze_expr_impl(expr, scope)?
+            }
             Some(value) => TypedExpr {
                 kind: ExprKind::Constant(value.clone()),
                 value_type: value.value_type().clone(),
@@ -2588,6 +2593,19 @@ impl<'a> super::AnalyzerContext<'a> {
                 },
                 value_type,
             });
+        }
+
+        if let Some(scalar) = self.function_catalog.session_scalar(&name) {
+            if scalar.bind(args_typed.len()).is_err()
+                || is_distinct
+                || func.null_treatment.is_some()
+            {
+                return Err(AnalyzeError::unknown_function(
+                    format!("No matching signature for function {name}"),
+                    func.span,
+                ));
+            }
+            return self.type_session_scalar(scalar, func.span);
         }
 
         let shape = if func.original.is_none() && name == "coalesce" {

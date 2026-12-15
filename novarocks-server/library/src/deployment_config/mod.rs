@@ -27,6 +27,7 @@ mod catalog_files;
 mod catalog_scope_files;
 mod declarations;
 pub(crate) mod effective;
+pub(crate) mod http;
 mod impact;
 mod plugins;
 mod report;

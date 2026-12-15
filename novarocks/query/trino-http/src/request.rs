@@ -83,7 +83,7 @@ pub(crate) enum StatementBody {
 #[derive(Debug)]
 pub(crate) struct ParsedStatementRequest {
     sql: Option<ClientQueryText>,
-    principal: std::sync::Arc<str>,
+    identity: std::sync::Arc<novarocks_query::identity::StatementIdentity>,
     catalog: Option<String>,
     schema: Option<String>,
     properties: Vec<(String, String)>,
@@ -146,12 +146,12 @@ impl ParsedStatementRequest {
     pub fn parse(
         headers: &HeaderMap,
         sql: String,
-        configured_user: &str,
+        admitted_user: &str,
     ) -> Result<Self, RequestRejection> {
         Self::parse_body(
             headers,
             StatementBody::Complete(sql),
-            configured_user,
+            admitted_user,
             QueryTextLimit::default(),
         )
     }
@@ -159,17 +159,18 @@ impl ParsedStatementRequest {
     pub(crate) fn parse_body(
         headers: &HeaderMap,
         body: StatementBody,
-        configured_user: &str,
+        admitted_user: &str,
         limit: QueryTextLimit,
     ) -> Result<Self, RequestRejection> {
-        let principal = statement_principal(headers, configured_user)?;
-        Self::parse_with_principal(headers, body, principal, limit)
+        let identity = novarocks_query::identity::StatementIdentity::declared(admitted_user)
+            .map_err(RequestRejection::malformed)?;
+        Self::parse_with_identity(headers, body, identity, limit)
     }
 
-    pub(crate) fn parse_with_principal(
+    pub(crate) fn parse_with_identity(
         headers: &HeaderMap,
         body: StatementBody,
-        principal: std::sync::Arc<str>,
+        identity: std::sync::Arc<novarocks_query::identity::StatementIdentity>,
         limit: QueryTextLimit,
     ) -> Result<Self, RequestRejection> {
         let (sql, query_text_too_large) = match body {
@@ -295,7 +296,7 @@ impl ParsedStatementRequest {
         Ok(Self {
             prepared,
             sql: sql.map(ClientQueryText::new),
-            principal,
+            identity,
             catalog,
             schema,
             properties,
@@ -321,8 +322,8 @@ impl ParsedStatementRequest {
     pub fn into_original_text(self) -> Option<ClientQueryText> {
         self.sql
     }
-    pub fn principal(&self) -> std::sync::Arc<str> {
-        std::sync::Arc::clone(&self.principal)
+    pub fn identity(&self) -> std::sync::Arc<novarocks_query::identity::StatementIdentity> {
+        std::sync::Arc::clone(&self.identity)
     }
     pub fn observation(&self) -> &RequestObservation {
         &self.observation
@@ -350,20 +351,6 @@ impl ParsedStatementRequest {
         .map(|value| value.with_prepared_statements(std::mem::take(&mut self.prepared)))
         .map_err(RequestSessionError::Session)
     }
-}
-
-pub(crate) fn statement_principal(
-    headers: &HeaderMap,
-    configured_user: &str,
-) -> Result<std::sync::Arc<str>, RequestRejection> {
-    let user = singleton(headers, "x-trino-user")?.map(str::trim);
-    if user != Some(configured_user) {
-        return Err(RequestRejection {
-            status: StatusCode::UNAUTHORIZED,
-            message: "Invalid Trino user".into(),
-        });
-    }
-    Ok(configured_user.into())
 }
 
 fn singleton<'a>(
@@ -629,17 +616,6 @@ mod tests {
     #[test]
     fn oversize_query_keeps_original_header_rejections() {
         let limit = QueryTextLimit::new(0).unwrap();
-        assert_eq!(
-            ParsedStatementRequest::parse_body(
-                &HeaderMap::new(),
-                StatementBody::ByteLimitExceeded,
-                "root",
-                limit,
-            )
-            .unwrap_err()
-            .status,
-            StatusCode::UNAUTHORIZED
-        );
         let mut input = headers();
         input.insert("x-trino-schema", HeaderValue::from_static("sales"));
         assert_eq!(
@@ -676,14 +652,7 @@ mod tests {
     }
     #[test]
     fn syntax_rejection_precedes_query_registration() {
-        assert_eq!(
-            parse(&HeaderMap::new()).unwrap_err().status,
-            StatusCode::UNAUTHORIZED
-        );
         let mut input = headers();
-        input.insert("x-trino-user", HeaderValue::from_static("other"));
-        assert_eq!(parse(&input).unwrap_err().status, StatusCode::UNAUTHORIZED);
-        input = headers();
         assert_eq!(
             ParsedStatementRequest::parse(&input, " \n\t".into(), "root")
                 .unwrap_err()
@@ -892,7 +861,7 @@ mod tests {
         input.insert("x-trino-language", HeaderValue::from_static("en-US"));
         let mut request = parse(&input).unwrap();
         assert_eq!(request.sql(), "SELECT 1");
-        assert_eq!(request.principal().as_ref(), "root");
+        assert_eq!(request.identity().user().as_ref(), "root");
         assert_eq!(
             request.session_value().unwrap().presentation(),
             &ClientPresentationFamily::TrinoJson(TrinoJsonFacts {

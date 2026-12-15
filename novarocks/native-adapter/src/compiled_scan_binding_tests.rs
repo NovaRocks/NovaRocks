@@ -408,6 +408,7 @@ fn bind_filtered(
         consumers,
         layout,
         &CompiledScanTaskFacts {
+            identity: &crate::typed_connector_test_support::test_support::operation_identity(),
             measurements: None,
             #[cfg(novarocks_dev_controls)]
             observation_controls: None,

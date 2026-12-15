@@ -296,7 +296,7 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
             false,
         )
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
     let replay = get(&fixture.registry, &entry, terminal_token).await;
     assert!(Arc::ptr_eq(&replay, &terminal));
@@ -707,4 +707,39 @@ async fn originating_governed_failure_survives_late_commands_before_and_after_dr
             }
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn public_uris_exhaust_the_original_result_budget_and_settle_once() {
+    let fixture = Fixture::new(true, false, Duration::from_secs(60));
+    let window = capture_observation_window(&fixture);
+    let base = format!("https://example.org/{}", "p".repeat(128 * 1024));
+    let (entry, _) = fixture.register_at(&base, "SELECT fixture".into(), None);
+    let pending = get(&fixture.registry, &entry, 0).await;
+    let token = next(&pending);
+    let window = window.await.unwrap();
+    // Keep enough for the source, scratch and old fixed framing. The two
+    // full URI-bearing slots cannot fit, even after the heartbeat exits.
+    let remaining = 512 * 1024;
+    let blocker = window
+        .reserve_payload_bytes(window.payload_capacity_bytes() - remaining)
+        .unwrap();
+    drop(pending);
+    fixture.release_execute();
+    let terminal = get(&fixture.registry, &entry, token).await;
+    let wire = json(&terminal);
+    assert_eq!(wire["error"]["errorName"], "GENERIC_INSUFFICIENT_RESOURCES");
+    assert_eq!(wire["infoUri"], format!("{base}/v1/query/{}", entry.id));
+    assert!(wire.get("nextUri").is_none());
+    assert!(wire.get("data").is_none());
+    let replay = get(&fixture.registry, &entry, token).await;
+    assert!(Arc::ptr_eq(&replay, &terminal));
+    assert_eq!(fixture.protocol_metrics(), (0, 1));
+    assert_eq!(
+        fixture.observe(entry.id.as_str(), false).unwrap().state,
+        ClientQueryState::Failed
+    );
+    drop((blocker, window));
+    fixture.assert_released().await;
+    fixture.registry.finalize().await;
 }

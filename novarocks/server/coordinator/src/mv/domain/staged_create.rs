@@ -1470,6 +1470,7 @@ mod tests {
             ConnectorStopOwner::new().view(),
             4096,
             65536,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         (

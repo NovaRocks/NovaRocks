@@ -155,6 +155,7 @@ fn request_context_rejects_an_unbounded_payload_budget() {
             novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
             0,
             MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .err()
         .expect("a zero handle budget would make admission ambiguous")
@@ -170,6 +171,7 @@ fn request_context_allows_a_query_budget_for_multiple_handles() {
         novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
         MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES * 2,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("a query budget may cover more than one bounded handle");
 

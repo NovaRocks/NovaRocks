@@ -397,6 +397,7 @@ impl StatisticsState {
                         &self.ports.runtime,
                         self.context.deadline(),
                         cancellation,
+                        self.context.identity().clone(),
                     )
                     .map_err(service_error)?
                     .with_io_admission(self.io.clone());

@@ -297,6 +297,7 @@ fn deferred_routes_bind_in_actual_handoff_order_instead_of_root_token_order() {
             Arc::new(Credential(earlier_drops.clone())),
         ),
         LeaseValidFor::new(Duration::from_secs(30)).unwrap(),
+        novarocks_execution_types::OperationIdentity::Background,
     );
     let earlier_job =
         f.f.root

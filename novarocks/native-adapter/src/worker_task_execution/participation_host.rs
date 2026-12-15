@@ -17,7 +17,7 @@
 
 //! The backend participation side of execution.
 //!
-//! One establish installs four shared facts on this backend — query options,
+//! One establish installs the operation identity, query options,
 //! catalog runtimes, a runtime-filter participant, and the query's vended
 //! credentials — and establishes their RPC execution resources under the
 //! same query options. One release takes the shared facts back and retires idle
@@ -754,6 +754,7 @@ impl RpcParticipationHost {
         contribution: &proto::RuntimeFilterContribution,
         options: QueryOptions,
         options_fingerprint: ContentFingerprint,
+        identity: novarocks_connector_types::OperationIdentity,
         material: &WireCredential,
         stopped: &dyn Fn() -> bool,
     ) -> Result<(), HostRejection> {
@@ -823,6 +824,7 @@ impl RpcParticipationHost {
             facts.query_options = Some(EstablishedQueryOptions::new(
                 Arc::new(options),
                 options_fingerprint,
+                identity,
             ));
         }
 
@@ -1252,6 +1254,7 @@ impl ParticipationHostInstance for RpcParticipationInstance {
                 contribution,
                 options,
                 options_fingerprint,
+                request.identity().clone(),
                 material,
                 &|| control.is_stopped(),
             )
@@ -2716,7 +2719,14 @@ mod tests {
                 }
             }
             instance.materialize(
-                SharedFactsRequest::new(participation, &catalog, &filter, &options, credential),
+                SharedFactsRequest::new(
+                    participation,
+                    &catalog,
+                    &filter,
+                    &options,
+                    credential,
+                    &crate::typed_connector_test_support::test_support::operation_identity(),
+                ),
                 &Active,
             )
         }
@@ -2737,6 +2747,7 @@ mod tests {
                 &filter,
                 &options,
                 credential,
+                &crate::typed_connector_test_support::test_support::operation_identity(),
             ))
         }
 
@@ -2795,7 +2806,14 @@ mod tests {
             }
         }
         instance.materialize(
-            SharedFactsRequest::new(participation, catalog, &filter, &options, credential),
+            SharedFactsRequest::new(
+                participation,
+                catalog,
+                &filter,
+                &options,
+                credential,
+                &crate::typed_connector_test_support::test_support::operation_identity(),
+            ),
             &Active,
         )
     }
@@ -2908,7 +2926,14 @@ mod tests {
         let options = query_options_payload();
         let credential = credential(1, ANNOUNCED_SCOPE, live_until());
         let result = instance.materialize(
-            SharedFactsRequest::new(identity, &catalogs, &filter, &options, &credential),
+            SharedFactsRequest::new(
+                identity,
+                &catalogs,
+                &filter,
+                &options,
+                &credential,
+                &crate::typed_connector_test_support::test_support::operation_identity(),
+            ),
             &Stopped,
         );
         assert!(result.is_err());
@@ -3426,6 +3451,10 @@ mod tests {
         assert_eq!(options.runtime().node_query_memory_limit_bytes, Some(8192));
         assert_eq!(options.runtime().pipeline_dop(), Some(3));
         assert_eq!(
+            options.identity(),
+            &crate::typed_connector_test_support::test_support::operation_identity()
+        );
+        assert_eq!(
             options.fingerprint(),
             WireContent::new(b"query-options", wire).fingerprint(),
             "the established participation retains the exact original wire witness"
@@ -3882,6 +3911,7 @@ mod tests {
                 &wrong_domain,
                 &options,
                 &credential(1, ANNOUNCED_SCOPE, live_until()),
+                &crate::typed_connector_test_support::test_support::operation_identity(),
             ))
             .expect_err("a payload of the wrong domain is refused");
         assert!(!refusal.detail().as_str().contains("access-key"));
@@ -4005,6 +4035,7 @@ mod tests {
                 &filter,
                 &options,
                 &credential,
+                &crate::typed_connector_test_support::test_support::operation_identity(),
             ))
             .expect_err("a catalog set is not a participant contribution");
         assert_eq!(rejection.category(), TaskFailureCategory::Internal);

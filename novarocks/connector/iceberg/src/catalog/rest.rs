@@ -1496,6 +1496,7 @@ mod tests {
                 stop.view(),
                 1024,
                 4096,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             if cancelled {
@@ -1558,6 +1559,7 @@ mod tests {
             stop.view(),
             1024,
             4096,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let error = catalog
@@ -1722,6 +1724,7 @@ mod tests {
                 ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .expect("request context"),
         });
@@ -1936,6 +1939,7 @@ mod tests {
                 stop.view(),
                 64 * 1024,
                 256 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let outcome = ConnectorCatalogMutation::execute(
@@ -2048,6 +2052,7 @@ mod evidence_tests {
             ConnectorStopOwner::new().view(),
             64 * 1024,
             1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let handle = tokio::runtime::Handle::current();
@@ -2146,6 +2151,7 @@ mod evidence_tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let result = crate::catalog::admission_test_support::publish_frozen(
@@ -2647,6 +2653,7 @@ mod evidence_tests {
                 novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
                 64 * 1024,
                 1024 * 1024,
+                novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let result = crate::catalog::admission_test_support::publish_frozen(

@@ -510,6 +510,7 @@ pub(crate) async fn publish_ref_change(
         ConnectorStopOwner::new().view(),
         64 * 1024,
         1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let frozen = crate::commit::staging::freeze_existing_change(
@@ -744,6 +745,7 @@ pub(crate) async fn publish_catalog_fixture_with_owner(
         ConnectorStopOwner::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let binding = binding.for_request(context.clone());
@@ -776,6 +778,7 @@ pub(crate) async fn load_static_fixture_table_with_owner(
         ConnectorStopOwner::new().view(),
         2 * 1024 * 1024,
         4 * 1024 * 1024,
+        novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     owner

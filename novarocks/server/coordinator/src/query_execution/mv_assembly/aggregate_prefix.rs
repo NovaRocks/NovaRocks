@@ -662,7 +662,7 @@ impl AggregatePrefixPreparation {
             &self.provider,
             self.owners.clone(),
             scope,
-            crate::query_execution::compiler::typed_connector_session()
+            crate::query_execution::compiler::typed_connector_session(&self.context)
                 .map_err(|error| F::Domain(contract_error(error)))?,
             self.execution.session_property_inputs().clone(),
         )

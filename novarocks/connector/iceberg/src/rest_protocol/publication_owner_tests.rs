@@ -64,6 +64,7 @@ impl Fixture {
             ConnectorStopOwner::new().view(),
             64 * 1024,
             1024 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let runtime = tokio::runtime::Handle::current();
