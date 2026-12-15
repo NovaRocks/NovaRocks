@@ -3,19 +3,16 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-//! Applicable publication from the exact current carrier and table markers.
+//! Publication lookup across content-preserving snapshot replacements.
 
-use super::codec::keyed::KeyedPublicationDocument;
-use super::codec::{
-    Marker, PublicationEvidence, RECOVERY_RECORD_NAME, RETIREMENT_RECORD_NAME, RetirementRecord,
-};
+use super::codec::{PublicationEvidence, RetirementRecord};
 use super::documents::MvDocumentError;
 use super::identity::{DocumentRevision, PublicationIdentity};
-use super::keyed_documents::{MV_DOCUMENT_OWNER, never_published};
+use super::keyed_documents::MV_DOCUMENT_OWNER;
 use novarocks_connector_api::connector::{
     ConnectorMarkerKey, ConnectorMvRefreshState, ConnectorSnapshotOperation,
-    ConnectorSnapshotRecord, KeyedDocumentReadError, KeyedDocumentView, KeyedFullRefreshMarkers,
-    KeyedSnapshotObservation,
+    ConnectorSnapshotRecord, DocumentIdentity, KeyedDocumentReadError, KeyedDocumentView,
+    KeyedFullRefreshMarkers, KeyedSnapshotObservation, MV_STORAGE_RESET_RECORD_NAME,
 };
 use std::collections::BTreeSet;
 
@@ -25,8 +22,7 @@ pub enum MvPublicationUnavailable {
     MissingSnapshot(i64),
     NoParent,
     ContentChange,
-    Retired,
-    Reset,
+    Reset { binding: DocumentIdentity },
 }
 
 #[derive(Debug)]
@@ -43,7 +39,8 @@ pub struct MvStandardPublication {
 }
 
 pub(super) struct MvNativeCarrier {
-    pub(super) observation: KeyedSnapshotObservation,
+    pub(super) carrier_snapshot: i64,
+    pub(super) publication: Option<ConnectorSnapshotRecord>,
     pub(super) refresh_state: ConnectorMvRefreshState,
 }
 
@@ -58,7 +55,7 @@ pub fn resolve_standard_publication(
         scan_snapshot: found.scan_snapshot,
         visited: found.visited,
         resolution: found.resolution.map(|carrier| MvStandardPublication {
-            carrier_snapshot: carrier.observation.snapshot_id,
+            carrier_snapshot: carrier.carrier_snapshot,
             refresh_state: carrier.refresh_state,
         }),
     })
@@ -88,29 +85,24 @@ pub(super) fn resolve_refresh_state(
                 ));
             }
             visited.push(requested);
-            let refresh_state = observation.refresh_state.as_ref().map_err(Clone::clone)?;
-            if native {
-                let records = current_publication_records(Some(requested), &observation.records)?;
-                check_publication_pair(refresh_state.is_some(), records.publication.is_some())?;
-                if records.retirement.is_some() {
-                    break Err(MvPublicationUnavailable::Retired);
+            let refresh_state = observation.refresh_state?;
+            let publication = if native {
+                let records = current_publication_records(
+                    Some(requested),
+                    &observation.records,
+                    refresh_state.is_some(),
+                )?;
+                if let Some(binding) = records.reset {
+                    break Err(MvPublicationUnavailable::Reset { binding });
                 }
-                if observation.records.iter().any(|record| {
-                    record.owner == MV_DOCUMENT_OWNER
-                        && record.name
-                            == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
-                }) {
-                    if refresh_state.is_some() {
-                        return Err(MvDocumentError::Contract(
-                            "MV reset snapshot carries an active publication".into(),
-                        ));
-                    }
-                    break Err(MvPublicationUnavailable::Reset);
-                }
-            }
-            if let Some(refresh_state) = refresh_state.clone() {
+                records.publication.cloned()
+            } else {
+                None
+            };
+            if let Some(refresh_state) = refresh_state {
                 break Ok(MvNativeCarrier {
-                    observation,
+                    carrier_snapshot: requested,
+                    publication,
                     refresh_state,
                 });
             }
@@ -130,7 +122,7 @@ pub(super) fn resolve_refresh_state(
     })
 }
 
-pub(super) fn check_publication_pair(standard: bool, private: bool) -> Result<(), MvDocumentError> {
+fn check_publication_pair(standard: bool, private: bool) -> Result<(), MvDocumentError> {
     if standard == private {
         return Ok(());
     }
@@ -208,27 +200,25 @@ fn current_mv_marker_keys(view: &KeyedDocumentView) -> impl Iterator<Item = &Con
 
 pub(super) struct CurrentPublicationRecords<'a> {
     pub(super) publication: Option<&'a ConnectorSnapshotRecord>,
-    pub(super) retirement: Option<&'a ConnectorSnapshotRecord>,
-    pub(super) recovery: Option<&'a ConnectorSnapshotRecord>,
+    pub(super) reset: Option<DocumentIdentity>,
 }
 
+/// Only the native publication pair and the empty reset boundary participate
+/// in this lookup. Other records retain their own owners and semantics.
 pub(super) fn current_publication_records(
     snapshot: Option<i64>,
     snapshot_records: &[ConnectorSnapshotRecord],
+    has_standard: bool,
 ) -> Result<CurrentPublicationRecords<'_>, MvDocumentError> {
-    let mut records = CurrentPublicationRecords {
-        publication: None,
-        retirement: None,
-        recovery: None,
-    };
+    let mut publication = None;
+    let mut reset = None;
     for record in snapshot_records {
         if record.owner != MV_DOCUMENT_OWNER {
             continue;
         }
         let slot = match record.name.as_str() {
-            "publication" => &mut records.publication,
-            RETIREMENT_RECORD_NAME => &mut records.retirement,
-            RECOVERY_RECORD_NAME => &mut records.recovery,
+            "publication" => &mut publication,
+            MV_STORAGE_RESET_RECORD_NAME => &mut reset,
             _ => continue,
         };
         if slot.replace(record).is_some() {
@@ -237,54 +227,28 @@ pub(super) fn current_publication_records(
             ));
         }
     }
-    if records.publication.is_some() && records.retirement.is_some() {
+    check_publication_pair(has_standard, publication.is_some())?;
+    if (publication.is_some() || reset.is_some()) && snapshot.is_none() {
         return Err(MvDocumentError::Contract(
-            "MV current snapshot carries both publication and retirement records".into(),
+            "MV publication or reset has no carrier snapshot".into(),
         ));
     }
-    if records.recovery.is_some() && records.publication.is_none() {
-        return Err(MvDocumentError::Contract(
-            "MV recovery record must accompany its publication".into(),
-        ));
-    }
-    if (records.publication.is_some() || records.retirement.is_some()) && snapshot.is_none() {
-        return Err(MvDocumentError::Contract(
-            "MV publication or retirement record has no carrier snapshot".into(),
-        ));
-    }
-    Ok(records)
-}
-
-pub(super) fn resolve_applicable_publication(
-    view: &KeyedDocumentView,
-    publication: Option<&KeyedPublicationDocument>,
-    retirement: Option<&ConnectorSnapshotRecord>,
-    root_binding: DocumentRevision,
-    markers: &[(ConnectorMarkerKey, Marker)],
-) -> Result<ApplicablePublication, MvDocumentError> {
-    if let Some(publication) = publication {
-        return Ok(ApplicablePublication::Bound(
-            publication.publication_id.clone(),
-        ));
-    }
-    if let Some(record) = retirement {
-        let retirement = RetirementRecord::decode(record)?;
-        let revision = retirement.revision()?;
-        if !markers.iter().any(|(_, marker)| matches!(marker,
-            Marker::Invalid { publication, retirement_record_revision }
-                if publication == &retirement.retired_publication && *retirement_record_revision == revision
-        )) {
+    let reset = if let Some(record) = reset {
+        if publication.is_some() {
             return Err(MvDocumentError::Contract(
-                "MV retirement lacks its exact Invalid marker".into(),
+                "MV reset snapshot carries an active publication".into(),
             ));
         }
-        return Ok(ApplicablePublication::RetiredPublication(retirement));
-    }
-    if never_published(view) {
-        Ok(ApplicablePublication::NeverPublished(root_binding))
+        if !record.payload.is_empty() || record.binding.is_none() {
+            return Err(MvDocumentError::Contract(
+                "MV storage reset requires a binding and an empty payload".into(),
+            ));
+        }
+        record.binding
     } else {
-        Ok(ApplicablePublication::Unattributed)
-    }
+        None
+    };
+    Ok(CurrentPublicationRecords { publication, reset })
 }
 
 #[cfg(test)]

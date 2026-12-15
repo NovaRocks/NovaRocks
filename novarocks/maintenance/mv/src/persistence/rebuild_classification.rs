@@ -46,6 +46,53 @@ pub enum ReplacementEvidence<E> {
     },
 }
 
+/// A compatible replacement can still require computing the entire result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CurrentBinding {
+    Unchanged,
+    FullRefresh,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BindingRefusal<E> {
+    Analysis(E),
+    Transient(E),
+    ChangedOutput,
+    IncompatibleStorage(E),
+}
+
+/// Classify the facts of this analysis alone. Keep the original error for
+/// diagnostics and cancellation, including when there is no publication yet.
+pub fn classify_current_binding<E>(
+    observed: RebuildEvidence,
+    replacement: Result<ReplacementEvidence<E>, DefinitionAnalysisFailure<E>>,
+) -> Result<CurrentBinding, BindingRefusal<E>> {
+    let replacement = match replacement {
+        Err(DefinitionAnalysisFailure::Deterministic(cause)) => {
+            return Err(BindingRefusal::Analysis(cause));
+        }
+        Err(DefinitionAnalysisFailure::Transient(cause)) => {
+            return Err(BindingRefusal::Transient(cause));
+        }
+        Ok(ReplacementEvidence::ChangedOutput(_)) => return Err(BindingRefusal::ChangedOutput),
+        Ok(ReplacementEvidence::IncompatibleStorage { binding, cause, .. }) => {
+            if binding.outputs != observed.binding.outputs {
+                return Err(BindingRefusal::ChangedOutput);
+            }
+            return Err(BindingRefusal::IncompatibleStorage(cause));
+        }
+        Ok(ReplacementEvidence::Complete(replacement)) => replacement,
+    };
+    if replacement.binding.outputs != observed.binding.outputs {
+        return Err(BindingRefusal::ChangedOutput);
+    }
+    if replacement == observed {
+        Ok(CurrentBinding::Unchanged)
+    } else {
+        Ok(CurrentBinding::FullRefresh)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RefreshBindingClassification<E> {
     Unchanged,

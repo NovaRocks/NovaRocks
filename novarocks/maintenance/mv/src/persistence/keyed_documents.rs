@@ -15,8 +15,8 @@ use super::{
     identity::{DocumentRevision, PublicationIdentity},
     publication_facts::MvPublicationInputs,
     resolution::{
-        ApplicablePublication, MvNativeCarrier, MvPublicationUnavailable, check_publication_pair,
-        current_publication_records, resolve_applicable_publication, resolve_refresh_state,
+        ApplicablePublication, MvNativeCarrier, MvPublicationSearch, MvPublicationUnavailable,
+        current_publication_records, resolve_refresh_state,
     },
 };
 use crate::management::ManagedMvTarget;
@@ -379,21 +379,6 @@ fn validate_recovery_publication(
     Ok(())
 }
 
-fn decode_recovery_publication(
-    record: Option<&ConnectorSnapshotRecord>,
-    publication: Option<&KeyedPublicationDocument>,
-) -> Result<Option<RecoveryRecord>, MvDocumentError> {
-    let Some(record) = record else {
-        return Ok(None);
-    };
-    let Some(publication) = publication else {
-        return contract("MV recovery record must accompany its publication");
-    };
-    let recovery = RecoveryRecord::decode(record)?;
-    validate_recovery_publication(&recovery, publication)?;
-    Ok(Some(recovery))
-}
-
 pub fn configuration_slot_name() -> Result<ConnectorSlotName, MvDocumentError> {
     Ok(ConnectorSlotName::try_new(
         MV_DOCUMENT_OWNER,
@@ -438,7 +423,6 @@ pub struct MvKeyedObservedCurrentDocuments {
     pub configuration: ConfigurationDocument,
     pub configuration_revision: DocumentRevision,
     pub publication: Option<KeyedPublicationDocument>,
-    pub recovery: Option<RecoveryRecord>,
     pub publication_revision: Option<DocumentRevision>,
     pub publication_record: Option<ConnectorSnapshotRecord>,
     /// Row scanning uses this snapshot. The retained view still names metadata main.
@@ -508,15 +492,12 @@ impl MvKeyedObservedCurrentDocuments {
         if binding.reset_operation_id.is_none() {
             return self.is_never_published();
         }
-        self.view.current_snapshot.is_some()
+        self.scan_snapshot == self.view.current_snapshot
             && self.view.current_snapshot_file_totals.is_empty()
-            && self.view.current_records.iter().any(|record| {
-                record.owner == MV_DOCUMENT_OWNER
-                    && record.name
-                        == novarocks_connector_api::connector::MV_STORAGE_RESET_RECORD_NAME
-                    && record.binding == Some(public.root_binding)
-                    && record.payload.is_empty()
-            })
+            && matches!(
+                self.publication_unavailable,
+                Some(MvPublicationUnavailable::Reset { binding }) if binding == public.root_binding
+            )
     }
 
     pub fn applicable_publication(&self) -> &ApplicablePublication {
@@ -736,10 +717,14 @@ pub fn released_pending_marker_keys(
 
 pub fn never_published(view: &KeyedDocumentView) -> bool {
     view.before_first_data_publication
-        && !view
-            .current_records
-            .iter()
-            .any(|r| r.owner == MV_DOCUMENT_OWNER)
+        && matches!(view.current_refresh_state, Ok(None))
+        && !view.current_records.iter().any(|record| {
+            record.owner == MV_DOCUMENT_OWNER
+                && matches!(
+                    record.name.as_str(),
+                    "publication" | MV_STORAGE_RESET_RECORD_NAME
+                )
+        })
         && (view.current_snapshot.is_none() || view.current_snapshot_file_totals.is_empty())
 }
 /// Resolve one binding and its layouts by immutable identity. The caller
@@ -954,10 +939,8 @@ pub fn resolve_historical_view_publication(
             "MV history from snapshot {snapshot} has no applicable publication: {reason:?}"
         ))
     })?;
-    let carrier_snapshot = carrier.observation.snapshot_id;
-    let records =
-        current_publication_records(Some(carrier_snapshot), &carrier.observation.records)?;
-    let original = records.publication.ok_or_else(|| {
+    let carrier_snapshot = carrier.carrier_snapshot;
+    let original = carrier.publication.ok_or_else(|| {
         MvDocumentError::Contract("Pending baseline has no original MV publication record".into())
     })?;
     let binding = original.binding.ok_or_else(|| {
@@ -971,12 +954,11 @@ pub fn resolve_historical_view_publication(
         &versions.binding_document,
         &carrier.refresh_state,
     )?;
-    decode_recovery_publication(records.recovery, Some(&publication))?;
     Ok(MvHistoricalPublication {
         interpretation,
         versions,
         publication,
-        record: original.clone(),
+        record: original,
         carrier_snapshot,
         visited_snapshots: search.visited,
         snapshot_id: snapshot,
@@ -1024,12 +1006,16 @@ pub fn resolve_current_view_documents_with_history(
     public_view: &ConnectorCurrentView,
     observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
 ) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
+    if view.current_snapshot.is_none() {
+        return resolve_current_view_documents(view, catalog, public_view);
+    }
     let search = resolve_refresh_state(view.current_snapshot, observe, true)?;
-    let selection = match search.resolution {
-        Ok(carrier) => CurrentPublicationSelection::History(Box::new(carrier), search.visited),
-        Err(_) => CurrentPublicationSelection::Head,
-    };
-    resolve_current_view_documents_impl(view, catalog, public_view, selection)
+    resolve_current_view_documents_impl(
+        view,
+        catalog,
+        public_view,
+        CurrentPublicationSelection::Search(Box::new(search)),
+    )
 }
 
 /// Project the original publication used by a historical nested MV edge. The
@@ -1043,25 +1029,17 @@ pub fn resolve_view_documents_at_snapshot(
     observe: impl FnMut(i64) -> Result<Option<KeyedSnapshotObservation>, KeyedDocumentReadError>,
 ) -> Result<MvKeyedObservedCurrentDocuments, MvDocumentError> {
     let search = resolve_refresh_state(Some(scan_snapshot), observe, true)?;
-    let selection = match search.resolution {
-        Ok(carrier) => CurrentPublicationSelection::History(Box::new(carrier), search.visited),
-        Err(reason) => CurrentPublicationSelection::MissingHistory {
-            scan_snapshot,
-            path: search.visited,
-            reason,
-        },
-    };
-    resolve_current_view_documents_impl(view, catalog, public_view, selection)
+    resolve_current_view_documents_impl(
+        view,
+        catalog,
+        public_view,
+        CurrentPublicationSelection::Search(Box::new(search)),
+    )
 }
 
 enum CurrentPublicationSelection {
     Head,
-    History(Box<MvNativeCarrier>, Vec<i64>),
-    MissingHistory {
-        scan_snapshot: i64,
-        path: Vec<i64>,
-        reason: MvPublicationUnavailable,
-    },
+    Search(Box<MvPublicationSearch<MvNativeCarrier>>),
     RebuildRoot,
 }
 
@@ -1135,42 +1113,45 @@ fn resolve_current_documents(
     let configuration = decode_configuration(&c.value.content)?;
     let configuration_revision = DocumentRevision::from_canonical_bytes(&c.value.content);
     let rebuild_root = matches!(selection, CurrentPublicationSelection::RebuildRoot);
-    let (scan_snapshot, publication_unavailable) = match &selection {
-        CurrentPublicationSelection::History(_, path) => (path.first().copied(), None),
-        CurrentPublicationSelection::MissingHistory {
-            scan_snapshot,
-            reason,
-            ..
-        } => (Some(*scan_snapshot), Some(*reason)),
-        _ => (view.current_snapshot, None),
-    };
-    let (record_snapshot, snapshot_records, refresh_state, mut publication_snapshot_path) =
-        match &selection {
-            CurrentPublicationSelection::Head => (
+    let mut scan_snapshot = view.current_snapshot;
+    let mut publication_unavailable = None;
+    let (record_snapshot, record, refresh_state, publication_snapshot_path) = match &selection {
+        CurrentPublicationSelection::Head => {
+            let state = view.current_refresh_state.as_ref().map_err(Clone::clone)?;
+            let records = current_publication_records(
                 view.current_snapshot,
-                view.current_records.as_slice(),
-                view.current_refresh_state
-                    .as_ref()
-                    .map_err(Clone::clone)?
-                    .as_ref(),
-                Vec::new(),
-            ),
-            CurrentPublicationSelection::History(carrier, path) => (
-                Some(carrier.observation.snapshot_id),
-                carrier.observation.records.as_slice(),
-                Some(&carrier.refresh_state),
-                path.clone(),
-            ),
-            CurrentPublicationSelection::MissingHistory { path, .. } => {
-                (None, &[][..], None, path.clone())
+                &view.current_records,
+                state.is_some(),
+            )?;
+            if let Some(binding) = records.reset {
+                publication_unavailable = Some(MvPublicationUnavailable::Reset { binding });
+            } else if view.current_snapshot.is_none() {
+                publication_unavailable = Some(MvPublicationUnavailable::NoSnapshot);
             }
-            CurrentPublicationSelection::RebuildRoot => (None, &[][..], None, Vec::new()),
-        };
-    let records = current_publication_records(record_snapshot, snapshot_records)?;
-    if !rebuild_root {
-        check_publication_pair(refresh_state.is_some(), records.publication.is_some())?;
-    }
-    let record = records.publication;
+            (
+                view.current_snapshot,
+                records.publication,
+                state.as_ref(),
+                view.current_snapshot.into_iter().collect(),
+            )
+        }
+        CurrentPublicationSelection::Search(search) => {
+            scan_snapshot = search.scan_snapshot;
+            match &search.resolution {
+                Ok(carrier) => (
+                    Some(carrier.carrier_snapshot),
+                    carrier.publication.as_ref(),
+                    Some(&carrier.refresh_state),
+                    search.visited.clone(),
+                ),
+                Err(reason) => {
+                    publication_unavailable = Some(*reason);
+                    (None, None, None, search.visited.clone())
+                }
+            }
+        }
+        CurrentPublicationSelection::RebuildRoot => (None, None, None, Vec::new()),
+    };
     let binding_id = match record {
         Some(r) => r.binding.ok_or_else(|| {
             MvDocumentError::Contract("publication has no binding identity".into())
@@ -1207,6 +1188,28 @@ fn resolve_current_documents(
             record.is_some(),
         )?;
     }
+    if let Some(MvPublicationUnavailable::Reset { binding }) = publication_unavailable {
+        if scan_snapshot == view.current_snapshot
+            && (binding != root_binding || !view.current_snapshot_file_totals.is_empty())
+        {
+            return contract("MV storage reset does not match the empty current generation");
+        }
+        let historical;
+        let reset = if binding == binding_id {
+            &versions.binding_document
+        } else {
+            historical = decode_view_keyed_versions(&view, binding)?.1;
+            &historical.binding_document
+        };
+        verify_view_binding_uuid(reset, public.version.uuid, true)?;
+        if reset
+            .view
+            .as_ref()
+            .is_none_or(|facts| facts.reset_operation_id.is_none())
+        {
+            return contract("MV storage reset does not identify a reset generation");
+        }
+    }
     let public_view = MvPublicViewObservation {
         identity: public.identity.clone(),
         version: public.version,
@@ -1224,13 +1227,9 @@ fn resolve_current_documents(
             )
         })
         .transpose()?;
-    let recovery = decode_recovery_publication(records.recovery, publication.as_ref())?;
     let publication_revision =
         record.map(|record| snapshot_publication_revision(record, refresh_state));
     let publication_snapshot = record.and(record_snapshot);
-    if publication_snapshot_path.is_empty() {
-        publication_snapshot_path.extend(publication_snapshot);
-    }
     let publication_record = record.cloned();
     let damaged_publication = rebuild_root
         .then(|| {
@@ -1245,16 +1244,21 @@ fn resolve_current_documents(
         })
         .transpose()?;
     let markers = decode_current_mv_markers(&view)?;
-    let applicable_publication = if publication_unavailable.is_some() {
-        ApplicablePublication::Unattributed
+    let applicable_publication = if let Some(publication) = &publication {
+        ApplicablePublication::Bound(publication.publication_id.clone())
+    } else if scan_snapshot == view.current_snapshot
+        && !matches!(
+            publication_unavailable,
+            Some(
+                MvPublicationUnavailable::MissingSnapshot(_)
+                    | MvPublicationUnavailable::Reset { .. }
+            )
+        )
+        && never_published(&view)
+    {
+        ApplicablePublication::NeverPublished(revision(public_view.root_binding))
     } else {
-        resolve_applicable_publication(
-            &view,
-            publication.as_ref(),
-            records.retirement,
-            revision(public_view.root_binding),
-            &markers,
-        )?
+        ApplicablePublication::Unattributed
     };
     Ok(MvKeyedObservedCurrentDocuments {
         public_view,
@@ -1266,7 +1270,6 @@ fn resolve_current_documents(
         configuration,
         configuration_revision,
         publication,
-        recovery,
         publication_revision,
         publication_record,
         scan_snapshot,
