@@ -1131,7 +1131,7 @@ fn client_stage_window_manifest_retains_bytes_without_pinning_or_reminting_compu
     assert!(
         authority
             .action_source(JointLane::Settlement, quote)
-            .is_ok()
+            .is_err()
     );
     assert_eq!(consumer.client_all_objects_bytes().unwrap(), 8);
     drop(consumer);

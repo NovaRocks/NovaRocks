@@ -1256,6 +1256,7 @@ Native request bounds, admission, and concurrent control
 
 **System primary**
 
+- `system-scenario:control-rpc/observation-isolation` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
@@ -1519,6 +1520,10 @@ Query cancellation and cleanup of canceled execution
 ### `query.memory`
 
 Runtime query memory attribution and retention
+
+**SQL primary**
+
+- `sql-case:session/query_memory_per_node`
 
 **System primary**
 
@@ -1876,6 +1881,7 @@ SQL session configuration and property semantics
 
 **SQL secondary**
 
+- `sql-case:session/query_memory_per_node`
 - `sql-case:sql-reject/iceberg_object_lookup`
 
 **System secondary**
@@ -2015,6 +2021,7 @@ Native Task creation, progress, retry, and closure
 
 **System primary**
 
+- `system-scenario:control-rpc/local-refusal` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/participation-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)

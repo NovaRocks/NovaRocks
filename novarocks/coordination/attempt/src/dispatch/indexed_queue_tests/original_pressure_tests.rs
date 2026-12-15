@@ -130,7 +130,7 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
     let first = accept_available_rotation(&mut dispatcher, budget, limits, &mut seen);
     assert!(first.iter().any(|batch| batch.lane == DispatchLane::Create));
     assert!(first.iter().any(|batch| {
-        batch.lane == DispatchLane::Lifecycle
+        batch.lane == DispatchLane::Control
             && batch
                 .operations
                 .iter()

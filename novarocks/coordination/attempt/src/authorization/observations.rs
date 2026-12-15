@@ -33,6 +33,7 @@ use novarocks_execution_types::{
 pub(crate) enum ObservedDispatch {
     Unknown,
     PreWorker,
+    LocalAdmissionRefused,
     Worker(OperationOutcome),
 }
 impl ObservedDispatch {
@@ -85,7 +86,11 @@ impl ObserverDebt {
             }
             OperationKind::UpdateParticipation => Some(Self::Establish(EstablishObservation {
                 operation_id: reply.operation_id(),
-                result,
+                result: if reply.local_workload_refusal().is_some() {
+                    ObservedDispatch::LocalAdmissionRefused
+                } else {
+                    result
+                },
             })),
             _ => None,
         }

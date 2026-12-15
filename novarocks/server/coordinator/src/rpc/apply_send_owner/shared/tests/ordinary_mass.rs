@@ -38,7 +38,6 @@ use crate::{
     },
 };
 use novarocks_attempt::{
-    capacity::ReservationToken,
     effect::{
         AttemptEffect, DispatchBatch, EffectBody, EffectClass, OperationIntent as ProtocolIntent,
         QueuedInputPayload,
@@ -206,25 +205,18 @@ impl EffectExecutor for OnlyRpc {
 struct SendTrace {
     admit: Arc<AttemptEffectEnvelope>,
     send: Arc<AttemptEffectEnvelope>,
-    guard: StepRegistration,
     grant: QueuedInputGrantRef,
     key: transport::SendKey,
 }
 
-fn paid_send(
-    roles: &Roles,
-    payer: ReservationId,
-    protocol: &ProtocolIntent,
-    generation_ordinal: u64,
-) -> SendTrace {
+fn control_send(protocol: &ProtocolIntent, generation_ordinal: u64) -> SendTrace {
     let id = |value| AttemptActionId::new(NonZeroU64::new(value).unwrap());
     let generation_id = SendGeneration::new(id(generation_ordinal));
     let key = transport::SendKey {
         operation: protocol.operation_id(),
         generation: generation_id,
     };
-    let grant = QueuedInputGrantRef::new(
-        NonZeroU64::new(generation_ordinal).unwrap(),
+    let grant = QueuedInputGrantRef::control(
         generation_id,
         transport::FrozenSendRequests::default()
             .encoded_protobuf_bytes(protocol)
@@ -232,23 +224,6 @@ fn paid_send(
     );
     let backend = protocol.worker_process_id();
     let bytes = protocol.queued_bytes();
-    let guard = roles
-        .scope
-        .reserve_child_next(
-            generation(),
-            payer,
-            transport::send_queue_resources(
-                &roles.layout,
-                backend,
-                TransportCapacityLane::Control,
-                1,
-                bytes,
-            )
-            .unwrap(),
-            WorkKind::Settlement,
-        )
-        .unwrap();
-    let reservation = NonZeroU64::new(guard.reservation_id().get()).unwrap();
     let admit = AttemptEffectEnvelope::new(AttemptEffect {
         id: generation_id.admission_effect(),
         class: EffectClass::Settlement,
@@ -272,13 +247,12 @@ fn paid_send(
                 queued_at: MonotonicInstant::ORIGIN,
                 queued_inputs: Box::new([grant]),
             },
-            reservation: ReservationToken(reservation),
+            reservation: None,
         },
     });
     SendTrace {
         admit,
         send,
-        guard,
         grant,
         key,
     }
@@ -333,23 +307,11 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         .bind(WorkKind::Business)
         .unwrap();
     ordinary_work.start().unwrap();
-    let first = paid_send(&roles, payer.id(), &protocol, 1);
-    let replay = paid_send(&roles, payer.id(), &protocol, 3);
+    let first = control_send(&protocol, 1);
+    let replay = control_send(&protocol, 3);
     let sends = [
-        (
-            first.key,
-            first.grant,
-            first.send.protocol.id,
-            first.guard.work_id(),
-            true,
-        ),
-        (
-            replay.key,
-            replay.grant,
-            replay.send.protocol.id,
-            replay.guard.work_id(),
-            false,
-        ),
+        (first.key, first.grant, first.send.protocol.id, true),
+        (replay.key, replay.grant, replay.send.protocol.id, false),
     ];
     let mailbox = [10, 8, 3, 8];
     let failure_work = roles.cleanup(parent.id());
@@ -357,9 +319,9 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         &roles.scope,
         [
             (first.admit, None),
-            (first.send, Some(first.guard)),
+            (first.send, None),
             (replay.admit, None),
-            (replay.send, Some(replay.guard)),
+            (replay.send, None),
         ],
         mailbox,
         Some(failure_work.work()),
@@ -381,7 +343,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
             .into_standing_input()
             .unwrap()
     });
-    let admission = transport::AdmissionSource::new(
+    let mut admission = transport::AdmissionSource::new(
         &parent,
         &payer,
         generation(),
@@ -393,6 +355,10 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
         ],
     )
     .unwrap_or_else(|_| panic!("original paid admission source"));
+    let work_ids = Arc::new(Mutex::new(Vec::new()));
+    let observed = work_ids.clone();
+    admission.control_work_observer =
+        Some(Box::new(move |work| observed.lock().unwrap().push(work)));
     let send_idle = [
         VecDeque::new(),
         VecDeque::from([inbox.reserve_result(&parent)]),
@@ -497,7 +463,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
             startup: None,
             capacity: None,
             membership: None,
-
             local_exit: None,
             ordered_observations: None,
         })
@@ -551,8 +516,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
             .any(|row| row.class == InputClass::Lifecycle && row.phase == InputPhase::Filled)
     };
     let wait = Duration::from_secs(3);
-    for ([admit, send], (key, grant, send_action, work, unknown)) in commands.into_iter().zip(sends)
-    {
+    for ([admit, send], (key, grant, send_action, unknown)) in commands.into_iter().zip(sends) {
         let command = submit(admit);
         let admitted = tokio::time::timeout(wait, async {
             loop {
@@ -646,6 +610,7 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
             );
         }
         drop(original);
+        let work = *work_ids.lock().unwrap().last().unwrap();
         tokio::time::timeout(wait, async {
             while roles.scope.work_lifecycle(work).unwrap().is_some() {
                 drive(&mut wc.driver);
@@ -681,7 +646,9 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
     );
     let scope_id = roles.scope.id();
     let mut previous_retired = None;
-    for (_, _, _, work, _) in sends {
+    let works = work_ids.lock().unwrap().clone();
+    assert_eq!(works.len(), 2);
+    for work in works {
         let only = |predicate: fn(
             &HistoryFact,
             novarocks_control_runtime_core::identity::ScopeId,

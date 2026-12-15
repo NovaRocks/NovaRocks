@@ -1,0 +1,222 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Statement-scoped control RPC actions. Only a nominated attempt can consume
+//! the original coordinator grant. Socket selection stays in the FE cache.
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_dev_controls::scope::{GrantHandle, ProcessBinding};
+use novarocks_dev_controls::target_binding::StatementWorkNomination;
+use novarocks_execution::task_execution::FinalTaskInfoKey;
+use novarocks_execution_types::{QueryExecutionId, TaskIdentity, TaskOperationId};
+use novarocks_observation_markers as markers;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+enum Action {
+    RefuseCreate,
+    HoldDial,
+    Observe,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    token: String,
+    action: Action,
+    barrier: Option<PathBuf>,
+}
+struct Grant {
+    permission: GrantHandle,
+    target: Target,
+    execution: OnceLock<QueryExecutionId>,
+    statistics: OnceLock<FinalTaskInfoKey>,
+    replay: OnceLock<WorkerProcessId>,
+}
+mod pool;
+pub(crate) struct ControlRpc(BTreeMap<String, Grant>, OnceLock<Box<dyn pool::Probe>>);
+fn execution_id(execution: QueryExecutionId) -> String {
+    format!(
+        "{}:{}:{}",
+        execution.query_id().high(),
+        execution.query_id().low(),
+        execution.attempt_id().get()
+    )
+}
+impl ControlRpc {
+    pub(crate) const DOMAIN: &'static str = "control-rpc";
+    pub(crate) fn from_grants(grants: Vec<GrantHandle>) -> Result<Option<Arc<Self>>, String> {
+        if grants.is_empty() {
+            return Ok(None);
+        }
+        let mut actions = BTreeMap::new();
+        for permission in grants {
+            let scope = permission.cancellation();
+            let target: Target = serde_json::from_value(permission.parameters().clone())
+                .map_err(|_| "Invalid control RPC parameters")?;
+            if permission.domain() != Self::DOMAIN
+                || !scope.is_active()
+                || !matches!(scope.process(), ProcessBinding::Coordinator(_))
+                || target.token.is_empty()
+                || (target.action == Action::HoldDial) != target.barrier.is_some()
+                || target
+                    .barrier
+                    .as_ref()
+                    .is_some_and(|path| !path.is_absolute())
+            {
+                return Err("Invalid control RPC authorization".into());
+            }
+            if actions
+                .insert(
+                    target.token.clone(),
+                    Grant {
+                        permission,
+                        target,
+                        execution: OnceLock::new(),
+                        statistics: OnceLock::new(),
+                        replay: OnceLock::new(),
+                    },
+                )
+                .is_some()
+            {
+                return Err("Duplicate control RPC statement".into());
+            }
+        }
+        Ok(Some(Arc::new(Self(actions, OnceLock::new()))))
+    }
+    pub(crate) fn bind(&self, execution: QueryExecutionId, nomination: &StatementWorkNomination) {
+        let Some(grant) = self.0.get(&nomination.statement_run_token) else {
+            return;
+        };
+        let scope = grant.permission.cancellation();
+        if scope.is_active()
+            && scope.session_id() == nomination.target_session_id
+            && nomination
+                .coordinator_process()
+                .is_ok_and(|process| scope.process() == ProcessBinding::Coordinator(process))
+        {
+            let _ = grant.execution.set(execution);
+        }
+    }
+    fn grant(&self, execution: QueryExecutionId) -> Option<&Grant> {
+        self.0.values().find(|grant| {
+            grant.execution.get() == Some(&execution) && grant.permission.cancellation().is_active()
+        })
+    }
+    pub(crate) fn refuse_create(&self, identity: TaskIdentity, operation: TaskOperationId) -> bool {
+        let execution = identity.query_execution_id();
+        let Some(grant) = self
+            .grant(execution)
+            .filter(|grant| grant.target.action == Action::RefuseCreate)
+        else {
+            return false;
+        };
+        let scope = grant.permission.cancellation();
+        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
+            return false;
+        };
+        if claim.record_hit().is_err() {
+            return false;
+        }
+        eprintln!(
+            "{} token={} execution_id={} backend={} operation={operation}",
+            markers::CONTROL_RPC_CREATE_REFUSAL,
+            grant.target.token.escape_default(),
+            execution_id(execution),
+            identity.worker_process_id()
+        );
+        true
+    }
+    pub(crate) fn remember_statistics(&self, key: FinalTaskInfoKey) {
+        if let Some(grant) = self.grant(key.identity().query_execution_id())
+            && grant.target.action == Action::HoldDial
+        {
+            let _ = grant.statistics.set(key);
+        }
+    }
+
+    // The original attempt issues diagnostics serially. Replay one actual
+    // retained key while it requests diagnostics from a different worker.
+    pub(crate) fn replay_for(&self, identity: TaskIdentity) -> Option<FinalTaskInfoKey> {
+        let grant = self.grant(identity.query_execution_id())?;
+        let key = *grant.statistics.get()?;
+        let peer = key.identity().worker_process_id();
+        if peer == identity.worker_process_id() {
+            return None;
+        }
+        grant.replay.set(peer).ok()?;
+        Some(key)
+    }
+
+    pub(crate) async fn before_dial(&self, execution: QueryExecutionId, backend: WorkerProcessId) {
+        let Some(grant) = self.grant(execution) else {
+            return;
+        };
+        eprintln!(
+            "{} token={} execution_id={} backend={backend}",
+            markers::CONTROL_RPC_SHORT_DIAL,
+            grant.target.token.escape_default(),
+            execution_id(execution)
+        );
+        if grant.replay.get() != Some(&backend) {
+            return;
+        }
+        let Some(barrier) = &grant.target.barrier else {
+            return;
+        };
+        let scope = grant.permission.cancellation();
+        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
+            return;
+        };
+        if claim.record_hit().is_err() {
+            return;
+        }
+        eprintln!(
+            "{} token={} execution_id={} backend={backend}",
+            markers::CONTROL_RPC_DIAL_HELD,
+            grant.target.token.escape_default(),
+            execution_id(execution)
+        );
+        while scope.is_active() {
+            if std::fs::read_to_string(barrier).is_ok_and(|text| text == grant.target.token) {
+                let _ = std::fs::write(barrier.with_extension("resumed"), &grant.target.token);
+                return;
+            }
+            tokio::select! {
+                _=scope.cancelled()=>return,
+                _=tokio::time::sleep(Duration::from_millis(10))=>{}
+            }
+        }
+    }
+    pub(crate) fn read(&self, identity: TaskIdentity, method: &str, records: usize) {
+        let execution = identity.query_execution_id();
+        if let Some(grant) = self.grant(execution) {
+            eprintln!(
+                "{} token={} execution_id={} backend={} method={method} records={records}",
+                markers::CONTROL_RPC_SHORT_READ,
+                grant.target.token.escape_default(),
+                execution_id(execution),
+                identity.worker_process_id()
+            );
+        }
+    }
+}

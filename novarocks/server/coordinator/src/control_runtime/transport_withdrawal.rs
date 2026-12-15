@@ -70,6 +70,27 @@ impl AttemptEffectEnvelope {
         )
     }
 
+    /// A ready control operation still has a real result and Join. Neither
+    /// is a user of the ordinary transport window.
+    pub(crate) fn independent_transport(&self) -> bool {
+        match &self.protocol.body {
+            EffectBody::SendBatch { batch, .. } => batch.control_progress,
+            EffectBody::AdmitQueuedInput { operation, .. } => operation.requires_control_progress(),
+            EffectBody::OpenSubscription(_)
+            | EffectBody::CloseSubscription { .. }
+            | EffectBody::ConfirmReadState { .. }
+            | EffectBody::ReadDynamicFilters { .. }
+            | EffectBody::CollectDiagnostics { .. }
+            | EffectBody::DisposeDiagnosticInfo { .. }
+            | EffectBody::StartPump {
+                kind: novarocks_attempt::effect::PumpKind::DynamicFilters,
+                ..
+            }
+            | EffectBody::StopPump { .. } => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn uses_join_custody(&self) -> bool {
         self.handoff.is_some()
             || self.is_attempt_port()

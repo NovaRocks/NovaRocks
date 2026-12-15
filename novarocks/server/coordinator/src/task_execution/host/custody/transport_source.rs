@@ -104,6 +104,7 @@ enum RowStep {
 /// The rows and their original Work stay here even on failed cleanup.
 pub(crate) struct TransportRetirements {
     rows: VecDeque<Row>,
+    ordinary_rows: usize,
     capacity: usize,
     scan: RetirementScan,
     wake: Arc<HostWake>,
@@ -126,6 +127,7 @@ impl TransportRetirements {
         let waker = Waker::from(wake.clone());
         Self {
             rows: VecDeque::with_capacity(capacity),
+            ordinary_rows: 0,
             capacity,
             scan: RetirementScan::default(),
             wake,
@@ -143,7 +145,7 @@ impl TransportRetirements {
     }
 
     pub(crate) fn has_room(&self) -> bool {
-        self.rows.len() < self.capacity
+        self.ordinary_rows < self.capacity
     }
 
     pub(crate) fn matches_registration(
@@ -167,12 +169,13 @@ impl TransportRetirements {
         effect: Arc<AttemptEffectEnvelope>,
         retirement: Box<TransportRetirement>,
     ) -> Result<(), (Arc<AttemptEffectEnvelope>, Box<TransportRetirement>)> {
-        if !self.has_room()
+        if (!effect.independent_transport() && !self.has_room())
             || !effect.uses_join_custody()
             || !self.wake.registration.matches_scope(retirement.scope())
         {
             return Err((effect, retirement));
         }
+        self.ordinary_rows += usize::from(!effect.independent_transport());
         self.rows.push_back(Row { effect, retirement });
         self.wake.wake_by_ref();
         Ok(())
@@ -211,7 +214,9 @@ impl TransportRetirements {
                 }
                 RowStep::Advanced(event) => {
                     let id = row.effect.protocol.id;
-                    if !matches!(event, Some(TransportSourceEvent::Retired)) {
+                    if matches!(event, Some(TransportSourceEvent::Retired)) {
+                        self.ordinary_rows -= usize::from(!row.effect.independent_transport());
+                    } else {
                         self.rows.push_back(row);
                     }
                     if let Some(event) = event {

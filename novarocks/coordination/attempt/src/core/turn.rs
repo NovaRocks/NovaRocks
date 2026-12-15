@@ -239,6 +239,7 @@ impl AttemptCore for Core {
                     },
                 ..
             }) = &result.effect
+            && !operation.requires_control_progress()
             && matches!(
                 operation,
                 OperationIntent::CreateTask { .. }
@@ -1707,8 +1708,11 @@ impl Core {
         if self.candidates.enabled && !self.stop.business_closed() {
             match self.candidates.admission_pause {
                 Some(AdmissionPause::Awaiting(..)) => {
-                    // Participation replay can advance independently of a
-                    // Task result. Keep the original Task cursors parked.
+                    self.candidates.stage_cancel_after = None;
+                    self.candidates.stage_cancels_done = false;
+                    self.candidates.edge_after = None;
+                    self.candidates.edges_done = false;
+                    self.candidates.control_after = None;
                     self.candidates.begin_participants();
                 }
                 Some(AdmissionPause::Ready) => self.candidates.admission_pause = None,
@@ -1754,7 +1758,7 @@ impl Core {
         if !self.execution.consume_create_retry_wakes(context) {
             return Ok(());
         }
-        if !waiting_for_task_admission && !self.candidates.stage_cancels_done {
+        if !self.candidates.stage_cancels_done {
             while let Some((operation, request)) = self
                 .execution
                 .next_stage_cancel_admission(self.candidates.stage_cancel_after)
@@ -1785,7 +1789,7 @@ impl Core {
             }
             self.candidates.splits_done = true;
         }
-        if !waiting_for_task_admission && !self.candidates.edges_done {
+        if !self.candidates.edges_done {
             while let Some(producer) = self
                 .execution
                 .edge_producer_after(self.candidates.edge_after)
@@ -1794,6 +1798,11 @@ impl Core {
                     return Ok(());
                 }
                 let (id, _) = self.turn.issue()?;
+                if waiting_for_task_admission && !self.execution.next_edge_is_close(producer) {
+                    self.candidates.edge_after = Some(producer);
+                    self.candidates.wake = true;
+                    continue;
+                }
                 match self.execution.advance_edge_admission(producer, id)? {
                     EdgeAdmissionProgress::Admitting(effect) => {
                         self.candidates.edge_after = Some(producer);
@@ -1903,20 +1912,36 @@ impl Core {
                 }
             }
         }
-        if waiting_for_task_admission {
-            self.resume_after_terminal();
-            return Ok(());
-        }
         while let Some(task) = self
             .execution
             .graph()
-            .task_after(self.candidates.task_after)
+            .task_after(if waiting_for_task_admission {
+                self.candidates.control_after
+            } else {
+                self.candidates.task_after
+            })
             .map(|task| task.identity())
         {
             if !context.charge(1) {
                 return Ok(());
             }
             let (id, _) = self.turn.issue()?;
+            if waiting_for_task_admission {
+                self.candidates.control_after = Some(task.task_id());
+                if let Some(cancel) = self.execution.next_task_cancel_intent(task)? {
+                    result.effect = Some(self.execution.begin_lifecycle_admission(cancel, id)?);
+                    return Ok(());
+                }
+                if self.execution.control_update_ready(task) {
+                    let (queued, effect) = self.execution.advance_update_send(task, id)?;
+                    self.candidates.wake |= queued;
+                    if effect.is_some() {
+                        result.effect = effect;
+                        return Ok(());
+                    }
+                }
+                continue;
+            }
             let effect = match self.candidates.task_candidate {
                 TaskCandidate::Cancel => {
                     self.candidates.task_candidate = TaskCandidate::Create;
@@ -2131,6 +2156,19 @@ impl Core {
         terminal: crate::port_output::AttemptTerminal<AttemptFailure>,
         result: &mut AttemptStep,
     ) -> Result<(), TaskExecutionError> {
+        if self.terminal.stop_reason().is_none()
+            && matches!(
+                &terminal,
+                crate::port_output::AttemptTerminal::Failed(AttemptFailure::Host(
+                    crate::failure::HostProjectedFailure {
+                        kind: crate::failure::HostFailureKind::Workload,
+                        ..
+                    }
+                ))
+            )
+        {
+            self.execution.stop_after_local_admission_refusal();
+        }
         let normal = matches!(terminal, crate::port_output::AttemptTerminal::Completed);
         result.effect = Some(self.port_effect(AttemptToLogicalBody::AttemptTerminal(terminal))?);
         if normal {

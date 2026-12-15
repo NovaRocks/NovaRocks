@@ -128,11 +128,9 @@ impl TransportBudget {
         {
             return None;
         }
-        let minimum_process_items = max_batch_items.checked_mul(2)?;
         if max_query_backend_queued_bytes > max_backend_queued_bytes
             || max_batch_items > max_query_backend_queued_operations
             || max_query_backend_queued_operations > max_backend_queued_operations
-            || minimum_process_items > max_backend_queued_operations
         {
             return None;
         }

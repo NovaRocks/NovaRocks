@@ -51,6 +51,19 @@ impl QueryTaskExecution {
         .map(|(&identity, _)| identity)
     }
 
+    pub(crate) fn next_edge_is_close(&self, producer: TaskIdentity) -> bool {
+        matches!(
+            self.edge_control_effects[&producer].front(),
+            Some(EdgeControlEffect::Close { .. })
+        )
+    }
+
+    pub(crate) fn control_update_ready(&self, task: TaskIdentity) -> bool {
+        self.task_by_identity_ref(task)
+            .and_then(RemoteTask::update_candidate)
+            .is_some_and(|candidate| candidate.request().requires_control_progress())
+    }
+
     pub(crate) fn advance_edge_admission(
         &mut self,
         producer: TaskIdentity,

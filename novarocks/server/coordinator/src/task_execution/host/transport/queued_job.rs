@@ -42,7 +42,7 @@ pub(crate) struct BoundQueue {
     pub(crate) key: SendKey,
     pub(crate) scope_generation: Generation,
     pub(crate) control: bool,
-    pub(crate) quote: RpcQueuedInputQuote,
+    pub(crate) quote: Option<RpcQueuedInputQuote>,
     pub(crate) preflight: Result<usize, TaskExecutionError>,
     pub(crate) authority: RpcAsyncActionAuthority,
     pub(super) creation: Option<CreationAdmission>,
@@ -60,14 +60,15 @@ pub(crate) fn future_layout() -> std::alloc::Layout {
 /// Actual generic GatedWork allocations plus this queue's one WC wait F.
 /// Its inline values are included in the outer factory and tuple layouts.
 pub(crate) fn owned_preparation_layouts() -> [std::alloc::Layout; 5] {
+    type Prepare<P> = fn(
+        SendKey,
+        RpcAsyncActionAuthority,
+        bool,
+        Option<RpcQueuedInputQuote>,
+        Result<usize, TaskExecutionError>,
+    ) -> P;
     fn of<P, F>(
-        _: fn(
-            SendKey,
-            RpcAsyncActionAuthority,
-            bool,
-            RpcQueuedInputQuote,
-            Result<usize, TaskExecutionError>,
-        ) -> P,
+        _: Prepare<P>,
         body: fn(Option<CreationAdmission>, P::Output) -> F,
     ) -> [std::alloc::Layout; 4]
     where
@@ -89,14 +90,23 @@ async fn prepare_input(
     key: SendKey,
     authority: RpcAsyncActionAuthority,
     control: bool,
-    quote: RpcQueuedInputQuote,
+    quote: Option<RpcQueuedInputQuote>,
     preflight: Result<usize, TaskExecutionError>,
-) -> Result<OriginalQueuedInput, TaskExecutionError> {
-    preflight?;
-    match AdmitQueuedInput::new(key, &authority, control, quote) {
-        Ok(pre) => pre.await.map_err(TaskExecutionError::Workload),
-        Err(error) => Err(TaskExecutionError::Workload(error)),
-    }
+) -> Result<Option<OriginalQueuedInput>, BodyOutcome> {
+    preflight.map_err(BodyOutcome::CreationFailed)?;
+    assert_eq!(control, quote.is_none());
+    let Some(quote) = quote else { return Ok(None) };
+    let admitted = match AdmitQueuedInput::new(key, &authority, quote) {
+        Ok(pre) => pre.await,
+        Err(error) => Err(error),
+    };
+    admitted.map(Some).map_err(|error| {
+        if super::queue_input::is_local_rpc_refusal(&error) {
+            BodyOutcome::LocalFailure(error)
+        } else {
+            BodyOutcome::RawFailure(Box::new(error))
+        }
+    })
 }
 pub(crate) fn run(job: QueueJob) -> impl std::future::Future<Output = ()> {
     let QueueJob { leg, bound } = job;
@@ -116,8 +126,7 @@ pub(crate) fn run(job: QueueJob) -> impl std::future::Future<Output = ()> {
         creation,
     } = *bound;
     let pre = prepare_input(key, authority, control, quote, preflight);
-    let body: fn(Option<CreationAdmission>, Result<OriginalQueuedInput, TaskExecutionError>) -> _ =
-        return_input;
+    let body = return_input;
     let running = GatedWork::new(exit, creation, handoff, panic).run(scope_generation, pre, body);
     async move {
         let outcome = match running.await {
@@ -131,12 +140,12 @@ pub(crate) fn run(job: QueueJob) -> impl std::future::Future<Output = ()> {
 
 async fn return_input(
     creation: Option<CreationAdmission>,
-    prepared: Result<OriginalQueuedInput, TaskExecutionError>,
+    prepared: Result<Option<OriginalQueuedInput>, BodyOutcome>,
 ) -> BodyOutcome {
     let input = match prepared {
-        Ok(input) => input,
-        Err(TaskExecutionError::Workload(error)) => return BodyOutcome::LocalFailure(error),
-        Err(error) => return BodyOutcome::CreationFailed(error),
+        Ok(Some(input)) => input,
+        Ok(None) => return BodyOutcome::ControlPrepared,
+        Err(outcome) => return outcome,
     };
     let creation = if let Some(CreationAdmission { envelope, seed }) = creation {
         let pin = match input.retain_payload() {
@@ -169,6 +178,28 @@ mod tests {
     use std::num::NonZeroU64;
 
     #[tokio::test]
+    async fn original_binding_adjustment_refuses_only_the_ordinary_input() {
+        let mut wc = super::super::queue_input::tests::Governed::new();
+        let key = SendKey {
+            operation: novarocks_execution_types::testkit::task_operation_id(),
+            generation: SendGeneration::new(AttemptActionId::new(NonZeroU64::MIN)),
+        };
+        let quote =
+            super::super::queued_input_quote(0, super::super::SourceLayouts { original: &[] })
+                .unwrap();
+        let authority = wc.authority();
+        let pending = wc.pending_rebinding();
+        let prepared = prepare_input(key, authority, false, Some(quote), Ok(0)).await;
+        assert!(matches!(
+            return_input(None, prepared).await,
+            BodyOutcome::LocalFailure(novarocks_workload_control::WorkError::RpcAdmissionConflict)
+        ));
+        wc.install_rebinding(pending);
+        drop(wc.admit(key, 0));
+        assert!(wc.finish());
+    }
+
+    #[tokio::test]
     async fn invalid_method_length_is_refused_before_wc_input_admission() {
         let wc = super::super::queue_input::tests::Governed::new();
         let key = SendKey {
@@ -186,11 +217,13 @@ mod tests {
             key,
             wc.authority(),
             false,
-            quote,
+            Some(quote),
             Err(TaskExecutionError::Capacity(bound)),
         )
         .await;
-        assert!(matches!(result, Err(TaskExecutionError::Capacity(actual)) if actual == bound));
+        assert!(
+            matches!(result, Err(BodyOutcome::CreationFailed(TaskExecutionError::Capacity(actual))) if actual == bound)
+        );
         assert!(
             wc.finish(),
             "a refused request creates no WC proposal or queue grant"

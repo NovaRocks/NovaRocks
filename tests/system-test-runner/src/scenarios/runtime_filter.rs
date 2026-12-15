@@ -984,6 +984,25 @@ fn runtime_filter_tables(suffix: &str) -> RuntimeFilterTables {
         build: "build".into(),
     }
 }
+pub(super) fn control_rpc_profile_query() -> String {
+    let tables = ncp5_tables();
+    format!(
+        "EXPLAIN ANALYZE SELECT SUM(id) FROM {}.{}.{}",
+        tables.catalog, tables.database, tables.probe
+    )
+}
+
+pub(super) fn control_rpc_filter_query() -> String {
+    runtime_filter_count_query(&ncp5_tables())
+}
+pub(super) fn control_rpc_tables(
+    context: &mut ScenarioContext,
+    session: &mut SqlSession,
+) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
+    let (_, warehouse) = create_ncp5_pruning_tables(context, session)?;
+    configure_partitioned_runtime_filter(session, context.deadline())?;
+    Ok(warehouse)
+}
 fn ncp5_tables() -> RuntimeFilterTables {
     RuntimeFilterTables {
         catalog: "rf_ncp5_catalog".into(),

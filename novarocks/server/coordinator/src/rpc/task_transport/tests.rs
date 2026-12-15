@@ -33,8 +33,6 @@ fn original_method_run_progress_quotes_the_full_supported_count_and_rejects_mixe
     let quote =
         RpcTaskOperationSink::progress_for_original_method_run(&operations, budget).unwrap();
     let foreground = quote.foreground().unwrap();
-    let settlement = quote.settlement().unwrap();
-    assert_eq!(foreground, settlement);
     assert_eq!(foreground.get(JointResource::AsyncIo), 1);
     assert_eq!(foreground.get(JointResource::PhysicalQueueRecords), 1);
     assert_eq!(
@@ -347,13 +345,7 @@ fn released_batch(backend: WorkerProcessId, intents: Vec<OperationIntent>) -> Di
             .iter()
             .all(|intent| intent.worker_process_id() == backend && intent.lane() == lane)
     );
-    let queued_bytes = intents
-        .iter()
-        .try_fold(0usize, |bytes, intent| {
-            bytes.checked_add(intent.queued_bytes())
-        })
-        .expect("original batch bytes fit");
-    DispatchBatch::test_fixture(backend, lane, intents, queued_bytes)
+    DispatchBatch::test_fixture(backend, lane, intents)
 }
 
 #[test]
@@ -2622,6 +2614,14 @@ impl Loopback {
         )]));
     }
 
+    pub(in crate::rpc) fn accept_quiesce(&self, fence: &QuiesceParticipationReceipt) {
+        self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
+            OperationOutcome::Accepted,
+            Some(proto::task_operation_verdict::Ack::QuiesceParticipation(
+                codec::encode_revision_quiesce_ack(fence).unwrap(),
+            )),
+        )]));
+    }
     pub(in crate::rpc) fn accept_abort(&self, participation: ParticipationRef) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
@@ -3303,7 +3303,7 @@ fn submit_batch(fixture: &SinkFixture, mut batch: DispatchBatch) {
 // -----------------------------------------------------------------------
 
 #[test]
-fn task_cancel_uses_the_process_control_reserve() {
+fn task_cancel_selects_the_control_method() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let batch = released_batch(backend, vec![cancel_intent(1, backend)]);
     assert_eq!(supervisor_lane(&batch), RpcTransportLane::Control);
@@ -3739,29 +3739,17 @@ fn task_cancel_leaves_update_backlog_first_and_reaches_control_capacity() {
             transport.max_batch_items(),
             crate::task_execution::intent::RequestWindows::for_transport(transport)
                 .unwrap()
-                .empty_queue_capacity(false),
+                .empty_queue_capacity(),
         )
         .expect("fill the ordinary queue window exactly");
     let ordinary_encoding = supervisor
         .try_reserve_encoding(&waiter, backend, RpcTransportLane::Ordinary)
         .expect("ordinary head can always reserve its encoding window");
     ordinary_queue.mark_in_flight();
-    let mut control_queue = supervisor
-        .try_reserve_queue(
-            &waiter,
-            backend,
-            supervisor_lane(&cancel),
-            cancel.operations().len(),
-            cancel.queued_bytes(),
-        )
-        .expect("the cancellation directly consumes the reserved control queue");
-    let mut control_encoding = supervisor
-        .try_reserve_encoding(&waiter, backend, supervisor_lane(&cancel))
-        .expect("the cancellation can reserve encoding beside ordinary I/O");
-    control_encoding.shrink_to(1);
-    control_queue.mark_in_flight();
-    drop(control_encoding);
-    drop(control_queue);
+    assert_eq!(
+        cancel.operations()[0].method(),
+        novarocks_rpc_codec::rpc::RpcMethod::ApplyTaskControlOperations
+    );
     drop(ordinary_encoding);
     drop(ordinary_queue);
 }

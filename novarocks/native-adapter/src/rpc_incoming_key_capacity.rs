@@ -11,7 +11,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Fixed authenticated incoming connection positions in the original StockCore.
+//! Authenticated incoming connections backed by actual listener positions.
 //! A signed process and manifest lane identify a key; source ports, subjects,
 //! request bodies and topology lookups are not identity authorities. Unsealed
 //! connections remain under the separate original physical/acquisition gates.
@@ -20,26 +20,12 @@ use std::io;
 use std::sync::{Mutex, MutexGuard};
 
 use novarocks_execution_types::result_support::ResultSupportGeometry;
-use novarocks_rpc_codec::rpc::{
-    CoordinatorRpcLane, RPC_METHODS, RpcDirection, RpcEndpointDomain, RpcTrafficClass,
-};
+use novarocks_rpc_codec::rpc::{RPC_METHODS, RpcDirection, RpcEndpointDomain, RpcTrafficClass};
 use novarocks_rpc_trust::RpcProcessIdentity;
 
 const GEOMETRY: ResultSupportGeometry = ResultSupportGeometry::V1;
 const BACKENDS: usize = GEOMETRY.transport_maximum_live_workers as usize;
 const COORDINATORS: usize = GEOMETRY.transport_authenticated_live_coordinators_per_worker as usize;
-const ROWS: usize = COORDINATORS
-    * (GEOMETRY.transport_connections_per_coordinator_worker_result
-        + GEOMETRY.transport_connections_per_coordinator_worker_submission
-        + GEOMETRY.transport_connections_per_coordinator_worker_observation
-        + GEOMETRY.transport_connections_per_coordinator_worker_lifecycle_control
-        + 4 * GEOMETRY.transport_closing_positions_per_lane) as usize
-    + BACKENDS
-        * (GEOMETRY.transport_exchange_connections_per_peer
-            + GEOMETRY.transport_exchange_closing_positions_per_peer
-            + GEOMETRY.transport_runtime_filter_connections_per_peer
-            + GEOMETRY.transport_runtime_filter_closing_positions_per_peer) as usize;
-
 /// A validated signed peer and one incoming manifest lane, shared by all of
 /// that lane's methods. The endpoint domain is part of exact identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -112,7 +98,7 @@ impl Row {
     };
 }
 struct State {
-    rows: [Row; ROWS],
+    rows: Vec<Row>,
 }
 
 /// Tokens refer to their exact issuing StockCore, retained by the caller.
@@ -134,38 +120,31 @@ fn full() -> io::Error {
     io::ErrorKind::WouldBlock.into()
 }
 
-fn limits(key: RpcIncomingKey) -> (usize, usize) {
-    let (live, closing) = match key.traffic() {
-        RpcTrafficClass::Coordinator(lane) => (
-            match lane {
-                CoordinatorRpcLane::ResultData => {
-                    GEOMETRY.transport_connections_per_coordinator_worker_result
-                }
-                CoordinatorRpcLane::Submission => {
-                    GEOMETRY.transport_connections_per_coordinator_worker_submission
-                }
-                CoordinatorRpcLane::Observation => {
-                    GEOMETRY.transport_connections_per_coordinator_worker_observation
-                }
-                CoordinatorRpcLane::LifecycleControl => {
-                    GEOMETRY.transport_connections_per_coordinator_worker_lifecycle_control
-                }
-            },
-            GEOMETRY.transport_closing_positions_per_lane,
-        ),
-        RpcTrafficClass::Exchange => (
-            GEOMETRY.transport_exchange_connections_per_peer,
-            GEOMETRY.transport_exchange_closing_positions_per_peer,
-        ),
-        RpcTrafficClass::RuntimeFilter => (
-            GEOMETRY.transport_runtime_filter_connections_per_peer,
-            GEOMETRY.transport_runtime_filter_closing_positions_per_peer,
-        ),
-        RpcTrafficClass::Retired => {
-            unreachable!("validated incoming keys exclude retired traffic")
+// A Coordinator may reconnect before its old generation has begun
+// closing. The steady pool size is not an authenticated socket limit.
+// Exchange and RuntimeFilter retain their independent peer contracts.
+fn live_limit(key: RpcIncomingKey) -> Option<usize> {
+    match key.traffic() {
+        RpcTrafficClass::Coordinator(_) => None,
+        RpcTrafficClass::Exchange => {
+            Some(GEOMETRY.transport_exchange_connections_per_peer as usize)
         }
-    };
-    (live as usize, closing as usize)
+        RpcTrafficClass::RuntimeFilter => {
+            Some(GEOMETRY.transport_runtime_filter_connections_per_peer as usize)
+        }
+        RpcTrafficClass::Retired => unreachable!("retired key"),
+    }
+}
+
+fn closing_positions(key: RpcIncomingKey) -> usize {
+    (match key.traffic() {
+        RpcTrafficClass::Coordinator(_) => GEOMETRY.transport_closing_positions_per_lane,
+        RpcTrafficClass::Exchange => GEOMETRY.transport_exchange_closing_positions_per_peer,
+        RpcTrafficClass::RuntimeFilter => {
+            GEOMETRY.transport_runtime_filter_closing_positions_per_peer
+        }
+        RpcTrafficClass::Retired => unreachable!("retired key"),
+    }) as usize
 }
 
 impl State {
@@ -216,14 +195,12 @@ impl State {
 }
 
 impl RpcIncomingKeyCapacity {
-    /// One fixed row table per role process.
-    pub(crate) fn new() -> io::Result<Self> {
-        let result = Self {
-            state: Mutex::new(State {
-                rows: [Row::VACANT; ROWS],
-            }),
-        };
-        Ok(result)
+    /// Each row represents an already admitted physical connection. Allocate
+    /// on demand and reuse slots only after the last socket alias exits.
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(State { rows: Vec::new() }),
+        }
     }
     fn lock(&self) -> io::Result<MutexGuard<'_, State>> {
         self.state
@@ -235,15 +212,23 @@ impl RpcIncomingKeyCapacity {
     pub(crate) fn claim(&self, key: RpcIncomingKey) -> io::Result<RpcIncomingKeySlot> {
         let mut state = self.lock()?;
         if !state.admits_peer(key)
-            || state.count(key, &[Phase::Live, Phase::RetiringLive]) >= limits(key).0
+            || live_limit(key)
+                .is_some_and(|limit| state.count(key, &[Phase::Live, Phase::RetiringLive]) >= limit)
         {
             return Err(full());
         }
-        let index = state
+        let index = match state
             .rows
             .iter()
             .position(|row| row.phase == Phase::Vacant && row.generation != u64::MAX)
-            .ok_or_else(full)?;
+        {
+            Some(index) => index,
+            None => {
+                state.rows.try_reserve(1).map_err(io::Error::other)?;
+                state.rows.push(Row::VACANT);
+                state.rows.len() - 1
+            }
+        };
         let generation = state.rows[index]
             .generation
             .checked_add(1)
@@ -266,11 +251,12 @@ impl RpcIncomingKeyCapacity {
             Phase::Vacant => return Err(invalid()),
         }
         let key = row.key.ok_or_else(invalid)?;
-        state.rows[token.index].phase = if state.count(key, &[Phase::Closing]) < limits(key).1 {
-            Phase::Closing
-        } else {
-            Phase::RetiringLive
-        };
+        state.rows[token.index].phase =
+            if state.count(key, &[Phase::Closing]) < closing_positions(key) {
+                Phase::Closing
+            } else {
+                Phase::RetiringLive
+            };
         Ok(())
     }
     /// Call only after the exact physical generation's last original alias
@@ -285,238 +271,4 @@ impl RpcIncomingKeyCapacity {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
-    use RpcEndpointDomain::{WorkerControl, WorkerData};
-    use RpcTrafficClass::{Coordinator, Exchange, Retired, RuntimeFilter};
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-
-    fn peer(coordinator: bool, suffix: u8) -> RpcProcessIdentity {
-        let mut bytes = [0; 16];
-        bytes[6] = 0x70;
-        bytes[8] = 0x80;
-        bytes[15] = suffix;
-        if coordinator {
-            RpcProcessIdentity::Coordinator(CoordinatorProcessId::try_from_bytes(bytes).unwrap())
-        } else {
-            RpcProcessIdentity::Worker(WorkerProcessId::try_from_bytes(bytes).unwrap())
-        }
-    }
-    fn key(coordinator: bool, suffix: u8, traffic: RpcTrafficClass) -> RpcIncomingKey {
-        let endpoint = match traffic {
-            Coordinator(LifecycleControl) => WorkerControl,
-            _ => WorkerData,
-        };
-        RpcIncomingKey::new(peer(coordinator, suffix), endpoint, traffic).unwrap()
-    }
-    fn blocked<T: std::fmt::Debug>(result: io::Result<T>) {
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
-    }
-
-    #[test]
-    fn finite_embedded_layout_and_all_exact_live_quotas() {
-        assert_eq!(ROWS, 190);
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        for (traffic, expected) in [
-            (Coordinator(ResultData), 4),
-            (Coordinator(Submission), 2),
-            (Coordinator(Observation), 4),
-            (Coordinator(LifecycleControl), 1),
-        ] {
-            let exact = key(true, 1, traffic);
-            assert_eq!(limits(exact), (expected, 1));
-            for _ in 0..expected {
-                capacity.claim(exact).unwrap();
-            }
-            blocked(capacity.claim(exact));
-        }
-        for (traffic, expected) in [(Exchange, 2), (RuntimeFilter, 1)] {
-            let exact = key(false, 1, traffic);
-            assert_eq!(limits(exact), (expected, 1));
-            for _ in 0..expected {
-                capacity.claim(exact).unwrap();
-            }
-            blocked(capacity.claim(exact));
-        }
-    }
-
-    #[test]
-    fn role_and_endpoint_follow_the_actual_manifest() {
-        for contract in RPC_METHODS {
-            let coordinator = contract.direction == RpcDirection::CoordinatorToWorker;
-            let result =
-                RpcIncomingKey::new(peer(coordinator, 1), contract.endpoint, contract.traffic);
-            assert_eq!(result.is_ok(), contract.traffic != Retired);
-            assert_eq!(
-                RpcIncomingKey::new(peer(!coordinator, 1), contract.endpoint, contract.traffic)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidInput
-            );
-        }
-        for (front, endpoint, traffic) in [
-            (true, WorkerData, Coordinator(LifecycleControl)),
-            (true, WorkerControl, Coordinator(ResultData)),
-            (false, WorkerControl, Exchange),
-        ] {
-            assert_eq!(
-                RpcIncomingKey::new(peer(front, 1), endpoint, traffic)
-                    .unwrap_err()
-                    .kind(),
-                io::ErrorKind::InvalidInput
-            );
-        }
-        let exact = key(true, 1, Coordinator(Observation));
-        assert_eq!(exact.peer(), peer(true, 1));
-        assert_eq!(exact.endpoint(), WorkerData);
-        assert_eq!(exact.traffic(), Coordinator(Observation));
-        assert_ne!(exact, key(true, 2, Coordinator(Observation)));
-        assert_ne!(exact, key(true, 1, Coordinator(ResultData)));
-        assert_ne!(peer(true, 1), peer(false, 1));
-    }
-
-    #[test]
-    fn closing_alias_and_full_closing_never_fake_physical_exit() {
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        let exact = key(false, 1, RuntimeFilter);
-        let closing = capacity.claim(exact).unwrap();
-        capacity.retire(closing).unwrap();
-        let retiring = capacity.claim(exact).unwrap();
-        capacity.retire(retiring).unwrap();
-        capacity.retire(retiring).unwrap();
-        assert_eq!(
-            capacity.lock().unwrap().rows[retiring.index].phase,
-            Phase::RetiringLive
-        );
-        blocked(capacity.claim(exact));
-        capacity.exit(closing).unwrap();
-        blocked(capacity.claim(exact));
-        capacity.exit(retiring).unwrap();
-        capacity.claim(exact).unwrap();
-    }
-
-    #[test]
-    fn identity_limits_aggregate_all_lanes_and_include_closing() {
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        let first = capacity
-            .claim(key(true, 1, Coordinator(ResultData)))
-            .unwrap();
-        capacity
-            .claim(key(true, 2, Coordinator(LifecycleControl)))
-            .unwrap();
-        capacity
-            .claim(key(true, 1, Coordinator(Observation)))
-            .unwrap();
-        capacity.retire(first).unwrap();
-        blocked(capacity.claim(key(true, 3, Coordinator(Submission))));
-        capacity.exit(first).unwrap();
-        blocked(capacity.claim(key(true, 3, Coordinator(Submission))));
-        let backends: [_; BACKENDS] = std::array::from_fn(|index| {
-            capacity
-                .claim(key(
-                    false,
-                    (index + 1) as u8,
-                    if index % 2 == 0 {
-                        Exchange
-                    } else {
-                        RuntimeFilter
-                    },
-                ))
-                .unwrap()
-        });
-        capacity.retire(backends[1]).unwrap();
-        blocked(capacity.claim(key(false, 33, Exchange)));
-        capacity.exit(backends[1]).unwrap();
-    }
-
-    #[test]
-    fn closing_alone_retains_the_peer_until_actual_exit() {
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        let first = capacity
-            .claim(key(true, 1, Coordinator(LifecycleControl)))
-            .unwrap();
-        capacity
-            .claim(key(true, 2, Coordinator(LifecycleControl)))
-            .unwrap();
-        capacity.retire(first).unwrap();
-        blocked(capacity.claim(key(true, 3, Coordinator(LifecycleControl))));
-        capacity.exit(first).unwrap();
-        capacity
-            .claim(key(true, 3, Coordinator(LifecycleControl)))
-            .unwrap();
-    }
-
-    #[test]
-    fn every_fixed_row_can_be_resident_without_growth() {
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        let fill = |exact| {
-            let closing = capacity.claim(exact).unwrap();
-            capacity.retire(closing).unwrap();
-            for _ in 0..limits(exact).0 {
-                capacity.claim(exact).unwrap();
-            }
-        };
-        for p in 1..=COORDINATORS as u8 {
-            for lane in [ResultData, Submission, Observation, LifecycleControl] {
-                fill(key(true, p, Coordinator(lane)));
-            }
-        }
-        for p in 1..=BACKENDS as u8 {
-            for traffic in [Exchange, RuntimeFilter] {
-                fill(key(false, p, traffic));
-            }
-        }
-        assert_eq!(
-            capacity
-                .lock()
-                .unwrap()
-                .rows
-                .iter()
-                .filter(|row| row.phase != Phase::Vacant)
-                .count(),
-            ROWS
-        );
-        blocked(capacity.claim(key(false, 1, Exchange)));
-    }
-
-    #[test]
-    fn stale_generation_cannot_retire_or_exit_a_replacement() {
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        let old = capacity.claim(key(false, 1, Exchange)).unwrap();
-        capacity.exit(old).unwrap();
-        let new = capacity.claim(key(false, 2, Exchange)).unwrap();
-        assert_eq!(old.index, new.index);
-        assert!(new.generation > old.generation);
-        for result in [capacity.retire(old), capacity.exit(old)] {
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);
-        }
-        assert_eq!(
-            capacity.lock().unwrap().rows[new.index].key,
-            Some(key(false, 2, Exchange))
-        );
-        let forged = RpcIncomingKeySlot {
-            index: usize::MAX,
-            generation: new.generation,
-        };
-        assert_eq!(
-            capacity.exit(forged).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-    }
-
-    #[test]
-    fn generation_exhaustion_never_wraps_or_reuses_an_old_token() {
-        let capacity = RpcIncomingKeyCapacity::new().unwrap();
-        for row in &mut capacity.lock().unwrap().rows {
-            row.generation = u64::MAX;
-        }
-        blocked(capacity.claim(key(false, 1, Exchange)));
-        capacity.lock().unwrap().rows[7].generation = u64::MAX - 1;
-        let last = capacity.claim(key(false, 1, Exchange)).unwrap();
-        assert_eq!(last.index, 7);
-        assert_eq!(last.generation, u64::MAX);
-        capacity.exit(last).unwrap();
-        blocked(capacity.claim(key(false, 1, Exchange)));
-    }
-}
+mod tests;

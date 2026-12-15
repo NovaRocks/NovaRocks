@@ -30,7 +30,7 @@ use crate::{
         apply_send_owner::ApplySendPort,
         task_transport::wire::{self, AckAddress, SentOperation},
         transport::Client,
-        transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
+        transport_capacity::RpcTransportCapacity,
     },
     task_execution::{
         host::custody::TransportJoinRegistration, host::failure_lifecycle::LifecycleStarts,
@@ -53,7 +53,6 @@ use std::{any::Any, sync::Arc};
 /// request/reply backing; it is not inferred from encoded byte estimates.
 pub(crate) struct BoundSend {
     pub(crate) backend: novarocks_cluster_types::WorkerProcessId,
-    pub(crate) control_progress: bool,
     pub(crate) scope_generation: Generation,
     pub(crate) ledger: RuntimeLedger,
     pub(crate) scope: ScopeHandle,
@@ -76,6 +75,145 @@ pub(crate) struct SendJob {
     pub(crate) leg: TransportLeg,
     pub(crate) registration: TransportJoinRegistration,
     pub(crate) bound: Box<BoundSend>,
+}
+
+/// The active operation owns the request, response and actual transport exit.
+/// Only ordinary work has a queue window, encoding grant and Apply row.
+pub(crate) struct ControlSend {
+    pub(super) operations: Vec<crate::task_execution::intent::OperationIntent>,
+    pub(super) keys: Arc<[super::queue_input::SendKey]>,
+    pub(super) transport: novarocks_rpc_codec::TransportBudget,
+    pub(super) client: Client,
+    pub(super) reports: SendReports,
+    pub(super) clock: Arc<dyn MonotonicClock>,
+    pub(super) lifecycle: Option<LifecycleStarts>,
+    pub(super) generation: Generation,
+    pub(super) deadline: tokio::time::Instant,
+}
+enum ControlFailure {
+    Encoding(String),
+    Channel(crate::rpc::transport::ChannelAcquisitionError),
+}
+impl ControlSend {
+    pub(super) async fn run(self, leg: TransportLeg) {
+        let TransportLeg {
+            exit,
+            handoff,
+            panic,
+            result,
+        } = leg;
+        let generation = self.generation;
+        let running = GatedWork::new(exit, (), handoff, panic).run(
+            generation,
+            self.prepare(),
+            |(), (send, ready)| send.dispatch(ready),
+        );
+        result.body_finished(match running.await {
+            Ok(GatedOutcome::Completed(outcome)) => outcome,
+            Ok(GatedOutcome::NotStarted(reason)) => BodyOutcome::Unused(reason),
+            Err(error) => BodyOutcome::RawFailure(Box::new(error)),
+        });
+    }
+
+    async fn prepare(
+        self,
+    ) -> (
+        Self,
+        Result<
+            (
+                wire::EncodedMethodRequest,
+                crate::rpc::task_transport::RpcCallSource,
+            ),
+            ControlFailure,
+        >,
+    ) {
+        let prepared = async {
+            let encoded = self
+                .operations
+                .iter()
+                .map(|intent| wire::encode_operation(intent).map(|operation| (true, operation)))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| ControlFailure::Encoding(error.to_string()))?;
+            let mut requests = wire::encode_method_batches(encoded, self.transport)
+                .map_err(|error| ControlFailure::Encoding(error.to_string()))?;
+            if requests.len() != 1
+                || requests[0].request.response_max_bytes()
+                    != self
+                        .client
+                        .method_message_limits(wire::apply_method(true))
+                        .1 as u64
+            {
+                return Err(ControlFailure::Encoding(
+                    "control batch does not match its frozen method".into(),
+                ));
+            }
+            let request = requests.pop().expect("same control method run");
+            let (call, acquired) = self
+                .client
+                .ready_call(self.operations[0].method(), self.deadline)
+                .await
+                .map_err(ControlFailure::Channel)?;
+            Ok((
+                request.request,
+                crate::rpc::task_transport::RpcCallSource::Warm { call, acquired },
+            ))
+        }
+        .await;
+        (self, prepared)
+    }
+
+    async fn dispatch(
+        self,
+        ready: Result<
+            (
+                wire::EncodedMethodRequest,
+                crate::rpc::task_transport::RpcCallSource,
+            ),
+            ControlFailure,
+        >,
+    ) -> BodyOutcome {
+        let pending = self
+            .operations
+            .iter()
+            .zip(self.keys.iter())
+            .map(|(intent, key)| PendingReceipt {
+                key: *key,
+                sent: sent(intent),
+            })
+            .collect::<Vec<_>>();
+        let (request, call) = match ready {
+            Ok(ready) => ready,
+            Err(ControlFailure::Encoding(detail)) => {
+                tracing::warn!(%detail,"control operation cannot be encoded");
+                for item in pending {
+                    local_refusal(&self.reports, item, OperationOutcome::InvalidStateOrRequest);
+                }
+                return BodyOutcome::ReceiptsRecorded;
+            }
+            Err(ControlFailure::Channel(error)) => {
+                let mut receipts = AcceptedReceipts::control(pending, self.reports);
+                receipts.uniform(super::execute::classify_channel_error(&error));
+                return BodyOutcome::ReceiptsRecorded;
+            }
+        };
+        let mut receipts = AcceptedReceipts::control(pending, self.reports);
+        if let Err(dispatch) = super::execute::send_operations_in(
+            &self.client,
+            request,
+            self.deadline,
+            &mut receipts,
+            self.clock.as_ref(),
+            self.lifecycle.as_ref(),
+            &mut Some(call),
+            &mut None,
+            None,
+        )
+        .await
+        {
+            receipts.uniform(dispatch);
+        }
+        BodyOutcome::ReceiptsRecorded
+    }
 }
 struct Captures {
     operations: Vec<crate::task_execution::intent::OperationIntent>,
@@ -136,7 +274,6 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
     } = leg;
     let BoundSend {
         backend,
-        control_progress,
         scope_generation,
         ledger,
         scope,
@@ -155,22 +292,27 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         deadline,
         original_captures,
     } = *bound;
-    let lane = if control_progress {
-        TransportCapacityLane::Control
-    } else {
-        TransportCapacityLane::Ordinary
-    };
+
     let first = resolved
         .operations
         .first()
         .expect("Source binds a nonempty exact original batch");
     let method = first.method();
+    let request_end = tokio::time::Instant::now() + first.backend_run_key().1;
+    let deadline = Some(deadline.map_or(request_end, |limit| limit.min(request_end)));
     assert_eq!(resolved.operations.len(), resolved.queued_inputs.len());
     assert_eq!(resolved.operations.len(), resolved.keys.len());
     let parent = queue.parent_reservation();
     assert!(queue.matches_send(&registration, &resolved.keys));
     let client_for_pre = client.clone();
     let pre = prepare_input(PreparationInput {
+        #[cfg(novarocks_dev_controls)]
+        create: resolved.operations.iter().find_map(|intent| match intent {
+            crate::task_execution::intent::OperationIntent::CreateTask(request) => {
+                Some((request.identity(), intent.operation_id()))
+            }
+            _ => None,
+        }),
         authority,
         original_quote,
         ledger,
@@ -179,7 +321,6 @@ pub(crate) fn run(job: SendJob) -> impl std::future::Future<Output = ()> {
         scope_generation,
         layout,
         backend,
-        lane,
         encoding_bytes: encoding.protobuf_bytes(),
         method,
         client: client_for_pre,
@@ -316,7 +457,9 @@ async fn encode_and_send(
             .expect("same accepted original action source"),
     );
     let mut receipts = AcceptedReceipts::new(pending, publisher, captures.reports.clone());
-    if !receipts.freeze_dispatch(expires).await {
+    if receipts.dispatch_rejected() {
+        receipts
+            .uniform(crate::task_execution::operation::OperationDispatchResult::NonWorkerRejected);
         return BodyOutcome::ReceiptsRecorded;
     }
     let original_count = match &request.request {
@@ -338,7 +481,7 @@ async fn encode_and_send(
         captures.lifecycle.as_ref(),
         &mut ready.call,
         &mut action_tail,
-        reply_plan,
+        Some(reply_plan),
     )
     .await;
     if let Err(dispatch) = result {
@@ -348,6 +491,11 @@ async fn encode_and_send(
 }
 
 struct PreparationInput {
+    #[cfg(novarocks_dev_controls)]
+    create: Option<(
+        novarocks_execution_types::TaskIdentity,
+        novarocks_execution_types::TaskOperationId,
+    )>,
     authority: RpcAsyncActionAuthority,
     original_quote: RpcAsyncActionQuote,
     ledger: RuntimeLedger,
@@ -356,7 +504,6 @@ struct PreparationInput {
     scope_generation: Generation,
     layout: RpcTransportCapacity,
     backend: novarocks_cluster_types::WorkerProcessId,
-    lane: TransportCapacityLane,
     encoding_bytes: usize,
     method: novarocks_rpc_codec::rpc::RpcMethod,
     client: Client,
@@ -378,7 +525,17 @@ async fn prepare_input(
             .all(|(index, (loan, key))| loan.matches_send(&input.registration, index, *key)),
         "original send owns every exact loan"
     );
-    match PrepareSend::new(
+    #[cfg(novarocks_dev_controls)]
+    if let Some((identity, operation)) = input.create
+        && let Some(control) = input.client.control_rpc()
+        && control.refuse_create(identity, operation)
+    {
+        return Err(super::prepare::PreparationFailure::WorkloadAdmission(
+            novarocks_workload_control::WorkError::RpcAdmissionConflict,
+        ));
+    }
+    let client = input.client.clone();
+    let mut ready = match PrepareSend::new(
         &input.authority,
         input.original_quote,
         input.ledger,
@@ -387,7 +544,6 @@ async fn prepare_input(
         input.scope_generation,
         input.layout,
         input.backend,
-        input.lane,
         input.encoding_bytes,
         input.method,
         input.client,
@@ -406,7 +562,24 @@ async fn prepare_input(
             None => preparation.await,
         },
         Err(error) => Err(error),
-    }
+    }?;
+    let deadline = input
+        .deadline
+        .expect("deadline fixed before selecting a channel");
+    let channel = ready.call.take().expect("selected physical channel");
+    ready.call = Some(
+        super::execute::ready_source(&client, input.method, deadline, channel)
+            .await
+            .map_err(super::prepare::PreparationFailure::Channel)?,
+    );
+    // The dispatch author records any refusal on the same original backing.
+    let _ = ready
+        .publisher
+        .as_ref()
+        .expect("ordinary publisher")
+        .freeze_dispatch(deadline)
+        .await;
+    Ok(ready)
 }
 async fn execute_prepared(
     captures: Captures,
@@ -422,7 +595,6 @@ async fn execute_prepared(
             );
         }
     };
-    captures.reports.send_started(captures.clock.now());
     let guard = match ready.row.take_encoding() {
         Ok(guard) => guard,
         Err(error) => return BodyOutcome::LocalFailure(error),

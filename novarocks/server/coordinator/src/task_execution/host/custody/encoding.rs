@@ -17,8 +17,7 @@
 
 use super::{CustodyError, TransportJoinRegistration, TransportRegistrationState};
 use crate::{
-    rpc::transport_capacity::{RpcTransportCapacity, TransportCapacityLane},
-    task_execution::host::transport::EncodingWindow,
+    rpc::transport_capacity::RpcTransportCapacity, task_execution::host::transport::EncodingWindow,
 };
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
@@ -79,7 +78,7 @@ pub(crate) struct EncodingJob {
 pub(crate) struct EncodingBinding {
     pub(crate) layout: RpcTransportCapacity,
     pub(crate) backend: WorkerProcessId,
-    pub(crate) lane: TransportCapacityLane,
+
     pub(crate) quoted_bytes: usize,
 }
 impl TransportJoinRegistration {
@@ -97,17 +96,11 @@ impl TransportJoinRegistration {
             *record.state.lock().unwrap_or_else(|error| error.into_inner()),
             TransportRegistrationState::Attached(_, id) if id == guard.reservation_id()
         ));
-        let kind = if binding.lane == TransportCapacityLane::Control {
-            WorkKind::Settlement
-        } else {
-            WorkKind::Business
-        };
-        let (work, mut capacity) = guard.bind(kind)?;
+        let (work, mut capacity) = guard.bind(WorkKind::Business)?;
         let window = EncodingWindow::split(
             &mut capacity,
             binding.layout,
             binding.backend,
-            binding.lane,
             binding.quoted_bytes,
         )
         .expect("the original child reserves the exact encoding window");

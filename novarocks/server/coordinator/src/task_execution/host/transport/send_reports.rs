@@ -282,16 +282,19 @@ impl SendReports {
         failure: PreparationFailure,
     ) -> BodyOutcome {
         assert_eq!(operations.len(), keys.len());
-        // Preserve an original Workload Control stop in every paid receipt.
+        // Preserve an original Workload Control refusal in every paid receipt.
         // Only workload admission can identify an already released authority.
         // A missing physical row or claim still requires infrastructure custody.
-        let stopped = match (self, &failure) {
-            (
-                Self::Actor(_),
-                PreparationFailure::WorkloadAdmission(
-                    original @ (WorkError::Released | WorkError::Cancelled(_)),
-                )
-                | PreparationFailure::Governance(original @ WorkError::Cancelled(_)),
+        let stopped = match &failure {
+            PreparationFailure::WorkloadAdmission(original)
+                if super::queue_input::is_local_rpc_refusal(original) =>
+            {
+                Some(original)
+            }
+            PreparationFailure::Governance(
+                original @ (WorkError::Cancelled(_)
+                | WorkError::RpcAdmissionConflict
+                | WorkError::CapacityWaitTimeout),
             ) => Some(original),
             _ => None,
         };
@@ -319,7 +322,7 @@ impl SendReports {
             };
             self.record_ack(key, acknowledgement);
         }
-        // Both typed actor paths recorded every exact original receipt.
+        // Typed refusal and actor channel paths recorded every exact original receipt.
         // All other failures retain their original raw custody. Source still
         // waits for actual Join/result/header retirement for every generation.
         if channel_dispatch.is_some() || stopped.is_some() {
@@ -709,7 +712,7 @@ mod tests {
     #[test]
     fn retryable_channel_preparation_reports_unknown_for_the_original_abort() {
         use crate::rpc::transport::ChannelAcquisitionError;
-        assert_original_abort_preparation_refusal(
+        assert_original_preparation_refusal(
             PreparationFailure::Channel(ChannelAcquisitionError::retryable_network(
                 "original channel was unavailable",
             )),
@@ -723,7 +726,7 @@ mod tests {
     fn released_workload_admission_reports_the_original_stop() {
         use crate::rpc::apply_send_owner::RpcOfferRefusal;
 
-        assert_original_abort_preparation_refusal(
+        assert_original_preparation_refusal(
             RpcOfferRefusal::Workload(WorkError::Released).into(),
             OperationDispatchResult::NonWorkerRejected,
             Some(WorkError::Released),
@@ -732,10 +735,33 @@ mod tests {
     }
 
     #[test]
+    fn original_admission_refusals_have_one_receipt_and_no_duplicate_raw_failure() {
+        for error in [
+            WorkError::RpcAdmissionConflict,
+            WorkError::Closed,
+            WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
+            WorkError::CapacityWaitTimeout,
+        ] {
+            assert_original_preparation_refusal(
+                PreparationFailure::WorkloadAdmission(error.clone()),
+                OperationDispatchResult::NonWorkerRejected,
+                Some(error),
+                true,
+            );
+        }
+        assert_original_preparation_refusal(
+            PreparationFailure::WorkloadAdmission(WorkError::Conflict),
+            OperationDispatchResult::NonWorkerRejected,
+            None,
+            false,
+        );
+    }
+
+    #[test]
     fn released_physical_preparation_retains_raw_failure_custody() {
         use crate::rpc::apply_send_owner::RpcOfferRefusal;
 
-        assert_original_abort_preparation_refusal(
+        assert_original_preparation_refusal(
             RpcOfferRefusal::ApplyRow(WorkError::Released).into(),
             OperationDispatchResult::NonWorkerRejected,
             None,
@@ -743,14 +769,17 @@ mod tests {
         );
     }
 
-    fn assert_original_abort_preparation_refusal(
+    fn assert_original_preparation_refusal(
         failure: PreparationFailure,
         expected_dispatch: OperationDispatchResult,
         expected_workload: Option<WorkError>,
         receipts_recorded: bool,
     ) {
         use novarocks_attempt::input::{LocalDispatchResult, OperationReplyResult};
-        use novarocks_execution_types::{AbortCause, AbortParticipation};
+        use novarocks_execution_types::{
+            AbortCause, AbortParticipation, AcquireParticipationAdmissionTicket,
+            AdmissionEpochCapability, LeaseValidFor,
+        };
 
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let generation = Generation::new(1).unwrap();
@@ -777,14 +806,45 @@ mod tests {
             operation: novarocks_execution_types::testkit::task_operation_id(),
             generation: SendGeneration::new(effect),
         };
-        let abort = OperationIntent::AbortParticipation(AbortParticipation::new(
-            key.operation,
-            participation,
-            AbortCause::QueryFailed,
-        ));
+        let intent = if matches!(&failure, PreparationFailure::WorkloadAdmission(_)) {
+            OperationIntent::AcquireParticipationAdmissionTicket(
+                AcquireParticipationAdmissionTicket::new(
+                    key.operation,
+                    participation,
+                    LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
+                    AdmissionEpochCapability::try_from_bytes([1; 16]).unwrap(),
+                ),
+            )
+        } else {
+            OperationIntent::AbortParticipation(AbortParticipation::new(
+                key.operation,
+                participation,
+                AbortCause::QueryFailed,
+            ))
+        };
+        if let Some(expected) = &expected_workload {
+            let single = Arc::new(SingleSendReply {
+                key,
+                kind: intent.kind(),
+                value: Mutex::new(None),
+                outcome: Mutex::new(None),
+            });
+            let reports = SendReports::Single(Arc::clone(&single));
+            assert!(matches!(
+                reports.preparation_failed(
+                    std::slice::from_ref(&intent),
+                    &[key],
+                    PreparationFailure::WorkloadAdmission(expected.clone())
+                ),
+                BodyOutcome::ReceiptsRecorded
+            ));
+            let receipt = single.value.lock().unwrap().take().unwrap();
+            assert_eq!(receipt.governance_failure(), Some(expected));
+            assert_eq!(receipt.worker_outcome(), None);
+        }
         let failures = FailureRecords::default();
         let report = SendMemberReport::new(
-            inbox.reserve_backend_receipt(&work, key, abort.kind()),
+            inbox.reserve_backend_receipt(&work, key, intent.kind()),
             None,
             Arc::clone(&failures),
             None,
@@ -799,12 +859,15 @@ mod tests {
         let reports = SendReports::Actor(Arc::clone(&original));
         match (
             receipts_recorded,
-            reports.preparation_failed(&[abort], &[key], failure),
+            reports.preparation_failed(&[intent], &[key], failure),
         ) {
             (true, BodyOutcome::ReceiptsRecorded) => {}
             (false, BodyOutcome::RawFailure(original)) => assert!(matches!(
                 original.downcast_ref::<PreparationFailure>(),
-                Some(PreparationFailure::Governance(WorkError::Released))
+                Some(
+                    PreparationFailure::Governance(WorkError::Released)
+                        | PreparationFailure::WorkloadAdmission(WorkError::Conflict)
+                )
             )),
             _ => panic!("the original preparation outcome was misclassified"),
         }

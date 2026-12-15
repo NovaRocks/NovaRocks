@@ -311,6 +311,7 @@ fn drive_dispatch_cut(budget: usize) -> (DispatchTrace, bool) {
         LeaseValidFor::new(Duration::from_secs(30)).unwrap()
     );
     assert_eq!((*material, *queued_bytes), (PayloadRef(id(90)), 256));
+    let reservation = reservation.expect("ordinary Establish reservation");
     assert_eq!(reservation, ReservationToken(id(50)));
     let send = (*envelope, send.queued_inputs[0], reservation);
 
@@ -1820,19 +1821,17 @@ fn original_normal_drain_and_backpressure_permutations() {
     let mut delivered = 0;
     for events in &traces {
         let mut trace = DrainTrace::new();
-        let mut available = false;
         for event in events {
             match event {
                 Event::AuthorizeClose | Event::DuplicateAuthorization => trace.authorize_close(),
                 Event::QueueAvailable => {
-                    available = true;
                     trace.transport.blocked_update = None;
                 }
                 Event::NormalDrain => trace.core.execution.begin_normal_drain(),
             }
             trace.pump();
-            if !available {
-                assert!(trace.closes.is_empty(), "{events:?}");
+            if matches!(event, Event::AuthorizeClose | Event::DuplicateAuthorization) {
+                assert_eq!(trace.closes.get(&trace.middle[0]), Some(&1), "{events:?}");
             }
         }
         assert_eq!(
@@ -1841,9 +1840,8 @@ fn original_normal_drain_and_backpressure_permutations() {
             "{events:?}"
         );
         assert_eq!(
-            trace.transport.refused > 0,
-            !matches!(events[0], Event::QueueAvailable),
-            "{events:?}: a close preceding capacity must face real dispatch refusal"
+            trace.transport.refused, 0,
+            "{events:?}: a pure close must not claim the blocked Update lane"
         );
         delivered += trace.closes.values().sum::<usize>();
     }

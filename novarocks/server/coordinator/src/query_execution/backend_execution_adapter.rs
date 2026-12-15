@@ -701,6 +701,9 @@ async fn acquire_replacement_admissions(
                 if let Some(stop) = sent.stopped {
                     return Err(replacement_send_stopped(stop));
                 }
+                if let Some(receipt) = receipt {
+                    check_replacement_admission(receipt)?;
+                }
                 if receipt.is_some_and(|ack| ack.worker_outcome.is_some())
                     || sent.original.rejected_attachment.is_some()
                 {
@@ -766,6 +769,17 @@ async fn acquire_replacement_admissions(
     }
     result?;
     Ok(admissions.finish())
+}
+
+fn check_replacement_admission(
+    receipt: &crate::task_execution::host::replacement_client::ReplacementAdmissionReceipt,
+) -> Result<(), ReplacementQualificationFailure> {
+    if let Some(error) = &receipt.governance {
+        return Err(ReplacementQualificationFailure::DomainRefused(
+            error.failure_fact(),
+        ));
+    }
+    Ok(())
 }
 
 fn replacement_send_stopped(stop: ReplacementSendStop) -> ReplacementQualificationFailure {
@@ -938,7 +952,9 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>,
         >,
         split_open_control: Option<Arc<crate::test_session::split_open::SplitOpenControl>>,
+        control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
     ) -> Self {
+        self.data_runtime.control_rpc = control_rpc;
         self.split_open_control = split_open_control;
         self.statement_observation = statement_observation;
         self.test_controls = Some(controls);
@@ -2440,6 +2456,15 @@ impl ProductionManifestAttemptProjection {
             .cloned();
         let initializing = self.pending_initializer.as_mut().unwrap();
         #[cfg(novarocks_dev_controls)]
+        if let Some(control) = &self.runtime.data_runtime.control_rpc
+            && let Some(nomination) = self
+                .split_open_observation
+                .as_ref()
+                .and_then(|owner| owner.nomination_for_exact_execution(execution))
+        {
+            control.bind(execution, &nomination);
+        }
+        #[cfg(novarocks_dev_controls)]
         if let Some(grant) = self
             .runtime
             .split_open_control
@@ -2660,10 +2685,13 @@ impl ProductionManifestAttemptProjection {
             .source_cohort
             .borrowed()
             .map_err(|error| projection_message(error.to_string()))?;
+        let result_runtime = self.runtime.data_runtime.clone();
+        #[cfg(novarocks_dev_controls)]
+        let result_runtime = result_runtime.for_observation(execution);
         let result_transport = Arc::new(
             RpcTaskResultTransport::new(
                 inputs.backends.clone(),
-                self.runtime.data_runtime.clone(),
+                result_runtime,
                 TaskReadGrace::new(
                     self.runtime
                         .transport_budget()
@@ -3533,6 +3561,29 @@ fn attempt_runtime_failure(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn replacement_acquire_stops_on_the_original_local_refusal_without_a_raw_failure() {
+        use crate::task_execution::{
+            host::replacement_client::ReplacementAdmissionReceipt,
+            operation::OperationDispatchResult,
+        };
+        use novarocks_execution_types::failure::FailureProjection;
+        use novarocks_workload_control::WorkError;
+        let original = WorkError::RpcAdmissionConflict;
+        let receipt = ReplacementAdmissionReceipt {
+            dispatch: OperationDispatchResult::NonWorkerRejected,
+            worker_outcome: None,
+            ticket: None,
+            governance: Some(original.clone()),
+        };
+        assert_eq!(
+            super::check_replacement_admission(&receipt),
+            Err(super::ReplacementQualificationFailure::DomainRefused(
+                original.failure_fact()
+            ))
+        );
+    }
+
     fn unit_activation_identity() -> novarocks_coordination_types::AttemptActivationIdentity {
         novarocks_coordination_types::AttemptActivationIdentity::from_parts(
             91,

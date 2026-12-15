@@ -321,7 +321,11 @@ impl QueryTaskExecution {
         );
         Ok(AttemptEffect {
             id: effect,
-            class: EffectClass::Business,
+            class: if intent.requires_control_progress() {
+                EffectClass::Settlement
+            } else {
+                EffectClass::Business
+            },
             body: EffectBody::AdmitQueuedInput {
                 operation: intent,
                 generation,
@@ -593,8 +597,10 @@ impl QueryTaskExecution {
             return;
         }
         let kind = reply.kind();
-        if kind == OperationKind::AcquireParticipationAdmissionTicket
-            && reply.local_workload_refusal().is_some()
+        if matches!(
+            kind,
+            OperationKind::AcquireParticipationAdmissionTicket | OperationKind::UpdateParticipation
+        ) && reply.local_workload_refusal().is_some()
             && self.lifecycle_owner_tracks(target, kind, operation)
         {
             // The local refusal closes only this replay. Its earlier

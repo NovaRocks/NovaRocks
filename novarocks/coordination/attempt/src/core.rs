@@ -1112,7 +1112,6 @@ mod tests {
                     ordinary_request_max_bytes: 1_048_576,
                     control_request_max_bytes: 1_048_576,
                     ordinary_queued_max_bytes: 1_048_576,
-                    control_queued_max_bytes: 1_048_576,
                     max_query_backend_queued_operations: 1024,
                     max_query_backend_queued_bytes: 1_048_576,
                     max_backend_queued_operations: 4096,
@@ -5148,7 +5147,7 @@ mod tests {
     }
 
     #[test]
-    fn actor_abort_gets_exact_control_grant_and_owner_failed_never_closes_participation() {
+    fn actor_abort_uses_measured_control_input_and_owner_failed_never_closes_participation() {
         use crate::port_output::{AbortIssueSettlement, AttemptToLogicalBody};
         use crate::{
             AttemptCore,
@@ -5260,12 +5259,12 @@ mod tests {
                 EffectBody::AdmitQueuedInput {
                     operation: intent,
                     generation,
-                    lane: DispatchLane::Lifecycle,
+                    lane: DispatchLane::Control,
                     ..
                 },
         }) = admitted.effect
         else {
-            panic!("expected exact Abort WC admission");
+            panic!("expected exact Abort measurement");
         };
         assert_eq!(intent.operation_id(), operation);
         assert_eq!(admission, generation.admission_effect());
@@ -5275,7 +5274,7 @@ mod tests {
             Some(Ok(()))
         );
 
-        let grant = QueuedInputGrantRef::new(id(70), generation, 64);
+        let grant = QueuedInputGrantRef::control(generation, 64);
         step(
             &mut core,
             sources.transport,
@@ -5314,7 +5313,7 @@ mod tests {
         );
         assert!(matches!(sent.effect, Some(AttemptEffect {
             body: EffectBody::SendBatch { batch, .. }, class: crate::effect::EffectClass::Settlement, ..
-        }) if batch.queued_inputs.as_ref() == [grant]));
+        }) if batch.queued_inputs.as_ref() == [grant] && !grant.funded()));
         step(
             &mut core,
             sources.actor,

@@ -15,22 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Process-wide admission for Coordinator task-operation transport.
-//!
-//! Attempts keep their own fair dispatch queues. This owner protects their
-//! shared process resource from the moment an immutable operation is queued,
-//! through request encoding, until accepted RPC I/O settles. Admission is
-//! non-blocking and retains a control reserve, so an ordinary create/update
-//! burst cannot consume the capacity needed to cancel, abort, or release work.
-//! A refused caller keeps its exact carrier and registers one deduplicated
-//! readiness wake; no waiter task or future is spawned.
-//!
-//! The process item/byte ceiling is a transitional cumulative FE budget. The
-//! same owner's per-target window spans attempts, so one slow backend cannot
-//! retain the whole ordinary process window. Queue residence and the
-//! attempt-local dispatcher bounds remain distinct; neither is a message-format
-//! limit. A later resource owner may replace the cumulative ceiling without
-//! removing the control reserve or slow-target isolation.
+//! Test-only wire fixtures retain actual encoded operations until drop.
+//! The method selects a codec maximum. No control capacity is reserved.
+//! Production control delivery is exercised through the actor host.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -77,12 +64,8 @@ pub(crate) struct RpcTransportSupervisorBudget {
     max_items: usize,
     max_encoded_bytes: usize,
     // One target across all attempts, including accepted sends. Ordinary work
-    // uses this window; control may use one additional reserved batch.
     max_target_items: usize,
     max_target_retained_bytes: usize,
-    // Capacity kept available for the control lane under ordinary saturation.
-    reserved_control_items: usize,
-    reserved_control_bytes: usize,
     batch_target_encoded_bytes: usize,
     ordinary_request_max_bytes: usize,
     control_request_max_bytes: usize,
@@ -98,8 +81,6 @@ pub(crate) struct RpcTaskOperationCapacityFacts {
     pub(crate) process_retained_bytes: usize,
     pub(crate) target_items: usize,
     pub(crate) target_retained_bytes: usize,
-    pub(crate) control_reserved_items: usize,
-    pub(crate) control_reserved_bytes: usize,
     pub(crate) batch_target_encoded_bytes: usize,
     pub(crate) ordinary_request_max_bytes: usize,
     pub(crate) control_request_max_bytes: usize,
@@ -109,16 +90,11 @@ pub(crate) struct RpcTaskOperationCapacityFacts {
 impl RpcTransportSupervisorBudget {
     pub(crate) fn from_transport(transport: TransportBudget) -> Result<Self, String> {
         let windows = crate::task_execution::intent::RequestWindows::for_transport(transport)?;
-        let reserved_control_bytes = windows.control_reserved_bytes;
         let budget = Self {
             max_items: transport.max_backend_queued_operations(),
             max_encoded_bytes: transport.max_backend_queued_bytes(),
             max_target_items: transport.max_query_backend_queued_operations(),
             max_target_retained_bytes: transport.max_query_backend_queued_bytes(),
-            reserved_control_items: transport.max_batch_items(),
-            // During admission both the immutable operation payload and its
-            // encoded request are live. Reserve one maximum batch of each.
-            reserved_control_bytes,
             batch_target_encoded_bytes: transport.batch_target_encoded_bytes(),
             ordinary_request_max_bytes: windows.ordinary_request_max_bytes,
             control_request_max_bytes: windows.control_request_max_bytes,
@@ -130,25 +106,13 @@ impl RpcTransportSupervisorBudget {
     }
 
     fn validate(self) -> Result<(), String> {
-        let minimum_items = self
-            .reserved_control_items
-            .checked_mul(2)
-            .ok_or_else(|| "task transport item windows overflowed".to_owned())?;
         let ordinary = self
             .ordinary_queued_max_bytes
             .checked_add(self.ordinary_request_max_bytes)
             .ok_or_else(|| "task transport retained-byte windows overflowed".to_owned())?;
-        let minimum_bytes = self
-            .reserved_control_bytes
-            .checked_add(ordinary)
-            .ok_or_else(|| "task transport retained-byte windows overflowed".to_owned())?;
-        if minimum_items > self.max_items
-            || minimum_bytes > self.max_encoded_bytes
-            || ordinary > self.max_target_retained_bytes
-        {
+        if ordinary > self.max_encoded_bytes || ordinary > self.max_target_retained_bytes {
             return Err(
-                "task transport process bounds must fit one maximum ordinary batch and one maximum control batch"
-                    .to_owned(),
+                "task transport process bounds must fit one maximum ordinary batch".to_owned(),
             );
         }
         Ok(())
@@ -158,8 +122,8 @@ impl RpcTransportSupervisorBudget {
     pub(crate) fn new(
         max_items: usize,
         max_encoded_bytes: usize,
-        reserved_control_items: usize,
-        reserved_control_bytes: usize,
+        batch_items: usize,
+        request_window: usize,
         quoted_waiter_records: usize,
     ) -> Option<Self> {
         let budget = Self {
@@ -167,18 +131,17 @@ impl RpcTransportSupervisorBudget {
             max_encoded_bytes,
             max_target_items: max_items,
             max_target_retained_bytes: max_encoded_bytes,
-            reserved_control_items,
-            reserved_control_bytes,
-            batch_target_encoded_bytes: reserved_control_bytes / 2,
-            ordinary_request_max_bytes: reserved_control_bytes / 2,
-            control_request_max_bytes: reserved_control_bytes / 2,
-            ordinary_queued_max_bytes: reserved_control_bytes / 2,
+            batch_target_encoded_bytes: request_window / 2,
+            ordinary_request_max_bytes: request_window / 2,
+            control_request_max_bytes: request_window / 2,
+            ordinary_queued_max_bytes: request_window / 2,
             quoted_waiter_records,
         };
         if max_items == 0
             || max_encoded_bytes == 0
-            || reserved_control_items == 0
-            || reserved_control_bytes == 0
+            || batch_items == 0
+            || batch_items > max_items
+            || request_window == 0
             || quoted_waiter_records == 0
             || budget.validate().is_err()
         {
@@ -267,8 +230,6 @@ impl RpcTransportSupervisor {
             process_retained_bytes: budget.max_encoded_bytes,
             target_items: budget.max_target_items,
             target_retained_bytes: budget.max_target_retained_bytes,
-            control_reserved_items: budget.reserved_control_items,
-            control_reserved_bytes: budget.reserved_control_bytes,
             batch_target_encoded_bytes: budget.batch_target_encoded_bytes,
             ordinary_request_max_bytes: budget.ordinary_request_max_bytes,
             control_request_max_bytes: budget.control_request_max_bytes,
@@ -342,69 +303,29 @@ impl RpcTransportSupervisor {
         let target_state = state.by_target.get(&target);
         let target_items = target_state.map_or(0, |entry| entry.items);
         let target_bytes = target_state.map_or(0, |entry| entry.bytes);
-        let target_ordinary_items = target_state.map_or(0, |entry| entry.ordinary_items);
-        let target_ordinary_bytes = target_state.map_or(0, |entry| entry.ordinary_bytes);
-        let target_ordinary_queue_bytes =
-            target_state.map_or(0, |entry| entry.ordinary_queue_bytes);
-        let target_fits = target_items.saturating_add(items)
-            <= self
-                .inner
-                .budget
-                .max_target_items
-                .saturating_add(self.inner.budget.reserved_control_items)
+        let target_fits = target_items.saturating_add(items) <= self.inner.budget.max_target_items
             && target_bytes.saturating_add(queued_bytes)
+                <= self.inner.budget.max_target_retained_bytes
+            && target_state
+                .map_or(0, |entry| entry.ordinary_queue_bytes)
+                .saturating_add(queued_bytes)
                 <= self
                     .inner
                     .budget
                     .max_target_retained_bytes
-                    .saturating_add(self.inner.budget.reserved_control_bytes)
-            && (lane == RpcTransportLane::Control
-                || (target_ordinary_items.saturating_add(items)
-                    <= self.inner.budget.max_target_items
-                    && target_ordinary_bytes.saturating_add(queued_bytes)
-                        <= self.inner.budget.max_target_retained_bytes
-                    && target_ordinary_queue_bytes.saturating_add(queued_bytes)
-                        <= self
-                            .inner
-                            .budget
-                            .max_target_retained_bytes
-                            .saturating_sub(self.inner.budget.ordinary_request_max_bytes)));
-        let ordinary_window = self
-            .inner
-            .budget
-            .max_encoded_bytes
-            .saturating_sub(self.inner.budget.reserved_control_bytes);
-        let queue_window = match lane {
-            RpcTransportLane::Ordinary => ordinary_window,
-            RpcTransportLane::Control => self.inner.budget.reserved_control_bytes,
-        }
-        .saturating_sub(match lane {
-            RpcTransportLane::Ordinary => self.inner.budget.ordinary_request_max_bytes,
-            RpcTransportLane::Control => self.inner.budget.control_request_max_bytes,
-        });
-        let lane_queue_bytes = match lane {
-            RpcTransportLane::Ordinary => state.ordinary_queue_bytes,
-            RpcTransportLane::Control => state.control_queue_bytes,
-        };
-        let queue_fits = lane_queue_bytes.saturating_add(queued_bytes) <= queue_window;
-        let ordinary_fits = lane == RpcTransportLane::Control
-            || (state.ordinary_items.saturating_add(items)
-                <= self
-                    .inner
-                    .budget
-                    .max_items
-                    .saturating_sub(self.inner.budget.reserved_control_items)
-                && state
-                    .ordinary_queued_and_encoded_bytes
-                    .saturating_add(queued_bytes)
-                    <= self
-                        .inner
-                        .budget
-                        .max_encoded_bytes
-                        .saturating_sub(self.inner.budget.reserved_control_bytes));
+                    .saturating_sub(self.inner.budget.ordinary_request_max_bytes);
+        let queue_fits = state
+            .ordinary_queue_bytes
+            .saturating_add(state.control_queue_bytes)
+            .saturating_add(queued_bytes)
+            <= self
+                .inner
+                .budget
+                .max_encoded_bytes
+                .saturating_sub(self.inner.budget.ordinary_request_max_bytes);
         // A process-wide shortfall wins over a target one: when both bounds
         // refuse, no other target could be admitted either.
-        let refused = if !total_fits || !ordinary_fits || !queue_fits {
+        let refused = if !total_fits || !queue_fits {
             Some(RpcTransportBackpressure::Process)
         } else if !target_fits {
             Some(RpcTransportBackpressure::Target)
@@ -476,31 +397,14 @@ impl RpcTransportSupervisor {
             .retained_queued_and_encoded_bytes
             .saturating_add(encoded_bytes)
             <= self.inner.budget.max_encoded_bytes;
-        let ordinary_fits = lane == RpcTransportLane::Control
-            || state
-                .ordinary_queued_and_encoded_bytes
-                .saturating_add(encoded_bytes)
-                <= self
-                    .inner
-                    .budget
-                    .max_encoded_bytes
-                    .saturating_sub(self.inner.budget.reserved_control_bytes);
         let target_state = state
             .by_target
             .get(&target)
             .expect("encoding must follow the same target's queue permit");
         let target_bytes = target_state.bytes;
-        let target_ordinary_bytes = target_state.ordinary_bytes;
         let target_fits = target_bytes.saturating_add(encoded_bytes)
-            <= self
-                .inner
-                .budget
-                .max_target_retained_bytes
-                .saturating_add(self.inner.budget.reserved_control_bytes)
-            && (lane == RpcTransportLane::Control
-                || target_ordinary_bytes.saturating_add(encoded_bytes)
-                    <= self.inner.budget.max_target_retained_bytes);
-        let refused = if !total_fits || !ordinary_fits {
+            <= self.inner.budget.max_target_retained_bytes;
+        let refused = if !total_fits {
             Some(RpcTransportBackpressure::Process)
         } else if !target_fits {
             Some(RpcTransportBackpressure::Target)
@@ -941,7 +845,6 @@ mod tests {
         assert!(
             8 * (bytes + supervisor.inner.budget.batch_target_encoded_bytes)
                 > supervisor.inner.budget.max_encoded_bytes
-                    - supervisor.inner.budget.reserved_control_bytes
         );
         drop(queues);
         assert_eq!(supervisor.snapshot().retained_items, 0);
@@ -955,53 +858,6 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_work_cannot_consume_the_control_reserve() {
-        let supervisor = supervisor();
-        let target = novarocks_cluster_types::testkit::worker_process_id();
-        let wake = Arc::new(CountingWake::default());
-        let waiter = supervisor
-            .register_waiter(wake.clone())
-            .expect("register waiter");
-        let ordinary = reserve_for_send(
-            &supervisor,
-            &waiter,
-            target,
-            RpcTransportLane::Ordinary,
-            3,
-            70,
-            10,
-        );
-        assert!(
-            supervisor
-                .try_reserve_queue(&waiter, target, RpcTransportLane::Ordinary, 1, 1)
-                .is_err(),
-            "ordinary work must leave both control reserves intact"
-        );
-        let control = reserve_for_send(
-            &supervisor,
-            &waiter,
-            target,
-            RpcTransportLane::Control,
-            1,
-            10,
-            10,
-        );
-        assert_eq!(
-            supervisor.snapshot(),
-            RpcTransportSnapshot {
-                retained_items: 4,
-                retained_queued_and_encoded_bytes: 100,
-                ordinary_items: 3,
-                ordinary_queued_and_encoded_bytes: 80,
-                waiting_attempts: 0,
-            }
-        );
-        drop(control);
-        drop(ordinary);
-        assert_eq!(supervisor.snapshot(), RpcTransportSnapshot::default());
-    }
-
-    #[test]
     fn backpressure_registers_one_wake_and_drop_releases_exact_capacity() {
         let supervisor = supervisor();
         let target = novarocks_cluster_types::testkit::worker_process_id();
@@ -1010,7 +866,7 @@ mod tests {
             .register_waiter(wake.clone())
             .expect("register waiter");
         let permit = supervisor
-            .try_reserve_queue(&waiter, target, RpcTransportLane::Ordinary, 3, 70)
+            .try_reserve_queue(&waiter, target, RpcTransportLane::Ordinary, 3, 90)
             .expect("ordinary capacity");
         assert!(
             supervisor
@@ -1050,9 +906,9 @@ mod tests {
             RpcTransportBackpressure::Target
         );
         let ordinary = supervisor
-            // Exactly fills the ordinary queue window: 1 + 69 bytes of the 70
+            // Exactly fills the ordinary queue window: 1 + 89 bytes of the 90
             // an ordinary lane may queue once one encoded batch is kept free.
-            .try_reserve_queue(&waiter, healthy, RpcTransportLane::Ordinary, 1, 69)
+            .try_reserve_queue(&waiter, healthy, RpcTransportLane::Ordinary, 1, 89)
             .expect("the healthy target is admitted beside it");
         assert_eq!(
             supervisor
@@ -1161,9 +1017,9 @@ mod tests {
     }
 
     #[test]
-    fn process_budget_must_leave_one_control_and_one_ordinary_window() {
-        assert!(RpcTransportSupervisorBudget::new(2, 39, 1, 20, 2).is_none());
-        assert!(RpcTransportSupervisorBudget::new(1, 40, 1, 20, 2).is_none());
+    fn process_budget_must_fit_the_ordinary_window() {
+        assert!(RpcTransportSupervisorBudget::new(2, 19, 1, 20, 2).is_none());
+        assert!(RpcTransportSupervisorBudget::new(1, 40, 2, 20, 2).is_none());
     }
 
     #[test]
@@ -1179,7 +1035,7 @@ mod tests {
             512 * 1024 * 1024,
             Duration::from_secs(1),
         )
-        .expect("one ordinary and one control batch fit exactly");
+        .expect("one ordinary batch fits");
         let supervisor = RpcTransportSupervisor::from_transport(transport)
             .expect("the transport budget proves both windows");
         let wake = Arc::new(CountingWake::default());
@@ -1188,7 +1044,7 @@ mod tests {
             .expect("register one attempt");
         let windows =
             crate::task_execution::intent::RequestWindows::for_transport(transport).unwrap();
-        let queued = windows.empty_queue_capacity(false);
+        let queued = windows.empty_queue_capacity();
         let encoded = windows.ordinary_request_max_bytes;
         let permit = reserve_for_send(
             &supervisor,
@@ -1259,17 +1115,7 @@ mod tests {
             20,
             10,
         );
-        let control = reserve_for_send(
-            &supervisor,
-            &slow_first,
-            slow,
-            RpcTransportLane::Control,
-            1,
-            5,
-            5,
-        );
-        assert_eq!(supervisor.snapshot().retained_queued_and_encoded_bytes, 80);
-        drop(control);
+        assert_eq!(supervisor.snapshot().retained_queued_and_encoded_bytes, 70);
         drop(normal);
         drop(second);
         drop(first);
