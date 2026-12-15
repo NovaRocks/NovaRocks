@@ -970,6 +970,10 @@ impl IcebergWriteSessionControl {
             ConnectorError,
         >,
     ) {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = &self.observation_slot {
+            slot.operation_identity("publication_cleanup", context);
+        }
         if let Err(error) = journal
             .settle_committed_cleanup_in(operation, context)
             .await
@@ -1081,6 +1085,10 @@ impl IcebergWriteSessionControl {
         snapshot_id: i64,
         context: &ConnectorRequestContext,
     ) -> Result<Option<u64>, ConnectorError> {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = &self.observation_slot {
+            slot.operation_identity("publication_finalization", context);
+        }
         if handle.document_publication().is_none() {
             return Ok(None);
         }

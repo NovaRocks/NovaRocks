@@ -270,7 +270,12 @@ pub(super) fn exercise(
     Ok(())
 }
 
-pub(super) fn provider(cx: &mut ScenarioContext, actor: &TrinoClient, dir: &Path) -> Result<()> {
+pub(super) fn provider(
+    cx: &mut ScenarioContext,
+    actor: &TrinoClient,
+    dir: &Path,
+    selected: SelectedStatement,
+) -> Result<()> {
     use novarocks_cluster_harness::TestClusterOwner;
     use novarocks_observation_markers::ICEBERG_OPERATION_IDENTITY;
     use sha2::{Digest, Sha256};
@@ -282,15 +287,56 @@ pub(super) fn provider(cx: &mut ScenarioContext, actor: &TrinoClient, dir: &Path
         identity(actor, group)
     };
     replace("analysts")?;
-    let insert = actor.submit("INSERT INTO role_authority.role_identity.data VALUES (31)")?;
-    let mut next = insert.next_uri()?;
-    ensure!(next.is_some());
-    replace("operators")?;
-    while let Some(link) = next {
-        let page = actor.get(&link)?;
-        page.assert_success()?;
-        next = page.next_uri()?;
-    }
+    // Lose only the acknowledgement of the original, already installed
+    // Participation. The statement must finish once, without another POST.
+    let dropped = novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+    let initial = cx.handle().be_log_count(REPLAY_WORKER, dropped)?;
+    let baseline = crate::scenarios::connector::resource_baseline(cx)?;
+    let insert = actor.submit(&selected.sql)?;
+    let cursor = insert
+        .next_uri()?
+        .context("missing provider statement cursor")?;
+    let query = actor.bind_query_details(&insert)?;
+    let observation = match selected.arm_client_query(cx, query.id(), &selected.sql) {
+        Ok(observation) => observation,
+        Err(error) => {
+            let cleanup = actor.delete(&cursor).and_then(|reply| {
+                ensure!(reply.status == 204, "could not release unstarted INSERT");
+                Ok(())
+            });
+            return crate::scenarios::connector::with_cleanup(Err(error), cleanup);
+        }
+    };
+    let deadline = cx.deadline();
+    let delivery = (|| -> Result<()> {
+        replace("operators")?;
+        let mut next = Some(cursor);
+        while let Some(link) = next {
+            let page = actor.get(&link)?;
+            page.assert_success()?;
+            next = page.next_uri()?;
+        }
+        cx.handle()
+            .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
+        Ok(())
+    })();
+    let cleanup = cx
+        .handle()
+        .drain_query_lifecycle_statement_binding(&observation, deadline);
+    crate::scenarios::connector::with_cleanup(delivery, cleanup)?;
+    ensure!(
+        cx.handle()
+            .be_log_count(REPLAY_WORKER, dropped)?
+            .checked_sub(initial)
+            == Some(1),
+        "selected worker did not lose exactly one applied Establish acknowledgement"
+    );
+    crate::scenarios::connector::await_resource_convergence(
+        cx,
+        &baseline,
+        "original provider statement after Establish replay",
+    )?;
+    cx.action(format!("{} completed after one applied Establish acknowledgement was dropped on BE[{REPLAY_WORKER}]", query.id()));
     let mut rows = vec![];
     for page in actor.execute("SELECT v FROM role_authority.role_identity.data ORDER BY v")? {
         if let Some(data) = page.assert_success()?.get("data").and_then(Value::as_array) {
@@ -312,8 +358,10 @@ pub(super) fn provider(cx: &mut ScenarioContext, actor: &TrinoClient, dir: &Path
     let fe = cx.handle().fe_log_contents()?;
     for phase in [
         "publication_enter",
+        "publication_finalization",
         "publication_dispatch_exit",
         "publication_settle_exit",
+        "publication_cleanup",
     ] {
         ensure!(
             fe.contains(&marker(phase, "analysts")),
@@ -324,7 +372,11 @@ pub(super) fn provider(cx: &mut ScenarioContext, actor: &TrinoClient, dir: &Path
         fe.contains(&marker("planning", "operators")),
         "missing new FE planning identity"
     );
-    for (phase, group) in [("writer", "analysts"), ("scan", "operators")] {
+    for (phase, group) in [
+        ("scan", "analysts"),
+        ("writer", "analysts"),
+        ("scan", "operators"),
+    ] {
         let mut matching = vec![];
         for index in 0..3 {
             if cx

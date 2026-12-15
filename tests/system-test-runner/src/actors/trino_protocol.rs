@@ -442,11 +442,14 @@ impl Drop for HeldHttpResponse {
 }
 
 pub(crate) fn redact_continuation(uri: &str) -> String {
-    let Some((base, tail)) = uri.split_once("/v1/statement/executing/") else {
-        return uri.to_owned();
-    };
-    let id = tail.split('/').next().unwrap_or_default();
-    format!("{base}/v1/statement/executing/{id}/[redacted]")
+    // Stock Trino also returns queued cursors before the first execution page.
+    for path in ["/v1/statement/queued/", "/v1/statement/executing/"] {
+        if let Some((base, tail)) = uri.split_once(path) {
+            let id = tail.split('/').next().unwrap_or_default();
+            return format!("{base}{path}{id}/[redacted]");
+        }
+    }
+    uri.to_owned()
 }
 
 pub(crate) fn evidence_body(raw: &[u8]) -> Result<Vec<u8>> {
@@ -881,17 +884,21 @@ mod tests {
             root.path(),
         )
         .unwrap();
-        let uri = "http://127.0.0.1:8080/v1/statement/executing/query/opaque-secret/1";
-        let raw = RawResponse {
-            status: 200,
-            headers: HeaderMap::new(),
-            body: serde_json::to_vec(
-                &serde_json::json!({"nextUri":uri,"partialCancelUri":uri,"data":[["row"]]}),
-            )
-            .unwrap(),
-        };
-        actor.record("GET", uri, None, &raw, false).unwrap();
-        assert_eq!(raw.next_uri().unwrap().as_deref(), Some(uri));
+        for uri in [
+            "http://127.0.0.1:8080/v1/statement/queued/query/opaque-secret/0",
+            "http://127.0.0.1:8080/v1/statement/executing/query/opaque-secret/1",
+        ] {
+            let raw = RawResponse {
+                status: 200,
+                headers: HeaderMap::new(),
+                body: serde_json::to_vec(
+                    &serde_json::json!({"nextUri":uri,"partialCancelUri":uri,"data":[["row"]]}),
+                )
+                .unwrap(),
+            };
+            actor.record("GET", uri, None, &raw, false).unwrap();
+            assert_eq!(raw.next_uri().unwrap().as_deref(), Some(uri));
+        }
         for file in fs::read_dir(root.path()).unwrap() {
             let text = fs::read_to_string(file.unwrap().path()).unwrap();
             assert!(!text.contains("opaque-secret"));

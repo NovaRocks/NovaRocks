@@ -20,6 +20,7 @@ use super::{
     declarations::{DOCKER_ENVIRONMENT, EXPLICIT_DISTRIBUTED},
     role_local_rest_identity::RoleLocalRestIdentity,
     role_startup::RoleRendezvous,
+    sql_execution_controls::SelectedStatement,
 };
 use crate::{
     actors::trino_protocol::TrinoClient,
@@ -59,11 +60,14 @@ enum Mode {
     Provider,
 }
 
+const REPLAY_WORKER: usize = 1;
+
 struct G1 {
     mode: Mode,
     files: Mutex<Option<TempDir>>,
     pause: Mutex<Option<RoleRendezvous>>,
     rest: RoleLocalRestIdentity,
+    replay: Mutex<Option<SelectedStatement>>,
 }
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -81,6 +85,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
             files: Mutex::default(),
             pause: Mutex::default(),
             rest: Default::default(),
+            replay: Mutex::default(),
         }) as Box<dyn Scenario>
     })
     .collect()
@@ -369,23 +374,57 @@ impl Scenario for G1 {
             parameters: json!({"action":"operation-identity","max_markers":4096}),
         };
         let controls = |name: &str| (name.to_string(), "test-controls".to_owned());
+        let workers = (0..count)
+            .map(|index| plan.reserve_launch(RoleSlot::Backend(index)))
+            .collect::<Result<Vec<_>>>()?;
+        let mut replay_grant = None;
         if self.mode == Mode::Provider {
+            let root = plan.reserve_transport("g1-establish")?;
+            let token = plan.fresh_domain_secret()?;
+            let target = &workers[REPLAY_WORKER];
+            let action = "establish-participation-ack-drop";
+            let mut parameters = json!({
+                "action":action, "root":root, "backend_index":REPLAY_WORKER,
+                "statement_run_token":token, "target_session_id":target.session_id
+            });
+            replay_grant = Some(DomainGrant {
+                domain: "native".into(),
+                grant_id: "drop-established-ack".into(),
+                parameters: parameters.clone(),
+            });
+            parameters["action"] = json!(format!("bind-{action}"));
+            parameters["target_process_receipt"] = json!(target.process_receipt);
+            let observe = DomainGrant {
+                domain: "statement-observation".into(),
+                grant_id: "provider-statement".into(),
+                parameters: json!({"action":"observe","bearer_secret":plan.fresh_domain_secret()?}),
+            };
+            let bind = DomainGrant {
+                domain: "native".into(),
+                grant_id: "bind-established-ack".into(),
+                parameters,
+            };
             plan.authorize_launch(
                 &fe,
-                vec![identity()],
+                vec![identity(), observe, bind],
                 vec![
                     controls("novarocks-server"),
                     controls("novarocks-coordinator"),
+                    controls("novarocks-native-adapter"),
                     controls("novarocks-iceberg"),
                 ],
             )?;
+            *self.replay.lock().unwrap() = Some(SelectedStatement {
+                sql: "INSERT INTO role_authority.role_identity.data SELECT sum(v) - 6 FROM role_authority.role_identity.data".into(),
+                faults: vec![(REPLAY_WORKER, action)],
+                deadline, token,
+            });
         } else {
             plan.authorize_ordinary_launch(&fe)?;
         }
         let token = plan.fresh_domain_secret()?;
         *self.pause.lock().unwrap() = Some(RoleRendezvous::bind(&token)?);
-        for index in 0..count {
-            let worker = plan.reserve_launch(RoleSlot::Backend(index))?;
+        for (index, worker) in workers.into_iter().enumerate() {
             let mut grants = vec![];
             let mut capabilities = vec![
                 controls("novarocks-server"),
@@ -399,6 +438,13 @@ impl Scenario for G1 {
                 });
             }
             if self.mode == Mode::Provider {
+                if index == REPLAY_WORKER {
+                    grants.push(
+                        replay_grant
+                            .take()
+                            .context("missing selected Establish fault")?,
+                    );
+                }
                 grants.push(identity());
                 capabilities.push(controls("novarocks-iceberg"));
             }
@@ -408,6 +454,7 @@ impl Scenario for G1 {
                 plan.authorize_launch(&worker, grants, capabilities)?;
             }
         }
+        plan.validate_selected_intents(count)?;
         Ok(Some(plan))
     }
     fn run(&self, cx: &mut ScenarioContext) -> Result<()> {
@@ -471,7 +518,13 @@ impl Scenario for G1 {
         match self.mode {
             Mode::Provider => {
                 self.rest.run(cx)?;
-                protocol::provider(cx, &actor, dir)?;
+                let selected = self
+                    .replay
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .context("missing original provider statement")?;
+                protocol::provider(cx, &actor, dir, selected)?;
             }
             Mode::Query => {
                 let port = cx
