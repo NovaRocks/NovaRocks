@@ -20,11 +20,10 @@ use arrow_array::Float64Array;
 use arrow_schema::DataType;
 use novarocks_expression_types::ExprKind;
 use novarocks_functions::{
-    CallEffectInput, ConstantValidation, ConstantValue, EngineFunctionCatalogBuilder,
-    FunctionBindingRequest, FunctionId, FunctionKind, FunctionOverloadId, FunctionResultType,
-    InstalledPureKernel, KernelEvaluationControl, KernelFailure, PureCallPreparation,
-    PureEngineFunctionCatalog, PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-    PurePreparationSource, ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
+    CallEffectInput, ConstantValidation, ConstantValue, FunctionBindingRequest, FunctionId,
+    FunctionKind, FunctionOverloadId, FunctionResultType, KernelEvaluationControl, KernelFailure,
+    PureCallPreparation, PureEngineFunctionCatalog, PurePreparationSource,
+    ScalarEvaluationInstance, ScopedExpressionEffects, Selection,
 };
 use novarocks_local_program::{
     KernelAbiVersion, ProgramNodeId, ProgramNodeKind, StaticSinkProgram,
@@ -53,40 +52,7 @@ impl PureCompileControl for FixtureControl {
 }
 
 fn rng_subset() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let definition = actual
-        .definition("rand", FunctionKind::Scalar)
-        .unwrap()
-        .clone();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder.register(definition).unwrap();
-    // This deliberately seals a real RAND-only subset, not the Server catalogue.
-    // These independent records name the actual installed implementation ABI.
-    builder
-        .seal_pure(
-            [
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| InstalledPureKernel {
-                function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: PureImplementationId::try_new(
-                        "builtin.scalar/rand/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap()
+    novarocks_builtin_functions::testkit::rng_subset()
 }
 
 fn options(dop: usize) -> LocalCompileOptions {

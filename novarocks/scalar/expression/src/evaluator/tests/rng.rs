@@ -130,8 +130,17 @@ fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_
         )
         .unwrap()
     });
+    let Some(scalar_invocation::LeafCallObservation::Admission(
+        crate::ScalarCallPhase::Body,
+        facts,
+    )) = seen.first()
+    else {
+        panic!("expected RAND output admission before reading the selected rows")
+    };
+    assert_eq!(facts.requests(), 13);
+    assert!(facts.bytes() >= 3 * size_of::<i64>());
     assert_eq!(
-        seen,
+        &seen[1..],
         [scalar_invocation::LeafCallObservation::Rows {
             explicit_actual_domain: false,
             actual: vec![0, 2, 5],

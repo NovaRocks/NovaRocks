@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Test Objective: Preserve fallible decimal arithmetic and casts through projection pruning.
+-- Test Objective: Only demanded decimal expressions raise overflow after projection pruning.
 
 -- query 1
 -- @skip_result_check=true
@@ -40,16 +40,10 @@ SET SESSION novarocks_sql_mode = 'ALLOW_THROW_EXCEPTION';
 SELECT CAST(a*2 AS VARCHAR) AS v FROM ${case_db}.legacy_mul_effect;
 
 -- query 5
--- @skip_result_check=true
--- @expect_error_tier=target
--- @expect_sql_code=query.execution.numeric_out_of_range
--- @expect_sql_phase=Execution
--- @expect_error=[query.execution.numeric_out_of_range]
-SELECT k FROM (SELECT k,a*2 AS unreferenced FROM ${case_db}.legacy_mul_effect) s;
+SELECT k FROM (SELECT k,a*2 AS unreferenced FROM ${case_db}.legacy_mul_effect) s ORDER BY k;
 
 -- query 6
--- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
-SELECT k FROM (SELECT k, a + 2 AS unreferenced FROM ${case_db}.legacy_mul_effect) s;
+SELECT k FROM (SELECT k, a + 2 AS unreferenced FROM ${case_db}.legacy_mul_effect) s ORDER BY k;
 
 -- query 7
 -- @skip_result_check=true
@@ -60,14 +54,29 @@ SELECT k FROM (SELECT k, a + 2 AS unreferenced FROM ${case_db}.legacy_mul_effect
 SELECT CAST(a AS DECIMAL(3,0)) AS narrowed FROM ${case_db}.legacy_mul_effect;
 
 -- query 8
+SELECT k FROM (SELECT k,CAST(a AS DECIMAL(3,0)) AS unreferenced FROM ${case_db}.legacy_mul_effect) s ORDER BY k;
+
+-- query 9
 -- @skip_result_check=true
 -- @expect_error_tier=target
 -- @expect_sql_code=query.execution.numeric_out_of_range
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.numeric_out_of_range]
-SELECT k FROM (SELECT k,CAST(a AS DECIMAL(3,0)) AS unreferenced FROM ${case_db}.legacy_mul_effect) s;
+SELECT k, computed FROM (SELECT k,a*2 AS computed FROM ${case_db}.legacy_mul_effect) s;
 
--- query 9
+-- query 10
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT k, computed FROM (SELECT k, a + 2 AS computed FROM ${case_db}.legacy_mul_effect) s;
+
+-- query 11
+-- @skip_result_check=true
+-- @expect_error_tier=target
+-- @expect_sql_code=query.execution.numeric_out_of_range
+-- @expect_sql_phase=Execution
+-- @expect_error=[query.execution.numeric_out_of_range]
+SELECT k, computed FROM (SELECT k,CAST(a AS DECIMAL(3,0)) AS computed FROM ${case_db}.legacy_mul_effect) s;
+
+-- query 12
 -- @skip_result_check=true
 SET SESSION novarocks_sql_mode = '32';
 DROP TABLE ${case_db}.legacy_mul_effect;

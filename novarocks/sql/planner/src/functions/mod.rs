@@ -31,9 +31,7 @@ mod selected_preparation_tests;
 #[cfg(test)]
 use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_builtin_functions::builtin_engine_function_catalog;
-pub(crate) use novarocks_functions::builtin::catalogue::{
-    builtin_function_volatility, resolve_bound_aggregate,
-};
+pub(crate) use novarocks_functions::builtin::catalogue::resolve_bound_aggregate;
 
 use std::sync::Arc;
 
@@ -809,6 +807,10 @@ fn bind_aggregate_arguments(
     }
     work.finish()?;
     result
+}
+
+pub(crate) fn builtin_function_volatility(name: &str) -> FunctionVolatility {
+    builtin_sql_function_catalog().volatility(name)
 }
 
 pub fn builtin_sql_function_catalog() -> &'static dyn crate::compiler::SqlFunctionCatalog {

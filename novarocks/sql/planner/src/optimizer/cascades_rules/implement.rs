@@ -206,7 +206,7 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
         return None;
     };
     use novarocks_functions::FunctionResultType;
-    use novarocks_scalar_types::{FunctionArgumentType, FunctionKind};
+    use novarocks_scalar_types::FunctionArgumentType;
     let (
         [
             FunctionArgumentType::Value(selected_left),
@@ -220,9 +220,7 @@ fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinE
     else {
         return None;
     };
-    if binding.kind != FunctionKind::Scalar
-        || binding.logical_argument_count != 2
-        || Some(binding.selected.overload.as_str()) != operator.comparison_overload_text()
+    if binding.selected_comparison() != Some(operator)
         || selected_left != arena.value_type(left)
         || selected_right != arena.value_type(right)
         || result != arena.value_type(expr)

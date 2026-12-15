@@ -55,3 +55,36 @@ SELECT last_day_of_month(NULL) AS bare_null_month_end;
 SELECT last_day_of_month(date_value)
 FROM ${case_db}.month_end_inputs
 WHERE id = 4;
+
+-- query 7
+-- @expect_trino_error=AMBIGUOUS_FUNCTION_CALL,USER_ERROR
+SELECT TIMESTAMP '2024-02-09 00:00:00.123' + NULL;
+
+-- query 8
+SELECT TIMESTAMP '2024-02-09 00:00:00.123456' + NULL,
+       typeof(TIMESTAMP '2024-02-09 00:00:00.123456' + NULL);
+
+-- query 9
+SELECT TIMESTAMP '2024-02-09 00:00:00.123' + INTERVAL '1' DAY,
+       typeof(TIMESTAMP '2024-02-09 00:00:00.123' + INTERVAL '1' DAY);
+
+-- query 10
+SELECT TIMESTAMP '2024-02-09 00:00:00.123' + INTERVAL '1 00:00:00' DAY TO SECOND,
+       typeof(TIMESTAMP '2024-02-09 00:00:00.123' + INTERVAL '1 00:00:00' DAY TO SECOND);
+
+-- query 11
+SELECT TIMESTAMP '2024-02-09 00:00:00.123456' + INTERVAL '1' DAY,
+       typeof(TIMESTAMP '2024-02-09 00:00:00.123456' + INTERVAL '1' DAY);
+
+-- query 12
+SELECT DATE '2024-02-09' + INTERVAL '1' DAY,
+       typeof(DATE '2024-02-09' + INTERVAL '1' DAY);
+
+-- query 13
+SELECT DATE '2024-01-31' + INTERVAL '1' MONTH,
+       typeof(DATE '2024-01-31' + INTERVAL '1' MONTH);
+
+-- query 14
+SELECT id, date_value + INTERVAL '1' DAY AS d,
+       stamp + INTERVAL '1' SECOND AS ts
+FROM ${case_db}.month_end_inputs WHERE id < 4 ORDER BY id;

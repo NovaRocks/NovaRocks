@@ -232,9 +232,6 @@ pub struct PureImplementationDeclaration {
 pub struct StaticScalarCallEffects {
     pub own_effects: ExpressionEffects,
     pub argument_control: ArgumentControl,
-    /// The owner allows invocation over only the rows still needed by an
-    /// ordinary filter. This does not allow reordering on surviving rows.
-    pub permits_filter_row_elimination: bool,
 }
 
 /// Borrowed base metadata from one actually installed pure overload.
@@ -354,8 +351,6 @@ impl PureOverloadDeclaration<'_> {
                 observable_effects: base.observable_effects,
             },
             argument_control,
-            permits_filter_row_elimination: !may_raise_invocation_data
-                && self.profile().permits_filter_row_elimination(),
         })
     }
 
@@ -531,12 +526,6 @@ pub trait PureFunctionMetadataOwner:
             self.static_scalar_row_error_observed(selected, control)?,
             false,
         ))
-    }
-
-    /// Owners opt in when an invocation may process only the rows on which
-    /// an ordinary filter still needs its result.
-    fn permits_filter_row_elimination(&self) -> bool {
-        false
     }
 
     /// Loan the SAME immutable binding author to its single carrier. Concrete
@@ -3411,5 +3400,5 @@ mod selected_fresh_tests;
 mod pure_overload_declaration_tests;
 
 #[cfg(test)]
-#[path = "pure_catalogue/abs_checked_selection_tests.rs"]
-mod abs_checked_selection_tests;
+#[path = "pure_catalogue/checked_selection_tests.rs"]
+mod checked_selection_tests;

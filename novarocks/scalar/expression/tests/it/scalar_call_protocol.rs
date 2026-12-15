@@ -16,7 +16,9 @@
 // under the License.
 
 use arrow::{
-    array::{Array, ArrayRef, Int32Array, Int64Array, LargeBinaryArray, StringArray},
+    array::{
+        Array, ArrayRef, Int32Array, Int64Array, LargeBinaryArray, StringArray, StringViewArray,
+    },
     datatypes::Schema,
     record_batch::RecordBatch,
 };
@@ -269,7 +271,8 @@ fn json_value_scalar_keeps_its_result_grant_after_the_call_frame_exits() {
 
 #[test]
 fn unprofiled_scalar_only_observes_the_call_start() {
-    let (program, root, batch) = fixture("abs", vec![Arc::new(Int64Array::from(vec![-5]))]);
+    let (program, root, batch) =
+        fixture("format_number", vec![Arc::new(Int64Array::from(vec![-5]))]);
     let mut frame = CompiledExpressionInstance::try_new(program, root, &HarnessControl).unwrap();
     let mut host = RecordingHost::default();
     let out = frame
@@ -284,9 +287,9 @@ fn unprofiled_scalar_only_observes_the_call_start() {
     let value = out
         .values()
         .as_any()
-        .downcast_ref::<Int64Array>()
-        .expect("BIGINT ABS retains the BIGINT carrier");
-    assert_eq!(value.value(0), 5);
+        .downcast_ref::<StringViewArray>()
+        .expect("format_number produces a VARCHAR");
+    assert_eq!(value.value(0), "-5");
     assert_eq!(host.events, vec![Event::Begin]);
 }
 

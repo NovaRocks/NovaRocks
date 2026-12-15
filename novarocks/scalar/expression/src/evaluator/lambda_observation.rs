@@ -557,3 +557,176 @@ fn array_invocation_frames_leave_inherited_row_errors_out_of_body_demand() {
     drop(evaluator);
     assert_eq!(allocator.outstanding(), 0);
 }
+
+#[test]
+fn numeric_rows_replay_equal_addresses_and_broadcast_only_wide_mapped_values() {
+    use arrow::array::{Decimal128Array, Int64Array, StringArray, StringViewArray};
+    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+    use novarocks_failure_types::kernel_reason::NUMERIC_OUT_OF_RANGE;
+    use novarocks_functions::{
+        DataFailureReason, FunctionArgument, PreparedPureKernel, ScalarInvocationActivation,
+        testkit::{CallBinding, CallCase, CompileRecorder},
+    };
+    use scalar_invocation::{LeafCallObservation, PreparedCall, observe_calls};
+
+    let catalog = shared_installed_builtin_owner_catalogue();
+    let wide = format!("{}1536B", "0".repeat(512));
+    let bad = "170141183460469231731687303715884105728B";
+    let values = [wide.as_str(), bad, "0.9B"];
+    let numbers = [1500_i64, -1, 0];
+    let indices = [0, 1, 0, 1, 2];
+    let selection = Selection::try_sparse(12, &[0, 2, 4, 8, 11]).unwrap();
+    for name in ["parse_data_size", "parse_presto_data_size", "format_number"] {
+        let formatting = name == "format_number";
+        let ty = if formatting {
+            DataType::Int64
+        } else {
+            DataType::Utf8
+        };
+        let arguments = [FunctionArgument::Value {
+            value_type: FunctionValueType::new(ty.clone(), true),
+            constant: None,
+        }];
+        let input = |source: &[usize]| -> ArrayRef {
+            if formatting {
+                Arc::new(Int64Array::from_iter_values(
+                    source.iter().map(|&i| numbers[i]),
+                ))
+            } else {
+                Arc::new(StringArray::from_iter_values(
+                    source.iter().map(|&i| values[i]),
+                ))
+            }
+        };
+        let control = CompileRecorder::new(None);
+        let case = CallCase::scalar(name, &catalog, CallBinding::User(name), &arguments);
+        let bound = case.bind(&control).unwrap();
+        let call = case.prepare_fresh(&bound, &control).unwrap();
+        let PreparedPureKernel::Scalar(kernel) = call.prepared() else {
+            panic!("expected the selected scalar ABI");
+        };
+        assert!(kernel.permits_selected_row_reuse());
+        assert!(kernel.supports_scalar_broadcast(0));
+        let allocator: Arc<dyn novarocks_functions::AggregateStateAllocator> =
+            Arc::new(CountingAllocator::new(usize::MAX));
+        let run = |mapped_input: bool, grouped: bool| {
+            let child = if mapped_input {
+                let mut mapped =
+                    mapped::MappedValues::new(&ty, 1, indices.len(), Some(&allocator)).unwrap();
+                let source = mapped.push_source(input(&[0, 1, 2])).unwrap();
+                for index in indices {
+                    mapped.push(Some((source, index))).unwrap();
+                }
+                Value::Mapped(mapped)
+            } else {
+                let column = input(&indices);
+                Value::Selected(
+                    SelectedValues::try_new(selection, &ty, column, Box::new([])).unwrap(),
+                )
+            };
+            let mut host = PassThroughCallHost;
+            let observed = ObservedControl {
+                original: &crate::testkit::rng_fixture::RuntimeControl,
+                refused: AtomicBool::new(false),
+                operation_aborted: AtomicBool::new(false),
+            };
+            let mut work = Work {
+                control: &observed,
+                pending: 0,
+                scalar_host: Some(&mut host),
+            };
+            let parent = |row: usize| Ok(usize::from(row == 11));
+            let ((result, calls), events) = observe(|| {
+                observe_calls(|| {
+                    evaluate_scalar(
+                        0,
+                        PreparedCall::Kernel(kernel),
+                        &[child],
+                        selection,
+                        ScalarInvocationActivation::Activated,
+                        if grouped { Some(&parent) } else { None },
+                        &mut BTreeMap::new(),
+                        Some(&allocator),
+                        &mut work,
+                    )
+                    .unwrap()
+                })
+            });
+            let rows = calls
+                .into_iter()
+                .filter_map(|call| match call {
+                    LeafCallObservation::Rows { actual, .. } => Some(actual),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            let groups = events
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::ScalarLeaf { rows, broadcast } => Some((rows, broadcast)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if formatting {
+                let output = result
+                    .values()
+                    .as_any()
+                    .downcast_ref::<StringViewArray>()
+                    .unwrap();
+                assert_eq!(
+                    output.iter().collect::<Vec<_>>(),
+                    [
+                        Some("1.5K"),
+                        Some("-1"),
+                        Some("1.5K"),
+                        Some("-1"),
+                        Some("0")
+                    ]
+                );
+                assert!(result.errors().is_empty());
+            } else {
+                let output = result
+                    .values()
+                    .as_any()
+                    .downcast_ref::<Decimal128Array>()
+                    .unwrap();
+                assert_eq!(
+                    output.iter().collect::<Vec<_>>(),
+                    [Some(1536), None, Some(1536), None, Some(0)]
+                );
+                assert_eq!(result.errors().len(), 2);
+                for (error, ordinal) in result.errors().iter().zip([1, 3]) {
+                    assert_eq!(error.selected_ordinal(), ordinal);
+                    assert_eq!(
+                        error.reason(),
+                        DataFailureReason::Domain(NUMERIC_OUT_OF_RANGE)
+                    );
+                }
+            }
+            (
+                rows,
+                groups,
+                result.values().to_data(),
+                result.errors().to_vec(),
+            )
+        };
+        let (all, none, expected, errors) = run(false, false);
+        assert_eq!(all, [vec![0, 2, 4, 8, 11]]);
+        assert!(none.is_empty());
+        let (representatives, none, replayed, repeated_errors) = run(true, false);
+        assert_eq!(representatives, [vec![0, 2, 11]]);
+        assert!(none.is_empty());
+        assert_eq!(replayed, expected);
+        assert_eq!(repeated_errors, errors);
+        let (actual, groups, broadcast, grouped_errors) = run(true, true);
+        if formatting {
+            // A fixed-width number is cheaper to copy than to group.
+            assert_eq!(actual, all);
+            assert!(groups.is_empty());
+        } else {
+            assert_eq!(actual, [vec![0, 4], vec![2, 8], vec![11]]);
+            assert_eq!(groups, [(2, vec![0]), (2, vec![0]), (1, vec![0])]);
+        }
+        assert_eq!(broadcast, expected);
+        assert_eq!(grouped_errors, errors);
+    }
+}

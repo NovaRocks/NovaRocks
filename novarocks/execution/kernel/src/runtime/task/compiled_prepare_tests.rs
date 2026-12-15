@@ -236,7 +236,7 @@ pub(in crate::runtime::task) fn sql_gather_receiver_program() -> Arc<LocalProgra
     Arc::new(
         compile_fragment(
             validated,
-            &novarocks_functions::testkit::rng_subset(),
+            &novarocks_builtin_functions::testkit::rng_subset(),
             LocalCompileOptions {
                 pipeline_dop: NonZeroUsize::new(1).unwrap(),
                 root_sink_dop: Some(NonZeroUsize::new(1).unwrap()),

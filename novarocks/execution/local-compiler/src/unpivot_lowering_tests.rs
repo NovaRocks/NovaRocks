@@ -23,11 +23,7 @@ use crate::test_units::{PureUnitFixture, compiled_root, input_ordinal, kind};
 use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_connector_api::PureProviderProgramCatalog;
-use novarocks_functions::{
-    ConstantError, ConstantPool, EngineFunctionCatalogBuilder, FunctionId, FunctionKind,
-    FunctionOverloadId, InstalledPureKernel, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-};
+use novarocks_functions::{ConstantError, ConstantPool, PureEngineFunctionCatalog};
 use novarocks_local_program::{
     KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramNodeId, ProgramNodeKind, UnpivotConstant as LocalConstant,
@@ -59,43 +55,7 @@ impl PureCompileControl for Control {
 }
 
 fn functions() -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    builder
-        .register(
-            actual
-                .definition("rand", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    // Actual unused RAND owner, with independently authored two receipts.
-    // This fixture is not a Server catalogue closure claim.
-    builder
-        .seal_pure(
-            [
-                "builtin.scalar/rand/()->f64;strict;legacy",
-                "builtin.scalar/rand/(i8)->i8;strict;coerce",
-                "builtin.scalar/rand/(i16)->i16;strict;coerce",
-                "builtin.scalar/rand/(i32)->i32;strict;coerce",
-                "builtin.scalar/rand/(i64)->i64;strict;coerce",
-            ]
-            .into_iter()
-            .map(|overload| InstalledPureKernel {
-                function: FunctionId::try_new("builtin.scalar/rand/v1").unwrap(),
-                kind: FunctionKind::Scalar,
-                implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new(overload).unwrap(),
-                    implementation: PureImplementationId::try_new(
-                        "builtin.scalar/rand/selected-v1",
-                    )
-                    .unwrap(),
-                    abi: PureKernelAbi::ScalarV1,
-                },
-                aggregate_state_format: None,
-            }),
-        )
-        .unwrap()
+    novarocks_builtin_functions::testkit::rng_subset()
 }
 fn admission() -> FragmentPackageAdmission {
     // Explicit small-fixture invoice and independent projection ceilings.

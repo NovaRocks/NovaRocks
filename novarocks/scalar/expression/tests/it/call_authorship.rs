@@ -848,7 +848,7 @@ fn absent_installed_overload_retains_the_typed_author_refusal_and_text() {
     let root = fixture.call("upper", &[text], DecimalOverflowPolicy::ReportError);
     fixture.root(root, EvaluationDemand::Value);
     let sealed = fixture.seal();
-    fixture.functions = Arc::new(novarocks_functions::testkit::rng_subset());
+    fixture.functions = Arc::new(novarocks_builtin_functions::testkit::rng_subset());
     let Err(error @ CallAuthorError::Capability(CapabilityRefusal::Effects(_))) =
         fixture.author(&sealed, &SemanticParameters::default(), &HarnessControl)
     else {

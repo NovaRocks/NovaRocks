@@ -5,15 +5,18 @@ domain: [sql-compiler, join-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0328
+    scope: "Decision 4 on keeping binary arithmetic for internal wide integers. The numeric, comparison and wire contracts remain in force."
 date: 2026-11-21
 provenance:
   - "discussion: 2026-11-21 TRC-6a Trino 484 numeric operators and legacy wide-number handoff"
 code-anchors:
-  - "novarocks/expression/src/typing.rs (type_node, finish_call)"
-  - "novarocks/functions/src/builtin/binary_operator_owner.rs (BinaryOperatorOwner)"
-  - "novarocks/functions/src/arithmetic/trino_decimal.rs (result_type)"
-  - "novarocks/sql/src/optimizer/cascades_rules/implement.rs (extract_eq_conditions)"
-  - "novarocks/execution/src/exec/hash_table/key_index/local_hash.rs (selected key participation)"
+  - "novarocks/scalar/expression/src/typing.rs (type_node, finish_call)"
+  - "novarocks/scalar/numeric-functions/src/arithmetic.rs (register_binary)"
+  - "novarocks/scalar/functions/src/arithmetic/trino_decimal.rs (result_type)"
+  - "novarocks/sql/planner/src/optimizer/cascades_rules/implement.rs (comparison_key, place_hash_join_key)"
+  - "novarocks/execution/kernel/src/exec/hash_table/key_index/local_hash.rs (selected key participation)"
 ---
 
 ## 问题

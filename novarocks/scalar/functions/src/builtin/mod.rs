@@ -30,7 +30,6 @@ mod date_field;
 mod date_pattern;
 mod date_shift;
 pub(crate) mod date_shift_owner;
-pub(crate) mod temporal_arithmetic_owner;
 #[doc(hidden)]
 pub mod temporal_context;
 pub(crate) mod temporal_output;
@@ -43,11 +42,6 @@ pub(crate) use value_conversion_temporal::{LosslessTemporalWiden, TemporalTextCa
 #[cfg(test)]
 mod binding_control_tests;
 
-mod abs;
-pub mod abs_core;
-mod abs_owner;
-#[cfg(any(test, novarocks_dev_controls))]
-pub(crate) use abs_owner::definition_with_restricted_i32;
 mod aggregate_any_value;
 pub mod aggregate_any_value_core;
 mod aggregate_any_value_owner;
@@ -99,11 +93,6 @@ pub use approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixe
 mod approx_histogram_kernel;
 mod approx_percentile_digest;
 pub(crate) mod approximate_owner;
-pub(crate) mod binary_operator_owner;
-mod bit_shift;
-mod bit_shift_owner;
-mod bitwise;
-mod bitwise_owner;
 mod calendar_input;
 pub mod collection_arrow;
 mod collection_cardinality;
@@ -124,25 +113,9 @@ mod map_entries_selected;
 pub mod map_projection_core;
 mod map_projection_owner;
 mod map_projection_selected;
-mod negation;
-mod negation_owner;
 pub mod nullif;
 mod nullif_owner;
-pub mod numeric_elementary;
-mod numeric_elementary_owner;
-mod numeric_text;
-pub mod numeric_unary;
-mod numeric_unary_owner;
-mod operator_arithmetic;
-mod operator_kernel;
 mod parse_json_owner;
-mod radix_conversion;
-mod rand;
-mod rand_owner;
-mod round;
-pub(crate) mod round_cast_text;
-mod round_owner;
-mod rounding_binding;
 mod row_owner;
 mod row_value;
 mod sleep_owner;
@@ -184,9 +157,6 @@ mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
 #[cfg(test)]
 mod table_unnest_tests;
-mod truncate;
-mod truncate_owner;
-mod typeof_owner;
 mod window_default;
 mod window_ntile;
 mod window_ntile_owner;
@@ -201,9 +171,6 @@ mod window_value_owner;
 mod window_value_tests;
 
 mod string_failure;
-
-pub mod scalar_extrema;
-mod scalar_extrema_owner;
 
 pub mod calendar_time_text_shared;
 #[cfg(test)]
@@ -248,8 +215,6 @@ pub mod collection_offset_count;
 mod assert_true_owner;
 mod scalar_rows_owner;
 mod split_to_map;
-mod synopse_owner;
-mod uuid_owner;
 mod vector_distance_owner;
 
 pub mod aggregate_map_core;

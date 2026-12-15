@@ -119,9 +119,6 @@ pub(in crate::cast) fn evaluate_structure_row(
             DataFailureReason::Domain(reason),
             message,
         ))),
-        RowFailure::VariantSubscript(_) => Err(internal(
-            "Variant structure CAST returned a subscript error",
-        )),
     }
 }
 

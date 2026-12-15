@@ -431,11 +431,6 @@ pub(super) fn evaluate<'a>(
                                 Ok(Some(())) => continue,
                                 Ok(None) => fallback,
                                 Err(RowFailure::Outer(cause)) => return Err(cause),
-                                Err(RowFailure::VariantSubscript(_)) => {
-                                    return Err(internal(
-                                        "JSON VARCHAR cast returned a subscript error",
-                                    ));
-                                }
                                 Err(RowFailure::Data { reason, message }) => {
                                     let bytes =
                                         message.len().min(crate::MAX_ROW_ERROR_MESSAGE_BYTES);

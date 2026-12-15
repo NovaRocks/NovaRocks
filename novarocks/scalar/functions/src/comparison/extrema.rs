@@ -27,7 +27,7 @@ use std::cmp::Ordering;
 /// Borrowed comparison over an exact selected value layout. Only the winning
 /// row address is retained by the scalar caller.
 #[derive(Debug)]
-pub(crate) struct ExtremaOrder {
+pub struct ExtremaOrder {
     nullable: bool,
     kind: Kind,
 }
@@ -40,7 +40,7 @@ enum Kind {
 }
 
 impl ExtremaOrder {
-    pub(crate) fn prepare<E>(
+    pub fn prepare<E>(
         declaration: &ValueTypeRef,
         carrier: &DataType,
         mut observe: impl FnMut() -> Result<(), E>,
@@ -48,7 +48,7 @@ impl ExtremaOrder {
         Self::prepare_node(declaration, carrier, &mut observe)
     }
 
-    pub(crate) fn supports<E>(
+    pub fn supports<E>(
         declaration: &ValueTypeRef,
         carrier: &DataType,
         mut observe: impl FnMut() -> Result<(), E>,

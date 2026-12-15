@@ -16,7 +16,7 @@
 
 use arrow_schema::DataType;
 
-use crate::{LARGEINT_BYTE_WIDTH, is_largeint_data_type};
+use crate::is_largeint_data_type;
 
 /// Closed binary arithmetic operation set whose result rules are frozen by
 /// this contract.
@@ -282,25 +282,6 @@ pub fn arithmetic_result_type_with_op(
     right: &DataType,
     op: ArithmeticOperator,
 ) -> Option<DataType> {
-    // This separately frozen pair preserves both exact input carriers.
-    if let Some((precision, scale)) = mixed_decimal_largeint(left, right) {
-        if !matches!(op, ArithmeticOperator::Add | ArithmeticOperator::Subtract)
-            || precision == 0
-            || precision > 76
-            || scale > precision as i8
-        {
-            return None;
-        }
-        let scale_out = i16::from(scale.max(0));
-        let precision_out = (i16::from(precision) - i16::from(scale)).max(39) + scale_out + 1;
-        if precision_out > 76 {
-            return None;
-        }
-        return Some(DataType::Decimal256(
-            u8::try_from(precision_out).ok()?,
-            i8::try_from(scale_out).ok()?,
-        ));
-    }
     if !is_supported_arithmetic_type(left) || !is_supported_arithmetic_type(right) {
         return None;
     }
@@ -314,17 +295,6 @@ pub fn arithmetic_result_type_with_op(
             _ => DataType::Int8,
         });
     }
-    let left_largeint = is_largeint_data_type(left);
-    let right_largeint = is_largeint_data_type(right);
-    let left_integral = left_largeint || is_integer(left);
-    let right_integral = right_largeint || is_integer(right);
-    if op == ArithmeticOperator::Divide && left_integral && right_integral {
-        return Some(DataType::Float64);
-    }
-    if (left_largeint || right_largeint) && left_integral && right_integral {
-        return Some(DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH));
-    }
-
     Some(match (left, right) {
         (DataType::Decimal128(p1, s1), DataType::Decimal128(p2, s2)) => {
             return decimal_arithmetic_result_type(*p1, *s1, *p2, *s2, op);
@@ -345,21 +315,6 @@ pub fn arithmetic_result_type_with_op(
     })
 }
 
-fn mixed_decimal_largeint(left: &DataType, right: &DataType) -> Option<(u8, i8)> {
-    let decimal = if is_largeint_data_type(left) {
-        right
-    } else if is_largeint_data_type(right) {
-        left
-    } else {
-        return None;
-    };
-    match decimal {
-        DataType::Decimal128(precision, scale) if *precision <= 38 => Some((*precision, *scale)),
-        DataType::Decimal256(precision, scale) => Some((*precision, *scale)),
-        _ => None,
-    }
-}
-
 fn is_integer(data_type: &DataType) -> bool {
     matches!(
         data_type,
@@ -369,7 +324,6 @@ fn is_integer(data_type: &DataType) -> bool {
 
 fn is_supported_arithmetic_type(data_type: &DataType) -> bool {
     is_integer(data_type)
-        || is_largeint_data_type(data_type)
         || matches!(
             data_type,
             DataType::Float32 | DataType::Float64 | DataType::Decimal128(_, _)
@@ -405,73 +359,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn mixed_decimal_largeint_add_sub_have_exact_bounded_width() {
-        let largeint = DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH);
-        for (decimal, expected) in [
-            (
-                DataType::Decimal128(38, 15),
-                Some(DataType::Decimal256(55, 15)),
-            ),
-            (
-                DataType::Decimal128(38, 36),
-                Some(DataType::Decimal256(76, 36)),
-            ),
-            (DataType::Decimal128(38, 37), None),
-            (
-                DataType::Decimal128(38, -36),
-                Some(DataType::Decimal256(75, 0)),
-            ),
-            (DataType::Decimal128(38, -38), None),
-            (
-                DataType::Decimal256(55, 15),
-                Some(DataType::Decimal256(56, 15)),
-            ),
-            (DataType::Decimal256(76, 0), None),
-        ] {
-            for op in [ArithmeticOperator::Add, ArithmeticOperator::Subtract] {
-                assert_eq!(
-                    arithmetic_result_type_with_op(&decimal, &largeint, op),
-                    expected
-                );
-                assert_eq!(
-                    arithmetic_result_type_with_op(&largeint, &decimal, op),
-                    expected
-                );
-            }
-            for op in [
-                ArithmeticOperator::Multiply,
-                ArithmeticOperator::Divide,
-                ArithmeticOperator::Modulo,
-            ] {
-                assert_eq!(
-                    arithmetic_result_type_with_op(&decimal, &largeint, op),
-                    None
-                );
-                assert_eq!(
-                    arithmetic_result_type_with_op(&largeint, &decimal, op),
-                    None
-                );
-            }
-        }
-        assert_eq!(
-            arithmetic_result_type_with_op(
-                &DataType::Decimal256(55, 15),
-                &DataType::Int64,
-                ArithmeticOperator::Add
-            ),
-            None
-        );
-        assert_eq!(
-            arithmetic_result_type_with_op(
-                &DataType::Decimal256(55, 15),
-                &DataType::Decimal256(55, 15),
-                ArithmeticOperator::Add
-            ),
-            None
-        );
     }
 
     #[test]
@@ -551,31 +438,6 @@ mod tests {
                 ArithmeticOperator::Add,
             ),
             Some(DataType::Decimal128(22, 2))
-        );
-    }
-
-    #[test]
-    fn largeint_plus_integer_returns_largeint() {
-        assert_eq!(
-            arithmetic_result_type_with_op(
-                &DataType::Int64,
-                &DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH),
-                ArithmeticOperator::Add,
-            ),
-            Some(DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH))
-        );
-    }
-
-    #[test]
-    fn largeint_division_uses_fractional_result_domain() {
-        let largeint = DataType::FixedSizeBinary(LARGEINT_BYTE_WIDTH);
-        assert_eq!(
-            arithmetic_result_type_with_op(&largeint, &DataType::Int64, ArithmeticOperator::Divide,),
-            Some(DataType::Float64),
-        );
-        assert_eq!(
-            arithmetic_result_type_with_op(&largeint, &largeint, ArithmeticOperator::Divide,),
-            Some(DataType::Float64),
         );
     }
 

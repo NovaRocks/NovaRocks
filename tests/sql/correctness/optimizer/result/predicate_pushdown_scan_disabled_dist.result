@@ -1,4 +1,10 @@
--- query 8
+-- query 6
+-- types	integer
+payload
+200
+300
+
+-- query 9
 -- types	integer
 payload
 200

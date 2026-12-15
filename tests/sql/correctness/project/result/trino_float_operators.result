@@ -154,3 +154,78 @@ NULL	NULL	NULL	NULL
 -- types	tinyint
 _col0
 NULL
+
+-- query 40
+-- types	integer	varchar
+_col0	_col1
+NULL	integer
+
+-- query 41
+-- types	double	varchar
+_col0	_col1
+NULL	double
+
+-- query 42
+-- types	INTERVAL DAY(9)	varchar
+_col0	_col1
+NULL	interval day(9)
+
+-- query 43
+-- types	date	varchar
+_col0	_col1
+NULL	date
+
+-- query 44
+-- types	INTERVAL DAY(9)	varchar
+_col0	_col1
+NULL	interval day(9)
+
+-- query 45
+-- types	INTERVAL DAY(9)	varchar
+_col0	_col1
+2 00:00:00	interval day(9)
+
+-- query 46
+-- types	INTERVAL DAY(9)	varchar
+_col0	_col1
+2 00:00:00	interval day(9)
+
+-- query 47
+-- types	INTERVAL DAY(9)	varchar
+_col0	_col1
+NULL	interval day(9)
+
+-- query 51
+-- types	date	varchar
+_col0	_col1
+NULL	date
+
+-- query 52
+-- types	INTERVAL DAY(9) TO SECOND(6)	varchar
+_col0	_col1
+NULL	interval day(9) to second(6)
+
+-- query 53
+-- types	INTERVAL DAY(9) TO SECOND(6)	varchar
+_col0	_col1
+NULL	interval day(9) to second(6)
+
+-- query 54
+-- types	INTERVAL YEAR(9) TO MONTH	varchar
+_col0	_col1
+NULL	interval year(9) to month
+
+-- query 55
+-- types	INTERVAL YEAR(9) TO MONTH	varchar
+_col0	_col1
+NULL	interval year(9) to month
+
+-- query 60
+-- types	INTERVAL DAY(9)	varchar
+_col0	_col1
+0 00:00:00	interval day(9)
+
+-- query 62
+-- types	decimal(13, 2)	varchar
+_col0	_col1
+3.25	decimal(13,2)

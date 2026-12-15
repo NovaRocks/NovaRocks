@@ -276,7 +276,7 @@ enum RowDiagnostic {
 /// Integer negation can overflow only for the minimum of the exact SQL type.
 /// This closed fact produces a diagnostic without copying an input or source message.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum NegationOverflow {
+pub enum NegationOverflow {
     TinyInt,
     SmallInt,
     Integer,
@@ -446,7 +446,7 @@ impl RowDataError {
         })
     }
 
-    pub(crate) fn negation_overflow(selected_ordinal: usize, overflow: NegationOverflow) -> Self {
+    pub fn negation_overflow(selected_ordinal: usize, overflow: NegationOverflow) -> Self {
         Self {
             selected_ordinal,
             reason: DataFailureReason::NumericOutOfRange,
@@ -478,6 +478,12 @@ impl RowDataError {
             _ => None,
         }
     }
+    /// Move an owned diagnostic to its final compact position without allocating.
+    pub(crate) fn into_selected_ordinal(mut self, selected_ordinal: usize) -> Self {
+        self.selected_ordinal = selected_ordinal;
+        self
+    }
+
     /// Remap the true selected ordinal without clipping or reformatting the diagnostic.
     pub fn with_selected_ordinal(&self, selected_ordinal: usize) -> Self {
         Self {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::{alloc::Layout, cell::RefCell, fmt, sync::Arc};
+use std::{alloc::Layout, any::TypeId, cell::RefCell, fmt, sync::Arc};
 
 use arrow_array::{
     Array, ArrayRef, BooleanArray, PrimitiveArray,
@@ -25,43 +25,63 @@ use arrow_array::{
 use arrow_buffer::alloc::ALIGNMENT;
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    ArgumentControl, CompileCheckpoints, CompilePhase, FunctionInstanceState,
-    FunctionIntrinsicRowError, FunctionNullBehavior, PureCompileControl, ValueLogicalType,
+    ArgumentControl, CompileCheckpoints, CompilePhase, FunctionIntrinsicRowError,
+    FunctionNullBehavior, PureCompileControl, ValueKind,
 };
 use novarocks_value_arrays::decode::PreparedTemporalArray;
 
 use crate::{
-    AggregateStateAllocator, EvaluatedArgument, EvaluationCheckpoints, FunctionBindingRequest,
-    FunctionValueType, KernelEvaluationControl, KernelFailure, PreparedScalarKernel, RowDataError,
-    ScalarCallContract, ScalarCallInput, ScalarInvocationResourceProfile, ScalarKernelInstance,
-    SelectedValues,
+    AggregateStateAllocator, EvaluatedArgument, EvaluationCheckpoints, FunctionArgumentType,
+    FunctionBindingRequest, FunctionValueType, KernelEvaluationControl, KernelFailure,
+    PreparedScalarKernel, RowDataError, ScalarCallContract, ScalarCallInput,
+    ScalarInvocationResourceProfile, ScalarKernelInstance, SelectedValues,
     builtin::temporal_output::TemporalOutputBuilder,
     kernel_control::{compile_failure, internal, invalid},
-    scalar_resources::PrimitiveBuilderOutput,
+    kernel_input::logical_is_null,
+    scalar_resources::{PrimitiveBuilderOutput, RowInput},
     temporal_cast::Type as TemporalCastType,
 };
 
 use super::{
-    Boolean, Primitive, RowFailure, RowFunction, RowInputs, RowOutput, RowResult, RowWork, Temporal,
+    Boolean, Primitive, RowFailure, RowInputs, RowOutput, RowResult, RowWork, Temporal,
+    TextPreflight, body::Body,
 };
 
-pub(super) type Arguments<'batch, 'types> =
-    dyn Iterator<Item = (EvaluatedArgument<'batch>, &'types FunctionValueType)> + 'types;
+/// Arguments and immutable declarations are borrowed for this call only.
+#[derive(Clone, Copy)]
+pub struct Arguments<'batch> {
+    pub(super) values: &'batch [EvaluatedArgument<'batch>],
+    pub(super) types: &'batch [FunctionArgumentType],
+    pub(super) slot: usize,
+    pub(super) comparison: Option<super::comparison::ComparisonBinding<'batch>>,
+}
+
+impl<'batch> Arguments<'batch> {
+    pub(super) fn at(
+        self,
+        slot: usize,
+    ) -> Result<(EvaluatedArgument<'batch>, &'batch FunctionValueType), KernelFailure> {
+        match (self.values.get(slot), self.types.get(slot)) {
+            (Some(value), Some(FunctionArgumentType::Value(ty))) => Ok((*value, ty)),
+            _ => Err(invalid("row input missing from selected call")),
+        }
+    }
+}
 
 pub trait Inputs: RowInputs + Sized {
     type Bound<'batch>;
+    const COMPARISON: bool = false;
+    const READER: RowInput = RowInput::Variable;
 
     fn validate(
         types: &mut dyn Iterator<Item = &FunctionValueType>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), KernelFailure>;
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure>;
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure>;
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         work: &'row RowWork<'control>,
@@ -70,13 +90,23 @@ pub trait Inputs: RowInputs + Sized {
 
 pub trait Output: RowOutput + Sized {
     type Buffer;
+    const REQUIRES_HOST: bool = false;
+    const TEXT: bool = false;
+
+    fn validate_sources(
+        _: &ScalarCallContract,
+        _: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
+    }
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure>;
 
     fn start(
         ty: &FunctionValueType,
         rows: usize,
-        host: Option<&Arc<dyn AggregateStateAllocator>>,
+        payload: Option<usize>,
+        work: &RowWork<'_>,
     ) -> Result<Self::Buffer, KernelFailure>;
 
     fn null(output: &mut Self::Buffer, work: &RowWork<'_>) -> Result<(), KernelFailure>;
@@ -88,37 +118,58 @@ pub trait Output: RowOutput + Sized {
         run: impl RowCall<Self>,
     ) -> Result<Option<RowDataError>, KernelFailure>;
 
-    fn finish(output: Self::Buffer, work: &RowWork<'_>) -> Result<ArrayRef, KernelFailure>;
+    fn finish(
+        output: Self::Buffer,
+        input: ScalarCallInput<'_, '_>,
+        work: &RowWork<'_>,
+    ) -> Result<ArrayRef, KernelFailure>;
 
-    fn profile(_ty: &FunctionValueType) -> Option<ScalarInvocationResourceProfile> {
+    fn profile(_ty: &FunctionValueType) -> Option<PrimitiveBuilderOutput> {
         None
     }
 }
 
 pub trait RowCall<O: RowOutput> {
+    fn preflight(&self) -> TextPreflight;
+    fn measured(&self) -> Option<usize>;
     fn invoke<'row, 'control: 'row>(
         self,
         work: &'row RowWork<'control>,
         writer: &mut O::Writer<'row, 'control>,
-    ) -> Result<RowResult<O::Value>, RowFailure>;
+    ) -> Result<RowResult<O::Value>, RowFailure>
+    where
+        Self: 'row;
 }
 
-struct InvokeRow<'invocation, 'batch, F: RowFunction> {
+struct InvokeRow<'invocation, 'batch, F: Body> {
     body: &'invocation F,
     state: &'invocation F::State,
+    instance: &'invocation mut F::Instance,
+    measured: Option<usize>,
     bound: &'invocation <F::Inputs as Inputs>::Bound<'batch>,
     ordinal: usize,
     row: usize,
 }
 
-impl<F: RowFunction> RowCall<F::Output> for InvokeRow<'_, '_, F> {
+impl<F: Body> RowCall<F::Output> for InvokeRow<'_, '_, F> {
+    fn preflight(&self) -> TextPreflight {
+        F::PREFLIGHT
+    }
+    fn measured(&self) -> Option<usize> {
+        self.measured
+    }
+
     fn invoke<'row, 'control: 'row>(
         self,
         work: &'row RowWork<'control>,
         writer: &mut <F::Output as RowOutput>::Writer<'row, 'control>,
-    ) -> Result<RowResult<<F::Output as RowOutput>::Value>, RowFailure> {
+    ) -> Result<RowResult<<F::Output as RowOutput>::Value>, RowFailure>
+    where
+        Self: 'row,
+    {
         let values = F::Inputs::read(self.bound, self.ordinal, self.row, work)?;
-        self.body.evaluate(self.state, values, writer, work)
+        self.body
+            .evaluate(self.state, self.instance, values, writer, work)
     }
 }
 
@@ -134,14 +185,15 @@ pub(super) fn validate_input(
     }
 }
 
-pub(super) fn next_argument<'batch, 'types>(
-    args: &mut Arguments<'batch, 'types>,
-) -> Result<(EvaluatedArgument<'batch>, &'types FunctionValueType), KernelFailure> {
-    args.next()
-        .ok_or_else(|| invalid("row input missing from selected call"))
+pub(super) fn next_argument<'batch>(
+    args: &mut Arguments<'batch>,
+) -> Result<(EvaluatedArgument<'batch>, &'batch FunctionValueType), KernelFailure> {
+    let next = args.at(args.slot)?;
+    args.slot += 1;
+    Ok(next)
 }
 
-pub(super) fn prepare<F: RowFunction>(
+pub(super) fn prepare<F: Body>(
     body: Arc<F>,
     contract: Arc<ScalarCallContract>,
     request: FunctionBindingRequest<'_>,
@@ -152,11 +204,11 @@ pub(super) fn prepare<F: RowFunction>(
             contract.effects().argument_control,
             ArgumentControl::Eager | ArgumentControl::OrderedNull | ArgumentControl::NoArguments
         )
-        || contract.effects().instance_state != FunctionInstanceState::None
+        || contract.effects().instance_state != F::INSTANCE
         || contract.effects().observable_effects.controlled_wait
     {
         return Err(invalid(
-            "row adapter requires a stateless ordinary scalar call",
+            "row adapter differs from the selected control or instance contract",
         ));
     }
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
@@ -170,8 +222,23 @@ pub(super) fn prepare<F: RowFunction>(
     }
     drop(types);
     F::Output::validate(contract.result_type())?;
+    F::Output::validate_sources(&contract, &mut work)?;
+    if F::PREFLIGHT != TextPreflight::None
+        && (!F::Output::TEXT
+            || !matches!(
+                contract.result_type().data_type(),
+                DataType::Utf8 | DataType::Utf8View
+            ))
+    {
+        return Err(invalid(
+            "row text preflight requires a Utf8 or Utf8View writer",
+        ));
+    }
     work.flush().map_err(compile_failure)?;
     let state = body.prepare(&contract, request, control)?;
+    if F::Inputs::COMPARISON != body.comparison(&state).is_some() {
+        return Err(invalid("paired operands require their selected comparison"));
+    }
     Ok(Arc::new(Prepared {
         contract,
         body,
@@ -179,13 +246,13 @@ pub(super) fn prepare<F: RowFunction>(
     }))
 }
 
-struct Prepared<F: RowFunction> {
+struct Prepared<F: Body> {
     contract: Arc<ScalarCallContract>,
     body: Arc<F>,
     state: Arc<F::State>,
 }
 
-impl<F: RowFunction> fmt::Debug for Prepared<F> {
+impl<F: Body> fmt::Debug for Prepared<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PreparedRowFunction")
             .field("function", self.contract.function_id())
@@ -193,29 +260,54 @@ impl<F: RowFunction> fmt::Debug for Prepared<F> {
     }
 }
 
-impl<F: RowFunction> PreparedScalarKernel for Prepared<F> {
+impl<F: Body> PreparedScalarKernel for Prepared<F> {
     fn contract(&self) -> &Arc<ScalarCallContract> {
         &self.contract
     }
 
     fn permits_selected_row_reuse(&self) -> bool {
-        true
+        (F::PREFLIGHT == TextPreflight::None
+            || self.contract.result_type().data_type() == &DataType::Utf8View)
+            && self.body.permits_reuse(&self.state)
     }
 
     fn supports_scalar_broadcast(&self, ordinal: usize) -> bool {
         ordinal < self.contract.value_argument_types().len()
+            && self.body.supports_broadcast(&self.state, ordinal)
     }
 
     fn invocation_resource_profile(&self) -> Option<ScalarInvocationResourceProfile> {
-        if self.contract.effects().own_row_error == FunctionIntrinsicRowError::NoRowError {
-            F::Output::profile(self.contract.result_type())
-        } else {
-            None
+        let output = F::Output::profile(self.contract.result_type())?;
+        let errors = self.contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError;
+        if errors && !F::Inputs::READER.fixed_diagnostics() {
+            return None;
         }
+        Some(ScalarInvocationResourceProfile::row_builder(
+            output,
+            errors,
+            &F::Inputs::READER,
+        ))
     }
 
     fn instance_retained_upper_bound(&self) -> usize {
         std::mem::size_of::<Instance<F>>()
+            + if self.instance_inline_allocation_bytes() != 0 {
+                crate::ComparisonAllocator::retained_bytes()
+            } else {
+                0
+            }
+    }
+
+    fn instance_inline_allocation_bytes(&self) -> usize {
+        if self
+            .body
+            .comparison(&self.state)
+            .is_some_and(|operation| operation.requires_allocator())
+        {
+            std::mem::size_of::<Instance<F>>()
+        } else {
+            0
+        }
     }
 
     fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
@@ -226,7 +318,25 @@ impl<F: RowFunction> PreparedScalarKernel for Prepared<F> {
         &self,
         host: Option<Arc<dyn AggregateStateAllocator>>,
     ) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
+        if F::Output::REQUIRES_HOST
+            && host
+                .as_ref()
+                .and_then(|host| host.opaque_allocation_host())
+                .is_none()
+        {
+            return Err(invalid("row output requires an opaque allocation host"));
+        }
+        let comparison_allocator = if self.instance_inline_allocation_bytes() != 0 {
+            Some(crate::ComparisonAllocator::try_new(
+                host.clone()
+                    .ok_or_else(|| invalid("typed key comparison requires its allocation host"))?,
+            )?)
+        } else {
+            None
+        };
         Ok(Box::new(Instance {
+            comparison_allocator,
+            instance: F::Instance::default(),
             body: Arc::clone(&self.body),
             state: Arc::clone(&self.state),
             host,
@@ -234,85 +344,187 @@ impl<F: RowFunction> PreparedScalarKernel for Prepared<F> {
     }
 }
 
-struct Instance<F: RowFunction> {
+struct Instance<F: Body> {
+    comparison_allocator: Option<crate::ComparisonAllocator>,
+    instance: F::Instance,
     body: Arc<F>,
     state: Arc<F::State>,
     host: Option<Arc<dyn AggregateStateAllocator>>,
 }
 
-impl<F: RowFunction> ScalarKernelInstance for Instance<F> {
+impl<F: Body> ScalarKernelInstance for Instance<F> {
     fn evaluate<'a>(
         &mut self,
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
+        let observed = F::Inputs::COMPARISON.then(|| crate::KernelControlObservation::new(control));
+        let control = observed
+            .as_ref()
+            .map_or(control, |observer| observer as &dyn KernelEvaluationControl);
+        let host = self.host.as_ref().map(Arc::clone);
         let work = RowWork {
+            host: host.as_ref(),
             checkpoints: RefCell::new(EvaluationCheckpoints::new(control)),
         };
         work.checkpoints.borrow_mut().flush()?;
         let result = self.evaluate_observed(input, &work);
-        work.checkpoints.into_inner().finish_result(result)
+        let result = work.checkpoints.into_inner().finish_result(result);
+        match observed {
+            Some(observer) => observer.finish(result),
+            None => result,
+        }
     }
 
     fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
+            + if self.comparison_allocator.is_some() {
+                crate::ComparisonAllocator::retained_bytes()
+            } else {
+                0
+            }
     }
 }
 
-impl<F: RowFunction> Instance<F> {
+fn strict_null(
+    input: ScalarCallInput<'_, '_>,
+    ordinal: usize,
+    row: usize,
+    work: &RowWork<'_>,
+) -> Result<bool, KernelFailure> {
+    let null_behavior = &input.contract().effects().null_behavior;
+    for (slot, argument) in input.arguments().iter().enumerate() {
+        work.charge(1)?;
+        if null_behavior.rejects_null_at(slot)
+            && logical_is_null(
+                argument.array().as_ref(),
+                argument.value_row(ordinal, row),
+                1,
+                &mut work.checkpoints.borrow_mut(),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn record_error(
+    errors: &mut Vec<RowDataError>,
+    error: RowDataError,
+    fixed: bool,
+    rows: usize,
+) -> Result<(), KernelFailure> {
+    if fixed {
+        if errors.is_empty() {
+            errors
+                .try_reserve_exact(rows)
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+        }
+    } else {
+        errors
+            .try_reserve(1)
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+    }
+    errors.push(error);
+    Ok(())
+}
+
+impl<F: Body> Instance<F> {
     fn evaluate_observed<'a>(
-        &self,
+        &mut self,
         input: ScalarCallInput<'_, 'a>,
         work: &RowWork<'_>,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        let arguments = input.arguments();
         let contract = input.contract();
         let selection = input.selection();
         let result_type = contract.result_type();
-        let mut args = arguments
-            .iter()
-            .copied()
-            .zip(contract.value_argument_types());
+        let mut args = Arguments {
+            values: input.arguments(),
+            types: &contract.selected().argument_types,
+            slot: 0,
+            comparison: self.body.comparison(&self.state).map(|prepared| {
+                super::comparison::ComparisonBinding {
+                    prepared,
+                    allocator: self.comparison_allocator.as_ref(),
+                    control: work.checkpoints.borrow().control(),
+                }
+            }),
+        };
         let bound = F::Inputs::bind(&mut args)?;
-        let mut output = F::Output::start(result_type, selection.len(), self.host.as_ref())?;
-        let null_behavior = &contract.effects().null_behavior;
+        if args.slot != args.values.len() {
+            return Err(invalid("row readers left unconsumed arguments"));
+        }
         let mut errors = Vec::new();
+        let plan =
+            if F::PREFLIGHT == TextPreflight::Batch && result_type.data_type() == &DataType::Utf8 {
+                let mut plan = super::bytes::PayloadPlan::new(selection.len(), work)?;
+                for (ordinal, row) in selection.iter().enumerate() {
+                    work.charge(1)?;
+                    if strict_null(input, ordinal, row, work)? {
+                        plan.push(None)?;
+                        continue;
+                    }
+                    let values = F::Inputs::read(&bound, ordinal, row, work)?;
+                    let (extent, failure) =
+                        fixed_result(self.body.measure(&self.state, values, work), ordinal, work)?;
+                    if let Some(error) = failure {
+                        record_error(&mut errors, error, false, selection.len())?;
+                    }
+                    plan.push(extent)?;
+                }
+                plan.validate()?;
+                Some(plan)
+            } else {
+                None
+            };
+        let layout = F::Output::profile(result_type);
+        let bounded = layout.is_some() && F::Inputs::READER.fixed_diagnostics();
+        let funding = if !bounded
+            && contract.effects().own_row_error != FunctionIntrinsicRowError::NoRowError
+        {
+            super::fixed::Funding::prepare(layout, selection.len(), work)?
+        } else {
+            None
+        };
+        let mut output = F::Output::start(
+            result_type,
+            selection.len(),
+            plan.as_ref().map(|plan| plan.total),
+            work,
+        )?;
         for (ordinal, row) in selection.iter().enumerate() {
             work.charge(1)?;
-            let mut skip = false;
-            for (position, (&argument, ty)) in arguments
-                .iter()
-                .zip(contract.value_argument_types())
-                .enumerate()
-            {
-                let value_row = argument.value_row(ordinal, row);
-                let array = argument.array();
-                if array.is_null(value_row) {
-                    if !ty.nullable() {
-                        return Err(internal("non-null row input contains selected SQL NULL"));
-                    }
-                    skip |= null_behavior.rejects_null_at(position);
+            let measured = if let Some(plan) = &plan {
+                let Some(bytes) = plan.rows[ordinal] else {
+                    F::Output::null(&mut output, work)?;
+                    continue;
+                };
+                Some(bytes)
+            } else {
+                if strict_null(input, ordinal, row, work)? {
+                    F::Output::null(&mut output, work)?;
+                    continue;
                 }
-            }
-            if skip {
-                F::Output::null(&mut output, work)?;
-                continue;
-            }
+                None
+            };
             let call = InvokeRow {
                 body: self.body.as_ref(),
                 state: self.state.as_ref(),
+                instance: &mut self.instance,
                 bound: &bound,
+                measured,
                 ordinal,
                 row,
             };
             if let Some(error) = F::Output::write_row(&mut output, ordinal, work, call)? {
-                errors
-                    .try_reserve(1)
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                errors.push(error);
+                record_error(&mut errors, error, bounded, selection.len())?;
             }
         }
-        let array = F::Output::finish(output, work)?;
+        let mut array = F::Output::finish(output, input, work)?;
+        if let Some(funding) = funding {
+            array = funding.finish(array, work)?;
+        }
         SelectedValues::try_new_observed(
             selection,
             result_type.data_type(),
@@ -335,6 +547,7 @@ impl<T> Located<'_, T> {
 }
 
 impl Inputs for () {
+    const READER: RowInput = RowInput::Empty;
     type Bound<'batch> = ();
 
     fn validate(
@@ -344,7 +557,7 @@ impl Inputs for () {
         Ok(())
     }
 
-    fn bind<'batch, 'types>(_: &mut Arguments<'batch, 'types>) -> Result<(), KernelFailure> {
+    fn bind<'batch>(_: &mut Arguments<'batch>) -> Result<(), KernelFailure> {
         Ok(())
     }
 
@@ -359,6 +572,7 @@ impl Inputs for () {
 }
 
 impl<A: Inputs, B: Inputs> Inputs for (A, B) {
+    const READER: RowInput = RowInput::Pair(&A::READER, &B::READER);
     type Bound<'batch> = (A::Bound<'batch>, B::Bound<'batch>);
 
     fn validate(
@@ -369,14 +583,12 @@ impl<A: Inputs, B: Inputs> Inputs for (A, B) {
         B::validate(types, work)
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
         Ok((A::bind(args)?, B::bind(args)?))
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         work: &'row RowWork<'control>,
@@ -389,7 +601,7 @@ impl<A: Inputs, B: Inputs> Inputs for (A, B) {
 }
 
 fn physical_primitive<T: ArrowPrimitiveType>(ty: &FunctionValueType) -> bool {
-    ty.logical_type() == ValueLogicalType::Physical
+    matches!(ty.value_type().kind(), ValueKind::Scalar(_))
         && (T::DATA_TYPE == *ty.data_type()
             || matches!(
                 (&T::DATA_TYPE, ty.data_type()),
@@ -398,7 +610,8 @@ fn physical_primitive<T: ArrowPrimitiveType>(ty: &FunctionValueType) -> bool {
             ))
 }
 
-impl<T: ArrowPrimitiveType> Inputs for Primitive<T> {
+impl<T: super::fixed::ScalarPrimitive> Inputs for Primitive<T> {
+    const READER: RowInput = RowInput::Exact(TypeId::of::<PrimitiveArray<T>>());
     type Bound<'batch> = Located<'batch, &'batch PrimitiveArray<T>>;
 
     fn validate(
@@ -408,9 +621,7 @@ impl<T: ArrowPrimitiveType> Inputs for Primitive<T> {
         validate_input(types, work, physical_primitive::<T>)
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()
@@ -421,17 +632,22 @@ impl<T: ArrowPrimitiveType> Inputs for Primitive<T> {
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         _: &'row RowWork<'control>,
     ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
         let row = bound.at(ordinal, row);
-        Ok(bound.reader.is_valid(row).then(|| bound.reader.value(row)))
+        if bound.reader.is_null(row) {
+            return Ok(None);
+        }
+        let value = bound.reader.value(row);
+        T::check(value, bound.reader.data_type())?;
+        Ok(Some(value))
     }
 }
 
-fn fixed_result<T>(
+pub(super) fn fixed_result<T>(
     result: Result<RowResult<T>, RowFailure>,
     ordinal: usize,
     work: &RowWork<'_>,
@@ -441,7 +657,7 @@ fn fixed_result<T>(
         Ok(RowResult::Value(value)) => Ok((Some(value), None)),
         Ok(RowResult::Null) => Ok((None, None)),
         Err(RowFailure::Call(cause)) => Err(cause),
-        Err(RowFailure::Data(cause)) => Ok((None, Some(cause.with_selected_ordinal(ordinal)))),
+        Err(RowFailure::Data(cause)) => Ok((None, Some(cause.into_selected_ordinal(ordinal)))),
     }
 }
 
@@ -454,7 +670,7 @@ fn buffer_extent(bytes: usize) -> Result<(), KernelFailure> {
     Ok(())
 }
 
-fn bitmap_extent(rows: usize) -> Result<(), KernelFailure> {
+pub(super) fn bitmap_extent(rows: usize) -> Result<(), KernelFailure> {
     buffer_extent(rows.div_ceil(8))
 }
 
@@ -466,8 +682,8 @@ fn fixed_extent(rows: usize, width: usize) -> Result<(), KernelFailure> {
     bitmap_extent(rows)
 }
 
-impl<T: ArrowPrimitiveType> Output for Primitive<T> {
-    type Buffer = PrimitiveBuilder<T>;
+impl<T: super::fixed::ScalarPrimitive> Output for Primitive<T> {
+    type Buffer = (PrimitiveBuilder<T>, DataType);
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
         if physical_primitive::<T>(ty) {
@@ -482,14 +698,18 @@ impl<T: ArrowPrimitiveType> Output for Primitive<T> {
     fn start(
         ty: &FunctionValueType,
         rows: usize,
-        _: Option<&Arc<dyn AggregateStateAllocator>>,
+        _: Option<usize>,
+        _: &RowWork<'_>,
     ) -> Result<Self::Buffer, KernelFailure> {
         fixed_extent(rows, std::mem::size_of::<T::Native>())?;
-        Ok(PrimitiveBuilder::with_capacity(rows).with_data_type(ty.data_type().clone()))
+        Ok((
+            PrimitiveBuilder::with_capacity(rows).with_data_type(ty.data_type().clone()),
+            ty.data_type().clone(),
+        ))
     }
 
     fn null(output: &mut Self::Buffer, _: &RowWork<'_>) -> Result<(), KernelFailure> {
-        output.append_null();
+        output.0.append_null();
         Ok(())
     }
 
@@ -500,16 +720,24 @@ impl<T: ArrowPrimitiveType> Output for Primitive<T> {
         run: impl RowCall<Self>,
     ) -> Result<Option<RowDataError>, KernelFailure> {
         let (value, error) = fixed_result(run.invoke(work, &mut ()), ordinal, work)?;
-        output.append_option(value);
+        if let Some(value) = value {
+            T::check(value, &output.1)?;
+        }
+        output.0.append_option(value);
         Ok(error)
     }
 
-    fn finish(mut output: Self::Buffer, _: &RowWork<'_>) -> Result<ArrayRef, KernelFailure> {
-        Ok(Arc::new(output.finish()))
+    fn finish(
+        mut output: Self::Buffer,
+        _: ScalarCallInput<'_, '_>,
+        _: &RowWork<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        Ok(Arc::new(output.0.finish()))
     }
 
-    fn profile(ty: &FunctionValueType) -> Option<ScalarInvocationResourceProfile> {
+    fn profile(ty: &FunctionValueType) -> Option<PrimitiveBuilderOutput> {
         let output = match ty.data_type() {
+            DataType::Date32 => PrimitiveBuilderOutput::Date32,
             DataType::Int8 => PrimitiveBuilderOutput::Int8,
             DataType::Int16 => PrimitiveBuilderOutput::Int16,
             DataType::Int32 => PrimitiveBuilderOutput::Int32,
@@ -520,17 +748,16 @@ impl<T: ArrowPrimitiveType> Output for Primitive<T> {
             DataType::Decimal256(..) => PrimitiveBuilderOutput::Decimal256,
             _ => return None,
         };
-        Some(ScalarInvocationResourceProfile::primitive_builder(
-            output, false,
-        ))
+        Some(output)
     }
 }
 
 fn is_boolean(ty: &FunctionValueType) -> bool {
-    ty.logical_type() == ValueLogicalType::Physical && ty.data_type() == &DataType::Boolean
+    matches!(ty.value_type().kind(), ValueKind::Scalar(_)) && ty.data_type() == &DataType::Boolean
 }
 
 impl Inputs for Boolean {
+    const READER: RowInput = RowInput::Exact(TypeId::of::<BooleanArray>());
     type Bound<'batch> = Located<'batch, &'batch BooleanArray>;
 
     fn validate(
@@ -540,9 +767,7 @@ impl Inputs for Boolean {
         validate_input(types, work, is_boolean)
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
         let (arg, _) = next_argument(args)?;
         let reader = arg
             .array()
@@ -553,7 +778,7 @@ impl Inputs for Boolean {
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         _: &'row RowWork<'control>,
@@ -579,7 +804,8 @@ impl Output for Boolean {
     fn start(
         _: &FunctionValueType,
         rows: usize,
-        _: Option<&Arc<dyn AggregateStateAllocator>>,
+        _: Option<usize>,
+        _: &RowWork<'_>,
     ) -> Result<Self::Buffer, KernelFailure> {
         bitmap_extent(rows)?;
         Ok(BooleanBuilder::with_capacity(rows))
@@ -601,15 +827,16 @@ impl Output for Boolean {
         Ok(error)
     }
 
-    fn finish(mut output: Self::Buffer, _: &RowWork<'_>) -> Result<ArrayRef, KernelFailure> {
+    fn finish(
+        mut output: Self::Buffer,
+        _: ScalarCallInput<'_, '_>,
+        _: &RowWork<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
         Ok(Arc::new(output.finish()))
     }
 
-    fn profile(_: &FunctionValueType) -> Option<ScalarInvocationResourceProfile> {
-        Some(ScalarInvocationResourceProfile::primitive_builder(
-            PrimitiveBuilderOutput::Boolean,
-            false,
-        ))
+    fn profile(_: &FunctionValueType) -> Option<PrimitiveBuilderOutput> {
+        Some(PrimitiveBuilderOutput::Boolean)
     }
 }
 
@@ -619,6 +846,7 @@ fn temporal_type(ty: &FunctionValueType) -> Option<novarocks_scalar_types::Tempo
 }
 
 impl Inputs for Temporal {
+    const READER: RowInput = RowInput::Declared;
     type Bound<'batch> = Located<'batch, PreparedTemporalArray<'batch>>;
 
     fn validate(
@@ -628,9 +856,7 @@ impl Inputs for Temporal {
         validate_input(types, work, |ty| temporal_type(ty).is_some())
     }
 
-    fn bind<'batch, 'types>(
-        args: &mut Arguments<'batch, 'types>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+    fn bind<'batch>(args: &mut Arguments<'batch>) -> Result<Self::Bound<'batch>, KernelFailure> {
         let (arg, ty) = next_argument(args)?;
         let temporal = temporal_type(ty)
             .ok_or_else(|| invalid("row reader requires a temporal declaration"))?;
@@ -640,7 +866,7 @@ impl Inputs for Temporal {
     }
 
     fn read<'batch, 'row, 'control: 'row>(
-        bound: &Self::Bound<'batch>,
+        bound: &'row Self::Bound<'batch>,
         ordinal: usize,
         row: usize,
         _: &'row RowWork<'control>,
@@ -658,6 +884,18 @@ pub struct TemporalBuffer {
 }
 
 impl Output for Temporal {
+    fn profile(ty: &FunctionValueType) -> Option<PrimitiveBuilderOutput> {
+        Some(match ty.data_type() {
+            DataType::Int32 => PrimitiveBuilderOutput::Int32,
+            DataType::Int64 => PrimitiveBuilderOutput::Int64,
+            DataType::Timestamp(..) => PrimitiveBuilderOutput::TimestampMicros,
+            DataType::FixedSizeBinary(width) => {
+                PrimitiveBuilderOutput::FixedSizeBinary(usize::try_from(*width).ok()?)
+            }
+            _ => return None,
+        })
+    }
+
     type Buffer = TemporalBuffer;
 
     fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
@@ -673,7 +911,8 @@ impl Output for Temporal {
     fn start(
         ty: &FunctionValueType,
         rows: usize,
-        _: Option<&Arc<dyn AggregateStateAllocator>>,
+        _: Option<usize>,
+        _: &RowWork<'_>,
     ) -> Result<Self::Buffer, KernelFailure> {
         let width = match ty.data_type() {
             DataType::FixedSizeBinary(width) => usize::try_from(*width).ok(),
@@ -706,7 +945,11 @@ impl Output for Temporal {
         Ok(error)
     }
 
-    fn finish(output: Self::Buffer, _: &RowWork<'_>) -> Result<ArrayRef, KernelFailure> {
+    fn finish(
+        output: Self::Buffer,
+        _: ScalarCallInput<'_, '_>,
+        _: &RowWork<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
         Ok(output.values.finish())
     }
 }

@@ -418,24 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_abs_picks_per_input_type_signature() {
-        for (input, output) in [
-            (DataType::Int8, DataType::Int8),
-            (DataType::Int16, DataType::Int16),
-            (DataType::Int32, DataType::Int32),
-            (DataType::Int64, DataType::Int64),
-            (DataType::Float32, DataType::Float32),
-            (DataType::Float64, DataType::Float64),
-            (DataType::Decimal128(18, 3), DataType::Decimal128(18, 3)),
-        ] {
-            let resolved = resolve_scalar_function_signature("abs", std::slice::from_ref(&input))
-                .expect("ABS must select the exact input signature");
-            assert_eq!(resolved.argument_types, [input]);
-            assert_eq!(resolved.return_type, output);
-        }
-    }
-
-    #[test]
     fn resolve_array_concat_propagates_element_type() {
         // `array_append(List<T>, T) -> List<T>` — polymorphic.
         let r = resolve_scalar_function("concat", &[list_of(DataType::Int64), DataType::Int64]);

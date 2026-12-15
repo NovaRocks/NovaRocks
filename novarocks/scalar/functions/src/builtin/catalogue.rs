@@ -1084,7 +1084,12 @@ fn builtin_scalar_semantics(name: &str) -> FunctionSemantics {
         _ => FunctionArgumentEvaluation::Eager,
     };
     FunctionSemantics {
-        volatility: builtin_function_volatility(name),
+        // Folding sleep would remove the delay from execution.
+        volatility: if name == "sleep" {
+            super::sleep_owner::effects().value_stability
+        } else {
+            FunctionVolatility::Immutable
+        },
         argument_evaluation,
         failure_behavior: FunctionFailureBehavior::Propagate,
         intrinsic_row_error: match builtin_disposition(name) {
@@ -1107,15 +1112,6 @@ fn scalar_result_nullable(
         Some(FunctionArgument::Lambda { result_type, .. }) => result_type.nullable(),
         Some(FunctionArgument::CandidateGroup { .. }) | None => false,
     };
-    if name == crate::variant_value::access::SUBSCRIPT
-        && let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.get(1)
-        && matches!(
-            value_type.data_type(),
-            DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64
-        )
-    {
-        return Ok(value_nullable(0) || value_nullable(1));
-    }
     let first_value = match request.arguments.first() {
         Some(FunctionArgument::Value { value_type, .. }) => Some(value_type),
         _ => None,
@@ -1144,12 +1140,10 @@ fn scalar_result_nullable_from_types(
                 && (operation.null_on_error()
                     || first_value.is_some_and(FunctionValueType::nullable))
         }
-        // Invalid JSON and integer negation overflow are required Data failures.
-        crate::json_canonical::FUNCTION_NAME
-        | crate::json_canonical::VIEW_FUNCTION_NAME
-        | super::negation_owner::NAME => first_value.is_some_and(FunctionValueType::nullable),
-        crate::variant_value::access::SUBSCRIPT => true,
-        crate::variant_value::access::IS_NULL => value_nullable(0),
+        // Invalid JSON is a required Data failure.
+        crate::json_canonical::FUNCTION_NAME | crate::json_canonical::VIEW_FUNCTION_NAME => {
+            first_value.is_some_and(FunctionValueType::nullable)
+        }
         super::array_element_at_owner::SUBSCRIPT_NAME => {
             let child_nullable = first_value
                 .and_then(|list| list.value_type().child_type_at(0))
@@ -1163,7 +1157,6 @@ fn scalar_result_nullable_from_types(
         // FIELD returns zero for NULL or absence, and a non-NULL first-match index otherwise.
         // A NULL predicate fails the assertion; successful evaluations are true.
         "assert_true"
-        | "typeof"
         | "mv_group_row_id"
         | "state_all_zero"
         | "count_state_visible"
@@ -1231,35 +1224,9 @@ fn scalar_result_nullable_from_types(
 const TOTAL_SCALAR_FUNCTIONS: &[&str] = &[
     // Sign manipulation answers for every number it accepts; overflow is an
     // error here, not a null.
-    "abs",
-    "sign",
-    "ceil",
-    "ceiling",
-    "floor",
-    "log",
-    "ln",
-    "log2",
-    "log10",
-    "sqrt",
-    "cbrt",
-    "exp",
-    "sin",
-    "cos",
-    "tan",
-    "asin",
-    "acos",
-    "atan",
-    "radians",
-    "degrees",
-    "pi",
-    "e",
-    "rand",
-    "random",
     "euclidean_distance",
     // Measuring a string cannot fail.
     "length",
-    "bar",
-    "width_bucket",
     "strpos",
     // Case folding is defined for every string.
     "lcase",
@@ -1523,17 +1490,6 @@ impl BuiltinScalarResolver {
                     }
                 }
             }
-            super::negation_owner::NAME => {
-                // Negation accepts only the original numeric domain and carrier.
-                let ([FunctionArgument::Value { value_type, .. }], [target]) =
-                    (request.arguments, argument_types.as_slice())
-                else {
-                    return Err(FunctionBindingError::NoMatchingOverload);
-                };
-                if !binding_control::exact_type(value_type, target, work)? {
-                    return Err(FunctionBindingError::NoMatchingOverload);
-                }
-            }
             _ => {}
         }
         if matches!(
@@ -1605,12 +1561,7 @@ impl BuiltinScalarResolver {
         request: FunctionBindingRequest<'a>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FixedScalarResultDecision<'a>, FunctionBindingError> {
-        let source = if self.canonical_name.as_ref() == super::negation_owner::NAME {
-            let Some(FunctionArgument::Value { value_type, .. }) = request.arguments.first() else {
-                return Err(FunctionBindingError::NoMatchingOverload);
-            };
-            Some(value_type)
-        } else if matches!(
+        let source = if matches!(
             self.canonical_name.as_ref(),
             "slice" | "array_distinct" | "array_sort"
         ) {
@@ -2029,16 +1980,12 @@ const DYNAMIC_SCALAR_FUNCTIONS: &[&str] = &[
     "flatten",
     "array_intersect",
     "zip",
-    "greatest",
-    "least",
     "nullif",
     "map",
     "map_concat",
     "map_entries",
     "named_struct",
-    "round",
     "row",
-    "truncate",
 ];
 
 /// Names whose result shape is bound from precise arguments or constants.
@@ -2271,7 +2218,6 @@ fn dynamic_scalar_data_type_with_construction<E>(
             let result = DataType::Struct(fields.into());
             list_type_with_construction(result, creation)?
         }
-        "greatest" | "least" => widen_dynamic_carriers(argument_types.iter().cloned(), creation)?,
         "map_concat" => {
             let mut entries = argument_types.iter().filter_map(map_key_value_types);
             let Some((mut key, mut value)) = entries.next() else {
@@ -2887,22 +2833,6 @@ impl BuiltinDynamicScalarResolver {
             return Err(FunctionBindingError::NoMatchingOverload.into());
         }
         let overload = self.overload_for_request(request);
-        if matches!(self.canonical_name.as_ref(), "round" | "truncate") {
-            let (arguments, result) = super::rounding_binding::bind(
-                self.canonical_name.as_ref() == "round",
-                request,
-                work,
-                borrow_creator(&mut creation),
-            )?;
-            let argument_types =
-                with_binding_creation(creation, work, |cx| cx.publish_arguments(arguments))?;
-            return Ok(FunctionBindingSelection {
-                overload: overload.clone(),
-                argument_types,
-                result_type: FunctionResultType::Scalar(result),
-                aggregate: None,
-            });
-        }
         if self.canonical_name.as_ref() == "map_concat" {
             let sources =
                 dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
@@ -2958,50 +2888,6 @@ impl BuiltinDynamicScalarResolver {
                     Ok(FunctionArgumentType::Value(target))
                 })
                 .collect::<Result<Vec<_>, FunctionBindingCreationFailure<H>>>()?;
-            let argument_types =
-                with_binding_creation(creation, work, |cx| cx.publish_arguments(targets))?;
-            return Ok(FunctionBindingSelection {
-                overload: overload.clone(),
-                argument_types,
-                result_type: FunctionResultType::Scalar(result),
-                aggregate: None,
-            });
-        }
-        if super::scalar_extrema_owner::operation(&self.canonical_name) {
-            let sources =
-                dynamic_values_with_creation(request, work, borrow_creator(&mut creation))?;
-            let Some((first, rest)) = sources.split_first() else {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            };
-            let mut result = (*first).clone();
-            for source in rest {
-                work.step()?;
-                result = with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                    cx.trino_common(&result, source)
-                })?
-                .ok_or(FunctionBindingError::NoMatchingOverload)?;
-            }
-            if !crate::comparison::ExtremaOrder::supports(
-                result.value_type(),
-                result.data_type(),
-                || work.step(),
-            )? {
-                return Err(FunctionBindingError::NoMatchingOverload.into());
-            }
-            with_binding_creation(borrow_creator(&mut creation), work, |cx| {
-                cx.collected_vec::<FunctionArgumentType>(sources.len())
-            })?;
-            let mut targets = Vec::with_capacity(sources.len());
-            for source in sources {
-                work.step()?;
-                let ty = dynamic_nullable(
-                    &result,
-                    source.nullable() || source.data_type() == &DataType::Null,
-                    work,
-                    borrow_creator(&mut creation),
-                )?;
-                targets.push(FunctionArgumentType::Value(ty));
-            }
             let argument_types =
                 with_binding_creation(creation, work, |cx| cx.publish_arguments(targets))?;
             return Ok(FunctionBindingSelection {
@@ -3342,8 +3228,6 @@ fn scalar_overload_effects(
         name if super::window_offset_owner::operation(name).is_some() => {
             Some(super::window_offset_owner::effects())
         }
-        "abs" => Some(super::abs_owner::effects(signature)),
-        super::negation_owner::NAME => super::negation_owner::effects(signature),
         name if super::scalar_rows_owner::operation(name).is_some() => {
             super::scalar_rows_owner::operation(name).map(super::scalar_rows_owner::effects)
         }
@@ -3430,22 +3314,17 @@ fn scalar_overload_effects(
         name if super::collection_cardinality_owner::operation(name).is_some() => {
             Some(super::collection_cardinality_owner::effects())
         }
-        name if super::bit_shift_owner::operation(name).is_some() => {
-            Some(super::bit_shift_owner::effects())
-        }
-        name if let Some(operation) = super::bitwise_owner::operation(name) => {
-            Some(super::bitwise_owner::effects(operation))
-        }
-        "rand" | "random" => Some(super::rand_owner::effects(!signature.starts_with("()"))),
         "sleep" => Some(super::sleep_owner::effects()),
-        name if super::numeric_elementary_owner::is_installed(name) => {
-            Some(super::numeric_elementary_owner::effects())
-        }
-        name if super::numeric_unary_owner::operation(name).is_some()
-            || matches!(name, "cosh" | "sinh" | "tanh") =>
-        {
-            Some(super::numeric_unary_owner::effects())
-        }
+        "cosh" | "sinh" | "tanh" => Some(novarocks_scalar_types::FunctionEffectDeclaration {
+            value_stability: FunctionVolatility::Immutable,
+            own_row_error: novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError,
+            failure_behavior: FunctionFailureBehavior::Propagate,
+            null_behavior: novarocks_scalar_types::FunctionNullBehavior::Strict,
+            argument_control: novarocks_scalar_types::ArgumentControl::OrderedNull,
+            instance_state: novarocks_scalar_types::FunctionInstanceState::None,
+            observable_effects: novarocks_scalar_types::ObservableEffects::NONE,
+            environment_dependencies: Box::new([]),
+        }),
         _ => None,
     }
 }
@@ -3527,7 +3406,7 @@ pub(super) fn dynamic_definition_parts(
         })?;
     let overload_identity = if name == "map" {
         "builtin.scalar/map/array-keys-array-values-v1".to_string()
-    } else if super::scalar_extrema_owner::operation(name) || name == "nullif" {
+    } else if name == "nullif" {
         format!("builtin.scalar/{name}/dynamic-v2")
     } else {
         format!("builtin.scalar/{name}/dynamic-v1")
@@ -3561,12 +3440,7 @@ pub(super) fn dynamic_definition_parts(
         )),
         "map_concat" => Some(super::map_concat_owner::effects()),
         "__array_literal" => Some(super::array_literal_owner::effects()),
-        "truncate" => Some(super::truncate_owner::effects()),
-        "round" => Some(super::round_owner::effects()),
         "nullif" => Some(super::nullif_owner::effects()),
-        name if super::scalar_extrema_owner::operation(name) => {
-            Some(super::scalar_extrema_owner::effects())
-        }
         _ => None,
     };
     let public_signatures: &[(&str, &str)] = match name {
@@ -3589,8 +3463,6 @@ pub(super) fn dynamic_definition_parts(
             ),
         ],
         "map_concat" => &[("map(K,V), map(K,V), map(K,V)...", "map(K,V)")],
-        "greatest" | "least" => &[("T...", "T")],
-        "round" | "truncate" => super::rounding_binding::public_signatures(name),
         "nullif" => &[("T, T", "T")],
         _ => &[],
     };
@@ -3727,15 +3599,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
     for &operation in super::date_shift_owner::FUNCTIONS {
         builder.register(super::date_shift_owner::definition(operation)?)?;
     }
-    for operator in super::temporal_arithmetic_owner::OPERATORS {
-        builder.register(super::temporal_arithmetic_owner::definition(operator)?)?;
-    }
-    for operator in novarocks_scalar_types::OperatorFunction::ALL {
-        if operator.arithmetic().is_some() || operator.comparison_overload_text().is_some() {
-            builder.register(super::binary_operator_owner::definition(operator)?)?;
-        }
-    }
-    builder.register(super::binary_operator_owner::modulus_definition()?)?;
     builder.register(super::in_list_owner::definition()?)?;
     super::collection_lambda::register(builder, Some(super::collection_lambda::prepare_kernel))?;
     builder.register(super::array_generation_owner::sequence_definition()?)?;
@@ -3760,12 +3623,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
             "__array_literal" | "map" => {
                 super::array_literal_owner::definition(name, declaration, resolver)?
             }
-            "truncate" => super::truncate_owner::definition(declaration, resolver)?,
-            "round" => super::round_owner::definition(declaration, resolver)?,
             "nullif" => super::nullif_owner::definition(declaration, resolver)?,
-            name if super::scalar_extrema_owner::operation(name) => {
-                super::scalar_extrema_owner::definition(name, declaration, resolver)?
-            }
             _ => FunctionDefinition::bound_with_owner(
                 name,
                 if *name == "named_struct" {
@@ -3870,10 +3728,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::window_offset_owner::operation(name).is_some() => {
                 super::window_offset_owner::definition(name, declaration, resolver)?
             }
-            "abs" => super::abs_owner::definition(declaration, resolver)?,
-            super::negation_owner::NAME => {
-                super::negation_owner::definition(declaration, resolver)?
-            }
             name if super::scalar_rows_owner::operation(name).is_some() => {
                 super::scalar_rows_owner::definition(name, declaration, resolver)?
             }
@@ -3969,20 +3823,7 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::string_parse_url_owner::operation(name).is_some() => {
                 super::string_parse_url_owner::definition(name, declaration, resolver)?
             }
-            name if super::bit_shift_owner::operation(name).is_some() => {
-                super::bit_shift_owner::definition(name, declaration, resolver)?
-            }
-            name if super::bitwise_owner::operation(name).is_some() => {
-                super::bitwise_owner::definition(name, declaration, resolver)?
-            }
-            "rand" | "random" => super::rand_owner::definition(&name, declaration, resolver)?,
             "sleep" => super::sleep_owner::definition(declaration, resolver)?,
-            name if super::numeric_elementary_owner::is_installed(name) => {
-                super::numeric_elementary_owner::definition(name, declaration, resolver)?
-            }
-            name if super::numeric_unary_owner::operation(name).is_some() => {
-                super::numeric_unary_owner::definition(name, declaration, resolver)?
-            }
             _ => FunctionDefinition::bound_with_owner(
                 &name,
                 FunctionVisibility::Public,
@@ -4354,29 +4195,6 @@ static BUILTIN_ENGINE_FUNCTION_CATALOG: LazyLock<EngineFunctionCatalog> = LazyLo
 pub(crate) fn builtin_engine_function_catalog() -> &'static EngineFunctionCatalog {
     &BUILTIN_ENGINE_FUNCTION_CATALOG
 }
-/// Canonical set of volatile builtins.  Keep this list here rather than in
-/// analyzer and optimizer copies.  The historical analyzer list was a strict
-/// subset; SQLX-1 deliberately adopts the optimizer's full safety set.
-///
-/// "Volatile" covers two kinds of non-constant builtin, and both have to be
-/// denied for the same reason: the optimizer must not evaluate them itself.
-///
-/// - Non-deterministic *value*: `rand`, `random`, `uuid` and the clock family
-///   return a different answer per evaluation.
-/// - Non-reproducible *side effect*: `sleep` returns a constant `true`, but its
-///   whole observable behavior is the delay it imposes on the evaluating
-///   thread. Classifying it `Immutable` let `FoldConstant` evaluate
-///   `sleep(10)` on the coordinator during logical normalization, which blocked
-///   the planner for the sleep duration and then shipped a bare `true` to the
-///   backends — the delay disappeared from execution entirely. This matches
-///   the reference engine, which groups `sleep` with `rand`/`random`/`uuid`
-///   rather than with the clock functions.
-pub fn builtin_function_volatility(name: &str) -> FunctionVolatility {
-    match name.to_ascii_lowercase().as_str() {
-        "rand" | "random" | "uuid" | "sleep" => FunctionVolatility::Volatile,
-        _ => FunctionVolatility::Immutable,
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -4503,10 +4321,6 @@ mod tests {
     fn exact_scalar_nullability_is_owned_by_the_binding() {
         let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
         let nonnull = [value_argument(DataType::Int64, false, None)];
-        let nullable = [value_argument(DataType::Int64, true, None)];
-        assert!(!scalar_result(&resolve_exact_scalar(&catalog, "abs", &nonnull)).nullable());
-        assert!(scalar_result(&resolve_exact_scalar(&catalog, "abs", &nullable)).nullable());
-
         let coalesce = [
             value_argument(DataType::Int64, true, None),
             value_argument(DataType::Int64, false, None),
@@ -4573,192 +4387,6 @@ mod tests {
         assert_eq!(fields[0].data_type(), &DataType::Int64);
         assert_eq!(fields[1].name(), "right");
         assert_eq!(fields[1].data_type(), &DataType::Boolean);
-
-        let rounded = resolve_exact_scalar(
-            &catalog,
-            "round",
-            &[
-                value_argument(DataType::Decimal128(18, 6), false, None),
-                value_argument(
-                    DataType::Int32,
-                    false,
-                    Some(constant_binding_tests::i32(2, false)),
-                ),
-            ],
-        );
-        assert_eq!(
-            scalar_result(&rounded).data_type().clone(),
-            DataType::Decimal128(19, 6)
-        );
-    }
-
-    #[test]
-    fn rounding_catalogue_selects_only_trino_numeric_types_and_integer_digits() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        let cases = [
-            (
-                "round",
-                DataType::Int16,
-                Some(DataType::Int16),
-                Some((DataType::Int16, DataType::Int16)),
-            ),
-            (
-                "round",
-                DataType::Float32,
-                None,
-                Some((DataType::Float32, DataType::Float32)),
-            ),
-            ("round", DataType::Float64, Some(DataType::Int64), None),
-            ("round", DataType::Utf8, None, None),
-            (
-                "round",
-                DataType::Null,
-                None,
-                Some((DataType::Int8, DataType::Int8)),
-            ),
-            (
-                "round",
-                DataType::Decimal128(18, 6),
-                None,
-                Some((DataType::Decimal128(18, 6), DataType::Decimal128(13, 0))),
-            ),
-            (
-                "truncate",
-                DataType::Int32,
-                Some(DataType::Int16),
-                Some((DataType::Decimal128(10, 0), DataType::Decimal128(10, 0))),
-            ),
-            ("truncate", DataType::Float64, Some(DataType::Int32), None),
-            (
-                "truncate",
-                DataType::Float64,
-                None,
-                Some((DataType::Float64, DataType::Float64)),
-            ),
-            (
-                "truncate",
-                DataType::Null,
-                None,
-                Some((DataType::Decimal128(1, 0), DataType::Decimal128(1, 0))),
-            ),
-        ];
-        for (name, source, digits, expected) in cases {
-            let mut arguments = vec![value_argument(source, true, None)];
-            if let Some(digits) = digits {
-                arguments.push(value_argument(digits, true, None));
-            }
-            let request = FunctionBindingRequest {
-                expected_result_type: None,
-                arguments: &arguments,
-                logical_argument_count: arguments.len(),
-            };
-            let result = catalog.resolve_bound_user(
-                name,
-                FunctionKind::Scalar,
-                request,
-                crate::binding_test_control(),
-            );
-            let Some((formal, expected)) = expected else {
-                assert!(matches!(
-                    result,
-                    Err(FunctionBindingError::NoMatchingOverload)
-                ));
-                continue;
-            };
-            let binding = result.unwrap();
-            assert_eq!(
-                scalar_result(&binding),
-                &FunctionValueType::new(expected, true)
-            );
-            let mut coerced = vec![value_argument(formal, true, None)];
-            if arguments.len() == 2 {
-                coerced.push(value_argument(DataType::Int32, true, None));
-            }
-            let exact_types = coerced
-                .iter()
-                .map(FunctionArgument::argument_type)
-                .collect::<Vec<_>>();
-            assert_eq!(
-                binding.selected.argument_types.as_ref(),
-                exact_types.as_slice()
-            );
-            let control = crate::binding_test_control();
-            if arguments
-                .iter()
-                .map(FunctionArgument::argument_type)
-                .ne(exact_types)
-            {
-                assert!(matches!(
-                    catalog.validate_bound(&binding, request, control),
-                    Err(FunctionBindingError::InvalidBinding(_))
-                ));
-            }
-            let exact_request = FunctionBindingRequest {
-                arguments: &coerced,
-                ..request
-            };
-            let finalized = catalog
-                .select_exact_overload_observed(
-                    &binding.function_id,
-                    binding.kind,
-                    &binding.selected.overload,
-                    exact_request,
-                    control,
-                )
-                .unwrap();
-            assert_eq!(finalized.as_ref(), &binding.selected);
-            catalog
-                .validate_bound(&binding, exact_request, control)
-                .unwrap();
-        }
-    }
-
-    #[test]
-    fn rounding_catalogue_has_one_result_author_and_refuses_forged_frozen_scale() {
-        let catalog = build_builtin_engine_function_catalog().unwrap();
-        for (name, precision) in [("round", 19), ("truncate", 18)] {
-            for digits in [2, -1, 128, 256, 258] {
-                let arguments = [
-                    value_argument(DataType::Decimal128(18, 6), false, None),
-                    value_argument(
-                        DataType::Int32,
-                        false,
-                        Some(constant_binding_tests::i32(digits, false)),
-                    ),
-                ];
-                let expected_override = FunctionValueType::new(DataType::Int32, false);
-                let request = FunctionBindingRequest {
-                    expected_result_type: Some(&expected_override),
-                    arguments: &arguments,
-                    logical_argument_count: 2,
-                };
-                let mut binding = catalog
-                    .resolve_bound_user(
-                        name,
-                        FunctionKind::Scalar,
-                        request,
-                        crate::binding_test_control(),
-                    )
-                    .unwrap();
-                assert_eq!(
-                    scalar_result(&binding),
-                    &FunctionValueType::new(DataType::Decimal128(precision, 6), false)
-                );
-                catalog
-                    .validate_bound(&binding, request, crate::binding_test_control())
-                    .unwrap();
-                binding.selected.result_type = FunctionResultType::Scalar(FunctionValueType::new(
-                    DataType::Decimal128(precision, 5),
-                    false,
-                ));
-                assert!(
-                    catalog
-                        .validate_bound(&binding, request, crate::binding_test_control())
-                        .is_err(),
-                    "{name} must refuse a foreign result scale"
-                );
-            }
-        }
     }
 
     #[test]
@@ -5031,55 +4659,6 @@ mod tests {
     }
 
     #[test]
-    fn abs_exact_bindings_freeze_input_and_result_widths() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
-        for (input, output) in [
-            (DataType::Int8, DataType::Int8),
-            (DataType::Int16, DataType::Int16),
-            (DataType::Int32, DataType::Int32),
-            (DataType::Int64, DataType::Int64),
-            (DataType::Float32, DataType::Float32),
-            (DataType::Float64, DataType::Float64),
-            (DataType::Decimal128(18, 3), DataType::Decimal128(18, 3)),
-        ] {
-            for nullable in [false, true] {
-                let source_type = if input == DataType::FixedSizeBinary(16) {
-                    FunctionValueType::try_with_logical_type(
-                        input.clone(),
-                        nullable,
-                        ValueLogicalType::LargeInt,
-                    )
-                    .unwrap()
-                } else {
-                    FunctionValueType::from_legacy_declared_projection(input.clone(), nullable)
-                };
-                let arguments = [FunctionArgument::Value {
-                    value_type: source_type.clone(),
-                    constant: None,
-                }];
-                let binding = resolve_exact_scalar(&catalog, "abs", &arguments);
-                assert_eq!(scalar_result(&binding).data_type().clone(), output);
-                assert_eq!(scalar_result(&binding).nullable(), nullable);
-                assert_eq!(
-                    binding.selected.argument_types.as_ref(),
-                    &[FunctionArgumentType::Value(source_type)]
-                );
-                catalog
-                    .validate_bound(
-                        &binding,
-                        FunctionBindingRequest {
-                            expected_result_type: None,
-                            arguments: &arguments,
-                            logical_argument_count: 1,
-                        },
-                        crate::binding_test_control(),
-                    )
-                    .expect("the frozen ABS profile must validate without changing the input type");
-            }
-        }
-    }
-
-    #[test]
     fn negative_is_lowered_only_with_no_legacy_signature() {
         assert_eq!(
             resolver::resolve_scalar_value_signature_with_overload(
@@ -5253,36 +4832,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn abs_exact_binding_rejects_a_stale_promoted_integer_result() {
-        let catalog = build_builtin_engine_function_catalog().expect("builtin catalog");
-        for input in [
-            DataType::Int8,
-            DataType::Int16,
-            DataType::Int32,
-            DataType::Int64,
-        ] {
-            let arguments = [value_argument(input.clone(), true, None)];
-            let mut binding = resolve_exact_scalar(&catalog, "abs", &arguments);
-            binding.selected.result_type = FunctionResultType::Scalar(
-                FunctionValueType::from_legacy_declared_projection(DataType::Float64, true),
-            );
-            assert!(
-                catalog
-                    .validate_bound(
-                        &binding,
-                        FunctionBindingRequest {
-                            expected_result_type: None,
-                            arguments: &arguments,
-                            logical_argument_count: 1,
-                        },
-                        crate::binding_test_control()
-                    )
-                    .is_err(),
-                "a stale changed-width result must fail exact catalog validation before encoding"
-            );
-        }
-    }
     #[test]
     fn selected_builtin_row_effects_follow_exact_implementation_contract() {
         use novarocks_scalar_types::FunctionIntrinsicRowError as Own;

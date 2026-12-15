@@ -15,7 +15,11 @@
 // limitations under the License.
 
 // Design: ADR-0244 (docs/adr/ADR-0244-operators-are-identified-catalogue-functions.md)
-use crate::{ArithmeticOperator, ComparisonOperator, FunctionId};
+use crate::{
+    ArithmeticOperator, ComparisonOperator, FunctionArgumentType, FunctionId, FunctionKind,
+    FunctionOverloadId, FunctionValueType, ValueKind,
+};
+use arrow_schema::DataType;
 
 /// SQL operator identities backed by ordinary installed scalar functions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -40,15 +44,10 @@ pub enum OperatorFunction {
     GreaterThanOrEqual,
     Identical,
     Distinct,
-    TemporalAdd,
-    TemporalSubtract,
-    TemporalMultiply,
-    TemporalDivide,
-    TemporalNegation,
 }
 
 impl OperatorFunction {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 20] = [
         Self::Negation,
         Self::BooleanNot,
         Self::Like,
@@ -69,11 +68,6 @@ impl OperatorFunction {
         Self::Distinct,
         Self::ArraySubscript,
         Self::VariantSubscript,
-        Self::TemporalAdd,
-        Self::TemporalSubtract,
-        Self::TemporalMultiply,
-        Self::TemporalDivide,
-        Self::TemporalNegation,
     ];
 
     pub const fn catalog_name(self) -> &'static str {
@@ -98,11 +92,6 @@ impl OperatorFunction {
             Self::GreaterThanOrEqual => "__operator_greater_than_or_equal",
             Self::Identical => "__operator_identical",
             Self::Distinct => "__operator_distinct",
-            Self::TemporalAdd => "__temporal_add",
-            Self::TemporalSubtract => "__temporal_subtract",
-            Self::TemporalMultiply => "__temporal_multiply",
-            Self::TemporalDivide => "__temporal_divide",
-            Self::TemporalNegation => "__temporal_negate",
         }
     }
 
@@ -128,32 +117,108 @@ impl OperatorFunction {
             Self::GreaterThanOrEqual => "builtin.scalar/__operator_greater_than_or_equal/v1",
             Self::Identical => "builtin.scalar/__operator_identical/v1",
             Self::Distinct => "builtin.scalar/__operator_distinct/v1",
-            Self::TemporalAdd => "builtin.scalar/__temporal_add/v1",
-            Self::TemporalSubtract => "builtin.scalar/__temporal_subtract/v1",
-            Self::TemporalMultiply => "builtin.scalar/__temporal_multiply/v1",
-            Self::TemporalDivide => "builtin.scalar/__temporal_divide/v1",
-            Self::TemporalNegation => "builtin.scalar/__temporal_negate/v1",
         }
     }
 
     pub const IN_LIST_OVERLOAD: &str = "builtin.scalar/__operator_in/candidate-group-v1";
+}
 
-    /// The fixed overload identity of each private comparison owner.
-    pub const fn comparison_overload_text(self) -> Option<&'static str> {
+/// The domain constrained on both operands of one comparison declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComparisonDomain {
+    Equality,
+    Identity,
+    Ordering,
+    FloatEquality,
+}
+
+impl ComparisonDomain {
+    /// The parameter spelling also supplies the exact binary signature used
+    /// by frozen readers. This never identifies an operation by itself.
+    const fn declaration(self) -> (&'static str, &'static str) {
+        macro_rules! pair {
+            ($parameter:literal) => {
+                (
+                    $parameter,
+                    concat!("(", $parameter, ",", $parameter, ")->bool"),
+                )
+            };
+        }
+        match self {
+            Self::Equality => pair!("comparable<T>"),
+            Self::Identity => pair!("identical<T>"),
+            Self::Ordering => pair!("orderable<T>"),
+            Self::FloatEquality => pair!("floating<T>"),
+        }
+    }
+
+    pub const fn parameter(self) -> &'static str {
+        self.declaration().0
+    }
+
+    pub const fn signature(self) -> &'static str {
+        self.declaration().1
+    }
+}
+
+impl OperatorFunction {
+    pub const fn comparison_domain(self) -> Option<ComparisonDomain> {
         Some(match self {
-            Self::Equal => "builtin.scalar/__operator_equal/comparison-v1",
-            Self::SubqueryFloatEqual => "builtin.scalar/__subquery_float_equal/comparison-v1",
-            Self::NotEqual => "builtin.scalar/__operator_not_equal/comparison-v1",
-            Self::LessThan => "builtin.scalar/__operator_less_than/comparison-v1",
-            Self::LessThanOrEqual => "builtin.scalar/__operator_less_than_or_equal/comparison-v1",
-            Self::GreaterThan => "builtin.scalar/__operator_greater_than/comparison-v1",
-            Self::GreaterThanOrEqual => {
-                "builtin.scalar/__operator_greater_than_or_equal/comparison-v1"
-            }
-            Self::Identical => "builtin.scalar/__operator_identical/comparison-v1",
-            Self::Distinct => "builtin.scalar/__operator_distinct/comparison-v1",
+            Self::Equal | Self::NotEqual => ComparisonDomain::Equality,
+            Self::Identical | Self::Distinct => ComparisonDomain::Identity,
+            Self::LessThan
+            | Self::LessThanOrEqual
+            | Self::GreaterThan
+            | Self::GreaterThanOrEqual => ComparisonDomain::Ordering,
+            Self::SubqueryFloatEqual => ComparisonDomain::FloatEquality,
             _ => return None,
         })
+    }
+
+    /// Recognize an exact comparison declaration, independently of the
+    /// consumer's operation set, operand provenance and installation checks.
+    pub fn selected_comparison(
+        function: &FunctionId,
+        kind: FunctionKind,
+        overload: &FunctionOverloadId,
+        arguments: &[FunctionArgumentType],
+        result: &FunctionValueType,
+    ) -> Option<Self> {
+        let operator = Self::from_function_id(function)?;
+        let domain = operator.comparison_domain()?;
+        let [
+            FunctionArgumentType::Value(left),
+            FunctionArgumentType::Value(right),
+        ] = arguments
+        else {
+            return None;
+        };
+        if kind != FunctionKind::Scalar
+            || !matches!(
+                result.value_type().kind(),
+                ValueKind::Scalar(DataType::Boolean)
+            )
+            || (operator.is_null_safe_comparison() && result.nullable())
+            || (domain == ComparisonDomain::FloatEquality
+                && (!matches!(
+                    left.value_type().kind(),
+                    ValueKind::Scalar(DataType::Float32 | DataType::Float64)
+                ) || left.data_type() != right.data_type()))
+        {
+            return None;
+        }
+        let prefix = operator.function_id_text().strip_suffix("v1")?;
+        (overload.as_str().strip_prefix(prefix)? == domain.signature()).then_some(operator)
+    }
+
+    /// Materialize the declared key when constructing a neutral call fixture.
+    pub fn comparison_overload(self) -> Option<FunctionOverloadId> {
+        let signature = self.comparison_domain()?.signature();
+        let prefix = self.function_id_text().strip_suffix("v1")?;
+        Some(
+            FunctionOverloadId::try_new(format!("{prefix}{signature}"))
+                .expect("valid comparison overload"),
+        )
     }
 
     pub const fn arithmetic(self) -> Option<ArithmeticOperator> {
@@ -191,20 +256,19 @@ impl OperatorFunction {
                 | Self::InList
                 | Self::ArraySubscript
                 | Self::VariantSubscript
-                | Self::TemporalNegation
         )
     }
 
     pub const fn sql(self) -> &'static str {
         match self {
-            Self::Negation | Self::TemporalNegation => "-",
+            Self::Negation => "-",
             Self::BooleanNot => "NOT",
             Self::Like => "LIKE",
             Self::InList => "IN",
-            Self::Add | Self::TemporalAdd => "+",
-            Self::Subtract | Self::TemporalSubtract => "-",
-            Self::Multiply | Self::TemporalMultiply => "*",
-            Self::Divide | Self::TemporalDivide => "/",
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
             Self::Modulo => "%",
             Self::Equal | Self::SubqueryFloatEqual => "=",
             Self::NotEqual => "<>",
@@ -232,6 +296,76 @@ impl OperatorFunction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_readers_require_the_original_declaration_and_operand_shape() {
+        use super::*;
+        use FunctionArgumentType::Value;
+        use OperatorFunction::{Equal, Identical, SubqueryFloatEqual};
+        let argument = Value(FunctionValueType::new(DataType::Float64, true));
+        let pair = [argument.clone(), argument.clone()];
+        let nullable = FunctionValueType::new(DataType::Boolean, true);
+        let required = FunctionValueType::new(DataType::Boolean, false);
+        let recognize = |operator: OperatorFunction,
+                         kind,
+                         key: OperatorFunction,
+                         arguments: &[FunctionArgumentType],
+                         result: &FunctionValueType| {
+            OperatorFunction::selected_comparison(
+                &operator.function_id(),
+                kind,
+                &key.comparison_overload().unwrap(),
+                arguments,
+                result,
+            )
+        };
+        let scalar = FunctionKind::Scalar;
+        for (op, result) in [
+            (Equal, &nullable),
+            (Identical, &required),
+            (SubqueryFloatEqual, &nullable),
+        ] {
+            assert_eq!(recognize(op, scalar, op, &pair, result), Some(op));
+            assert_eq!(
+                recognize(op, FunctionKind::Aggregate, op, &pair, result),
+                None
+            );
+            assert_eq!(recognize(op, scalar, op, &pair[..1], result), None);
+            assert_eq!(
+                recognize(
+                    op,
+                    scalar,
+                    op,
+                    &pair,
+                    &FunctionValueType::new(DataType::Int64, false)
+                ),
+                None
+            );
+            for other in [Equal, Identical, SubqueryFloatEqual] {
+                if op != other {
+                    assert_eq!(recognize(op, scalar, other, &pair, result), None);
+                }
+            }
+        }
+        assert_eq!(
+            recognize(Identical, scalar, Identical, &pair, &nullable),
+            None
+        );
+        let mixed = [
+            argument,
+            Value(FunctionValueType::new(DataType::Float32, true)),
+        ];
+        assert_eq!(
+            recognize(
+                SubqueryFloatEqual,
+                scalar,
+                SubqueryFloatEqual,
+                &mixed,
+                &nullable
+            ),
+            None
+        );
+    }
 
     #[test]
     fn operator_identities_round_trip() {

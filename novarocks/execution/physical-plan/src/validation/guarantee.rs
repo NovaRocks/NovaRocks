@@ -299,15 +299,14 @@ fn prove_provider_comparison(
     if operator == OperatorFunction::InList {
         return prove_provider_membership(fragment, scan, unit, ordinal, definition, work);
     }
-    let (Some(_), Some(overload), FunctionKind::Scalar, [left, right]) = (
-        operator.comparison(),
-        operator.comparison_overload_text(),
-        function.kind,
-        args.as_ref(),
-    ) else {
+    let [left, right] = args.as_ref() else {
         return Ok(false);
     };
-    if function.overload.as_str() != overload {
+    if function
+        .selected_comparison()
+        .and_then(OperatorFunction::comparison)
+        .is_none()
+    {
         return Ok(false);
     }
     let (Some(left), Some(right)) = (unit.definition(*left), unit.definition(*right)) else {

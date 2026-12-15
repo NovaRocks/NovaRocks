@@ -130,7 +130,7 @@ pub fn validate_installed_operator_functions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EngineFunctionCatalogBuilder, InstalledPureKernel};
+    use crate::EngineFunctionCatalogBuilder;
 
     #[test]
     fn candidate_group_prepares_above_the_ordinary_argument_limit() {
@@ -253,36 +253,21 @@ mod tests {
 
     #[test]
     fn visible_operator_is_not_accepted_as_an_installed_operator() {
-        let builtin = crate::builtin::catalogue::builtin_engine_function_catalog();
         let id = OperatorFunction::Negation.function_id();
         let control = crate::binding_test_control();
-        let mut definition = builtin.definition_by_id(&id).unwrap().clone();
-        let installed: Vec<_> = definition
-            .binding_declaration()
-            .unwrap()
-            .overloads()
-            .iter()
-            .map(|overload| {
-                let actual = builtin
-                    .pure_overload_declaration_observed(
-                        &id,
-                        FunctionKind::Scalar,
-                        &overload.identity,
-                        control,
-                    )
-                    .unwrap();
-                InstalledPureKernel {
-                    function: id.clone(),
-                    kind: FunctionKind::Scalar,
-                    implementation: actual.implementation().clone(),
-                    aggregate_state_format: None,
-                }
-            })
-            .collect();
-        definition.visibility = FunctionVisibility::Public;
+        let definition = crate::testkit::identity_scalar(
+            OperatorFunction::Negation.catalog_name(),
+            FunctionVisibility::Public,
+            false,
+        );
+        let mut builder = EngineFunctionCatalogBuilder::new();
+        builder.register(definition.clone()).unwrap();
+        let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder.register(definition).unwrap();
-        let catalog = builder.seal_pure(installed).unwrap();
+        let catalog = builder
+            .seal_checked_pure(metadata.checked_pure_installations())
+            .unwrap();
         assert!(matches!(
             validate_installed_operator_functions(&catalog, control),
             Err(OperatorFunctionCatalogError::InvalidDefinition(actual)) if actual == id

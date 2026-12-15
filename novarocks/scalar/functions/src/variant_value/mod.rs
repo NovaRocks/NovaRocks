@@ -19,6 +19,7 @@
 //! primitive JSON presentation as the client result encoder.
 
 pub(crate) mod access;
+pub use access::{AccessError, Child, Key, SubscriptError, is_null, subscript};
 pub(crate) mod conversion;
 pub mod presentation;
 pub mod relation;

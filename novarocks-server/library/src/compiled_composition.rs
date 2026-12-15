@@ -457,29 +457,42 @@ mod tests {
     fn pure_seal_digest_tracks_installed_lifecycle_support() {
         use novarocks_functions::{
             FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
-            FunctionValueType, PureCallLifecycle, testkit::catalogue_with_restricted_i32_abs,
+            FunctionValueType, FunctionVisibility, PureCallLifecycle,
+            testkit::{CallBinding, CallCase, identity_scalar},
         };
 
         let process = compose_process_function_set().unwrap();
-        let metadata = process.catalog();
-        let other_metadata = catalogue_with_restricted_i32_abs(metadata);
+        const NAME: &str = "identity_fixture";
+        let compose = |refuse| {
+            let mut builder = EngineFunctionCatalogBuilder::new();
+            for definition in process.catalog().definitions() {
+                builder.register(definition.clone()).unwrap();
+            }
+            builder
+                .register(identity_scalar(NAME, FunctionVisibility::Public, refuse))
+                .unwrap();
+            builder.seal_bound().unwrap()
+        };
+        let metadata = compose(false);
+        let other_metadata = compose(true);
         assert_eq!(metadata.digest(), other_metadata.digest());
 
-        let production_seal = seal_pure_catalog(metadata).unwrap();
+        let supported_seal = seal_pure_catalog(&metadata).unwrap();
         let other_seal = seal_pure_catalog(&other_metadata).unwrap();
         let mut reverse: Vec<_> = metadata.checked_pure_installations().collect();
         reverse.reverse();
-        let reordered_seal = seal_pure_installations(metadata, reverse).unwrap();
+        let reordered_seal = seal_pure_installations(&metadata, reverse).unwrap();
 
+        let arguments = [FunctionArgument::Value {
+            value_type: FunctionValueType::new(arrow_schema::DataType::Int32, false),
+            constant: None,
+        }];
         let selected = metadata
             .resolve_bound_user(
-                "abs",
+                NAME,
                 FunctionKind::Scalar,
                 FunctionBindingRequest {
-                    arguments: &[FunctionArgument::Value {
-                        value_type: FunctionValueType::new(arrow_schema::DataType::Int32, false),
-                        constant: None,
-                    }],
+                    arguments: &arguments,
                     logical_argument_count: 1,
                     expected_result_type: None,
                 },
@@ -505,26 +518,44 @@ mod tests {
             );
             (record.clone(), version, admission)
         };
-        let (production_record, production_version, admitted) = lookup(&production_seal);
+        let (supported_record, supported_version, admitted) = lookup(&supported_seal);
         let (other_record, other_version, refused) = lookup(&other_seal);
-        assert_eq!(production_record, other_record);
-        assert_ne!(production_version, other_version);
+        assert_eq!(supported_record, other_record);
+        assert_ne!(supported_version, other_version);
         assert!(admitted.is_ok());
         assert!(matches!(
             refused,
             Err(FunctionBindingError::UnavailableImplementation(overload))
                 if overload == selected.selected.overload
         ));
-        assert_eq!(lookup(&reordered_seal).1, production_version);
+        let call = CallCase::scalar(
+            NAME,
+            &supported_seal.catalog,
+            CallBinding::User(NAME),
+            &arguments,
+        );
+        let bound = call.bind(&CompositionControl).unwrap();
+        assert_eq!(bound.selected.overload, selected.selected.overload);
+        call.prepare_fresh(&bound, &CompositionControl).unwrap();
+        let restricted = CallCase::scalar(
+            NAME,
+            &other_seal.catalog,
+            CallBinding::User(NAME),
+            &arguments,
+        );
+        assert!(matches!(
+            restricted.prepare_fresh(&bound, &CompositionControl),
+            Err(novarocks_functions::FunctionSpecializationFailure::Kernel(
+                novarocks_functions::KernelFailure::InvalidProgram(_)
+            ))
+        ));
+        assert_eq!(lookup(&reordered_seal).1, supported_version);
 
         assert_eq!(
-            production_seal.catalog.digest(),
+            supported_seal.catalog.digest(),
             reordered_seal.catalog.digest()
         );
-        assert_ne!(
-            production_seal.catalog.digest(),
-            other_seal.catalog.digest()
-        );
+        assert_ne!(supported_seal.catalog.digest(), other_seal.catalog.digest());
     }
 
     /// The production seal holds exactly the definitions with installed pure

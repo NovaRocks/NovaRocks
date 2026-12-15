@@ -21,7 +21,7 @@ use arrow_buffer::i256;
 use arrow_schema::DataType;
 use novarocks_scalar_types::ArithmeticOperator;
 
-use crate::DataFailureReason;
+use crate::{DataFailureReason, FunctionBindingError, FunctionValueType, ValueLogicalType};
 
 const PRECISION: u8 = 38;
 
@@ -87,12 +87,44 @@ enum Operation {
 }
 
 #[derive(Debug)]
-pub(crate) struct DecimalArithmetic {
+pub struct DecimalArithmetic {
     operation: Operation,
     limit: u128,
 }
 
+fn operand(value: &FunctionValueType) -> Result<(u8, i8), FunctionBindingError> {
+    if let DataType::Decimal128(precision @ 1..=PRECISION, scale) = *value.data_type()
+        && value.logical_type() == ValueLogicalType::Physical
+        && (0..=precision as i8).contains(&scale)
+    {
+        return Ok((precision, scale));
+    }
+    Err(FunctionBindingError::InvalidBinding(
+        "Decimal arithmetic requires two bound SQL decimals".into(),
+    ))
+}
+
+/// Derive the output from both original precision and scale pairs.
+pub fn result_shape(
+    operator: ArithmeticOperator,
+    left: &FunctionValueType,
+    right: &FunctionValueType,
+) -> Result<(u8, i8), FunctionBindingError> {
+    let DataType::Decimal128(p, s) = result_type(operator, operand(left)?, operand(right)?) else {
+        unreachable!("standard decimal operators publish Decimal128");
+    };
+    Ok((p, s))
+}
+
 impl DecimalArithmetic {
+    pub fn try_new(
+        operator: ArithmeticOperator,
+        left: &FunctionValueType,
+        right: &FunctionValueType,
+    ) -> Result<Self, FunctionBindingError> {
+        Ok(Self::prepare(operator, operand(left)?, operand(right)?))
+    }
+
     // The selected overload admitted both decimal layouts and the original
     // binding author validated the result. These scale factors are bounded by
     // those declarations, independent of the values supplied to the kernel.
@@ -137,11 +169,8 @@ impl DecimalArithmetic {
         }
     }
 
-    pub(crate) fn evaluate(
-        &self,
-        left_value: i128,
-        right_value: i128,
-    ) -> Result<i128, DataFailureReason> {
+    /// Coefficients have already passed the input precision checks.
+    pub fn evaluate(&self, left_value: i128, right_value: i128) -> Result<i128, DataFailureReason> {
         use DataFailureReason::{DivisionByZero, NumericOutOfRange};
 
         if right_value == 0

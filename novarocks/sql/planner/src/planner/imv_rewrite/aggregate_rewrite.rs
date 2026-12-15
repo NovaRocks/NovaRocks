@@ -3395,6 +3395,42 @@ mod tests {
             .expect("aggregate rewrite must succeed");
         let changed = expect_changed_merge(result, &arena_rc.borrow());
 
+        let count = aggregate_change_stream_project(&changed)
+            .items
+            .iter()
+            .find(|item| item.output_name == "__agg_state___ivm_row_count")
+            .expect("retraction count output");
+        let (_, insert) = case_arm_exprs(&count.expr);
+        let (delta, sum) = case_arm_exprs(uncast_expr(insert));
+        let ExprKind::FunctionCall { binding, args, .. } = &sum.kind else {
+            panic!("existing count must be combined with the signed delta");
+        };
+        let bigint = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
+        let add = novarocks_scalar_types::OperatorFunction::Add;
+        assert_eq!(binding.function_id, add.function_id());
+        assert_eq!(delta.value_type, bigint);
+        assert_eq!(sum.value_type, bigint);
+        let [previous, signed] = &args[..] else {
+            panic!("binary sum")
+        };
+        assert_eq!(previous.value_type, bigint);
+        assert_eq!(signed.value_type, bigint);
+        assert_eq!(
+            column_id_through_cast(delta),
+            column_id_through_cast(signed)
+        );
+        let current = crate::binding::SqlFunctionBinding::resolve_operator_for_plan(
+            crate::planner::BINDING_AUTHORITY,
+            ctx.function_catalog(),
+            add,
+            args,
+            ctx.decimal_overflow_policy(),
+            ctx.scalar_arena().borrow().constant_policy(),
+            &ctx.control_view(),
+        )
+        .expect("current BIGINT addition");
+        assert_eq!(binding.selected, current.selected);
+
         let old_scan = find_target_state_scan(&changed);
         let Some(target_state) = sql_mv_target_state_scan(&old_scan.table.source) else {
             panic!("expected IcebergMvTargetState source");

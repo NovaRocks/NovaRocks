@@ -4,7 +4,7 @@ M06a-14 收回原清单中的表达式迁移项。运算符经共享定型选定
 
 | 构造 | 现行入口与规则 |
 | --- | --- |
-| 标准及内部宽数算术 | SQL 和 Expression 共享选择调用。Functions 已选重载保管标准 Trino 数值域及仍可达的内部宽数。MV 撤回计数先经 CASE 判定旧行，再调用原整数状态加法。 |
+| 数值与时间算术 | SQL 和 Expression 在同一运算符下选择数值或时间重载。内部 LARGEINT 不参与二元算术。取负、比较、转换和聚合各按原声明准入。MV 撤回计数先经 CASE 判定旧行，再按 BIGINT 合并。见 [ADR-0328](../../adr/ADR-0328-unify-arithmetic-selection-and-retire-internal-wide-operators.md)。 |
 | 比较与关系键 | 普通比较、混合显式转换、CASE、JOIN USING、子查询和 IMV 从各自原输入定型并保留原选定签名。普通浮点使用 IEEE 谓词等值。复合值和 NULL-safe 等值由各自已选内核执行。 |
 | NOT、LIKE、IN、BETWEEN 和真值测试 | SQL 隐藏身份区分普通比较、真值与不定值。IN 冻结有序候选组。BETWEEN 对非平凡探测引入一次求值的 Let，布尔需求沿实际使用位置传播。 |
 | 转换和 typed NULL | CAST、TRY_CAST、隐式转换与写入赋值保留原转换语境。共享定型保管 typed NULL，降级在实际端口复核选定结果。见 [ADR-0252](../../adr/ADR-0252-trino-casts-and-row-error-scopes.md)。 |

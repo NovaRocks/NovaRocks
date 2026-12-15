@@ -256,7 +256,7 @@ fn original_domain_required_child_row_outside_demand_stops_before_parent_instant
 }
 
 #[test]
-fn original_domain_policy_does_not_expand_old_volatile_if_inside_coalesce() {
+fn original_domain_policy_does_not_expand_volatile_if_inside_coalesce() {
     let program = guarded::program(Shape::Random);
     let batch = guarded::batch(&program, vec![Some(true); 3], vec![Some(42); 3]);
     let mut frame =
@@ -280,14 +280,20 @@ fn original_domain_policy_does_not_expand_old_volatile_if_inside_coalesce() {
             .unwrap()
     });
     assert_eq!(output.selection().iter().collect::<Vec<_>>(), vec![0, 2]);
+    let Some(LeafCallObservation::Admission(crate::ScalarCallPhase::Body, facts)) = calls.first()
+    else {
+        panic!("expected RAND output admission before reading the selected rows")
+    };
+    assert_eq!(facts.requests(), 12);
+    assert!(facts.bytes() >= 2 * size_of::<i64>());
     assert_eq!(
-        calls,
-        vec![LeafCallObservation::Rows {
+        &calls[1..],
+        [LeafCallObservation::Rows {
             explicit_actual_domain: false,
             actual: vec![0, 2],
             demand: vec![0, 2],
         }],
-        "real old RAND must evaluate only the two demanded Coalesce/IF rows"
+        "RAND must evaluate only the two demanded Coalesce/IF rows"
     );
 }
 

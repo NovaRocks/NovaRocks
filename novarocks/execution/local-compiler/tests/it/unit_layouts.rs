@@ -17,13 +17,13 @@
 
 use super::fragment_fixture::{compile, install_claims, options, package};
 use arrow_schema::DataType;
+use novarocks_builtin_functions::testkit::rng_subset;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools};
 use novarocks_expression::StaticExprKind;
 use novarocks_expression::testkit::{
     ClaimAuthor, HarnessControl, add_call, checked_constants, register_constant,
 };
 use novarocks_expression_types::{ExprId, ExprKind, RootScope};
-use novarocks_functions::testkit::rng_subset;
 use novarocks_functions::{ConstantValue, FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{

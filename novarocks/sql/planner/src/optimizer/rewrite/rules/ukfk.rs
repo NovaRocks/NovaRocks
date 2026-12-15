@@ -23,8 +23,8 @@ use std::collections::{HashMap, HashSet};
 use arrow::datatypes::DataType;
 use novarocks_functions::FunctionResultType;
 use novarocks_scalar_types::{
-    FunctionArgumentType, FunctionKind, FunctionVolatility, OperatorFunction,
-    OrderedComparisonAlgorithm, ValueLogicalType,
+    FunctionArgumentType, FunctionVolatility, OperatorFunction, OrderedComparisonAlgorithm,
+    ValueLogicalType,
 };
 
 use crate::column_id::ColumnId;
@@ -442,9 +442,7 @@ fn selected_equality_columns(arena: &ScalarArena, expr: ScalarId) -> Option<(Sca
     let FunctionResultType::Scalar(result) = &binding.selected.result_type else {
         return None;
     };
-    if OperatorFunction::Equal.comparison_overload_text()
-        != Some(binding.selected.overload.as_str())
-        || binding.kind != FunctionKind::Scalar
+    if binding.selected_comparison() != Some(OperatorFunction::Equal)
         || binding.semantics.volatility != FunctionVolatility::Immutable
         || !arena.effects(expr).can_share()
         || left_type != arena.value_type(left)

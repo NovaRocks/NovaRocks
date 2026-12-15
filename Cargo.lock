@@ -3267,8 +3267,10 @@ dependencies = [
  "arrow-schema",
  "novarocks-functions",
  "novarocks-numeric-functions",
+ "novarocks-scalar-types",
  "novarocks-string-functions",
  "novarocks-temporal-functions",
+ "novarocks-value-functions",
 ]
 
 [[package]]
@@ -3741,7 +3743,6 @@ dependencies = [
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
  "num-traits",
- "rand 0.8.8",
  "regex",
  "regex-syntax",
  "roaring 0.10.12",
@@ -4018,9 +4019,11 @@ name = "novarocks-numeric-functions"
 version = "0.1.0"
 dependencies = [
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "rand 0.8.8",
 ]
 
 [[package]]
@@ -4740,6 +4743,19 @@ dependencies = [
  "arrow-schema",
  "novarocks-failure-types",
  "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-value-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+ "rand 0.8.8",
 ]
 
 [[package]]

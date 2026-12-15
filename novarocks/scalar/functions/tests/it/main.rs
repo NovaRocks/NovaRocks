@@ -27,24 +27,16 @@ mod inlist;
 mod kernel_control;
 mod legacy_catalogue;
 mod listagg;
-mod public_function_metadata;
 mod registration;
 mod row_adapter;
 mod scalar_rows;
-mod synopse;
 mod temporal_fields;
 mod time_text_cast;
-mod trino_numeric;
-mod uuid;
 mod vector_distance;
 
 #[cfg(novarocks_dev_controls)]
-mod scalar_invocation;
 #[cfg(novarocks_dev_controls)]
-mod scalar_testkit;
-
 #[cfg(novarocks_dev_controls)]
-mod negation;
 #[cfg(novarocks_dev_controls)]
 mod operator_functions;
 
