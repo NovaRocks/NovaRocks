@@ -820,3 +820,79 @@ fn strpos_third_argument_reports_the_selected_ordinal_and_try_catches_only_that_
     }
     assert_eq!(allocation.outstanding(), 0);
 }
+
+#[test]
+fn guarded_binary_arguments_preserve_errors_on_repeated_dictionary_rows() {
+    use arrow::array::{DictionaryArray, Int32Array, types::Int32Type};
+    let columns = [TextColumn {
+        name: "d".into(),
+        value: ValueId::new(0),
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+    }];
+    let bottom = Arc::new(StringArray::from(vec!["ok", "bad", "unused"]));
+    let data = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(Int32Array::from(vec![0, 1, 0, 1, 0]), bottom)
+            .unwrap(),
+    );
+    let field = columns[0]
+        .value_type
+        .try_to_field("d")
+        .unwrap()
+        .with_data_type(data.data_type().clone());
+    let input = RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![data]).unwrap();
+    let allocation = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, len) in [
+        ("hmac_md5(X'61',IF(d='bad',X'',X'6263'))", 16),
+        ("hmac_sha1(X'61',IF(d='bad',X'',X'6263'))", 20),
+        ("hmac_sha256(X'61',IF(d='bad',X'',X'6263'))", 32),
+        ("hmac_sha512(X'61',IF(d='bad',X'',X'6263'))", 64),
+        ("from_utf8(X'FF',IF(d='bad',BIGINT '-1',BIGINT '65'))", 1),
+    ] {
+        for masked in [false, true] {
+            let expr = if masked {
+                format!("length(TRY({sql}))")
+            } else {
+                format!("length({sql})")
+            };
+            let (program, _) = text_program(&expr, &columns).unwrap();
+            let mut evaluator = instance(&program, &allocation);
+            for rows in [
+                &[0, 1, 2, 3, 4][..],
+                &[2, 3, 4],
+                &[0, 2, 4],
+                &[0, 1, 2, 3, 4],
+            ] {
+                let selection = Selection::try_sparse(5, rows).unwrap();
+                let output = evaluate(&mut evaluator, &input, selection, &HarnessControl).unwrap();
+                let values = output
+                    .values()
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap();
+                assert_eq!(
+                    values.iter().collect::<Vec<_>>(),
+                    rows.iter()
+                        .map(|row| (row % 2 == 0).then_some(len))
+                        .collect::<Vec<_>>(),
+                    "{expr}"
+                );
+                let failed = rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, row)| (!masked && row % 2 == 1).then_some(i))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    output
+                        .errors()
+                        .iter()
+                        .map(|e| e.selected_ordinal())
+                        .collect::<Vec<_>>(),
+                    failed,
+                    "{expr}"
+                );
+                assert!(output.errors().iter().all(|e|e.reason()==DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)));
+            }
+        }
+    }
+    assert_eq!(allocation.outstanding(), 0);
+}

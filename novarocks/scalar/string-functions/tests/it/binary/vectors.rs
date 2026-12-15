@@ -23,7 +23,6 @@ use std::{
     time::Duration,
 };
 
-use crate::legacy_catalogue::build_builtin_engine_function_catalog;
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BinaryViewArray, Float32Array, Float64Array, Int32Array,
     Int64Array, StringArray, StringViewArray,
@@ -119,7 +118,7 @@ fn evaluate_selected_call(
         arguments: &arguments,
         logical_argument_count: arguments.len(),
     };
-    let catalog = build_builtin_engine_function_catalog().unwrap();
+    let catalog = crate::catalogue().metadata();
     let bound = catalog
         .resolve_bound_user(name, FunctionKind::Scalar, request, &Control)
         .unwrap();
@@ -208,7 +207,7 @@ fn trino_byte_overloads_preserve_raw_bytes_and_typed_selected_errors() {
     assert_eq!(
         errors[0].reason(),
         DataFailureReason::Domain(
-            novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
+            novarocks_functions::authoring::row::kernel_reason::INVALID_FUNCTION_ARGUMENT
         )
     );
 }
@@ -346,7 +345,7 @@ fn trino_hmacs_read_selected_messages_and_keys_independently() {
 }
 
 #[test]
-fn trino_hmac_empty_key_is_an_internal_failure_without_input_diagnostics() {
+fn trino_hmac_empty_key_is_a_row_failure_without_input_diagnostics() {
     let data: ArrayRef = Arc::new(BinaryArray::from(vec![&b"private bytes"[..]]));
     let key: ArrayRef = Arc::new(BinaryArray::from(vec![&b""[..]]));
     for name in ["hmac_md5", "hmac_sha1", "hmac_sha256", "hmac_sha512"] {
@@ -359,10 +358,19 @@ fn trino_hmac_empty_key_is_an_internal_failure_without_input_diagnostics() {
             ],
             &Control,
         );
-        assert!(
-            matches!(result, Err(KernelFailure::Internal(message)) if message.message() == "Empty key"),
-            "{name}"
+        let (values, errors) = result.unwrap();
+        assert!(values.is_null(0));
+        let [error] = errors.as_ref() else {
+            panic!("expected one empty key error for {name}")
+        };
+        assert_eq!(error.selected_ordinal(), 0);
+        assert_eq!(
+            error.reason(),
+            DataFailureReason::Domain(
+                novarocks_functions::authoring::row::kernel_reason::INVALID_FUNCTION_ARGUMENT
+            )
         );
+        assert_eq!(error.message(), "Empty key");
     }
 }
 
@@ -811,7 +819,7 @@ fn assert_byte_decoder(
         );
         assert!(errors.iter().all(|error| error.reason()
             == DataFailureReason::Domain(
-                novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT
+                novarocks_functions::authoring::row::kernel_reason::INVALID_FUNCTION_ARGUMENT
             )));
     };
     for input in offset_inputs {
@@ -1063,7 +1071,7 @@ fn fixed_word_decoders_report_wrong_width_at_the_selected_ordinal() {
             errors.iter().all(|error| {
                 error.reason()
                     == DataFailureReason::Domain(
-                        novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT,
+                        novarocks_functions::authoring::row::kernel_reason::INVALID_FUNCTION_ARGUMENT,
                     )
             }),
             "{name}"

@@ -22,7 +22,8 @@ use sha2::{
     digest::{Output, crypto_common::BlockSizeUser},
 };
 
-use crate::{KernelFailure, kernel_control::internal};
+use super::internal;
+use novarocks_functions::KernelFailure;
 
 #[derive(Clone, Copy)]
 pub enum Observation {
@@ -74,9 +75,6 @@ pub(super) fn hmac_bytes<D: Digest + BlockSizeUser>(
     key: &[u8],
     observe: &mut impl FnMut(Observation) -> Result<(), KernelFailure>,
 ) -> Result<Output<SimpleHmac<D>>, KernelFailure> {
-    if key.is_empty() {
-        return Err(internal("Empty key"));
-    }
     // RFC 2104 normalizes oversized keys with the same digest. Do this here
     // so the library's key initialization sees at most a single block.
     let normalized;

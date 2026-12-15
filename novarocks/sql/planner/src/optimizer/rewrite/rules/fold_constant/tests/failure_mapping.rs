@@ -114,3 +114,38 @@ fn invalid_frozen_type_is_fatal_in_the_real_fold_rule() {
         "{failure:?}"
     );
 }
+
+#[test]
+fn invalid_constant_byte_arguments_remain_for_demanded_evaluation() {
+    for (name, ty) in [
+        ("hmac_sha256", DataType::BinaryView),
+        ("from_utf8", DataType::Utf8View),
+    ] {
+        let mut fixture = Fixture::new();
+        let binary = |bytes| {
+            fixture.intern(
+                ScalarNode::Literal(HashableLiteral(LiteralValue::Binary(bytes))),
+                FunctionValueType::new(DataType::BinaryView, false),
+            )
+        };
+        let input = binary(vec![0x41]);
+        let arg = if name == "from_utf8" {
+            fixture.int_literal(-1)
+        } else {
+            binary(vec![])
+        };
+        let call = fixture.function_call(
+            name,
+            vec![input, arg],
+            false,
+            FunctionVolatility::Immutable,
+            ty,
+            false,
+        );
+        assert!(matches!(
+            fixture.apply(project(call)),
+            RewriteResult::Unchanged
+        ));
+        assert_eq!(fixture.calls(), 1);
+    }
+}

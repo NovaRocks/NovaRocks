@@ -36,7 +36,7 @@ const BYTE_FUNCTIONS: [&str; 5] = [
 ];
 
 #[test]
-fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
+fn invalid_byte_arguments_are_catchable_only_when_demanded() {
     use arrow::{
         array::{BinaryArray, BooleanArray, Int64Array},
         datatypes::{DataType, Schema},
@@ -44,7 +44,7 @@ fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
     };
     use novarocks_expression::testkit::{
         constant_policy,
-        expression_text::{TextColumn, TextContext, TextError, type_expression_text},
+        expression_text::{TextColumn, TextContext, type_expression_text},
     };
     use novarocks_expression_types::ValueId;
     use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, SemanticParameters};
@@ -88,20 +88,58 @@ fn hmac_empty_key_stays_internal_but_undemanded_rows_are_not_read() {
         decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
         parameters: &parameters,
     };
-    let compile = |sql| type_expression_text(sql, &columns, &context, &Control).unwrap();
-    for sql in [
-        "hmac_sha256(message, key_bytes)",
-        "TRY(hmac_sha256(message, key_bytes))",
-    ] {
-        let Err(TextError::Evaluation(cause)) = compile(sql).check_rows(&batch, &Control, &Control)
-        else {
-            panic!("{sql} must propagate the empty-key failure");
-        };
-        assert!(
-            matches!(*cause, ExprEvaluationFailure::Kernel(KernelFailure::Internal(message)) if message.message() == "Empty key")
+    let compile = |sql: &str| type_expression_text(sql, &columns, &context, &Control).unwrap();
+    use arrow::array::Array;
+    use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
+    for name in ["hmac_md5", "hmac_sha1", "hmac_sha256", "hmac_sha512"] {
+        let sql = format!("{name}(message,key_bytes)");
+        let output = compile(&sql)
+            .check_rows(&batch, &Control, &Control)
+            .unwrap()
+            .batch;
+        assert_eq!(output.errors.len(), 1);
+        assert_eq!(output.errors[0].selected_ordinal(), 0);
+        assert_eq!(
+            output.errors[0].reason(),
+            DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+        );
+        let tried = compile(&format!("TRY({sql})"))
+            .check_rows(&batch, &Control, &Control)
+            .unwrap()
+            .batch;
+        assert!(tried.errors.is_empty());
+        assert!(tried.values.is_null(0) && tried.values.is_valid(1) && tried.values.is_null(2));
+    }
+    for sql in ["hmac_sha256(X'61',X'')", "from_utf8(X'FF',BIGINT '-1')"] {
+        let guarded = format!("IF(include,length({sql}),BIGINT '0')");
+        let output = compile(&guarded)
+            .check_rows(&batch, &Control, &Control)
+            .unwrap()
+            .batch;
+        assert_eq!(
+            output
+                .errors
+                .iter()
+                .map(|e| e.selected_ordinal())
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let tried = compile(&format!("IF(include,length(TRY({sql})),BIGINT '0')"))
+            .check_rows(&batch, &Control, &Control)
+            .unwrap()
+            .batch;
+        assert!(tried.errors.is_empty());
+        assert_eq!(
+            tried
+                .values
+                .as_any()
+                .downcast_ref::<Int64Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            [Some(0), None, None]
         );
     }
-
     let guarded = compile(
         "CASE WHEN include THEN length(TRY(hmac_sha256(message, key_bytes))) ELSE BIGINT '0' END",
     );
@@ -376,4 +414,32 @@ fn byte_functions_evaluation_preserves_every_callback_cause_and_latch() {
             }
         }
     }
+}
+
+#[test]
+fn try_from_hex_discards_only_the_row_with_an_invalid_last_block() {
+    use super::expression_text::{batch, column, compile, context, evaluate};
+    use arrow::{
+        array::{Array, BinaryViewArray},
+        datatypes::DataType,
+    };
+    let functions =
+        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let context = context(&functions, &parameters);
+    let columns = [column("encoded", 1, DataType::Utf8, true)];
+    let invalid = format!("{}GG", "41".repeat(1_048_576));
+    let data = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec![invalid.as_str(), "41"]))],
+    );
+    let result = evaluate(
+        &compile("TRY(from_hex(encoded))", &columns, &context),
+        &data,
+    );
+    assert!(result.batch.errors.is_empty());
+    assert_eq!(
+        result.batch.values.to_data(),
+        BinaryViewArray::from(vec![None, Some(&b"A"[..])]).to_data()
+    );
 }

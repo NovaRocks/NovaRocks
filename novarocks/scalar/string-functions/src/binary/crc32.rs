@@ -16,15 +16,12 @@
 // under the License.
 
 //! Zlib CRC32 over bounded input chunks.
-use crate::{KernelFailure, kernel_input::EvaluationCheckpoints};
+use novarocks_functions::{KernelFailure, authoring::row::RowWork};
 
-pub(super) fn crc32_zlib_observed(
-    data: &[u8],
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<u32, KernelFailure> {
+pub(super) fn crc32_zlib_observed(data: &[u8], work: &RowWork<'_>) -> Result<u32, KernelFailure> {
     let mut crc = 0xffff_ffff_u32;
     for &byte in data {
-        work.step()?;
+        work.charge(1)?;
         crc ^= byte as u32;
         for _ in 0..8 {
             if crc & 1 != 0 {

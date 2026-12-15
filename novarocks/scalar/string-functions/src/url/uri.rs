@@ -17,7 +17,7 @@
 //! The original v1 PARSE_URL computation. The key supplier is evaluated only for QUERY.
 //! Java-style URI structure and raw component access.
 
-use crate::{KernelFailure, kernel_input::EvaluationCheckpoints};
+use novarocks_functions::{KernelFailure, authoring::row::RowWork};
 
 /// Borrowed Java URI components. Authority recognition supplies a server
 /// host and port only when the authority has the server grammar.
@@ -34,46 +34,15 @@ pub(super) struct TrinoUri<'a> {
 pub(super) enum TrinoUrlPart {
     Protocol,
     Host,
-    Port,
     Path,
     Query,
     Fragment,
-    Parameter,
-    Decode,
-}
-
-impl TrinoUrlPart {
-    pub(super) fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "url_extract_protocol" => Self::Protocol,
-            "url_extract_host" => Self::Host,
-            "url_extract_port" => Self::Port,
-            "url_extract_path" => Self::Path,
-            "url_extract_query" => Self::Query,
-            "url_extract_fragment" => Self::Fragment,
-            "url_extract_parameter" => Self::Parameter,
-            "url_decode" => Self::Decode,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn is_port(self) -> bool {
-        matches!(self, Self::Port)
-    }
-
-    pub(super) fn arity(self) -> usize {
-        if matches!(self, Self::Parameter) {
-            2
-        } else {
-            1
-        }
-    }
 }
 
 impl<'a> TrinoUri<'a> {
     pub(super) fn parse(
         source: &'a str,
-        work: &mut EvaluationCheckpoints<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Option<Self>, KernelFailure> {
         let delimiter = find(source, b":/?#", work)?;
         let (scheme, remainder) = match delimiter {
@@ -138,14 +107,13 @@ impl<'a> TrinoUri<'a> {
             TrinoUrlPart::Path => self.path,
             TrinoUrlPart::Query => self.query.unwrap_or_default(),
             TrinoUrlPart::Fragment => self.fragment,
-            _ => unreachable!("URI text part is selected by its function overload"),
         }
     }
 
     pub(super) fn raw_parameter(
         self,
         key: &str,
-        work: &mut EvaluationCheckpoints<'_>,
+        work: &RowWork<'_>,
     ) -> Result<Option<&'a str>, KernelFailure> {
         let Some(mut query) = self.query else {
             return Ok(None);
@@ -164,13 +132,9 @@ impl<'a> TrinoUri<'a> {
     }
 }
 
-fn find(
-    text: &str,
-    delimiters: &[u8],
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Option<usize>, KernelFailure> {
+fn find(text: &str, delimiters: &[u8], work: &RowWork<'_>) -> Result<Option<usize>, KernelFailure> {
     for (index, byte) in text.bytes().enumerate() {
-        work.step()?;
+        work.charge(1)?;
         if delimiters.contains(&byte) {
             return Ok(Some(index));
         }
@@ -181,7 +145,7 @@ fn find(
 fn split<'a>(
     text: &'a str,
     delimiter: u8,
-    work: &mut EvaluationCheckpoints<'_>,
+    work: &RowWork<'_>,
 ) -> Result<(&'a str, Option<&'a str>), KernelFailure> {
     Ok(match find(text, &[delimiter], work)? {
         Some(index) => (&text[..index], Some(&text[index + 1..])),
@@ -189,16 +153,12 @@ fn split<'a>(
     })
 }
 
-fn same_bytes(
-    left: &str,
-    right: &str,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<bool, KernelFailure> {
+fn same_bytes(left: &str, right: &str, work: &RowWork<'_>) -> Result<bool, KernelFailure> {
     if left.len() != right.len() {
         return Ok(false);
     }
     for (l, r) in left.bytes().zip(right.bytes()) {
-        work.step()?;
+        work.charge(1)?;
         if l != r {
             return Ok(false);
         }
@@ -206,13 +166,13 @@ fn same_bytes(
     Ok(true)
 }
 
-fn valid_scheme(scheme: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<bool, KernelFailure> {
+fn valid_scheme(scheme: &str, work: &RowWork<'_>) -> Result<bool, KernelFailure> {
     let mut bytes = scheme.bytes();
     if !bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic()) {
         return Ok(false);
     }
     for byte in bytes {
-        work.step()?;
+        work.charge(1)?;
         if !byte.is_ascii_alphanumeric() && !matches!(byte, b'+' | b'-' | b'.') {
             return Ok(false);
         }
@@ -231,14 +191,14 @@ enum Component {
 fn valid_component(
     component: &str,
     grammar: Component,
-    work: &mut EvaluationCheckpoints<'_>,
+    work: &RowWork<'_>,
 ) -> Result<bool, KernelFailure> {
     let mut chars = component.chars();
     while let Some(ch) = chars.next() {
-        work.step()?;
+        work.charge(1)?;
         if ch == '%' {
             for _ in 0..2 {
-                work.step()?;
+                work.charge(1)?;
                 if !chars.next().is_some_and(|digit| digit.is_ascii_hexdigit()) {
                     return Ok(false);
                 }
@@ -264,7 +224,7 @@ fn valid_component(
 
 fn server_authority<'a>(
     authority: &'a str,
-    work: &mut EvaluationCheckpoints<'_>,
+    work: &RowWork<'_>,
 ) -> Result<Option<(&'a str, Option<i64>)>, KernelFailure> {
     let (first, after_user) = split(authority, b'@', work)?;
     let server = if let Some(server) = after_user {
@@ -288,7 +248,7 @@ fn server_authority<'a>(
                 return Ok(None);
             }
             for byte in scope.bytes() {
-                work.step()?;
+                work.charge(1)?;
                 if !byte.is_ascii_alphanumeric() && !matches!(byte, b'_' | b'.') {
                     return Ok(None);
                 }
@@ -313,7 +273,7 @@ fn server_authority<'a>(
     let mut value = None;
     if let Some(port) = port {
         for byte in port.bytes() {
-            work.step()?;
+            work.charge(1)?;
             if !byte.is_ascii_digit() {
                 return Ok(None);
             }
@@ -330,7 +290,7 @@ fn server_authority<'a>(
     Ok(Some((host, value.map(i64::from))))
 }
 
-fn valid_host(host: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<bool, KernelFailure> {
+fn valid_host(host: &str, work: &RowWork<'_>) -> Result<bool, KernelFailure> {
     let mut labels = host.strip_suffix('.').unwrap_or(host);
     let mut label_count = 0;
     let mut ipv4 = !host.ends_with('.');
@@ -344,7 +304,7 @@ fn valid_host(host: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<bool, 
         }
         let mut octet = Some(0u8);
         for byte in label.bytes() {
-            work.step()?;
+            work.charge(1)?;
             if !byte.is_ascii_alphanumeric() && byte != b'-' {
                 return Ok(false);
             }
@@ -364,10 +324,10 @@ fn valid_host(host: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<bool, 
     }
 }
 
-fn valid_ipv6(address: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<bool, KernelFailure> {
+fn valid_ipv6(address: &str, work: &RowWork<'_>) -> Result<bool, KernelFailure> {
     let mut colon = None;
     for (index, byte) in address.bytes().enumerate() {
-        work.step()?;
+        work.charge(1)?;
         if byte == b':' {
             colon = Some(index);
         }
@@ -419,16 +379,13 @@ fn valid_ipv6(address: &str, work: &mut EvaluationCheckpoints<'_>) -> Result<boo
     Ok(address.parse::<std::net::Ipv6Addr>().is_ok())
 }
 
-fn ipv4_octet(
-    digits: &str,
-    work: &mut EvaluationCheckpoints<'_>,
-) -> Result<Option<u8>, KernelFailure> {
+fn ipv4_octet(digits: &str, work: &RowWork<'_>) -> Result<Option<u8>, KernelFailure> {
     if digits.is_empty() {
         return Ok(None);
     }
     let mut number = 0u8;
     for byte in digits.bytes() {
-        work.step()?;
+        work.charge(1)?;
         if !byte.is_ascii_digit() {
             return Ok(None);
         }

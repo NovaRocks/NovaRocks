@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+mod vectors;
 
 #[test]
 fn encodings_and_utf8() {
@@ -101,4 +102,243 @@ fn digests_of_empty_input() {
         &[binary(b"")],
         binary(b"\xef\x46\xdb\x37\x51\xd8\xe9\x99"),
     );
+}
+
+#[test]
+fn invalid_codepoint_is_checked_even_for_valid_utf8() {
+    for code in [-1, -4294967231, 55296, 57343, 1114112] {
+        for bytes in [b"A".as_slice(), "é".as_bytes(), b"\xff"] {
+            invalid(
+                "from_utf8",
+                &[binary(bytes), big(code)],
+                text(""),
+                "Invalid replacement character",
+            );
+        }
+    }
+    for code in [0u32, 55295, 57344, 1114111] {
+        let replacement = char::from_u32(code).unwrap().to_string();
+        check(
+            "from_utf8",
+            &[binary(b"\xff"), big(i64::from(code))],
+            text(&replacement),
+        );
+        check(
+            "from_utf8",
+            &[binary("é".as_bytes()), big(i64::from(code))],
+            text("é"),
+        );
+    }
+}
+
+#[test]
+fn hmac_and_replacement_calls_reuse_the_selected_rows_and_each_argument() {
+    use novarocks_functions::{PreparedPureKernel, testkit::CompileRecorder};
+    let control = CompileRecorder::new(None);
+    for name in [
+        "hmac_md5",
+        "hmac_sha1",
+        "hmac_sha256",
+        "hmac_sha512",
+        "from_utf8",
+    ] {
+        let inputs = if name == "from_utf8" {
+            [binary(b"A"), big(-1)]
+        } else {
+            [binary(b"x"), binary(b"")]
+        };
+        let args = arguments(&inputs);
+        let call = CallCase::scalar(name, catalogue(), binding(name), &args);
+        let bound = call.bind(&control).unwrap();
+        let fresh = call.prepare_fresh(&bound, &control).unwrap();
+        let frozen = call
+            .prepare_frozen(&bound, fresh.call_contract().effects(), &control)
+            .unwrap();
+        for prepared in [fresh, frozen] {
+            let PreparedPureKernel::Scalar(kernel) = prepared.into_prepared() else {
+                panic!("scalar call")
+            };
+            assert!(kernel.permits_selected_row_reuse());
+            assert!(kernel.supports_scalar_broadcast(0) && kernel.supports_scalar_broadcast(1));
+        }
+        if name != "from_utf8" {
+            invalid(name, &inputs, binary(b""), "Empty key");
+        }
+    }
+}
+
+#[test]
+fn trailing_hex_error_excludes_the_whole_invalid_prefix_from_output_funding() {
+    use novarocks_functions::{
+        KernelFailure, ScalarEvaluationInstance, Selection,
+        testkit::{CountingAllocator, EvaluationRecorder},
+    };
+    let large = "41".repeat(1_048_576);
+    let invalid = format!("{large}GG");
+    let input = column(StringViewArray::from(vec![
+        invalid.as_str(),
+        "41",
+        large.as_str(),
+    ]));
+    let prepared = prepare("from_hex", std::slice::from_ref(&input));
+    let host = Arc::new(CountingAllocator::new(64 * 1024));
+    let mut instance =
+        ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone())).unwrap();
+    let args = [EvaluatedArgument::Column(&input.1)];
+    let control = EvaluationRecorder::new(false, None);
+    let rows = instance
+        .evaluate(Selection::try_sparse(3, &[0, 1]).unwrap(), &args, &control)
+        .unwrap();
+    assert_eq!(rows.errors().len(), 1);
+    assert_eq!(rows.errors()[0].selected_ordinal(), 0);
+    assert_eq!(rows.errors()[0].message(), "Invalid hexadecimal input");
+    assert_eq!(
+        rows.values()
+            .as_any()
+            .downcast_ref::<BinaryViewArray>()
+            .unwrap()
+            .value(1),
+        b"A"
+    );
+    let alias = rows.values().clone();
+    drop(rows);
+    assert!(host.outstanding() > 0);
+    drop(alias);
+    assert_eq!(host.outstanding(), 0);
+    assert!(matches!(
+        instance.evaluate(Selection::try_sparse(3, &[2]).unwrap(), &args, &control),
+        Err(KernelFailure::ResourceExhausted)
+    ));
+    assert!(matches!(
+        instance.evaluate(Selection::all(3), &args, &control),
+        Err(KernelFailure::InstanceFailed)
+    ));
+    drop(instance);
+    assert_eq!(host.outstanding(), 0);
+}
+#[test]
+fn real_hash_operations_stop_inside_long_rows() {
+    let input = vec![1; 16384];
+    for name in [
+        "md5",
+        "sha1",
+        "sha256",
+        "sha512",
+        "murmur3",
+        "spooky_hash_v2_32",
+        "spooky_hash_v2_64",
+        "xxhash64",
+        "crc32",
+    ] {
+        cancel_long_call(name, &[binary(&input)]);
+    }
+    cancel_long_call("hmac_sha256", &[binary(&input), binary(&input)]);
+}
+
+#[test]
+fn fixed_decoders_charge_only_the_observed_errors_and_release_last_aliases() {
+    use novarocks_functions::{
+        KernelFailure, ScalarEvaluationInstance, Selection,
+        testkit::{CountingAllocator, EvaluationRecorder},
+    };
+    for (name, width) in [
+        ("from_big_endian_32", 4),
+        ("from_big_endian_64", 8),
+        ("from_ieee754_32", 4),
+        ("from_ieee754_64", 8),
+    ] {
+        let bytes = [0u8; 9];
+        let input = column(BinaryViewArray::from(vec![
+            &bytes[..width - 1],
+            &bytes[..width + 1],
+            &bytes[..width],
+            &bytes[..width],
+        ]));
+        let prepared = prepare(name, std::slice::from_ref(&input));
+        let args = [EvaluatedArgument::Column(&input.1)];
+        let control = EvaluationRecorder::new(false, None);
+        let mut previous = 0;
+        let mut clean = 0;
+        for count in 0..=2 {
+            let host = Arc::new(CountingAllocator::new(64 * 1024));
+            let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+                prepared.clone(),
+                Some(host.clone()),
+            )
+            .unwrap();
+            let positions = [2 - count, 3 - count];
+            let rows = instance
+                .evaluate(
+                    Selection::try_sparse(4, &positions).unwrap(),
+                    &args,
+                    &control,
+                )
+                .unwrap();
+            assert_eq!(rows.errors().len(), count);
+            let reserved = host.reservation_totals().0;
+            if count == 0 {
+                clean = reserved;
+            }
+            assert!(reserved > previous);
+            previous = reserved;
+            let alias = rows.values().clone();
+            drop(rows);
+            drop(instance);
+            assert!(host.outstanding() > 0);
+            drop(alias);
+            assert_eq!(host.outstanding(), 0);
+        }
+        let host = Arc::new(CountingAllocator::new(clean));
+        let mut denied =
+            ScalarEvaluationInstance::instantiate_with_allocator(prepared, Some(host.clone()))
+                .unwrap();
+        assert!(matches!(
+            denied.evaluate(Selection::try_sparse(4, &[0, 1]).unwrap(), &args, &control),
+            Err(KernelFailure::ResourceExhausted)
+        ));
+        assert_eq!(host.outstanding(), 0);
+    }
+}
+
+#[test]
+fn argument_errors_leave_the_same_instance_usable_for_the_next_batch() {
+    use novarocks_functions::{ScalarEvaluationInstance, Selection, testkit::EvaluationRecorder};
+    for name in [
+        "hmac_md5",
+        "hmac_sha1",
+        "hmac_sha256",
+        "hmac_sha512",
+        "from_utf8",
+    ] {
+        let messages = column(BinaryViewArray::from(vec![
+            None,
+            Some(&b"A"[..]),
+            Some(b"B"),
+        ]));
+        let parameters = if name == "from_utf8" {
+            column(Int64Array::from(vec![-1, -1, 65]))
+        } else {
+            column(BinaryViewArray::from(vec![&b""[..], b"", b"key"]))
+        };
+        let inputs = [messages, parameters];
+        let mut instance =
+            ScalarEvaluationInstance::instantiate_with_allocator(prepare(name, &inputs), None)
+                .unwrap();
+        let args = inputs
+            .iter()
+            .map(|v| EvaluatedArgument::Column(&v.1))
+            .collect::<Vec<_>>();
+        let control = EvaluationRecorder::new(false, None);
+        let rows = instance
+            .evaluate(Selection::all(3), &args, &control)
+            .unwrap();
+        assert_eq!(rows.errors().len(), 1);
+        assert_eq!(rows.errors()[0].selected_ordinal(), 1);
+        assert!(rows.values().is_null(0) && rows.values().is_null(1) && rows.values().is_valid(2));
+        let good = instance
+            .evaluate(Selection::try_sparse(3, &[2]).unwrap(), &args, &control)
+            .unwrap();
+        assert!(good.errors().is_empty());
+        assert_eq!(good.values().to_data(), rows.values().slice(2, 1).to_data());
+    }
 }

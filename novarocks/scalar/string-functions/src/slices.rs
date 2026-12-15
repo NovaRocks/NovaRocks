@@ -143,7 +143,7 @@ pub(super) fn register(
     )
 }
 
-fn region(source: &str, part: &str) -> Range<usize> {
+pub(super) fn region(source: &str, part: &str) -> Range<usize> {
     if part.is_empty() {
         return 0..0;
     }

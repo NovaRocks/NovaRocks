@@ -118,18 +118,12 @@ mod parse_json_owner;
 mod row_owner;
 mod row_value;
 mod sleep_owner;
-mod string_binary;
 mod string_concat;
 mod string_concat_owner;
 mod string_concat_ws;
 mod string_concat_ws_owner;
 pub mod string_split;
 mod string_split_owner;
-mod string_url_decode;
-pub use string_url_decode::evaluate_required as evaluate_required_url_decode;
-mod string_url_encode;
-pub use string_url_encode::evaluate_required as evaluate_required_url_encode;
-mod string_url_encode_owner;
 mod table_unnest;
 mod table_unnest_owner;
 pub(crate) use table_unnest_owner::Owner as UnnestOwner;
@@ -182,10 +176,6 @@ mod array_structure;
 mod array_structure_owner;
 
 pub mod regexp_count;
-
-mod string_parse_url;
-mod string_parse_url_owner;
-pub mod string_parse_url_shared;
 
 pub mod collection_cardinality_core;
 pub mod collection_offset_count;

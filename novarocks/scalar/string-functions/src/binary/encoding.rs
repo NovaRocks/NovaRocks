@@ -16,11 +16,12 @@
 // under the License.
 
 //! Encoders and UTF-8 recovery for actual binary inputs.
-use crate::{KernelFailure, kernel_control::internal, kernel_input::EvaluationCheckpoints};
+use super::internal;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE},
 };
+use novarocks_functions::{KernelFailure, authoring::row::RowWork};
 
 use super::Base64Alphabet;
 
@@ -34,19 +35,15 @@ pub(super) enum Format {
 }
 
 impl Format {
-    pub(super) fn output_len(self, bytes: &[u8]) -> Result<usize, KernelFailure> {
+    pub(super) fn output_len(self, len: usize) -> Result<usize, KernelFailure> {
         match self {
-            Self::Hex => bytes
-                .len()
-                .checked_mul(2)
-                .ok_or(KernelFailure::ResourceExhausted),
-            Self::Base32 => bytes
-                .len()
+            Self::Hex => len.checked_mul(2).ok_or(KernelFailure::ResourceExhausted),
+            Self::Base32 => len
                 .div_ceil(5)
                 .checked_mul(8)
                 .ok_or(KernelFailure::ResourceExhausted),
             Self::Base64(_) => {
-                base64::encoded_len(bytes.len(), true).ok_or(KernelFailure::ResourceExhausted)
+                base64::encoded_len(len, true).ok_or(KernelFailure::ResourceExhausted)
             }
         }
     }
@@ -54,7 +51,7 @@ impl Format {
     pub(super) fn write(
         self,
         bytes: &[u8],
-        work: &mut EvaluationCheckpoints<'_>,
+        work: &RowWork<'_>,
         mut emit: impl FnMut(&[u8]) -> Result<(), KernelFailure>,
     ) -> Result<(), KernelFailure> {
         let mut scratch = [0u8; 256];
@@ -62,22 +59,20 @@ impl Format {
             Self::Hex => {
                 for chunk in bytes.chunks(scratch.len() / 2) {
                     for _ in chunk {
-                        work.step()?;
+                        work.charge(1)?;
                     }
                     let encoded = &mut scratch[..chunk.len() * 2];
-                    work.flush()?;
-                    hex::encode_to_slice(chunk, &mut *encoded)
+                    work.opaque(|| hex::encode_to_slice(chunk, &mut *encoded))?
                         .map_err(|_| internal("hex scratch has an invalid extent"))?;
                     encoded.make_ascii_uppercase();
                     emit(encoded)?;
-                    work.flush()?;
                 }
             }
             Self::Base32 => {
                 for chunk in bytes.chunks(5) {
                     let mut bits = 0u64;
                     for &byte in chunk {
-                        work.step()?;
+                        work.charge(1)?;
                         bits = (bits << 8) | u64::from(byte);
                     }
                     bits <<= (5 - chunk.len()) * 8;
@@ -85,7 +80,7 @@ impl Format {
                     let digits = (chunk.len() * 8).div_ceil(5);
                     for (index, digit) in encoded[..digits].iter_mut().enumerate() {
                         *digit = BASE32_DIGITS[((bits >> (35 - index * 5)) & 31) as usize];
-                        work.step()?;
+                        work.charge(1)?;
                     }
                     emit(&encoded)?;
                 }
@@ -98,14 +93,12 @@ impl Format {
                 // Nonfinal chunks have no padding because their size is a multiple of three.
                 for chunk in bytes.chunks(scratch.len() / 4 * 3) {
                     for _ in chunk {
-                        work.step()?;
+                        work.charge(1)?;
                     }
-                    work.flush()?;
-                    let written = engine
-                        .encode_slice(chunk, &mut scratch)
+                    let written = work
+                        .opaque(|| engine.encode_slice(chunk, &mut scratch))?
                         .map_err(|_| internal("base64 scratch has an invalid extent"))?;
                     emit(&scratch[..written])?;
-                    work.flush()?;
                 }
             }
         }
@@ -115,10 +108,10 @@ impl Format {
 
 pub(super) fn visit_utf8(
     mut bytes: &[u8],
-    replacement: Option<&[u8]>,
-    work: &mut EvaluationCheckpoints<'_>,
-    mut emit: impl FnMut(&[u8]) -> Result<(), KernelFailure>,
-) -> Result<bool, KernelFailure> {
+    replacement: &str,
+    work: &RowWork<'_>,
+    mut emit: impl FnMut(&str) -> Result<(), KernelFailure>,
+) -> Result<(), KernelFailure> {
     while let Some((&lead, tail)) = bytes.split_first() {
         // Trino 484 FROM_UTF8 uses SliceUtf8 2.9. Group the continuation
         // prefix before validating it, including obsolete 5- and 6-byte forms.
@@ -138,18 +131,10 @@ pub(super) fn visit_utf8(
             .count();
         let (candidate, rest) = bytes.split_at(length);
         for _ in candidate {
-            work.step()?;
+            work.charge(1)?;
         }
-        let output = if std::str::from_utf8(candidate).is_ok() {
-            candidate
-        } else {
-            let Some(replacement) = replacement else {
-                return Ok(false);
-            };
-            replacement
-        };
-        emit(output)?;
+        emit(std::str::from_utf8(candidate).unwrap_or(replacement))?;
         bytes = rest;
     }
-    Ok(true)
+    Ok(())
 }

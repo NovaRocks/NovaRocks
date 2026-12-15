@@ -38,7 +38,6 @@ use arrow_schema::DataType;
 use super::intrinsic::{BuiltinDisposition, builtin_disposition};
 #[cfg(test)]
 use super::resolver::ResolveError;
-use super::string_binary::ByteOperation;
 use super::{registry, resolver};
 use crate::binding_control::{self, ScalarCarriers, ScalarTypes};
 use crate::scalar_construction::{borrow_creator, with_binding_creation};
@@ -1185,15 +1184,9 @@ fn scalar_result_nullable_from_types(
         // its declared argument types -- passes its arguments' nullability
         // through. Everything else is nullable.
         name if TOTAL_SCALAR_FUNCTIONS.contains(&name)
-            || ByteOperation::from_name(name).is_some()
             || matches!(
                 name,
-                "url_encode"
-                    | "url_decode"
-                    | "regexp_count"
-                    | "regexp_position"
-                    | "regexp_extract_all"
-                    | "regexp_replace"
+                "regexp_count" | "regexp_position" | "regexp_extract_all" | "regexp_replace"
             ) =>
         {
             nullable_arguments(0..logical_argument_count, false, &value_nullable, work)?
@@ -3219,9 +3212,6 @@ fn scalar_overload_effects(
                 super::control_owner::operation(name).expect("matched control operation"),
             ))
         }
-        name if let Some(operation) = ByteOperation::from_name(name) => Some(
-            super::string_binary::byte_operation_effects(operation, signature),
-        ),
         name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
             Some(super::parse_json_owner::effects(operation))
         }
@@ -3230,12 +3220,6 @@ fn scalar_overload_effects(
         }
         name @ "concat" => super::string_concat_owner::overload_kind(name, signature)
             .map(super::string_concat_owner::effects),
-        name if super::string_url_encode_owner::operation(name).is_some() => {
-            Some(super::string_url_encode_owner::effects())
-        }
-        name if let Some(operation) = super::string_parse_url_owner::operation(name) => {
-            Some(super::string_parse_url_owner::effects(operation))
-        }
         name if super::string_concat_ws_owner::operation(name).is_some() => {
             Some(super::string_concat_ws_owner::trino_effects(signature))
         }
@@ -3682,14 +3666,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             name if super::control_owner::operation(name).is_some() => {
                 super::control_owner::definition(name, declaration, resolver)?
             }
-            name if let Some(operation) = ByteOperation::from_name(name) => {
-                super::string_binary::byte_operation_definition(
-                    operation,
-                    name,
-                    declaration,
-                    resolver,
-                )?
-            }
             name if let Some(operation) = super::json_sql::JsonFunction::from_name(name) => {
                 super::parse_json_owner::definition(operation, declaration, resolver)?
             }
@@ -3698,9 +3674,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             }
             name if super::string_concat_owner::operation(name).is_some() => {
                 super::string_concat_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_url_encode_owner::operation(name).is_some() => {
-                super::string_url_encode_owner::definition(name, declaration, resolver)?
             }
             name if super::string_concat_ws_owner::operation(name).is_some() => {
                 super::string_concat_ws_owner::definition(name, declaration, resolver)?
@@ -3734,9 +3707,6 @@ pub(crate) fn contribute_legacy_builtin_functions(
             }
             name if super::collection_cardinality_owner::operation(name).is_some() => {
                 super::collection_cardinality_owner::definition(name, declaration, resolver)?
-            }
-            name if super::string_parse_url_owner::operation(name).is_some() => {
-                super::string_parse_url_owner::definition(name, declaration, resolver)?
             }
             "sleep" => super::sleep_owner::definition(declaration, resolver)?,
             _ => FunctionDefinition::bound_with_owner(

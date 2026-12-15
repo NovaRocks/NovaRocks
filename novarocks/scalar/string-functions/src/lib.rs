@@ -32,12 +32,14 @@ use novarocks_functions::{
     },
 };
 
+mod binary;
 mod predicate;
 mod reverse;
 mod slices;
 mod text;
 mod trim;
 mod unicode;
+mod url;
 
 pub struct StringFunctions;
 
@@ -49,7 +51,9 @@ impl FunctionBundleContributor for StringFunctions {
         builder.register_partial_scalar("string-functions", reverse::definition()?)?;
         text::register(builder)?;
         slices::register(builder)?;
-        predicate::register(builder)
+        predicate::register(builder)?;
+        binary::register(builder)?;
+        url::register(builder)
     }
 }
 
