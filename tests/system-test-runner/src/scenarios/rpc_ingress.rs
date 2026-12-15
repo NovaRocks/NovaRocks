@@ -1871,7 +1871,10 @@ fn total_shuffle_bytes(context: &mut ScenarioContext) -> Result<f64> {
     Ok(total)
 }
 
-fn read_worker_metrics(context: &mut ScenarioContext, index: usize) -> Result<Vec<Value>> {
+pub(super) fn read_worker_metrics(
+    context: &mut ScenarioContext,
+    index: usize,
+) -> Result<Vec<Value>> {
     let port = context
         .handle()
         .runtime()
